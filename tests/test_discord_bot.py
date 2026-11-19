@@ -117,7 +117,7 @@ def _bot_with_urgent_item(settings, monkeypatch):
     monkeypatch.setattr(discord_bot, "collect_all", lambda *a, **k: {})
     conn = connect(settings.db_path)
     try:
-        make_adder(conn)(title="Lab report")
+        make_adder(conn)(title="Lab report", due=NOW + dt.timedelta(hours=20))
     finally:
         conn.close()
     return SecretaryBot(settings, FakeLLM(), now_fn=lambda: NOW)
