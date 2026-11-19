@@ -66,8 +66,13 @@ def evidence_is_verbatim(quote: str, source_text: str) -> bool:
     return len(q) >= 3 and q in _norm(source_text)
 
 
-def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime) -> tuple[datetime | None, bool]:
-    """Return (aware datetime or None, time_known). Unparseable -> (None, False)."""
+def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime,
+              evidence: str) -> tuple[datetime | None, bool]:
+    """Return (aware datetime or None, time_known). Unparseable -> (None, False).
+
+    A clock time counts as known only if the source evidence actually contains one;
+    otherwise the date is kept at midnight and time_known is False (never invent a time).
+    """
     if not value or not value.strip():
         return None, False
     v = value.strip()
@@ -76,7 +81,6 @@ def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime) -> tuple[
         return datetime(d.year, d.month, d.day, tzinfo=tz), False
     try:
         dt = datetime.fromisoformat(v)
-        time_known = True
     except ValueError:
         if not re.search(r"\d", v):  # "next Friday" etc.: refuse to guess
             return None, False
@@ -85,7 +89,9 @@ def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime) -> tuple[
             dt = dateparser.parse(v, dayfirst=True, default=base)
         except (ValueError, OverflowError):
             return None, False
-        time_known = bool(_HAS_CLOCK.search(v))
+    time_known = bool(_HAS_CLOCK.search(evidence))
+    if not time_known:
+        dt = dt.replace(hour=0, minute=0, second=0, microsecond=0)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz)
     return dt, time_known
@@ -107,8 +113,8 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
         if not evidence_is_verbatim(e.evidence_quote, text):
             dropped += 1
             continue
-        due, time_known = parse_due(e.due_at, tz=tz, reference=received)
-        key = (e.type, due) if due else (e.type, _norm(e.title))
+        due, time_known = parse_due(e.due_at, tz=tz, reference=received, evidence=e.evidence_quote)
+        key = (e.type, due, _norm(e.title)) if due else (e.type, _norm(e.title))
         if key in seen:
             dropped += 1
             continue

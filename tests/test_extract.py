@@ -47,7 +47,8 @@ def test_evidence_match_ignores_case_and_spacing():
 
 
 def test_one_deadline_split_in_two_is_merged():
-    split = item(title="Lab report submission", evidence_quote="please submit Lab Report 2 on Blackboard")
+    # same title and due, quoted from the subject line again (the model quirk)
+    split = item(evidence_quote="Lab report due Fri 27 Nov 2026 23:59")
     items, dropped = run(FakeLLM(item(), split))
     assert len(items) == 1 and dropped == 1
 
@@ -72,8 +73,43 @@ def test_suspicious_flag_is_kept():
 
 
 def test_parse_due_variants():
-    assert parse_due("2026-11-27T23:59", tz=TZ, reference=NOW) == (datetime(2026, 11, 27, 23, 59, tzinfo=TZ), True)
-    assert parse_due("2026-11-27", tz=TZ, reference=NOW) == (datetime(2026, 11, 27, tzinfo=TZ), False)
-    assert parse_due("Fri 27 Nov 23:59", tz=TZ, reference=NOW) == (datetime(2026, 11, 27, 23, 59, tzinfo=TZ), True)
-    assert parse_due("next Friday", tz=TZ, reference=NOW) == (None, False)
-    assert parse_due(None, tz=TZ, reference=NOW) == (None, False)
+    ev = "due 27 Nov 23:59"
+    assert parse_due("2026-11-27T23:59", tz=TZ, reference=NOW, evidence=ev) == (datetime(2026, 11, 27, 23, 59, tzinfo=TZ), True)
+    assert parse_due("2026-11-27", tz=TZ, reference=NOW, evidence=ev) == (datetime(2026, 11, 27, tzinfo=TZ), False)
+    assert parse_due("Fri 27 Nov 23:59", tz=TZ, reference=NOW, evidence=ev) == (datetime(2026, 11, 27, 23, 59, tzinfo=TZ), True)
+    assert parse_due("next Friday", tz=TZ, reference=NOW, evidence=ev) == (None, False)
+    assert parse_due(None, tz=TZ, reference=NOW, evidence=ev) == (None, False)
+
+
+def test_two_distinct_deadlines_with_same_due_are_both_kept():
+    text = "Lab Report 2 due 27 Nov 23:59. Quiz 3 due 27 Nov 23:59."
+    lab = item(title="Lab Report 2", evidence_quote="Lab Report 2 due 27 Nov 23:59")
+    quiz = item(title="Quiz 3", evidence_quote="Quiz 3 due 27 Nov 23:59")
+    items, dropped = run(FakeLLM(lab, quiz), text=text)
+    assert [i.title for i in items] == ["Lab Report 2", "Quiz 3"] and dropped == 0
+
+
+def test_same_title_and_due_differing_in_case_or_spacing_is_still_merged():
+    text = "Lab Report 2 due 27 Nov 23:59. Again: lab  report 2 due 27 Nov 23:59."
+    a = item(title="Lab Report 2", evidence_quote="Lab Report 2 due 27 Nov 23:59")
+    b = item(title="lab  report 2", evidence_quote="lab  report 2 due 27 Nov 23:59")
+    items, dropped = run(FakeLLM(a, b), text=text)
+    assert len(items) == 1 and dropped == 1
+
+
+def test_parse_due_iso_clock_without_clock_in_evidence_is_not_a_known_time():
+    expected = datetime(2026, 11, 27, 0, 0, tzinfo=TZ)
+    for value in ("2026-11-27T23:59", "2026-11-27T00:00", "20261127"):
+        assert parse_due(value, tz=TZ, reference=NOW, evidence="due Friday 27 Nov") == (expected, False)
+
+
+def test_parse_due_iso_clock_with_clock_in_evidence_is_known():
+    assert parse_due("2026-11-27T23:59", tz=TZ, reference=NOW, evidence="due 27 Nov 23:59") == (
+        datetime(2026, 11, 27, 23, 59, tzinfo=TZ), True)
+
+
+def test_extract_does_not_invent_a_time_the_source_lacks():
+    text = "Lab Report 2 is due on Friday 27 Nov."
+    it_ = item(due_at="2026-11-27T23:59", evidence_quote="Lab Report 2 is due on Friday 27 Nov")
+    (row,), _ = run(FakeLLM(it_), text=text)
+    assert (row.due_at, row.time_known) == (datetime(2026, 11, 27, tzinfo=TZ), False)
