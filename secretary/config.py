@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     discord_bot_token: str = ""  # SECRET: never log
     discord_owner_id: int = 0
     fixture_pages_dir: Path | None = None
+    chrome_cdp_url: str = "http://127.0.0.1:9333"
 
     @field_validator("fixture_pages_dir", mode="before")
     @classmethod

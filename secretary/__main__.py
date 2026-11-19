@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     now = _now(args.now, settings)
 
     if args.command == "collect":
-        print(collect_all(settings, make_llm(settings), now=now))
+        print(collect_all(settings, make_llm(settings), now=now, live=True))
     elif args.command == "digest":
         conn = connect(settings.db_path)
         try:

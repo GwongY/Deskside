@@ -5,7 +5,11 @@ import sqlite3
 from datetime import datetime
 
 from secretary.collectors.base import FetchedPage
+from secretary.collectors.blackboard import collect_blackboard
+from secretary.collectors.canvas import collect_canvas
+from secretary.collectors.cdp import connect_cdp
 from secretary.collectors.fixture_pages import load_fixture_pages
+from secretary.collectors.gmail import collect_gmail_messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.extract import extract_from_text
@@ -60,11 +64,35 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     return stats
 
 
-def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime) -> dict:
-    """One collection run on its own connection. Plan 2 adds Chrome collectors here."""
+def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool = False) -> dict:
+    """One collection run on its own connection. Collects from fixtures or live sources."""
     conn = connect(settings.db_path)
     try:
-        pages = load_fixture_pages(settings.fixture_pages_dir) if settings.fixture_pages_dir else []
+        pages: list[FetchedPage] = []
+        if settings.fixture_pages_dir:
+            pages = load_fixture_pages(settings.fixture_pages_dir)
+        elif live:
+            # 1. Forwarded Outlook via Gmail
+            try:
+                pages.extend(collect_gmail_messages(now=now))
+            except Exception as e:
+                repo.audit(conn, "collector", "gmail_error", {"error": type(e).__name__}, now=now)
+
+            # 2. Blackboard & Canvas via agent Chrome CDP
+            try:
+                with connect_cdp(settings.chrome_cdp_url) as browser:
+                    try:
+                        pages.extend(collect_canvas(browser, now=now))
+                    except Exception as e:
+                        repo.audit(conn, "collector", "canvas_error", {"error": type(e).__name__}, now=now)
+
+                    try:
+                        pages.extend(collect_blackboard(browser, now=now))
+                    except Exception as e:
+                        repo.audit(conn, "collector", "blackboard_error", {"error": type(e).__name__}, now=now)
+            except Exception as e:
+                repo.audit(conn, "collector", "cdp_error", {"error": type(e).__name__}, now=now)
+
         return ingest(conn, llm, settings, pages, now=now)
     finally:
         conn.close()

@@ -127,7 +127,7 @@ class SecretaryBot(discord.Client):
 
     async def _collect_tick(self) -> None:
         now = self._now()
-        await asyncio.to_thread(collect_all, self.settings, self.llm, now=now)
+        await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True)
         if self.settings.discord_owner_id == 0:
             return
 

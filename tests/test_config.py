@@ -24,6 +24,7 @@ def test_defaults_point_at_local_llm(tmp_path, monkeypatch):
     s = Settings()
     assert s.llm_base_url == "http://127.0.0.1:1234/v1"
     assert s.data_label == "real"
+    assert s.chrome_cdp_url == "http://127.0.0.1:9333"
 
 
 def test_init_arguments_override_env(monkeypatch, tmp_path):

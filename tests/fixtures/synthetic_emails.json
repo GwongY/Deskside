@@ -1,0 +1,1122 @@
+[
+  {
+    "id": "acad_001",
+    "title": "Lab Report 1 Submission Deadline",
+    "body": "Please submit your Lab Report 1 before 27 Nov 2026 23:59 on Blackboard. Late submissions will receive penalty.",
+    "sender": "prof.smith@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_002",
+    "title": "Quiz 2 Announcement - Physiology",
+    "body": "The online quiz 2 on Physiology will open tomorrow at 09:00 and close at 23:59. Weight is 15%.",
+    "sender": "instructor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_003",
+    "title": "Final Project Deliverables and Schedule",
+    "body": "All teams must submit the code repository link and slide deck by 5 Dec 2026. Presentation schedule is attached.",
+    "sender": "course.coord@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_004",
+    "title": "Hong Kong AI Agents Challenge 2026",
+    "body": "Cyberport invites tertiary students to join the AI Agents Challenge. Cash prize HKD 50,000. Deadline 3 Jan 2027.",
+    "sender": "career.office@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_005",
+    "title": "Google Summer of Code Info Session",
+    "body": "Interested in open source development? Join our career briefing on 25 Nov 2026 in Room Y302.",
+    "sender": "student.affairs@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_006",
+    "title": "J.P. Morgan Quantitative Research Internship 2027",
+    "body": "Applications for the summer analyst programme are now open. Closing date: 15 Dec 2026.",
+    "sender": "recruitment@jpmorgan.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_007",
+    "title": "Dean's Honour List Scholarship Application",
+    "body": "Eligible undergraduate students with GPA 3.7+ can submit scholarship applications before 10 Dec 2026.",
+    "sender": "scholarships@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_008",
+    "title": "Radiography Clinical Placement Briefing",
+    "body": "Attendance is mandatory for all Year 3 students. Lecture Theatre V322 at 14:00 on Monday.",
+    "sender": "health.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_009",
+    "title": "Hackathon 2026: Smart Campus Solutions",
+    "body": "Form a team of 4 and compete for seed funding. Registration closes next Friday at 18:00.",
+    "sender": "innovate@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_010",
+    "title": "Exam Timetable Semester 1 2026/27 Released",
+    "body": "Please check your personalized exam schedule on the Student Portal. Any clashes must be reported within 3 days.",
+    "sender": "academic.registry@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_011",
+    "title": "作業遞交提醒：計算機科學導論",
+    "body": "請各位同學於本週五 23:59 前遞交編程作業二，逾期將扣減分數。",
+    "sender": "cs.tutor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_012",
+    "title": "2026年度理大傑出學生獎學金接受申請",
+    "body": "獎學金申請截止日期為2026年12月1日，歡迎成績優異的同學報名。",
+    "sender": "sao@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_013",
+    "title": "國際創新科技大賽2026 現正接受報名",
+    "body": "由數碼港協辦之大賽截止報名日期為12月20日，優勝者可獲創業基金及赴美實習機會。",
+    "sender": "events@cyberport.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_014",
+    "title": "醫學放射學專題講座：最新AI影像診斷應用",
+    "body": "講座將於11月28日下午三時正於李嘉誠樓舉行，歡迎師生出席。",
+    "sender": "rad.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_015",
+    "title": "人工智能實習生招聘 - 微軟香港",
+    "body": "微軟亞太研發集團現正招募2027暑期實習生，申請截止日為12月15日。",
+    "sender": "careers@microsoft.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_016",
+    "title": "Lab Report 16 Submission Deadline",
+    "body": "Please submit your Lab Report 16 before 27 Nov 2026 23:59 on Blackboard. Late submissions will receive penalty.",
+    "sender": "prof.smith@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_017",
+    "title": "Quiz 17 Announcement - Physiology",
+    "body": "The online quiz 17 on Physiology will open tomorrow at 09:00 and close at 23:59. Weight is 15%.",
+    "sender": "instructor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_018",
+    "title": "Final Project Deliverables and Schedule",
+    "body": "All teams must submit the code repository link and slide deck by 5 Dec 2026. Presentation schedule is attached.",
+    "sender": "course.coord@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_019",
+    "title": "Hong Kong AI Agents Challenge 2026",
+    "body": "Cyberport invites tertiary students to join the AI Agents Challenge. Cash prize HKD 50,000. Deadline 3 Jan 2027.",
+    "sender": "career.office@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_020",
+    "title": "Google Summer of Code Info Session",
+    "body": "Interested in open source development? Join our career briefing on 25 Nov 2026 in Room Y302.",
+    "sender": "student.affairs@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_021",
+    "title": "J.P. Morgan Quantitative Research Internship 2027",
+    "body": "Applications for the summer analyst programme are now open. Closing date: 15 Dec 2026.",
+    "sender": "recruitment@jpmorgan.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_022",
+    "title": "Dean's Honour List Scholarship Application",
+    "body": "Eligible undergraduate students with GPA 3.7+ can submit scholarship applications before 10 Dec 2026.",
+    "sender": "scholarships@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_023",
+    "title": "Radiography Clinical Placement Briefing",
+    "body": "Attendance is mandatory for all Year 3 students. Lecture Theatre V322 at 14:00 on Monday.",
+    "sender": "health.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_024",
+    "title": "Hackathon 2026: Smart Campus Solutions",
+    "body": "Form a team of 4 and compete for seed funding. Registration closes next Friday at 18:00.",
+    "sender": "innovate@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_025",
+    "title": "Exam Timetable Semester 1 2026/27 Released",
+    "body": "Please check your personalized exam schedule on the Student Portal. Any clashes must be reported within 3 days.",
+    "sender": "academic.registry@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_026",
+    "title": "作業遞交提醒：計算機科學導論",
+    "body": "請各位同學於本週五 23:59 前遞交編程作業二，逾期將扣減分數。",
+    "sender": "cs.tutor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_027",
+    "title": "2026年度理大傑出學生獎學金接受申請",
+    "body": "獎學金申請截止日期為2026年12月1日，歡迎成績優異的同學報名。",
+    "sender": "sao@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_028",
+    "title": "國際創新科技大賽2026 現正接受報名",
+    "body": "由數碼港協辦之大賽截止報名日期為12月20日，優勝者可獲創業基金及赴美實習機會。",
+    "sender": "events@cyberport.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_029",
+    "title": "醫學放射學專題講座：最新AI影像診斷應用",
+    "body": "講座將於11月28日下午三時正於李嘉誠樓舉行，歡迎師生出席。",
+    "sender": "rad.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_030",
+    "title": "人工智能實習生招聘 - 微軟香港",
+    "body": "微軟亞太研發集團現正招募2027暑期實習生，申請截止日為12月15日。",
+    "sender": "careers@microsoft.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_031",
+    "title": "Lab Report 31 Submission Deadline",
+    "body": "Please submit your Lab Report 31 before 27 Nov 2026 23:59 on Blackboard. Late submissions will receive penalty.",
+    "sender": "prof.smith@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_032",
+    "title": "Quiz 32 Announcement - Physiology",
+    "body": "The online quiz 32 on Physiology will open tomorrow at 09:00 and close at 23:59. Weight is 15%.",
+    "sender": "instructor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_033",
+    "title": "Final Project Deliverables and Schedule",
+    "body": "All teams must submit the code repository link and slide deck by 5 Dec 2026. Presentation schedule is attached.",
+    "sender": "course.coord@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_034",
+    "title": "Hong Kong AI Agents Challenge 2026",
+    "body": "Cyberport invites tertiary students to join the AI Agents Challenge. Cash prize HKD 50,000. Deadline 3 Jan 2027.",
+    "sender": "career.office@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_035",
+    "title": "Google Summer of Code Info Session",
+    "body": "Interested in open source development? Join our career briefing on 25 Nov 2026 in Room Y302.",
+    "sender": "student.affairs@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_036",
+    "title": "J.P. Morgan Quantitative Research Internship 2027",
+    "body": "Applications for the summer analyst programme are now open. Closing date: 15 Dec 2026.",
+    "sender": "recruitment@jpmorgan.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_037",
+    "title": "Dean's Honour List Scholarship Application",
+    "body": "Eligible undergraduate students with GPA 3.7+ can submit scholarship applications before 10 Dec 2026.",
+    "sender": "scholarships@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_038",
+    "title": "Radiography Clinical Placement Briefing",
+    "body": "Attendance is mandatory for all Year 3 students. Lecture Theatre V322 at 14:00 on Monday.",
+    "sender": "health.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_039",
+    "title": "Hackathon 2026: Smart Campus Solutions",
+    "body": "Form a team of 4 and compete for seed funding. Registration closes next Friday at 18:00.",
+    "sender": "innovate@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_040",
+    "title": "Exam Timetable Semester 1 2026/27 Released",
+    "body": "Please check your personalized exam schedule on the Student Portal. Any clashes must be reported within 3 days.",
+    "sender": "academic.registry@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_041",
+    "title": "作業遞交提醒：計算機科學導論",
+    "body": "請各位同學於本週五 23:59 前遞交編程作業二，逾期將扣減分數。",
+    "sender": "cs.tutor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_042",
+    "title": "2026年度理大傑出學生獎學金接受申請",
+    "body": "獎學金申請截止日期為2026年12月1日，歡迎成績優異的同學報名。",
+    "sender": "sao@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_043",
+    "title": "國際創新科技大賽2026 現正接受報名",
+    "body": "由數碼港協辦之大賽截止報名日期為12月20日，優勝者可獲創業基金及赴美實習機會。",
+    "sender": "events@cyberport.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_044",
+    "title": "醫學放射學專題講座：最新AI影像診斷應用",
+    "body": "講座將於11月28日下午三時正於李嘉誠樓舉行，歡迎師生出席。",
+    "sender": "rad.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_045",
+    "title": "人工智能實習生招聘 - 微軟香港",
+    "body": "微軟亞太研發集團現正招募2027暑期實習生，申請截止日為12月15日。",
+    "sender": "careers@microsoft.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_046",
+    "title": "Lab Report 46 Submission Deadline",
+    "body": "Please submit your Lab Report 46 before 27 Nov 2026 23:59 on Blackboard. Late submissions will receive penalty.",
+    "sender": "prof.smith@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_047",
+    "title": "Quiz 47 Announcement - Physiology",
+    "body": "The online quiz 47 on Physiology will open tomorrow at 09:00 and close at 23:59. Weight is 15%.",
+    "sender": "instructor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_048",
+    "title": "Final Project Deliverables and Schedule",
+    "body": "All teams must submit the code repository link and slide deck by 5 Dec 2026. Presentation schedule is attached.",
+    "sender": "course.coord@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_049",
+    "title": "Hong Kong AI Agents Challenge 2026",
+    "body": "Cyberport invites tertiary students to join the AI Agents Challenge. Cash prize HKD 50,000. Deadline 3 Jan 2027.",
+    "sender": "career.office@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_050",
+    "title": "Google Summer of Code Info Session",
+    "body": "Interested in open source development? Join our career briefing on 25 Nov 2026 in Room Y302.",
+    "sender": "student.affairs@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_051",
+    "title": "J.P. Morgan Quantitative Research Internship 2027",
+    "body": "Applications for the summer analyst programme are now open. Closing date: 15 Dec 2026.",
+    "sender": "recruitment@jpmorgan.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_052",
+    "title": "Dean's Honour List Scholarship Application",
+    "body": "Eligible undergraduate students with GPA 3.7+ can submit scholarship applications before 10 Dec 2026.",
+    "sender": "scholarships@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_053",
+    "title": "Radiography Clinical Placement Briefing",
+    "body": "Attendance is mandatory for all Year 3 students. Lecture Theatre V322 at 14:00 on Monday.",
+    "sender": "health.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_054",
+    "title": "Hackathon 2026: Smart Campus Solutions",
+    "body": "Form a team of 4 and compete for seed funding. Registration closes next Friday at 18:00.",
+    "sender": "innovate@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_055",
+    "title": "Exam Timetable Semester 1 2026/27 Released",
+    "body": "Please check your personalized exam schedule on the Student Portal. Any clashes must be reported within 3 days.",
+    "sender": "academic.registry@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_056",
+    "title": "作業遞交提醒：計算機科學導論",
+    "body": "請各位同學於本週五 23:59 前遞交編程作業二，逾期將扣減分數。",
+    "sender": "cs.tutor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_057",
+    "title": "2026年度理大傑出學生獎學金接受申請",
+    "body": "獎學金申請截止日期為2026年12月1日，歡迎成績優異的同學報名。",
+    "sender": "sao@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_058",
+    "title": "國際創新科技大賽2026 現正接受報名",
+    "body": "由數碼港協辦之大賽截止報名日期為12月20日，優勝者可獲創業基金及赴美實習機會。",
+    "sender": "events@cyberport.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_059",
+    "title": "醫學放射學專題講座：最新AI影像診斷應用",
+    "body": "講座將於11月28日下午三時正於李嘉誠樓舉行，歡迎師生出席。",
+    "sender": "rad.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_060",
+    "title": "人工智能實習生招聘 - 微軟香港",
+    "body": "微軟亞太研發集團現正招募2027暑期實習生，申請截止日為12月15日。",
+    "sender": "careers@microsoft.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_061",
+    "title": "Lab Report 61 Submission Deadline",
+    "body": "Please submit your Lab Report 61 before 27 Nov 2026 23:59 on Blackboard. Late submissions will receive penalty.",
+    "sender": "prof.smith@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_062",
+    "title": "Quiz 62 Announcement - Physiology",
+    "body": "The online quiz 62 on Physiology will open tomorrow at 09:00 and close at 23:59. Weight is 15%.",
+    "sender": "instructor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_063",
+    "title": "Final Project Deliverables and Schedule",
+    "body": "All teams must submit the code repository link and slide deck by 5 Dec 2026. Presentation schedule is attached.",
+    "sender": "course.coord@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_064",
+    "title": "Hong Kong AI Agents Challenge 2026",
+    "body": "Cyberport invites tertiary students to join the AI Agents Challenge. Cash prize HKD 50,000. Deadline 3 Jan 2027.",
+    "sender": "career.office@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_065",
+    "title": "Google Summer of Code Info Session",
+    "body": "Interested in open source development? Join our career briefing on 25 Nov 2026 in Room Y302.",
+    "sender": "student.affairs@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_066",
+    "title": "J.P. Morgan Quantitative Research Internship 2027",
+    "body": "Applications for the summer analyst programme are now open. Closing date: 15 Dec 2026.",
+    "sender": "recruitment@jpmorgan.com",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_067",
+    "title": "Dean's Honour List Scholarship Application",
+    "body": "Eligible undergraduate students with GPA 3.7+ can submit scholarship applications before 10 Dec 2026.",
+    "sender": "scholarships@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_068",
+    "title": "Radiography Clinical Placement Briefing",
+    "body": "Attendance is mandatory for all Year 3 students. Lecture Theatre V322 at 14:00 on Monday.",
+    "sender": "health.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_069",
+    "title": "Hackathon 2026: Smart Campus Solutions",
+    "body": "Form a team of 4 and compete for seed funding. Registration closes next Friday at 18:00.",
+    "sender": "innovate@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_070",
+    "title": "Exam Timetable Semester 1 2026/27 Released",
+    "body": "Please check your personalized exam schedule on the Student Portal. Any clashes must be reported within 3 days.",
+    "sender": "academic.registry@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_071",
+    "title": "作業遞交提醒：計算機科學導論",
+    "body": "請各位同學於本週五 23:59 前遞交編程作業二，逾期將扣減分數。",
+    "sender": "cs.tutor@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_072",
+    "title": "2026年度理大傑出學生獎學金接受申請",
+    "body": "獎學金申請截止日期為2026年12月1日，歡迎成績優異的同學報名。",
+    "sender": "sao@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_073",
+    "title": "國際創新科技大賽2026 現正接受報名",
+    "body": "由數碼港協辦之大賽截止報名日期為12月20日，優勝者可獲創業基金及赴美實習機會。",
+    "sender": "events@cyberport.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_074",
+    "title": "醫學放射學專題講座：最新AI影像診斷應用",
+    "body": "講座將於11月28日下午三時正於李嘉誠樓舉行，歡迎師生出席。",
+    "sender": "rad.dept@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "acad_075",
+    "title": "人工智能實習生招聘 - 微軟香港",
+    "body": "微軟亞太研發集團現正招募2027暑期實習生，申請截止日為12月15日。",
+    "sender": "careers@microsoft.com",
+    "expected_promo": false
+  },
+  {
+    "id": "promo_001",
+    "title": "Exclusive HSBC Credit Card Dining Privileges at Campus Cafe",
+    "body": "Enjoy up to 20% discount on all lunch sets when you pay with HSBC credit card! Limited offer until end of month. Terms apply. Unsubscribe here.",
+    "sender": "promotions@hsbc-dining.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_002",
+    "title": "Flash Sale! Up to 50% Off Electronics and Laptops",
+    "body": "Exclusive student discount code: STUDENT50. Get your new MacBook with student promo code. Free shipping on orders over $500. Click here to opt-out.",
+    "sender": "newsletter@techshop-deals.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_003",
+    "title": "Campus Bookstore Clearance Voucher - $50 Cash Coupon",
+    "body": "Show this email to receive a $50 cash voucher with purchase of $300 or more. BOGO stationery deals! To unsubscribe, click here.",
+    "sender": "marketing@campusbookstore.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_004",
+    "title": "Special Offer: 3 Months Free Gym Membership & Personal Training",
+    "body": "Exclusive student fitness package with zero annual fee and free protein shaker. Sign up today for this limited offer! Manage your subscription here.",
+    "sender": "sales@cityfitgym.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_005",
+    "title": "Hang Seng University Credit Card Welcome Offer: $800 Cash Rebate",
+    "body": "Apply now to enjoy perpetual annual fee waiver and $800 cash rebate upon spending $5,000. Direct marketing message. Click here to unsubscribe.",
+    "sender": "card_services@hangsengbank.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_006",
+    "title": "Black Friday Shopping Festival: Mega Discounts on Apparel",
+    "body": "Over 10,000 items on sale! Use promo code BLACKFRIDAY for extra 15% cashback. Unsubscribe from this mailing list.",
+    "sender": "promo@fashionoutlet.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_007",
+    "title": "Foodpanda Student Perk: $30 Coupon for Campus Delivery",
+    "body": "Hungry while studying? Use voucher code PANDASTUDENT for instant $30 off! Limited redemption. Opt-out anytime.",
+    "sender": "promotions@foodpanda-perks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_008",
+    "title": "Cinema Movie Tickets Buy 1 Get 1 Free Deal",
+    "body": "Special student privileges every Tuesday! Enjoy 1-for-1 movie tickets with your student ID. Commercial promotion.",
+    "sender": "offers@movieworld.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_009",
+    "title": "Coffee Subscription 30% Discount for University Staff & Students",
+    "body": "Subscribe today to get fresh roasted beans delivered to your dorm. Save 30% on your first 3 boxes! Click to unsubscribe.",
+    "sender": "deals@specialtycoffee.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_010",
+    "title": "Student Flight Discounts: Save up to $1,000 on Winter Getaways",
+    "body": "Exclusive student airfares to Tokyo, London and Sydney! Book with voucher code FLYWINTER. Commercial marketing flyer.",
+    "sender": "newsletter@flightdeals.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_011",
+    "title": "【限時優惠】各大品牌開學季筆記型電腦折上折！",
+    "body": "持學生證即可獲贈價值 $500 現金券及豐富迎新禮品，特價減價優惠先到先得。若不想再接收促銷訊息請點擊退訂。",
+    "sender": "edm@electronicshk.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_012",
+    "title": "渣打信用卡專屬：校園餐飲簽賬回贈高達 10%",
+    "body": "登記即享高達 $300 現金回贈及永久免年費著數優惠！商業推廣訊息，如需取消訂閱請按此。",
+    "sender": "cards@standardchartered.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_013",
+    "title": "雙十一狂賞購物節：全場低至三折！",
+    "body": "全線運動用品特價清貨，結賬輸入優惠碼 DOUBLE11 享額外折上折優惠。點擊此處管理訂閱。",
+    "sender": "promo@sportsmega.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_014",
+    "title": "學生專屬美妝護膚迎新禮遇：免費換領旅行套裝",
+    "body": "憑券親臨分店即可獲贈限量美妝福袋，加購任何產品享七折優惠。直接營銷信件，點此退訂。",
+    "sender": "marketing@beautyperks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_015",
+    "title": "週末自助餐買一送一著數大激賞！",
+    "body": "出示此電郵即可享酒店週末自助餐 BOGO 優惠，名額有限送完即止。商業推廣郵件。",
+    "sender": "dining@grandhotel.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_016",
+    "title": "Exclusive HSBC Credit Card Dining Privileges at Campus Cafe",
+    "body": "Enjoy up to 20% discount on all lunch sets when you pay with HSBC credit card! Limited offer until end of month. Terms apply. Unsubscribe here.",
+    "sender": "promotions@hsbc-dining.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_017",
+    "title": "Flash Sale! Up to 50% Off Electronics and Laptops",
+    "body": "Exclusive student discount code: STUDENT50. Get your new MacBook with student promo code. Free shipping on orders over $500. Click here to opt-out.",
+    "sender": "newsletter@techshop-deals.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_018",
+    "title": "Campus Bookstore Clearance Voucher - $50 Cash Coupon",
+    "body": "Show this email to receive a $50 cash voucher with purchase of $300 or more. BOGO stationery deals! To unsubscribe, click here.",
+    "sender": "marketing@campusbookstore.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_019",
+    "title": "Special Offer: 3 Months Free Gym Membership & Personal Training",
+    "body": "Exclusive student fitness package with zero annual fee and free protein shaker. Sign up today for this limited offer! Manage your subscription here.",
+    "sender": "sales@cityfitgym.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_020",
+    "title": "Hang Seng University Credit Card Welcome Offer: $800 Cash Rebate",
+    "body": "Apply now to enjoy perpetual annual fee waiver and $800 cash rebate upon spending $5,000. Direct marketing message. Click here to unsubscribe.",
+    "sender": "card_services@hangsengbank.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_021",
+    "title": "Black Friday Shopping Festival: Mega Discounts on Apparel",
+    "body": "Over 10,000 items on sale! Use promo code BLACKFRIDAY for extra 15% cashback. Unsubscribe from this mailing list.",
+    "sender": "promo@fashionoutlet.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_022",
+    "title": "Foodpanda Student Perk: $30 Coupon for Campus Delivery",
+    "body": "Hungry while studying? Use voucher code PANDASTUDENT for instant $30 off! Limited redemption. Opt-out anytime.",
+    "sender": "promotions@foodpanda-perks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_023",
+    "title": "Cinema Movie Tickets Buy 1 Get 1 Free Deal",
+    "body": "Special student privileges every Tuesday! Enjoy 1-for-1 movie tickets with your student ID. Commercial promotion.",
+    "sender": "offers@movieworld.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_024",
+    "title": "Coffee Subscription 30% Discount for University Staff & Students",
+    "body": "Subscribe today to get fresh roasted beans delivered to your dorm. Save 30% on your first 3 boxes! Click to unsubscribe.",
+    "sender": "deals@specialtycoffee.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_025",
+    "title": "Student Flight Discounts: Save up to $1,000 on Winter Getaways",
+    "body": "Exclusive student airfares to Tokyo, London and Sydney! Book with voucher code FLYWINTER. Commercial marketing flyer.",
+    "sender": "newsletter@flightdeals.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_026",
+    "title": "【限時優惠】各大品牌開學季筆記型電腦折上折！",
+    "body": "持學生證即可獲贈價值 $500 現金券及豐富迎新禮品，特價減價優惠先到先得。若不想再接收促銷訊息請點擊退訂。",
+    "sender": "edm@electronicshk.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_027",
+    "title": "渣打信用卡專屬：校園餐飲簽賬回贈高達 10%",
+    "body": "登記即享高達 $300 現金回贈及永久免年費著數優惠！商業推廣訊息，如需取消訂閱請按此。",
+    "sender": "cards@standardchartered.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_028",
+    "title": "雙十一狂賞購物節：全場低至三折！",
+    "body": "全線運動用品特價清貨，結賬輸入優惠碼 DOUBLE11 享額外折上折優惠。點擊此處管理訂閱。",
+    "sender": "promo@sportsmega.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_029",
+    "title": "學生專屬美妝護膚迎新禮遇：免費換領旅行套裝",
+    "body": "憑券親臨分店即可獲贈限量美妝福袋，加購任何產品享七折優惠。直接營銷信件，點此退訂。",
+    "sender": "marketing@beautyperks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_030",
+    "title": "週末自助餐買一送一著數大激賞！",
+    "body": "出示此電郵即可享酒店週末自助餐 BOGO 優惠，名額有限送完即止。商業推廣郵件。",
+    "sender": "dining@grandhotel.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_031",
+    "title": "Exclusive HSBC Credit Card Dining Privileges at Campus Cafe",
+    "body": "Enjoy up to 20% discount on all lunch sets when you pay with HSBC credit card! Limited offer until end of month. Terms apply. Unsubscribe here.",
+    "sender": "promotions@hsbc-dining.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_032",
+    "title": "Flash Sale! Up to 50% Off Electronics and Laptops",
+    "body": "Exclusive student discount code: STUDENT50. Get your new MacBook with student promo code. Free shipping on orders over $500. Click here to opt-out.",
+    "sender": "newsletter@techshop-deals.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_033",
+    "title": "Campus Bookstore Clearance Voucher - $50 Cash Coupon",
+    "body": "Show this email to receive a $50 cash voucher with purchase of $300 or more. BOGO stationery deals! To unsubscribe, click here.",
+    "sender": "marketing@campusbookstore.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_034",
+    "title": "Special Offer: 3 Months Free Gym Membership & Personal Training",
+    "body": "Exclusive student fitness package with zero annual fee and free protein shaker. Sign up today for this limited offer! Manage your subscription here.",
+    "sender": "sales@cityfitgym.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_035",
+    "title": "Hang Seng University Credit Card Welcome Offer: $800 Cash Rebate",
+    "body": "Apply now to enjoy perpetual annual fee waiver and $800 cash rebate upon spending $5,000. Direct marketing message. Click here to unsubscribe.",
+    "sender": "card_services@hangsengbank.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_036",
+    "title": "Black Friday Shopping Festival: Mega Discounts on Apparel",
+    "body": "Over 10,000 items on sale! Use promo code BLACKFRIDAY for extra 15% cashback. Unsubscribe from this mailing list.",
+    "sender": "promo@fashionoutlet.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_037",
+    "title": "Foodpanda Student Perk: $30 Coupon for Campus Delivery",
+    "body": "Hungry while studying? Use voucher code PANDASTUDENT for instant $30 off! Limited redemption. Opt-out anytime.",
+    "sender": "promotions@foodpanda-perks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_038",
+    "title": "Cinema Movie Tickets Buy 1 Get 1 Free Deal",
+    "body": "Special student privileges every Tuesday! Enjoy 1-for-1 movie tickets with your student ID. Commercial promotion.",
+    "sender": "offers@movieworld.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_039",
+    "title": "Coffee Subscription 30% Discount for University Staff & Students",
+    "body": "Subscribe today to get fresh roasted beans delivered to your dorm. Save 30% on your first 3 boxes! Click to unsubscribe.",
+    "sender": "deals@specialtycoffee.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_040",
+    "title": "Student Flight Discounts: Save up to $1,000 on Winter Getaways",
+    "body": "Exclusive student airfares to Tokyo, London and Sydney! Book with voucher code FLYWINTER. Commercial marketing flyer.",
+    "sender": "newsletter@flightdeals.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_041",
+    "title": "【限時優惠】各大品牌開學季筆記型電腦折上折！",
+    "body": "持學生證即可獲贈價值 $500 現金券及豐富迎新禮品，特價減價優惠先到先得。若不想再接收促銷訊息請點擊退訂。",
+    "sender": "edm@electronicshk.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_042",
+    "title": "渣打信用卡專屬：校園餐飲簽賬回贈高達 10%",
+    "body": "登記即享高達 $300 現金回贈及永久免年費著數優惠！商業推廣訊息，如需取消訂閱請按此。",
+    "sender": "cards@standardchartered.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_043",
+    "title": "雙十一狂賞購物節：全場低至三折！",
+    "body": "全線運動用品特價清貨，結賬輸入優惠碼 DOUBLE11 享額外折上折優惠。點擊此處管理訂閱。",
+    "sender": "promo@sportsmega.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_044",
+    "title": "學生專屬美妝護膚迎新禮遇：免費換領旅行套裝",
+    "body": "憑券親臨分店即可獲贈限量美妝福袋，加購任何產品享七折優惠。直接營銷信件，點此退訂。",
+    "sender": "marketing@beautyperks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_045",
+    "title": "週末自助餐買一送一著數大激賞！",
+    "body": "出示此電郵即可享酒店週末自助餐 BOGO 優惠，名額有限送完即止。商業推廣郵件。",
+    "sender": "dining@grandhotel.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_046",
+    "title": "Exclusive HSBC Credit Card Dining Privileges at Campus Cafe",
+    "body": "Enjoy up to 20% discount on all lunch sets when you pay with HSBC credit card! Limited offer until end of month. Terms apply. Unsubscribe here.",
+    "sender": "promotions@hsbc-dining.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_047",
+    "title": "Flash Sale! Up to 50% Off Electronics and Laptops",
+    "body": "Exclusive student discount code: STUDENT50. Get your new MacBook with student promo code. Free shipping on orders over $500. Click here to opt-out.",
+    "sender": "newsletter@techshop-deals.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_048",
+    "title": "Campus Bookstore Clearance Voucher - $50 Cash Coupon",
+    "body": "Show this email to receive a $50 cash voucher with purchase of $300 or more. BOGO stationery deals! To unsubscribe, click here.",
+    "sender": "marketing@campusbookstore.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_049",
+    "title": "Special Offer: 3 Months Free Gym Membership & Personal Training",
+    "body": "Exclusive student fitness package with zero annual fee and free protein shaker. Sign up today for this limited offer! Manage your subscription here.",
+    "sender": "sales@cityfitgym.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_050",
+    "title": "Hang Seng University Credit Card Welcome Offer: $800 Cash Rebate",
+    "body": "Apply now to enjoy perpetual annual fee waiver and $800 cash rebate upon spending $5,000. Direct marketing message. Click here to unsubscribe.",
+    "sender": "card_services@hangsengbank.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_051",
+    "title": "Black Friday Shopping Festival: Mega Discounts on Apparel",
+    "body": "Over 10,000 items on sale! Use promo code BLACKFRIDAY for extra 15% cashback. Unsubscribe from this mailing list.",
+    "sender": "promo@fashionoutlet.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_052",
+    "title": "Foodpanda Student Perk: $30 Coupon for Campus Delivery",
+    "body": "Hungry while studying? Use voucher code PANDASTUDENT for instant $30 off! Limited redemption. Opt-out anytime.",
+    "sender": "promotions@foodpanda-perks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_053",
+    "title": "Cinema Movie Tickets Buy 1 Get 1 Free Deal",
+    "body": "Special student privileges every Tuesday! Enjoy 1-for-1 movie tickets with your student ID. Commercial promotion.",
+    "sender": "offers@movieworld.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_054",
+    "title": "Coffee Subscription 30% Discount for University Staff & Students",
+    "body": "Subscribe today to get fresh roasted beans delivered to your dorm. Save 30% on your first 3 boxes! Click to unsubscribe.",
+    "sender": "deals@specialtycoffee.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_055",
+    "title": "Student Flight Discounts: Save up to $1,000 on Winter Getaways",
+    "body": "Exclusive student airfares to Tokyo, London and Sydney! Book with voucher code FLYWINTER. Commercial marketing flyer.",
+    "sender": "newsletter@flightdeals.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_056",
+    "title": "【限時優惠】各大品牌開學季筆記型電腦折上折！",
+    "body": "持學生證即可獲贈價值 $500 現金券及豐富迎新禮品，特價減價優惠先到先得。若不想再接收促銷訊息請點擊退訂。",
+    "sender": "edm@electronicshk.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_057",
+    "title": "渣打信用卡專屬：校園餐飲簽賬回贈高達 10%",
+    "body": "登記即享高達 $300 現金回贈及永久免年費著數優惠！商業推廣訊息，如需取消訂閱請按此。",
+    "sender": "cards@standardchartered.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_058",
+    "title": "雙十一狂賞購物節：全場低至三折！",
+    "body": "全線運動用品特價清貨，結賬輸入優惠碼 DOUBLE11 享額外折上折優惠。點擊此處管理訂閱。",
+    "sender": "promo@sportsmega.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_059",
+    "title": "學生專屬美妝護膚迎新禮遇：免費換領旅行套裝",
+    "body": "憑券親臨分店即可獲贈限量美妝福袋，加購任何產品享七折優惠。直接營銷信件，點此退訂。",
+    "sender": "marketing@beautyperks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_060",
+    "title": "週末自助餐買一送一著數大激賞！",
+    "body": "出示此電郵即可享酒店週末自助餐 BOGO 優惠，名額有限送完即止。商業推廣郵件。",
+    "sender": "dining@grandhotel.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_061",
+    "title": "Exclusive HSBC Credit Card Dining Privileges at Campus Cafe",
+    "body": "Enjoy up to 20% discount on all lunch sets when you pay with HSBC credit card! Limited offer until end of month. Terms apply. Unsubscribe here.",
+    "sender": "promotions@hsbc-dining.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_062",
+    "title": "Flash Sale! Up to 50% Off Electronics and Laptops",
+    "body": "Exclusive student discount code: STUDENT50. Get your new MacBook with student promo code. Free shipping on orders over $500. Click here to opt-out.",
+    "sender": "newsletter@techshop-deals.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_063",
+    "title": "Campus Bookstore Clearance Voucher - $50 Cash Coupon",
+    "body": "Show this email to receive a $50 cash voucher with purchase of $300 or more. BOGO stationery deals! To unsubscribe, click here.",
+    "sender": "marketing@campusbookstore.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_064",
+    "title": "Special Offer: 3 Months Free Gym Membership & Personal Training",
+    "body": "Exclusive student fitness package with zero annual fee and free protein shaker. Sign up today for this limited offer! Manage your subscription here.",
+    "sender": "sales@cityfitgym.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_065",
+    "title": "Hang Seng University Credit Card Welcome Offer: $800 Cash Rebate",
+    "body": "Apply now to enjoy perpetual annual fee waiver and $800 cash rebate upon spending $5,000. Direct marketing message. Click here to unsubscribe.",
+    "sender": "card_services@hangsengbank.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_066",
+    "title": "Black Friday Shopping Festival: Mega Discounts on Apparel",
+    "body": "Over 10,000 items on sale! Use promo code BLACKFRIDAY for extra 15% cashback. Unsubscribe from this mailing list.",
+    "sender": "promo@fashionoutlet.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_067",
+    "title": "Foodpanda Student Perk: $30 Coupon for Campus Delivery",
+    "body": "Hungry while studying? Use voucher code PANDASTUDENT for instant $30 off! Limited redemption. Opt-out anytime.",
+    "sender": "promotions@foodpanda-perks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_068",
+    "title": "Cinema Movie Tickets Buy 1 Get 1 Free Deal",
+    "body": "Special student privileges every Tuesday! Enjoy 1-for-1 movie tickets with your student ID. Commercial promotion.",
+    "sender": "offers@movieworld.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_069",
+    "title": "Coffee Subscription 30% Discount for University Staff & Students",
+    "body": "Subscribe today to get fresh roasted beans delivered to your dorm. Save 30% on your first 3 boxes! Click to unsubscribe.",
+    "sender": "deals@specialtycoffee.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_070",
+    "title": "Student Flight Discounts: Save up to $1,000 on Winter Getaways",
+    "body": "Exclusive student airfares to Tokyo, London and Sydney! Book with voucher code FLYWINTER. Commercial marketing flyer.",
+    "sender": "newsletter@flightdeals.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_071",
+    "title": "【限時優惠】各大品牌開學季筆記型電腦折上折！",
+    "body": "持學生證即可獲贈價值 $500 現金券及豐富迎新禮品，特價減價優惠先到先得。若不想再接收促銷訊息請點擊退訂。",
+    "sender": "edm@electronicshk.com",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_072",
+    "title": "渣打信用卡專屬：校園餐飲簽賬回贈高達 10%",
+    "body": "登記即享高達 $300 現金回贈及永久免年費著數優惠！商業推廣訊息，如需取消訂閱請按此。",
+    "sender": "cards@standardchartered.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_073",
+    "title": "雙十一狂賞購物節：全場低至三折！",
+    "body": "全線運動用品特價清貨，結賬輸入優惠碼 DOUBLE11 享額外折上折優惠。點擊此處管理訂閱。",
+    "sender": "promo@sportsmega.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_074",
+    "title": "學生專屬美妝護膚迎新禮遇：免費換領旅行套裝",
+    "body": "憑券親臨分店即可獲贈限量美妝福袋，加購任何產品享七折優惠。直接營銷信件，點此退訂。",
+    "sender": "marketing@beautyperks.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "promo_075",
+    "title": "週末自助餐買一送一著數大激賞！",
+    "body": "出示此電郵即可享酒店週末自助餐 BOGO 優惠，名額有限送完即止。商業推廣郵件。",
+    "sender": "dining@grandhotel.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "bound_001",
+    "title": "FinTech Hackathon 2026: Win $100,000 Cash Prize and Internship",
+    "body": "Cyberport FinTech Challenge is open to university teams. Pitch your project to VC investors. Deadline 20 Dec 2026.",
+    "sender": "fintech@cyberport.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "bound_002",
+    "title": "Sustainable Product Design Competition: Free Mentorship and Cash Grant",
+    "body": "Submit your product proposal by 15 Dec 2026. Top 3 teams win incubation funding.",
+    "sender": "ic@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "bound_003",
+    "title": "Robotics Challenge 2026: Team Registration Closes Soon",
+    "body": "Final call for registration. Prizes include hardware development kit and lab sponsorship. Deadline 1 Dec.",
+    "sender": "robotics@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "bound_004",
+    "title": "AI Model Optimization Contest: Amazon AWS Credits Awarded",
+    "body": "Submit your benchmark results before 18 Dec 2026. AWS provides computing grants for all participants.",
+    "sender": "ai.lab@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "bound_005",
+    "title": "Medical Imaging Innovation Award: Call for Submissions",
+    "body": "Present your research findings. Best Paper Award HKD 10,000. Submission deadline 28 Nov 2026.",
+    "sender": "med.tech@polyu.edu.hk",
+    "expected_promo": false
+  },
+  {
+    "id": "bound_006",
+    "title": "Student Bank Account Opening Gift: Free $200 Supermarket Voucher",
+    "body": "Open an account with Citibank student banking today and get $200 coupon. Perpetual annual fee waiver. Unsubscribe.",
+    "sender": "student@citibank.com.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "bound_007",
+    "title": "Campus Telecom Plan: $88 Monthly Unlimited 5G Data Offer",
+    "body": "Exclusive student mobile discount. Free roaming data voucher included. Marketing notice. Click to opt out.",
+    "sender": "offers@telecom5g.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "bound_008",
+    "title": "IELTS Prep Course 40% Discount for PolyU Students",
+    "body": "Enroll in our intensive exam coaching class with 40% discount coupon. Commercial promotion from language institute.",
+    "sender": "promo@ieltscoach.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "bound_009",
+    "title": "Study Abroad Fair 2026: Early Bird Free Consultation Voucher",
+    "body": "Register now to receive a $500 visa application fee rebate from our overseas education agency. Unsubscribe.",
+    "sender": "deals@overseas-study.hk",
+    "expected_promo": true
+  },
+  {
+    "id": "bound_010",
+    "title": "Pizza Hut Student Lunch Coupon - Buy One Pizza Get One Free",
+    "body": "Show this voucher at any store to redeem your BOGO pizza offer. Direct marketing. Click to unsubscribe.",
+    "sender": "rewards@pizzahut.hk",
+    "expected_promo": true
+  }
+]
