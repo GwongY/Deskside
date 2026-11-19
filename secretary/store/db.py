@@ -21,5 +21,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(raw_item)")}
     if "extracted_at" not in cols:
         conn.execute("ALTER TABLE raw_item ADD COLUMN extracted_at TEXT")
+        # Rows that already produced items were extracted before this column existed.
+        conn.execute("UPDATE raw_item SET extracted_at = fetched_at "
+                     "WHERE id IN (SELECT raw_item_id FROM item)")
         conn.commit()
     return conn

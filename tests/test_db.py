@@ -55,3 +55,39 @@ def test_connect_migrates_old_raw_item_without_extracted_at(tmp_path):
     assert "extracted_at" in cols
     conn.close()
     connect(path).close()  # migrating twice is safe
+
+
+def test_migration_backfills_extracted_at_for_raw_items_that_already_have_items(tmp_path):
+    import sqlite3
+    from secretary.store import repo
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(str(path))
+    old.executescript(
+        """CREATE TABLE source (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL UNIQUE,
+                               last_run TEXT, status TEXT NOT NULL DEFAULT 'new');
+           CREATE TABLE raw_item (id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL,
+             external_id TEXT NOT NULL, fetched_at TEXT NOT NULL, title TEXT NOT NULL,
+             body_text TEXT NOT NULL DEFAULT '', url TEXT, hash TEXT NOT NULL, label TEXT NOT NULL);
+           CREATE TABLE item (id INTEGER PRIMARY KEY, raw_item_id INTEGER NOT NULL, type TEXT NOT NULL,
+             title TEXT NOT NULL, course TEXT, due_at TEXT, time_known INTEGER NOT NULL DEFAULT 1,
+             weight TEXT, confidence REAL NOT NULL DEFAULT 1.0, evidence_quote TEXT NOT NULL,
+             suspicious INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
+             alerted_at TEXT, created_at TEXT NOT NULL);
+           INSERT INTO source(id, kind, name) VALUES (1, 'ics', 's');
+           INSERT INTO raw_item(id, source_id, external_id, fetched_at, title, hash, label)
+             VALUES (1, 1, 'done', '2026-11-18T01:00:00+00:00', 'has item', 'h1', 'real'),
+                    (2, 1, 'todo', '2026-11-18T01:00:00+00:00', 'no item yet', 'h2', 'real');
+           INSERT INTO item(raw_item_id, type, title, evidence_quote, created_at)
+             VALUES (1, 'deadline', 't', 'q', '2026-11-18T01:00:00+00:00');"""
+    )
+    old.commit()
+    old.close()
+
+    conn = connect(path)
+    try:
+        assert [r["id"] for r in repo.pending_raw_items(conn)] == [2]
+        row = conn.execute("SELECT extracted_at FROM raw_item WHERE id = 1").fetchone()
+        assert row["extracted_at"] == "2026-11-18T01:00:00+00:00"
+    finally:
+        conn.close()
