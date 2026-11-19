@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,15 @@ class Settings(BaseSettings):
 
     digest_time: time = time(8, 0)
     collect_interval_min: int = 60
+
+    discord_bot_token: str = ""  # SECRET: never log
+    discord_owner_id: int = 0
+    fixture_pages_dir: Path | None = None
+
+    @field_validator("fixture_pages_dir", mode="before")
+    @classmethod
+    def _empty_dir_is_none(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
 
     @property
     def tz(self) -> ZoneInfo:

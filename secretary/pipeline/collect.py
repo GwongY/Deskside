@@ -1,0 +1,68 @@
+"""Pages -> raw_item -> evidence-checked items. Failures stay pending and are retried next run."""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+
+from secretary.collectors.base import FetchedPage
+from secretary.collectors.fixture_pages import load_fixture_pages
+from secretary.config import Settings
+from secretary.llm.client import JsonLLM
+from secretary.pipeline.extract import extract_from_text
+from secretary.store import repo
+from secretary.store.db import connect
+
+
+def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: list[FetchedPage],
+           *, now: datetime) -> dict:
+    if repo.is_paused(conn):
+        return {"paused": 1}
+
+    stats = {"pages": len(pages), "new": 0, "extracted": 0, "items": 0, "dropped": 0, "errors": 0}
+    received_by_raw: dict[int, datetime] = {}
+    source_ids: dict[str, int] = {}
+
+    for page in pages:
+        source_id = repo.upsert_source(conn, page.kind, page.source_name)
+        source_ids[page.source_name] = source_id
+        raw_id, is_new = repo.insert_raw_item(
+            conn, source_id=source_id, external_id=page.external_id, title=page.title,
+            body_text=page.body_text, url=page.url, fetched_at=now, label=settings.data_label,
+        )
+        received_by_raw[raw_id] = page.received
+        stats["new"] += int(is_new)
+    for source_id in source_ids.values():
+        repo.mark_source_run(conn, source_id, status="ok", when=now)
+
+    for row in repo.pending_raw_items(conn):
+        received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
+        text = row["title"] + "\n\n" + row["body_text"]
+        try:
+            items, dropped = extract_from_text(
+                llm, text=text, source=f"{row['kind']}:{row['name']}", received=received,
+                now=now, tz=settings.tz,
+            )
+            for item in items:
+                repo.insert_item(conn, row["id"], item, now=now)
+            repo.mark_extracted(conn, row["id"], now=now)
+        except Exception as e:  # noqa: BLE001 - one bad item must not stop the rest
+            repo.audit(conn, "collector", "extract_error",
+                       {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
+            stats["errors"] += 1
+            continue
+        stats["extracted"] += 1
+        stats["items"] += len(items)
+        stats["dropped"] += dropped
+
+    repo.audit(conn, "collector", "ingest", stats, now=now)
+    return stats
+
+
+def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime) -> dict:
+    """One collection run on its own connection. Plan 2 adds Chrome collectors here."""
+    conn = connect(settings.db_path)
+    try:
+        pages = load_fixture_pages(settings.fixture_pages_dir) if settings.fixture_pages_dir else []
+        return ingest(conn, llm, settings, pages, now=now)
+    finally:
+        conn.close()

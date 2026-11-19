@@ -1,3 +1,4 @@
+from pathlib import Path
 from datetime import time
 
 from secretary.config import Settings
@@ -30,3 +31,23 @@ def test_init_arguments_override_env(monkeypatch, tmp_path):
     s = Settings(_env_file=None, data_label="simulated", db_path=tmp_path / "x.db")
     assert s.data_label == "simulated"
     assert s.db_path == tmp_path / "x.db"
+
+
+def test_discord_and_fixture_settings(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "tok")
+    monkeypatch.setenv("DISCORD_OWNER_ID", "123456789")
+    monkeypatch.setenv("FIXTURE_PAGES_DIR", "tests/fixtures/pages")
+    s = Settings()
+    assert (s.discord_bot_token, s.discord_owner_id) == ("tok", 123456789)
+    assert s.fixture_pages_dir == Path("tests/fixtures/pages")
+
+
+def test_discord_defaults_and_empty_fixture_dir_is_none(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("DISCORD_OWNER_ID", raising=False)
+    monkeypatch.setenv("FIXTURE_PAGES_DIR", "")
+    s = Settings()
+    assert (s.discord_bot_token, s.discord_owner_id) == ("", 0)
+    assert s.fixture_pages_dir is None
