@@ -13,6 +13,7 @@ dependencies = [
   "pydantic-settings>=2.2",
   "python-dateutil>=2.9",
   "tzdata",
+  "discord.py>=2.4",
 ]
 
 [project.optional-dependencies]

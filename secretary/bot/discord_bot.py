@@ -1,0 +1,190 @@
+"""Thin Discord wiring: owner-only slash commands, urgent alerts and the daily digest.
+
+All logic lives in bot/commands.py and bot/messages.py; blocking work (SQLite + LLM) runs in a
+worker thread with its own connection. Never log the token, email bodies or cookies.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+from typing import Callable
+
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+from secretary.bot import commands
+from secretary.bot.messages import fit_message
+from secretary.config import Settings
+from secretary.llm.client import JsonLLM, LLMClient
+from secretary.pipeline.collect import collect_all
+from secretary.store.db import connect
+
+log = logging.getLogger("secretary.bot")
+
+COMMAND_NAMES = ("today", "week", "digest", "done", "pause", "resume", "status")
+NOT_AUTHORISED = "Not authorised."
+
+
+class SecretaryBot(discord.Client):
+    def __init__(self, settings: Settings, llm: JsonLLM, *,
+                 now_fn: Callable[[], dt.datetime] | None = None) -> None:
+        intents = discord.Intents.none()
+        intents.guilds = True  # no privileged intents
+        super().__init__(intents=intents)
+        self.settings = settings
+        self.llm = llm
+        self._now = now_fn or (lambda: dt.datetime.now(settings.tz))
+        self.tree = app_commands.CommandTree(self)
+        self._register_commands()
+
+        async def collect_body() -> None:
+            await self._guarded("collect", self._collect_tick)
+
+        async def digest_body() -> None:
+            await self._guarded("digest", self._digest_tick)
+
+        self.collect_loop = tasks.loop(minutes=settings.collect_interval_min)(collect_body)
+        self.digest_loop = tasks.loop(
+            time=dt.time(settings.digest_time.hour, settings.digest_time.minute, tzinfo=settings.tz)
+        )(digest_body)
+
+    # ---- slash commands -------------------------------------------------
+    async def _run_owner_command(self, interaction: discord.Interaction, fn: Callable) -> None:
+        """Owner check, then fn(conn, now) in a worker thread on a fresh connection."""
+        if not commands.is_owner(interaction.user.id, self.settings):
+            log.warning("Rejected command from non-owner user id %s", interaction.user.id)
+            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            return
+        now = self._now()
+        db_path = self.settings.db_path
+
+        def work() -> str:
+            conn = connect(db_path)
+            try:
+                return fn(conn, now)
+            finally:
+                conn.close()
+
+        text = await asyncio.to_thread(work)
+        await interaction.response.send_message(fit_message(text), ephemeral=True)
+
+    def _register_commands(self) -> None:
+        s = self.settings
+        run = self._run_owner_command
+
+        def deco(fn):
+            fn = app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)(fn)
+            return app_commands.allowed_installs(guilds=True, users=True)(fn)
+
+        @self.tree.command(name="today", description="What is due today")
+        @deco
+        async def today(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_today(c, s, now=now))
+
+        @self.tree.command(name="week", description="What is due in the next 7 days")
+        @deco
+        async def week(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_week(c, s, now=now))
+
+        @self.tree.command(name="digest", description="Send the daily digest now")
+        @deco
+        async def digest(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_digest(c, s, now=now))
+
+        @self.tree.command(name="done", description="Mark an item as done")
+        @app_commands.describe(item_id="The #number shown next to the item")
+        @deco
+        async def done(interaction: discord.Interaction, item_id: int):
+            await run(interaction, lambda c, now: commands.cmd_done(c, item_id, now=now))
+
+        @self.tree.command(name="pause", description="Stop collectors and alerts")
+        @deco
+        async def pause(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_pause(c, now=now))
+
+        @self.tree.command(name="resume", description="Restart collectors and alerts")
+        @deco
+        async def resume(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_resume(c, now=now))
+
+        @self.tree.command(name="status", description="Show agent status")
+        @deco
+        async def status(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_status(c, s))
+
+    # ---- scheduled work -------------------------------------------------
+    async def _dm_owner(self, text: str) -> None:
+        user = await self.fetch_user(self.settings.discord_owner_id)
+        await user.send(fit_message(text))
+
+    async def _collect_tick(self) -> None:
+        now = self._now()
+        await asyncio.to_thread(collect_all, self.settings, self.llm, now=now)
+        if self.settings.discord_owner_id == 0:
+            return
+
+        def build() -> tuple[str | None, list[int]]:
+            conn = connect(self.settings.db_path)
+            try:
+                return commands.urgent_alert_text(conn, now=now, tz=self.settings.tz)
+            finally:
+                conn.close()
+
+        text, ids = await asyncio.to_thread(build)
+        if not text:
+            return
+        await self._dm_owner(text)  # mark alerted only after the send succeeded
+
+        def mark() -> None:
+            from secretary.store import repo
+            conn = connect(self.settings.db_path)
+            try:
+                repo.mark_alerted(conn, ids, now=now)
+            finally:
+                conn.close()
+
+        await asyncio.to_thread(mark)
+
+    async def _digest_tick(self) -> None:
+        if self.settings.discord_owner_id == 0:
+            return
+        now = self._now()
+
+        def build() -> str:
+            conn = connect(self.settings.db_path)
+            try:
+                return commands.cmd_digest(conn, self.settings, now=now)
+            finally:
+                conn.close()
+
+        await self._dm_owner(await asyncio.to_thread(build))
+
+    async def _guarded(self, name: str, tick: Callable) -> None:
+        try:
+            await tick()
+        except Exception as e:  # noqa: BLE001 - a failed tick must not kill the loop
+            log.error("%s failed: %s", name, type(e).__name__)
+
+    async def setup_hook(self) -> None:
+        await self.tree.sync()
+        self.collect_loop.before_loop(self.wait_until_ready)
+        self.digest_loop.before_loop(self.wait_until_ready)
+        self.collect_loop.start()
+        self.digest_loop.start()
+
+    async def on_ready(self) -> None:
+        log.info("Bot ready as %s", self.user)
+
+
+def run_bot(settings: Settings, llm: JsonLLM | None = None) -> None:
+    if not settings.discord_bot_token:
+        raise RuntimeError("DISCORD_BOT_TOKEN is empty: set it in .env before running the bot")
+    logging.getLogger("discord").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if settings.discord_owner_id == 0:
+        log.warning("DISCORD_OWNER_ID is not set: DMs are disabled and every command is refused")
+    llm = llm or LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_timeout_s)
+    SecretaryBot(settings, llm).run(settings.discord_bot_token, log_handler=None)
