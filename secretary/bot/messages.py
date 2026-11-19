@@ -14,8 +14,12 @@ MORE = "… (more)"
 _MD_SPECIAL = re.compile(r"([\\*_~`|>#\[\]])")
 
 
+_NEWLINES = re.compile(r"[\r\n]+")
+
+
 def esc(text: str) -> str:
     """Neutralise Discord markdown and @mentions in untrusted text (titles, names)."""
+    text = _NEWLINES.sub(" ", text)  # a newline would start a fake line (heading, list, quote)
     return _MD_SPECIAL.sub(lambda m: "\\" + m.group(1), text).replace("@", "@\u200b")
 
 

@@ -115,3 +115,12 @@ def test_urgent_splits_into_messages_without_dropping_any_item(conn, add_item):
     for text, ids in chunks:
         assert all(f"#{i}" in text for i in ids)
     assert "(more)" not in "".join(t for t, _ in chunks)
+
+
+def test_newlines_in_titles_and_courses_are_flattened(conn, add_item):
+    add_item(title="Lab\r\n\nreport\n# fake heading", course="RS\n1010")
+    text = messages.build_week(conn, now=NOW, tz=TZ)
+    assert "Lab report \# fake heading" in text and "RS 1010" in text
+    assert "\r" not in text
+    assert all(line.startswith(("**", "⚠️", "📝", "📅")) for line in text.split("\n"))
+    assert messages.esc("a\r\n\r\nb\nc") == "a b c"
