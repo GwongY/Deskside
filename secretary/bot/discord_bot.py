@@ -58,6 +58,7 @@ class SecretaryBot(discord.Client):
             log.warning("Rejected command from non-owner user id %s", interaction.user.id)
             await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True)  # the work may outlast Discord's 3 s limit
         now = self._now()
         db_path = self.settings.db_path
 
@@ -68,8 +69,12 @@ class SecretaryBot(discord.Client):
             finally:
                 conn.close()
 
-        text = await asyncio.to_thread(work)
-        await interaction.response.send_message(fit_message(text), ephemeral=True)
+        try:
+            text = fit_message(await asyncio.to_thread(work))
+        except Exception as e:  # noqa: BLE001 - log the type only: messages may hold private text
+            log.error("command failed: %s", type(e).__name__)
+            text = "Something went wrong; check the console."
+        await interaction.followup.send(text, ephemeral=True)
 
     def _register_commands(self) -> None:
         s = self.settings

@@ -23,11 +23,20 @@ class FakeLLM:
 class FakeInteraction:
     def __init__(self, user_id):
         self.user = SimpleNamespace(id=user_id)
-        self.sent = []
-        self.response = SimpleNamespace(send_message=self._send)
+        self.sent = []       # immediate responses
+        self.followups = []  # followup messages
+        self.deferred = []   # defer(ephemeral=...) calls
+        self.response = SimpleNamespace(send_message=self._send, defer=self._defer)
+        self.followup = SimpleNamespace(send=self._followup)
 
     async def _send(self, content, *, ephemeral=False):
         self.sent.append((content, ephemeral))
+
+    async def _defer(self, *, ephemeral=False):
+        self.deferred.append(ephemeral)
+
+    async def _followup(self, content, *, ephemeral=False):
+        self.followups.append((content, ephemeral))
 
 
 @pytest.fixture
@@ -69,6 +78,7 @@ def test_non_owner_rejected_and_nothing_runs(bot, settings, monkeypatch, caplog)
     with caplog.at_level("WARNING", logger="secretary.bot"):
         asyncio.run(bot.tree.get_command("pause").callback(inter))
     assert inter.sent == [(NOT_AUTHORISED, True)]
+    assert inter.deferred == [] and inter.followups == []
     assert called == []
     assert "999" in caplog.text
 
@@ -84,7 +94,8 @@ def test_unset_owner_means_nobody_is_authorised(tmp_path):
 def test_owner_gets_command_text_ephemeral(bot, settings):
     inter = FakeInteraction(OWNER)
     asyncio.run(bot.tree.get_command("pause").callback(inter))
-    text, ephemeral = inter.sent[0]
+    assert inter.deferred == [True] and inter.sent == []
+    text, ephemeral = inter.followups[0]
     assert "Paused" in text and ephemeral is True
     conn = connect(settings.db_path)
     try:
@@ -96,14 +107,15 @@ def test_owner_gets_command_text_ephemeral(bot, settings):
 def test_owner_done_with_argument(bot):
     inter = FakeInteraction(OWNER)
     asyncio.run(bot.tree.get_command("done").callback(inter, item_id=123))
-    assert inter.sent == [("No active item #123.", True)]
+    assert inter.followups == [("No active item #123.", True)]
 
 
 def test_owner_status_and_digest(bot):
     for name in ("status", "digest", "today", "week"):
         inter = FakeInteraction(OWNER)
         asyncio.run(bot.tree.get_command(name).callback(inter))
-        assert inter.sent and inter.sent[0][1] is True
+        assert inter.deferred == [True]
+        assert inter.followups and inter.followups[0][1] is True
 
 
 def test_run_bot_refuses_empty_token(tmp_path):
@@ -223,3 +235,17 @@ def test_collect_tick_marks_only_sent_chunks_when_a_later_send_fails(settings, m
         asyncio.run(bot._collect_tick())
     remaining = _unalerted(settings)
     assert 0 < remaining < 40
+
+
+def test_command_error_replies_generic_message_and_logs_only_exception_type(bot, monkeypatch, caplog):
+    def boom(*a, **k):
+        raise ValueError("secret email body leaked")
+
+    monkeypatch.setattr(discord_bot.commands, "cmd_status", boom)
+    inter = FakeInteraction(OWNER)
+    with caplog.at_level("INFO", logger="secretary.bot"):
+        asyncio.run(bot.tree.get_command("status").callback(inter))
+    assert inter.deferred == [True]
+    assert inter.followups == [("Something went wrong; check the console.", True)]
+    assert "ValueError" in caplog.text
+    assert "secret email body" not in caplog.text
