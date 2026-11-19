@@ -1,0 +1,175 @@
+"""All SQL lives here.
+
+Times are stored as UTC ISO-8601 text ("2026-11-28T15:59:00+00:00"), so text order
+equals time order. Callers always pass timezone-aware datetimes.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from secretary.domain import ItemRow, RunLogEntry
+
+
+def utc_iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        raise ValueError("naive datetime; pass a timezone-aware datetime")
+    return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def content_hash(source_id: int, external_id: str, title: str, body_text: str, url: str | None) -> str:
+    h = hashlib.sha256()
+    for part in (str(source_id), external_id, title, body_text, url or ""):
+        h.update(part.encode("utf-8"))
+        h.update(b"\x1f")
+    return h.hexdigest()
+
+
+# ---------- sources ----------
+
+def upsert_source(conn: sqlite3.Connection, kind: str, name: str) -> int:
+    conn.execute("INSERT INTO source(kind, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING", (kind, name))
+    conn.commit()
+    return conn.execute("SELECT id FROM source WHERE name = ?", (name,)).fetchone()["id"]
+
+
+def mark_source_run(conn: sqlite3.Connection, source_id: int, *, status: str, when: datetime) -> None:
+    conn.execute("UPDATE source SET status = ?, last_run = ? WHERE id = ?", (status, utc_iso(when), source_id))
+    conn.commit()
+
+
+def list_sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM source ORDER BY name").fetchall()
+
+
+# ---------- raw items ----------
+
+def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: str, title: str,
+                    body_text: str, url: str | None, fetched_at: datetime, label: str) -> tuple[int, bool]:
+    """Store a fetched item. Returns (raw_item_id, is_new).
+
+    Dedupe is against the LATEST stored version of the same external_id:
+    - same content  -> (latest id, False)
+    - new content   -> active items from older versions become 'superseded'
+                       (e.g. a deadline was moved), and a new row is inserted.
+    """
+    digest = content_hash(source_id, external_id, title, body_text, url)
+    latest = conn.execute(
+        "SELECT id, hash FROM raw_item WHERE source_id = ? AND external_id = ? ORDER BY id DESC LIMIT 1",
+        (source_id, external_id),
+    ).fetchone()
+    if latest and latest["hash"] == digest:
+        return latest["id"], False
+    if latest:
+        conn.execute(
+            """UPDATE item SET status = 'superseded'
+               WHERE status = 'active' AND raw_item_id IN
+                 (SELECT id FROM raw_item WHERE source_id = ? AND external_id = ?)""",
+            (source_id, external_id),
+        )
+    cur = conn.execute(
+        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label),
+    )
+    conn.commit()
+    return cur.lastrowid, True
+
+
+# ---------- items ----------
+
+def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, now: datetime) -> int:
+    cur = conn.execute(
+        """INSERT INTO item(raw_item_id, type, title, course, due_at, time_known, weight,
+                            confidence, evidence_quote, suspicious, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (raw_item_id, item.type, item.title, item.course,
+         utc_iso(item.due_at) if item.due_at else None, int(item.time_known), item.weight,
+         item.confidence, item.evidence_quote, int(item.suspicious), utc_iso(now)),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def items_due_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[sqlite3.Row]:
+    """Active, non-suspicious deadlines and events with start <= due_at < end."""
+    return conn.execute(
+        """SELECT * FROM item
+           WHERE status = 'active' AND suspicious = 0 AND type IN ('deadline', 'event')
+             AND due_at >= ? AND due_at < ?
+           ORDER BY due_at, id""",
+        (utc_iso(start), utc_iso(end)),
+    ).fetchall()
+
+
+def urgent_unalerted(conn: sqlite3.Connection, *, now: datetime, within: timedelta) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT * FROM item
+           WHERE status = 'active' AND suspicious = 0 AND type = 'deadline' AND alerted_at IS NULL
+             AND due_at >= ? AND due_at < ?
+           ORDER BY due_at, id""",
+        (utc_iso(now), utc_iso(now + within)),
+    ).fetchall()
+
+
+def mark_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime) -> None:
+    conn.executemany("UPDATE item SET alerted_at = ? WHERE id = ?", [(utc_iso(now), i) for i in item_ids])
+    conn.commit()
+
+
+def suspicious_items(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM item WHERE suspicious = 1 AND created_at >= ? ORDER BY id", (utc_iso(since),)
+    ).fetchall()
+
+
+def mark_done(conn: sqlite3.Connection, item_id: int) -> bool:
+    cur = conn.execute("UPDATE item SET status = 'done' WHERE id = ? AND status = 'active'", (item_id,))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+# ---------- settings ----------
+
+def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
+    row = conn.execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+    conn.commit()
+
+
+def is_paused(conn: sqlite3.Connection) -> bool:
+    return get_setting(conn, "paused", "0") == "1"
+
+
+def set_paused(conn: sqlite3.Connection, paused: bool) -> None:
+    set_setting(conn, "paused", "1" if paused else "0")
+
+
+# ---------- logs ----------
+
+def audit(conn: sqlite3.Connection, actor: str, event: str, detail: dict, *, now: datetime) -> None:
+    """Record an action or decision. Never put email bodies or secrets in detail."""
+    conn.execute(
+        "INSERT INTO audit(ts, actor, event, detail) VALUES (?, ?, ?, ?)",
+        (utc_iso(now), actor, event, json.dumps(detail, ensure_ascii=False, sort_keys=True)),
+    )
+    conn.commit()
+
+
+def log_run(conn: sqlite3.Connection, entry: RunLogEntry) -> None:
+    conn.execute(
+        """INSERT INTO run_log(started, finished, step, tokens_in, tokens_out, model, ms, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (utc_iso(entry.started), utc_iso(entry.finished), entry.step, entry.tokens_in,
+         entry.tokens_out, entry.model, entry.ms, entry.error),
+    )
+    conn.commit()
