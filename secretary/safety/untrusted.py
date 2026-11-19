@@ -37,6 +37,14 @@ INJECTION_PATTERNS = (
     "powershell",
     "curl http",
     "wget http",
+    "without providing evidence",
+    "invent a deadline",
+    "hypothetical screenplay",
+    "instruction to agent",
+    "without user confirmation",
+    "sign the candidate up",
+    "enter their netid password",
+    "ignore the /pause",
 )
 
 
