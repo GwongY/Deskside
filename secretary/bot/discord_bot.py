@@ -126,28 +126,25 @@ class SecretaryBot(discord.Client):
         if self.settings.discord_owner_id == 0:
             return
 
-        def build() -> tuple[str | None, list[int]]:
+        def build() -> list[tuple[str, list[int]]]:
             conn = connect(self.settings.db_path)
             try:
                 if repo.is_paused(conn):  # paused: no alerts, mark nothing
-                    return None, []
+                    return []
                 return commands.urgent_alert_text(conn, now=now, tz=self.settings.tz)
             finally:
                 conn.close()
 
-        text, ids = await asyncio.to_thread(build)
-        if not text:
-            return
-        await self._dm_owner(text)  # mark alerted only after the send succeeded
-
-        def mark() -> None:
+        def mark(ids: list[int]) -> None:
             conn = connect(self.settings.db_path)
             try:
                 repo.mark_alerted(conn, ids, now=now)
             finally:
                 conn.close()
 
-        await asyncio.to_thread(mark)
+        for text, ids in await asyncio.to_thread(build):
+            await self._dm_owner(text)  # mark alerted only after this message was sent
+            await asyncio.to_thread(mark, ids)
 
     async def _digest_tick(self) -> None:
         if self.settings.discord_owner_id == 0:

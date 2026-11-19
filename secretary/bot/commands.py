@@ -56,12 +56,12 @@ def cmd_status(conn: sqlite3.Connection, settings: Settings) -> str:
                                  data_label=settings.data_label)
 
 
-def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> tuple[str | None, list[int]]:
-    """Message and item ids for deadlines due within 48 h not yet alerted.
+def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
+                      tz: ZoneInfo) -> list[tuple[str, list[int]]]:
+    """Messages (text, item ids) for deadlines due within 48 h not yet alerted.
 
-    Does NOT mark them alerted: the caller does that only after the send succeeds.
+    Every urgent item appears in exactly one message, each within the Discord limit.
+    Does NOT mark them alerted: the caller marks each message's ids only after its send succeeds.
     """
     rows = repo.urgent_unalerted(conn, now=now, within=URGENT_WITHIN)
-    if not rows:
-        return None, []
-    return messages.build_urgent(rows, now=now, tz=tz), [r["id"] for r in rows]
+    return messages.build_urgent(rows, now=now, tz=tz) if rows else []

@@ -74,20 +74,20 @@ def test_status_uses_settings(conn):
 def test_urgent_alert_text_returns_message_and_ids(conn, add_item):
     soon = add_item(title="Quiz", due=NOW + timedelta(hours=20))
     add_item(title="Far", due=NOW + timedelta(days=5))
-    text, ids = commands.urgent_alert_text(conn, now=NOW, tz=TZ)
+    [(text, ids)] = commands.urgent_alert_text(conn, now=NOW, tz=TZ)
     assert ids == [soon]
-    assert text is not None and "Quiz" in text and "Far" not in text
+    assert "Quiz" in text and "Far" not in text
 
 
 def test_urgent_alert_text_does_not_mark_alerted(conn, add_item):
     add_item(title="Quiz", due=NOW + timedelta(hours=20))
     commands.urgent_alert_text(conn, now=NOW, tz=TZ)
-    _, ids = commands.urgent_alert_text(conn, now=NOW, tz=TZ)
+    [(_, ids)] = commands.urgent_alert_text(conn, now=NOW, tz=TZ)
     assert len(ids) == 1  # caller marks alerted only after a successful send
 
 
-def test_urgent_alert_text_none_when_nothing_urgent_or_already_alerted(conn, add_item):
-    assert commands.urgent_alert_text(conn, now=NOW, tz=TZ) == (None, [])
+def test_urgent_alert_text_empty_when_nothing_urgent_or_already_alerted(conn, add_item):
+    assert commands.urgent_alert_text(conn, now=NOW, tz=TZ) == []
     item_id = add_item(title="Quiz", due=NOW + timedelta(hours=20))
     repo.mark_alerted(conn, [item_id], now=NOW)
-    assert commands.urgent_alert_text(conn, now=NOW, tz=TZ) == (None, [])
+    assert commands.urgent_alert_text(conn, now=NOW, tz=TZ) == []

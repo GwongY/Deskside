@@ -88,9 +88,30 @@ def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, pause
     return fit_message("\n\n".join(parts))
 
 
-def build_urgent(rows: list[sqlite3.Row], *, now: datetime, tz: ZoneInfo) -> str:
-    return fit_message("\n".join(["⏰ **Due within 48 hours**",
-                                  *(_line(r, tz, now, with_day=True) for r in rows)]))
+URGENT_HEADER = "⏰ **Due within 48 hours**"
+
+
+def build_urgent(rows: list[sqlite3.Row], *, now: datetime, tz: ZoneInfo,
+                 limit: int = MESSAGE_LIMIT) -> list[tuple[str, list[int]]]:
+    """Split urgent rows into messages of at most `limit` characters; nothing is ever cut.
+
+    Returns (text, item ids in that text) per message, in order, so a caller can mark each
+    group alerted only after its own message was sent.
+    """
+    chunks: list[tuple[str, list[int]]] = []
+    lines, ids = [URGENT_HEADER], []
+    for row in rows:
+        line = _line(row, tz, now, with_day=True)
+        if len(line) > limit - len(URGENT_HEADER) - 1:  # pathological title: shorten, keep the item
+            line = line[: limit - len(URGENT_HEADER) - 2] + "…"
+        if ids and len("\n".join([*lines, line])) > limit:
+            chunks.append(("\n".join(lines), ids))
+            lines, ids = [URGENT_HEADER], []
+        lines.append(line)
+        ids.append(row["id"])
+    if ids:
+        chunks.append(("\n".join(lines), ids))
+    return chunks
 
 
 def build_status(conn: sqlite3.Connection, *, tz: ZoneInfo, model: str, data_label: str) -> str:

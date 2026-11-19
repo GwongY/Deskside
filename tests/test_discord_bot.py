@@ -172,3 +172,54 @@ def test_collect_tick_sends_nothing_and_marks_nothing_while_paused(settings, mon
     asyncio.run(bot._collect_tick())
     assert sent == []
     assert _unalerted(settings) == 1
+
+
+def test_collect_tick_delivers_every_urgent_item_in_order_and_marks_per_message(settings, monkeypatch):
+    from helpers import make_adder
+    monkeypatch.setattr(discord_bot, "collect_all", lambda *a, **k: {})
+    conn = connect(settings.db_path)
+    try:
+        add = make_adder(conn)
+        for n in range(40):
+            add(title=f"Deadline {n:02d} " + "x" * 60, due=NOW + dt.timedelta(hours=1 + n))
+    finally:
+        conn.close()
+    bot = SecretaryBot(settings, FakeLLM(), now_fn=lambda: NOW)
+    sent = []
+
+    async def dm(text):
+        assert len(text) <= 2000
+        sent.append(text)
+
+    bot._dm_owner = dm
+    asyncio.run(bot._collect_tick())
+    assert len(sent) > 1
+    joined = "\n".join(sent)
+    for n in range(40):
+        assert f"Deadline {n:02d}" in joined
+    assert _unalerted(settings) == 0
+
+
+def test_collect_tick_marks_only_sent_chunks_when_a_later_send_fails(settings, monkeypatch):
+    from helpers import make_adder
+    monkeypatch.setattr(discord_bot, "collect_all", lambda *a, **k: {})
+    conn = connect(settings.db_path)
+    try:
+        add = make_adder(conn)
+        for n in range(40):
+            add(title=f"Deadline {n:02d} " + "x" * 60, due=NOW + dt.timedelta(hours=1 + n))
+    finally:
+        conn.close()
+    bot = SecretaryBot(settings, FakeLLM(), now_fn=lambda: NOW)
+    calls = []
+
+    async def dm(text):
+        calls.append(text)
+        if len(calls) == 2:
+            raise RuntimeError("discord down")
+
+    bot._dm_owner = dm
+    with pytest.raises(RuntimeError):
+        asyncio.run(bot._collect_tick())
+    remaining = _unalerted(settings)
+    assert 0 < remaining < 40

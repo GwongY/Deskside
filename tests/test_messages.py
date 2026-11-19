@@ -68,7 +68,8 @@ def test_digest_has_date_pause_banner_and_suspicious_section(conn, add_item):
 def test_urgent_message_shows_day_and_time(conn, add_item):
     add_item(title="Quiz", due=datetime(2026, 11, 19, 10, 0, tzinfo=TZ))
     rows = repo.urgent_unalerted(conn, now=NOW, within=timedelta(hours=48))
-    text = messages.build_urgent(rows, now=NOW, tz=TZ)
+    [(text, ids)] = messages.build_urgent(rows, now=NOW, tz=TZ)
+    assert len(ids) == 1
     assert text.startswith("⏰ **Due within 48 hours**")
     assert "⚠️ **Quiz** — Thu 19 Nov 10:00" in text
 
@@ -99,3 +100,18 @@ def test_fit_message_cuts_whole_lines():
 
 def test_fit_message_leaves_short_text_alone():
     assert messages.fit_message("short") == "short"
+
+
+def test_urgent_splits_into_messages_without_dropping_any_item(conn, add_item):
+    for n in range(30):
+        add_item(title=f"Deadline number {n:02d} with a fairly long descriptive title",
+                 due=NOW + timedelta(hours=1 + n))
+    rows = repo.urgent_unalerted(conn, now=NOW, within=timedelta(hours=48))
+    chunks = messages.build_urgent(rows, now=NOW, tz=TZ)
+    assert len(chunks) > 1
+    assert all(len(text) <= messages.MESSAGE_LIMIT for text, _ in chunks)
+    assert all(text.startswith("⏰ **Due within 48 hours**") for text, _ in chunks)
+    assert [i for _, ids in chunks for i in ids] == [r["id"] for r in rows]
+    for text, ids in chunks:
+        assert all(f"#{i}" in text for i in ids)
+    assert "(more)" not in "".join(t for t, _ in chunks)
