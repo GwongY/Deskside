@@ -1,0 +1,68 @@
+# Campus Secretary Agent
+
+A local-first agent that reads campus mail and course pages (Outlook, Blackboard, Canvas), extracts
+deadlines and events with a local LLM (LM Studio), stores them in SQLite and sends you a Discord
+daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
+quote from the source text, and untrusted page text is treated as data, never as instructions.
+
+## Setup (Windows, uv)
+
+```bash
+uv venv .venv
+uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
+cp .env.example .env     # then edit .env (never commit it)
+```
+
+Keys in `.env` (see `.env.example` for defaults):
+
+| Key | Meaning |
+| --- | --- |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | LM Studio endpoint and exact model id (`curl http://127.0.0.1:1234/v1/models`) |
+| `DB_PATH`, `DATA_LABEL` | SQLite file and its label (`real` or `simulated`) |
+| `TIMEZONE`, `DIGEST_TIME`, `COLLECT_INTERVAL_MIN` | schedule |
+| `DISCORD_BOT_TOKEN` | **secret** bot token |
+| `DISCORD_OWNER_ID` | your numeric Discord user id; until set, every command is refused and DMs are off |
+| `FIXTURE_PAGES_DIR` | folder of simulated pages (leave empty for real use) |
+
+## Tests
+
+```bash
+.venv/Scripts/python -m pytest          # offline; never touches Discord or LM Studio
+.venv/Scripts/python -m pytest -m live  # needs LM Studio running at LLM_BASE_URL
+```
+
+## Running
+
+```bash
+python -m secretary collect                          # fetch pages, extract, store
+python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
+python -m secretary bot                              # run the Discord bot (collect + digest loops)
+```
+
+## Discord setup
+
+1. Discord Developer Portal -> New Application.
+2. Bot -> Reset Token; put the token in `.env` as `DISCORD_BOT_TOKEN`. No privileged intents are needed.
+3. OAuth2 -> URL Generator: scopes `bot` and `applications.commands`, permission Send Messages.
+   Open the URL and invite the bot to a private server you own.
+4. In Discord: Settings -> Advanced -> Developer Mode on, right-click your name -> Copy User ID,
+   and put it in `.env` as `DISCORD_OWNER_ID`.
+5. Run `python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
+   `/pause`, `/resume`, `/status`. Only the owner id can use them; anyone else gets "Not authorised"
+   and their numeric id is logged as a warning.
+
+## Simulated vs real data
+
+Keep them in separate databases so demo data never mixes with your real mail:
+
+- Simulated: `DB_PATH=data/sim.db`, `DATA_LABEL=simulated`, `FIXTURE_PAGES_DIR=tests/fixtures/pages`
+- Real: `DB_PATH=data/secretary.db`, `DATA_LABEL=real`, `FIXTURE_PAGES_DIR=` (empty)
+
+`eval/real_log.csv` (git-ignored) is the dogfood log of what the agent caught or missed.
+
+## Safety rules
+
+- The agent never types passwords; you sign in to Chrome yourself.
+- Private text (mail, pages) is only ever sent to the local model; a non-local model URL is refused.
+- The bot is owner-only. The token, email bodies and cookies are never logged.
+- Page text that tries to give instructions is flagged `suspicious` and never changes any state.
