@@ -1,0 +1,127 @@
+import json
+import threading
+import time
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from secretary.llm.client import LLMClient, LLMOutputError, PrivacyError, inline_refs, is_local
+
+
+class Echo(BaseModel):
+    answer: str
+    n: int | None
+
+
+def chat_response(content: str, usage: dict | None = None) -> httpx.Response:
+    return httpx.Response(200, json={
+        "choices": [{"message": {"content": content}}],
+        "usage": usage or {"prompt_tokens": 10, "completion_tokens": 5},
+    })
+
+
+def make_client(handler, base_url="http://127.0.0.1:1234/v1", logs=None) -> LLMClient:
+    return LLMClient(base_url, "m", on_log=logs.append if logs is not None else None,
+                     transport=httpx.MockTransport(handler))
+
+
+def call(client: LLMClient, **kw):
+    return client.complete_json(system="s", user="u", schema=Echo, step="t", **kw)
+
+
+def test_returns_validated_model():
+    assert call(make_client(lambda r: chat_response('{"answer": "hi", "n": 3}'))) == Echo(answer="hi", n=3)
+
+
+def test_sends_json_schema_and_temperature_zero():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return chat_response('{"answer": "a", "n": null}')
+
+    call(make_client(handler))
+    assert seen["model"] == "m" and seen["temperature"] == 0
+    rf = seen["response_format"]
+    assert rf["type"] == "json_schema"
+    assert rf["json_schema"]["schema"]["required"] == ["answer", "n"]
+
+
+def test_strips_think_block():
+    out = call(make_client(lambda r: chat_response('<think>hmm</think>\n{"answer": "x", "n": 1}')))
+    assert out.answer == "x"
+
+
+def test_bad_output_raises_and_is_logged_without_content():
+    logs = []
+    with pytest.raises(LLMOutputError):
+        call(make_client(lambda r: chat_response('{"answer": 5, "secret": "email body"}'), logs=logs))
+    assert logs[0].step == "t"
+    assert logs[0].error.startswith("LLMOutputError")
+    assert "email body" not in logs[0].error
+
+
+def test_private_data_never_leaves_this_pc():
+    called = []
+
+    def handler(request):
+        called.append(1)
+        return chat_response('{"answer": "a", "n": 1}')
+
+    with pytest.raises(PrivacyError):
+        call(make_client(handler, base_url="https://cloud.example.com/v1"))  # private=True by default
+    assert called == []
+
+
+def test_public_data_may_use_a_cloud_model():
+    client = make_client(lambda r: chat_response('{"answer": "a", "n": 1}'), base_url="https://cloud.example.com/v1")
+    assert call(client, private=False).answer == "a"
+
+
+def test_logs_tokens_model_and_time():
+    logs = []
+    call(make_client(lambda r: chat_response('{"answer": "a", "n": 1}', {"prompt_tokens": 12, "completion_tokens": 7}), logs=logs))
+    e = logs[0]
+    assert (e.tokens_in, e.tokens_out, e.model, e.error) == (12, 7, "m", None)
+    assert e.ms >= 0
+
+
+def test_calls_run_one_at_a_time():
+    active, peak, lock = 0, 0, threading.Lock()
+
+    def handler(request):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        return chat_response('{"answer": "a", "n": 1}')
+
+    client = make_client(handler)
+    threads = [threading.Thread(target=call, args=(client,)) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == 1
+
+
+def test_is_local():
+    assert is_local("http://127.0.0.1:1234/v1")
+    assert is_local("http://localhost:1234/v1")
+    assert not is_local("https://api.example.com/v1")
+
+
+def test_inline_refs_removes_defs():
+    class Inner(BaseModel):
+        x: int
+
+    class Outer(BaseModel):
+        items: list[Inner]
+
+    s = inline_refs(Outer.model_json_schema())
+    assert "$defs" not in s and "$ref" not in json.dumps(s)
+    assert s["properties"]["items"]["items"]["properties"]["x"]["type"] == "integer"
