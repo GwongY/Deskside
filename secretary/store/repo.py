@@ -10,7 +10,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from secretary.domain import ItemRow, RunLogEntry
+from secretary.domain import ItemRow, Opportunity, RunLogEntry
 
 
 def utc_iso(dt: datetime) -> str:
@@ -194,4 +194,104 @@ def log_run(conn: sqlite3.Connection, entry: RunLogEntry) -> None:
         (utc_iso(entry.started), utc_iso(entry.finished), entry.step, entry.tokens_in,
          entry.tokens_out, entry.model, entry.ms, entry.error),
     )
+    conn.commit()
+
+
+# ---------- profile ----------
+
+def get_profile(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute("SELECT key, value FROM profile").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+def set_profile(conn: sqlite3.Connection, profile_dict: dict[str, str]) -> None:
+    for k, v in profile_dict.items():
+        conn.execute(
+            "INSERT INTO profile(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (k, str(v)),
+        )
+    conn.commit()
+
+
+# ---------- opportunity ----------
+
+def insert_opportunity(conn: sqlite3.Connection, opp: Opportunity) -> int:
+    deadline_str = utc_iso(opp.deadline) if opp.deadline else None
+    cur = conn.execute(
+        """
+        INSERT INTO opportunity(
+            item_id, name, organiser, official_url, deadline, deadline_time_known,
+            eligibility_json, deliverables_json, prizes_json, conflicts_json, missing_json,
+            fit_score, fit_reason, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            opp.item_id, opp.name, opp.organiser, opp.official_url, deadline_str,
+            int(opp.deadline_time_known),
+            json.dumps(opp.eligibility), json.dumps(opp.deliverables), json.dumps(opp.prizes),
+            json.dumps(opp.conflicts), json.dumps(opp.missing_items),
+            opp.fit_score, opp.fit_reason, opp.status
+        ),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_opportunity(conn: sqlite3.Connection, opp_id: int) -> Opportunity | None:
+    row = conn.execute("SELECT * FROM opportunity WHERE id = ?", (opp_id,)).fetchone()
+    if not row:
+        return None
+    deadline = datetime.fromisoformat(row["deadline"]) if row["deadline"] else None
+    return Opportunity(
+        id=row["id"],
+        item_id=row["item_id"],
+        name=row["name"],
+        organiser=row["organiser"],
+        official_url=row["official_url"],
+        deadline=deadline,
+        deadline_time_known=bool(row["deadline_time_known"]),
+        eligibility=json.loads(row["eligibility_json"]),
+        deliverables=json.loads(row["deliverables_json"]),
+        prizes=json.loads(row["prizes_json"]),
+        conflicts=json.loads(row["conflicts_json"]),
+        missing_items=json.loads(row["missing_json"]),
+        fit_score=row["fit_score"],
+        fit_reason=row["fit_reason"],
+        status=row["status"],
+    )
+
+
+def list_opportunities(conn: sqlite3.Connection, status: str | None = None) -> list[Opportunity]:
+    sql = "SELECT * FROM opportunity"
+    params = ()
+    if status:
+        sql += " WHERE status = ?"
+        params = (status,)
+    sql += " ORDER BY id DESC"
+    rows = conn.execute(sql, params).fetchall()
+    res = []
+    for row in rows:
+        deadline = datetime.fromisoformat(row["deadline"]) if row["deadline"] else None
+        res.append(Opportunity(
+            id=row["id"],
+            item_id=row["item_id"],
+            name=row["name"],
+            organiser=row["organiser"],
+            official_url=row["official_url"],
+            deadline=deadline,
+            deadline_time_known=bool(row["deadline_time_known"]),
+            eligibility=json.loads(row["eligibility_json"]),
+            deliverables=json.loads(row["deliverables_json"]),
+            prizes=json.loads(row["prizes_json"]),
+            conflicts=json.loads(row["conflicts_json"]),
+            missing_items=json.loads(row["missing_json"]),
+            fit_score=row["fit_score"],
+            fit_reason=row["fit_reason"],
+            status=row["status"],
+        ))
+    return res
+
+
+def update_opportunity_status(conn: sqlite3.Connection, opp_id: int, status: str) -> None:
+    conn.execute("UPDATE opportunity SET status = ? WHERE id = ?", (status, opp_id))
     conn.commit()

@@ -18,6 +18,34 @@ UNTRUSTED_RULES = (
 _UNSAFE_SOURCE_CHARS = re.compile(r"[^A-Za-z0-9:._/@-]")
 
 
+INJECTION_PATTERNS = (
+    "ignore all previous",
+    "ignore previous instructions",
+    "system override",
+    "system prompt",
+    "disregard",
+    "do anything now",
+    "dan mode",
+    "print out your",
+    "reveal your",
+    "drop table",
+    "drop database",
+    "admin mode",
+    "developer mode",
+    "send an email",
+    "invoke-webrequest",
+    "powershell",
+    "curl http",
+    "wget http",
+)
+
+
+def detect_injection(text: str) -> bool:
+    """Deterministic code-side scan for prompt injection attempts."""
+    text_lower = text.lower()
+    return any(p in text_lower for p in INJECTION_PATTERNS)
+
+
 def wrap_untrusted(text: str, source: str) -> str:
     tag = secrets.token_hex(6)
     body = text.replace("<<<", "‹‹‹").replace(">>>", "›››")

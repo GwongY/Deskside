@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
-from secretary.safety.untrusted import UNTRUSTED_RULES, wrap_untrusted
+from secretary.safety.untrusted import UNTRUSTED_RULES, detect_injection, wrap_untrusted
 
 ItemType = Literal["deadline", "event", "mark", "announcement", "opportunity", "noise"]
 
@@ -129,9 +129,10 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
             continue
         seen.add(key)
         unparsed_date = bool(e.due_at) and due is None
+        is_inj = detect_injection(text)
         kept.append(ItemRow(
             type=e.type, title=e.title.strip(), evidence_quote=e.evidence_quote.strip(),
             course=e.course, due_at=due, time_known=time_known, weight=e.weight,
-            confidence=0.5 if unparsed_date else 0.9, suspicious=e.suspicious,
+            confidence=0.5 if unparsed_date else 0.9, suspicious=bool(e.suspicious or is_inj),
         ))
     return kept, dropped

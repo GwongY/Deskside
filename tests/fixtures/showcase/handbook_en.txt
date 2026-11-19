@@ -1,0 +1,20 @@
+Hong Kong AI Agents Challenge 2026/27
+Organiser: Cyberport
+Website: https://www.cyberport.hk/en/aiagent_contest
+
+1. Eligibility:
+- Open Challenge – Student Stream: Full-time tertiary students in Hong Kong. Solo or teams of up to 4.
+- Professional Stream: Open to tech professionals and registered startups.
+
+2. Deliverables:
+- PPT proposal (English, maximum 15 slides).
+- Demo video (maximum 3 minutes, showing the working agent).
+- Submission by email to aiagent_contest@cyberport.hk.
+
+3. Timeline and Deadlines:
+- Submission deadline: 3 January 2027.
+- Notification: Upon initial submission, an application number will be sent by email within 5 working days.
+
+4. Requirements:
+- Valid student identity proof must be provided.
+- Note: Submission email has no dedicated document upload portal.

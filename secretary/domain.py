@@ -1,8 +1,27 @@
 """Plain data passed between collectors, pipeline and store."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+
+
+@dataclass(frozen=True)
+class Opportunity:
+    name: str
+    organiser: str | None = None
+    official_url: str | None = None
+    deadline: datetime | None = None
+    deadline_time_known: bool = False
+    eligibility: list[str] = field(default_factory=list)
+    deliverables: list[str] = field(default_factory=list)
+    prizes: list[str] = field(default_factory=list)
+    conflicts: list[str] = field(default_factory=list)
+    missing_items: list[str] = field(default_factory=list)
+    fit_score: float | None = None
+    fit_reason: str | None = None
+    status: str = "new"  # new | interested | registered | submitted | result | dropped
+    id: int | None = None
+    item_id: int | None = None
 
 
 @dataclass(frozen=True)
