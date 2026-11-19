@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from secretary.domain import Opportunity
 from secretary.store import repo
 
 MESSAGE_LIMIT = 1900  # Discord's hard limit is 2000 characters
@@ -134,4 +135,85 @@ def build_status(conn: sqlite3.Connection, *, tz: ZoneInfo, model: str, data_lab
     for s in sources:
         last = _local(s["last_run"], tz).strftime("%d %b %H:%M") if s["last_run"] else "never"
         lines.append(f"• {esc(s['name'])} ({esc(s['kind'])}): {esc(s['status'])}, last run {last}")
+    return fit_message("\n".join(lines))
+
+
+def build_opps(opps: list[Opportunity]) -> str:
+    """List tracked opportunities."""
+    if not opps:
+        return "No opportunities tracked yet. Use /scout or wait for collectors to discover competitions."
+    lines = [f"**Discovered Opportunities ({len(opps)})**"]
+    for opp in opps:
+        fit = f"[fit {int(opp.fit_score * 100)}%] " if opp.fit_score is not None else ""
+        dl = opp.deadline.strftime("%d %b %Y") if opp.deadline else "TBD"
+        lines.append(f"• #{opp.id} {fit}**{esc(opp.name)}** (status: {opp.status}, deadline: {dl})")
+    lines.append("\nUse `/opp <id>` to view full requirements, conflicts, and actions.")
+    return fit_message("\n".join(lines))
+
+
+def build_opp_card(opp: Opportunity) -> str:
+    """Build full detailed card for a single opportunity."""
+    lines = [
+        f"🏆 **{esc(opp.name)}**",
+        f"Organiser: {esc(opp.organiser or 'Unknown')}",
+    ]
+    if opp.official_url:
+        lines.append(f"URL: {opp.official_url}")
+
+    if opp.deadline:
+        clock = opp.deadline.strftime("%H:%M") if opp.deadline_time_known else "time not published"
+        lines.append(f"📅 Deadline: **{opp.deadline.strftime('%d %b %Y')}** ({clock})")
+
+    if opp.fit_score is not None:
+        lines.append(f"🎯 Fit Score: **{int(opp.fit_score * 100)}%** — {esc(opp.fit_reason or '')}")
+
+    if opp.deliverables:
+        lines.append("\n**Deliverables:**")
+        for d in opp.deliverables:
+            lines.append(f"• {esc(d)}")
+
+    if opp.conflicts:
+        lines.append("\n**⚠️ Conflicts & Discrepancies:**")
+        for c in opp.conflicts:
+            lines.append(f"• {esc(c)}")
+
+    if opp.missing_items:
+        lines.append("\n**❓ Missing Information:**")
+        for m in opp.missing_items:
+            lines.append(f"• {esc(m)}")
+
+    lines.append(f"\nStatus: **{opp.status}** · Opportunity #{opp.id}")
+    return fit_message("\n".join(lines))
+
+
+def build_plan_report(report: dict, *, tz: ZoneInfo) -> str:
+    """Build workload view with clashes and suggested prep blocks."""
+    lines = [
+        f"**Workload Plan ({report['items_count']} deadlines in window)**",
+        f"Overall Load: **{report['load_level'].upper()}**",
+    ]
+
+    if report.get("clashes"):
+        lines.append("\n**⚠️ Schedule Clashes:**")
+        for c in report["clashes"]:
+            lines.append(f"• {esc(c)}")
+
+    if report.get("suggested_blocks"):
+        lines.append("\n**📅 Suggested Prep Work Blocks:**")
+        for b in report["suggested_blocks"]:
+            t = b["block_start"].strftime("%a %d %b %H:%M")
+            course = f" ({esc(b['course'])})" if b.get("course") else ""
+            lines.append(f"• **{esc(b['title'])}**{course} — {t} ({b['duration_hours']}h block)")
+
+    return fit_message("\n".join(lines))
+
+
+def build_portfolio_view(entries: list[dict]) -> str:
+    """Build summary of logged portfolio entries."""
+    if not entries:
+        return "No portfolio entries logged yet. Mark opportunities as 'interested' to record them."
+    lines = [f"**Opportunity Portfolio ({len(entries)} entries)**"]
+    for e in entries:
+        lines.append(f"• **{esc(e['opportunity_name'])}** — Role: {esc(e['role'])} (status: {esc(e['outcome'])})")
+    lines.append("\nExport full markdown portfolio to file using `/portfolio export`.")
     return fit_message("\n".join(lines))

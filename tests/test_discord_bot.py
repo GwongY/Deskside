@@ -50,9 +50,9 @@ def bot(settings):
     return SecretaryBot(settings, FakeLLM(), now_fn=lambda: NOW)
 
 
-def test_command_tree_has_exactly_the_seven_commands(bot):
+def test_command_tree_has_all_registered_commands(bot):
     assert {c.name for c in bot.tree.get_commands()} == set(COMMAND_NAMES)
-    assert len(COMMAND_NAMES) == 7
+    assert len(COMMAND_NAMES) == 12
 
 
 def test_commands_allowed_in_dms_and_installable_by_users(bot):

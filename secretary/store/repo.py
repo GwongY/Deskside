@@ -295,3 +295,135 @@ def list_opportunities(conn: sqlite3.Connection, status: str | None = None) -> l
 def update_opportunity_status(conn: sqlite3.Connection, opp_id: int, status: str) -> None:
     conn.execute("UPDATE opportunity SET status = ? WHERE id = ?", (status, opp_id))
     conn.commit()
+
+
+# ---------- actions ----------
+
+def create_action(
+    conn: sqlite3.Connection, *, kind: str, payload: dict, proposed_at: datetime
+) -> int:
+    cur = conn.execute(
+        """
+        INSERT INTO action(kind, payload_json, proposed_at, decision)
+        VALUES (?, ?, ?, 'pending')
+        """,
+        (kind, json.dumps(payload, ensure_ascii=False), utc_iso(proposed_at)),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def decide_action(
+    conn: sqlite3.Connection,
+    action_id: int,
+    decision: str,
+    *,
+    decided_at: datetime,
+    result: str | None = None,
+) -> bool:
+    cur = conn.execute(
+        """
+        UPDATE action
+        SET decision = ?, decided_at = ?, executed_at = ?, result = ?
+        WHERE id = ?
+        """,
+        (decision, utc_iso(decided_at), utc_iso(decided_at) if decision == "approved" else None, result, action_id),
+    )
+    updated = cur.rowcount > 0
+    if updated:
+        audit(
+            conn,
+            "owner",
+            "action_decision",
+            {"action_id": action_id, "decision": decision, "result": result},
+            now=decided_at,
+        )
+    conn.commit()
+    return updated
+
+
+def get_action(conn: sqlite3.Connection, action_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM action WHERE id = ?", (action_id,)).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "payload": json.loads(row["payload_json"]),
+        "proposed_at": row["proposed_at"],
+        "decision": row["decision"],
+        "decided_at": row["decided_at"],
+        "executed_at": row["executed_at"],
+        "result": row["result"],
+    }
+
+
+def list_actions(conn: sqlite3.Connection, decision: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM action"
+    params = ()
+    if decision:
+        sql += " WHERE decision = ?"
+        params = (decision,)
+    sql += " ORDER BY id DESC"
+    rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "kind": r["kind"],
+            "payload": json.loads(r["payload_json"]),
+            "proposed_at": r["proposed_at"],
+            "decision": r["decision"],
+            "decided_at": r["decided_at"],
+            "executed_at": r["executed_at"],
+            "result": r["result"],
+        }
+        for r in rows
+    ]
+
+
+# ---------- portfolio ----------
+
+def add_portfolio_entry(
+    conn: sqlite3.Connection,
+    *,
+    opportunity_id: int,
+    role: str,
+    outcome: str,
+    evidence_url: str | None = None,
+    notes: str | None = None,
+) -> int:
+    cur = conn.execute(
+        """
+        INSERT INTO portfolio_entry(opportunity_id, role, outcome, evidence_url, notes)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (opportunity_id, role, outcome, evidence_url, notes),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def list_portfolio_entries(conn: sqlite3.Connection) -> list[dict]:
+    sql = """
+        SELECT pe.id, pe.opportunity_id, pe.role, pe.outcome, pe.evidence_url, pe.notes,
+               o.name as opportunity_name, o.organiser, o.official_url, o.deadline
+        FROM portfolio_entry pe
+        JOIN opportunity o ON pe.opportunity_id = o.id
+        ORDER BY pe.id DESC
+    """
+    rows = conn.execute(sql).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "opportunity_id": r["opportunity_id"],
+            "opportunity_name": r["opportunity_name"],
+            "organiser": r["organiser"],
+            "official_url": r["official_url"],
+            "deadline": r["deadline"],
+            "role": r["role"],
+            "outcome": r["outcome"],
+            "evidence_url": r["evidence_url"],
+            "notes": r["notes"],
+        }
+        for r in rows
+    ]

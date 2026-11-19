@@ -24,7 +24,20 @@ from secretary.store.db import connect
 
 log = logging.getLogger("secretary.bot")
 
-COMMAND_NAMES = ("today", "week", "digest", "done", "pause", "resume", "status")
+COMMAND_NAMES = (
+    "today",
+    "week",
+    "digest",
+    "done",
+    "pause",
+    "resume",
+    "status",
+    "opps",
+    "opp",
+    "plan",
+    "profile",
+    "portfolio",
+)
 NOT_AUTHORISED = "Not authorised."
 
 
@@ -119,6 +132,34 @@ class SecretaryBot(discord.Client):
         @deco
         async def status(interaction: discord.Interaction):
             await run(interaction, lambda c, now: commands.cmd_status(c, s))
+
+        @self.tree.command(name="opps", description="List discovered opportunities")
+        @deco
+        async def opps(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_opps(c))
+
+        @self.tree.command(name="opp", description="View detailed opportunity card")
+        @app_commands.describe(opp_id="The opportunity ID")
+        @deco
+        async def opp(interaction: discord.Interaction, opp_id: int):
+            await run(interaction, lambda c, now: commands.cmd_opp(c, opp_id))
+
+        @self.tree.command(name="plan", description="Show workload plan, clashes, and suggested prep blocks")
+        @app_commands.describe(days="Days into the future to analyze (default 14)")
+        @deco
+        async def plan(interaction: discord.Interaction, days: int = 14):
+            await run(interaction, lambda c, now: commands.cmd_plan(c, s, now=now, days=days))
+
+        @self.tree.command(name="profile", description="View or update student profile")
+        @app_commands.describe(update="Update fields as key=value, key2=value2")
+        @deco
+        async def profile(interaction: discord.Interaction, update: str | None = None):
+            await run(interaction, lambda c, now: commands.cmd_profile(c, update))
+
+        @self.tree.command(name="portfolio", description="Show student opportunity portfolio")
+        @deco
+        async def portfolio(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_portfolio(c))
 
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str) -> None:

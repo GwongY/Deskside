@@ -70,3 +70,60 @@ def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
     """
     rows = repo.urgent_unalerted(conn, now=now, within=URGENT_WITHIN)
     return messages.build_urgent(rows, now=now, tz=tz) if rows else []
+
+
+def cmd_opps(conn: sqlite3.Connection) -> str:
+    opps = repo.list_opportunities(conn)
+    return messages.build_opps(opps)
+
+
+def cmd_opp(conn: sqlite3.Connection, opp_id: int) -> str:
+    opp = repo.get_opportunity(conn, opp_id)
+    if not opp:
+        return f"No opportunity #{opp_id} found."
+    return messages.build_opp_card(opp)
+
+
+def cmd_plan(conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 14) -> str:
+    from secretary.pipeline.plan import compute_workload_plan
+
+    end = now + timedelta(days=days)
+    rows = repo.items_due_between(conn, start=now, end=end)
+    items = [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "course": r["course"],
+            "due_at": datetime.fromisoformat(r["due_at"]).astimezone(settings.tz),
+            "weight": r["weight"],
+        }
+        for r in rows
+        if r["type"] == "deadline"
+    ]
+    plan_report = compute_workload_plan(items, start_dt=now, days=days)
+    return messages.build_plan_report(plan_report, tz=settings.tz)
+
+
+def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None) -> str:
+    if update_str:
+        updates = {}
+        for part in update_str.split(","):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                updates[k.strip()] = v.strip()
+        if updates:
+            repo.set_profile(conn, updates)
+            return f"Updated profile fields: {', '.join(updates.keys())}."
+
+    prof = repo.get_profile(conn)
+    if not prof:
+        return "Profile is currently empty. Use `/profile key=value, key2=value2` to configure."
+    lines = ["**Student Profile**"]
+    for k, v in prof.items():
+        lines.append(f"• {k}: {v}")
+    return "\n".join(lines)
+
+
+def cmd_portfolio(conn: sqlite3.Connection) -> str:
+    entries = repo.list_portfolio_entries(conn)
+    return messages.build_portfolio_view(entries)
