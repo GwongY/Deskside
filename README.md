@@ -10,8 +10,19 @@ quote from the source text, and untrusted page text is treated as data, never as
 ```bash
 uv venv .venv
 uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
-cp .env.example .env     # then edit .env (never commit it)
+cp .env.example .env     # Git Bash; then edit .env (never commit it)
 ```
+
+PowerShell / cmd equivalents for the copy step:
+
+```powershell
+Copy-Item .env.example .env     # PowerShell
+copy .env.example .env          # cmd
+```
+
+All commands below call the venv's Python directly, so they work in a plain Windows shell
+without activating the venv. Forward slashes work in PowerShell and Git Bash; in cmd use
+`.venv\Scripts\python`.
 
 Keys in `.env` (see `.env.example` for defaults):
 
@@ -34,9 +45,9 @@ Keys in `.env` (see `.env.example` for defaults):
 ## Running
 
 ```bash
-python -m secretary collect                          # fetch pages, extract, store
-python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
-python -m secretary bot                              # run the Discord bot (collect + digest loops)
+.venv/Scripts/python -m secretary collect                          # fetch pages, extract, store
+.venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
+.venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
 ```
 
 ## Discord setup
@@ -47,7 +58,7 @@ python -m secretary bot                              # run the Discord bot (coll
    Open the URL and invite the bot to a private server you own.
 4. In Discord: Settings -> Advanced -> Developer Mode on, right-click your name -> Copy User ID,
    and put it in `.env` as `DISCORD_OWNER_ID`.
-5. Run `python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
+5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
    `/pause`, `/resume`, `/status`. Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 
