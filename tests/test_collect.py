@@ -156,3 +156,25 @@ def test_collect_all_reads_fixture_dir_and_closes(tmp_path):
 def test_collect_all_without_fixture_dir_has_no_pages(tmp_path):
     s = Settings(_env_file=None, db_path=tmp_path / "c.db", fixture_pages_dir=None)
     assert collect_all(s, FakeLLM(), now=NOW)["pages"] == 0
+
+
+def test_items_of_one_raw_item_are_atomic(conn, settings, pages, monkeypatch):
+    from secretary.domain import ItemRow
+    from secretary.pipeline import collect as collect_mod
+
+    two = [ItemRow(type="deadline", title=f"T{n}", evidence_quote="q", due_at=NOW) for n in (1, 2)]
+    monkeypatch.setattr(collect_mod, "extract_from_text", lambda *a, **k: (two, 0))
+    real_insert = repo.insert_item
+    calls = []
+
+    def flaky(c, raw_id, item, **kw):
+        calls.append(item.title)
+        if len(calls) == 2:
+            raise RuntimeError("boom")
+        return real_insert(c, raw_id, item, **kw)
+
+    monkeypatch.setattr(collect_mod.repo, "insert_item", flaky)
+    stats = ingest(conn, FakeLLM(), settings, pages[:1], now=NOW)
+    assert (stats["errors"], stats["extracted"], stats["items"]) == (1, 0, 0)
+    assert len(_items(conn)) == 0  # no partial items left behind
+    assert len(repo.pending_raw_items(conn)) == 1  # stays pending for the retry

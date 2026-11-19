@@ -42,10 +42,12 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 llm, text=text, source=f"{row['kind']}:{row['name']}", received=received,
                 now=now, tz=settings.tz,
             )
-            for item in items:
-                repo.insert_item(conn, row["id"], item, now=now)
-            repo.mark_extracted(conn, row["id"], now=now)
+            for item in items:  # all items of this raw item and its mark commit together
+                repo.insert_item(conn, row["id"], item, now=now, commit=False)
+            repo.mark_extracted(conn, row["id"], now=now, commit=False)
+            conn.commit()
         except Exception as e:  # noqa: BLE001 - one bad item must not stop the rest
+            conn.rollback()
             repo.audit(conn, "collector", "extract_error",
                        {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
             stats["errors"] += 1

@@ -91,14 +91,17 @@ def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqli
     ).fetchall()
 
 
-def mark_extracted(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> None:
+def mark_extracted(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime,
+                   commit: bool = True) -> None:
     conn.execute("UPDATE raw_item SET extracted_at = ? WHERE id = ?", (utc_iso(now), raw_item_id))
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 # ---------- items ----------
 
-def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, now: datetime) -> int:
+def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, now: datetime,
+                commit: bool = True) -> int:
     cur = conn.execute(
         """INSERT INTO item(raw_item_id, type, title, course, due_at, time_known, weight,
                             confidence, evidence_quote, suspicious, created_at)
@@ -107,7 +110,8 @@ def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, no
          utc_iso(item.due_at) if item.due_at else None, int(item.time_known), item.weight,
          item.confidence, item.evidence_quote, int(item.suspicious), utc_iso(now)),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.lastrowid
 
 
