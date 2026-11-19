@@ -1,0 +1,109 @@
+"""Every Discord message, built as markdown text by pure functions (easy to test)."""
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from secretary.store import repo
+
+MESSAGE_LIMIT = 1900  # Discord's hard limit is 2000 characters
+URGENT = timedelta(hours=48)
+MORE = "… (more)"
+_MD_SPECIAL = re.compile(r"([\\*_~`|>#\[\]])")
+
+
+def esc(text: str) -> str:
+    """Neutralise Discord markdown and @mentions in untrusted text (titles, names)."""
+    return _MD_SPECIAL.sub(lambda m: "\\" + m.group(1), text).replace("@", "@\u200b")
+
+
+def _local(iso: str, tz: ZoneInfo) -> datetime:
+    return datetime.fromisoformat(iso).astimezone(tz)
+
+
+def _when(row: sqlite3.Row, tz: ZoneInfo, *, with_day: bool) -> str:
+    dt = _local(row["due_at"], tz)
+    clock = dt.strftime("%H:%M") if row["time_known"] else "no time given"
+    return f"{dt.strftime('%a %d %b')} {clock}" if with_day else clock
+
+
+def _line(row: sqlite3.Row, tz: ZoneInfo, now: datetime, *, with_day: bool) -> str:
+    if row["type"] == "deadline":
+        icon = "⚠️" if datetime.fromisoformat(row["due_at"]) - now < URGENT else "📝"
+    else:
+        icon = "📅"
+    course = f" ({esc(row['course'])})" if row["course"] else ""
+    return f"{icon} **{esc(row['title'])}**{course} — {_when(row, tz, with_day=with_day)} · #{row['id']}"
+
+
+def fit_message(text: str, limit: int = MESSAGE_LIMIT) -> str:
+    """Cut on whole lines so no markdown is broken mid-line; end with a marker line."""
+    if len(text) <= limit:
+        return text
+    kept, size = [], 0
+    for line in text.split("\n"):
+        if size + len(line) + 1 > limit - len(MORE) - 2:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    return "\n".join([*kept, MORE])
+
+
+def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
+    rows = repo.items_due_between(conn, now, now + timedelta(days=7))
+    if not rows:
+        return "**Next 7 days**\nNothing due. 🎉"
+    lines, current_day = ["**Next 7 days**"], None
+    for row in rows:
+        day = _local(row["due_at"], tz).strftime("%a %d %b")
+        if day != current_day:
+            lines.append(f"**{day}**")
+            current_day = day
+        lines.append(_line(row, tz, now, with_day=False))
+    return fit_message("\n".join(lines))
+
+
+def build_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
+    local = now.astimezone(tz)
+    midnight = datetime(local.year, local.month, local.day, tzinfo=tz) + timedelta(days=1)
+    rows = repo.items_due_between(conn, now, midnight)
+    if not rows:
+        return "**Today**\nNothing else due today."
+    return fit_message("\n".join(["**Today**", *(_line(r, tz, now, with_day=False) for r in rows)]))
+
+
+def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool) -> str:
+    parts = [f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}"]
+    if paused:
+        parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
+    parts.append(build_week(conn, now=now, tz=tz))
+    flagged = repo.suspicious_items(conn, since=now - timedelta(days=1))
+    if flagged:
+        parts.append("\n".join([
+            "**⚠️ Suspicious messages — no action taken**",
+            *(f"• {esc(r['title'])} · #{r['id']}" for r in flagged),
+        ]))
+    return fit_message("\n\n".join(parts))
+
+
+def build_urgent(rows: list[sqlite3.Row], *, now: datetime, tz: ZoneInfo) -> str:
+    return fit_message("\n".join(["⏰ **Due within 48 hours**",
+                                  *(_line(r, tz, now, with_day=True) for r in rows)]))
+
+
+def build_status(conn: sqlite3.Connection, *, tz: ZoneInfo, model: str, data_label: str) -> str:
+    lines = [
+        "**Status**",
+        "State: ⏸ paused" if repo.is_paused(conn) else "State: ▶️ running",
+        f"Model: {esc(model)} (local)",
+        f"Data: {data_label}",
+    ]
+    sources = repo.list_sources(conn)
+    if not sources:
+        lines.append("No sources have run yet.")
+    for s in sources:
+        last = _local(s["last_run"], tz).strftime("%d %b %H:%M") if s["last_run"] else "never"
+        lines.append(f"• {esc(s['name'])} ({esc(s['kind'])}): {esc(s['status'])}, last run {last}")
+    return fit_message("\n".join(lines))
