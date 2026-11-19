@@ -17,4 +17,9 @@ def connect(path: Path | str) -> sqlite3.Connection:
     if not in_memory:
         conn.execute("PRAGMA journal_mode = WAL")  # bot thread and collector thread can share the file
     conn.executescript(SCHEMA)
+    # Older databases predate raw_item.extracted_at.
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(raw_item)")}
+    if "extracted_at" not in cols:
+        conn.execute("ALTER TABLE raw_item ADD COLUMN extracted_at TEXT")
+        conn.commit()
     return conn

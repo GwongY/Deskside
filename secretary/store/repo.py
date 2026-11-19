@@ -78,6 +78,24 @@ def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: st
     return cur.lastrowid, True
 
 
+def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqlite3.Row]:
+    """Latest versions of raw items not yet extracted, oldest first, with source kind and name."""
+    return conn.execute(
+        """SELECT r.*, s.kind AS kind, s.name AS name
+           FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE r.extracted_at IS NULL
+             AND r.id = (SELECT MAX(id) FROM raw_item
+                         WHERE source_id = r.source_id AND external_id = r.external_id)
+           ORDER BY r.id LIMIT ?""",
+        (limit,),
+    ).fetchall()
+
+
+def mark_extracted(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> None:
+    conn.execute("UPDATE raw_item SET extracted_at = ? WHERE id = ?", (utc_iso(now), raw_item_id))
+    conn.commit()
+
+
 # ---------- items ----------
 
 def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, now: datetime) -> int:

@@ -100,3 +100,29 @@ def test_list_sources_and_mark_run(conn):
     repo.mark_source_run(conn, sid, status="ok", when=NOW)
     (row,) = repo.list_sources(conn)
     assert (row["name"], row["status"], row["last_run"]) == ("canvas", "ok", "2026-11-18T01:00:00+00:00")
+
+
+def _raw(conn, *, ext="p1", body="v1", kind="canvas", name="RS1010 site", fetched=NOW):
+    sid = repo.upsert_source(conn, kind, name)
+    return repo.insert_raw_item(conn, source_id=sid, external_id=ext, title="T", body_text=body,
+                                url=None, fetched_at=fetched, label="simulated")
+
+
+def test_new_raw_item_is_pending_until_marked_extracted(conn):
+    rid, _ = _raw(conn)
+    (row,) = repo.pending_raw_items(conn)
+    assert (row["id"], row["kind"], row["name"]) == (rid, "canvas", "RS1010 site")
+    repo.mark_extracted(conn, rid, now=NOW)
+    assert repo.pending_raw_items(conn) == []
+
+
+def test_only_latest_version_of_a_raw_item_is_pending(conn):
+    _raw(conn, body="v1")
+    v2, _ = _raw(conn, body="v2")
+    assert [r["id"] for r in repo.pending_raw_items(conn)] == [v2]
+
+
+def test_pending_is_oldest_first_and_limited(conn):
+    ids = [_raw(conn, ext=f"e{i}")[0] for i in range(3)]
+    assert [r["id"] for r in repo.pending_raw_items(conn)] == ids
+    assert [r["id"] for r in repo.pending_raw_items(conn, limit=2)] == ids[:2]

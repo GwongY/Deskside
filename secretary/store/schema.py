@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS raw_item (
   body_text   TEXT NOT NULL DEFAULT '',
   url         TEXT,
   hash        TEXT NOT NULL,
-  label       TEXT NOT NULL CHECK (label IN ('real', 'simulated'))
+  label       TEXT NOT NULL CHECK (label IN ('real', 'simulated')),
+  extracted_at TEXT                        -- NULL until the extractor has processed this row
 );
 CREATE INDEX IF NOT EXISTS ix_raw_item_external ON raw_item(source_id, external_id);
 
