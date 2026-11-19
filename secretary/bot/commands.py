@@ -28,6 +28,11 @@ def cmd_week(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> 
     return messages.build_week(conn, now=now, tz=settings.tz)
 
 
+def digest_due(settings: Settings, *, now: datetime) -> bool:
+    """Whether the scheduled digest should go out at `now` (weekday judged in local time)."""
+    return not settings.digest_weekdays_only or now.astimezone(settings.tz).weekday() < 5
+
+
 def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str:
     return messages.build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn))
 

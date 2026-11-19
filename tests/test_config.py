@@ -51,3 +51,12 @@ def test_discord_defaults_and_empty_fixture_dir_is_none(monkeypatch, tmp_path):
     s = Settings()
     assert (s.discord_bot_token, s.discord_owner_id) == ("", 0)
     assert s.fixture_pages_dir is None
+
+
+def test_digest_defaults_match_bosco_routine(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DIGEST_TIME", raising=False)
+    monkeypatch.delenv("DIGEST_WEEKDAYS_ONLY", raising=False)
+    s = Settings()
+    assert s.digest_time == time(7, 30)
+    assert s.digest_weekdays_only is True

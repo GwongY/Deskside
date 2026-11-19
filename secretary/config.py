@@ -21,7 +21,8 @@ class Settings(BaseSettings):
     data_label: Literal["real", "simulated"] = "real"
     timezone: str = "Asia/Hong_Kong"
 
-    digest_time: time = time(8, 0)
+    digest_time: time = time(7, 30)  # matches Bosco's weekday morning briefing
+    digest_weekdays_only: bool = True  # no scheduled digest on Sat/Sun (/digest still works)
     collect_interval_min: int = 60
 
     discord_bot_token: str = ""  # SECRET: never log

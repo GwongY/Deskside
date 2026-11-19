@@ -124,3 +124,13 @@ def test_newlines_in_titles_and_courses_are_flattened(conn, add_item):
     assert "\r" not in text
     assert all(line.startswith(("**", "⚠️", "📝", "📅")) for line in text.split("\n"))
     assert messages.esc("a\r\n\r\nb\nc") == "a b c"
+
+
+def test_digest_looks_14_days_ahead_but_week_stays_7(conn, add_item):
+    add_item(title="Due in 10 days", due=NOW + timedelta(days=10))
+    add_item(title="Due in 15 days", due=NOW + timedelta(days=15))
+    digest = messages.build_digest(conn, now=NOW, tz=TZ, paused=False)
+    assert "**Next 14 days**" in digest
+    assert "Due in 10 days" in digest and "Due in 15 days" not in digest
+    week = messages.build_week(conn, now=NOW, tz=TZ)
+    assert week.startswith("**Next 7 days**") and "Due in 10 days" not in week

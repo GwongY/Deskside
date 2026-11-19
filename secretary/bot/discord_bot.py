@@ -152,9 +152,9 @@ class SecretaryBot(discord.Client):
             await asyncio.to_thread(mark, ids)
 
     async def _digest_tick(self) -> None:
-        if self.settings.discord_owner_id == 0:
-            return
         now = self._now()
+        if self.settings.discord_owner_id == 0 or not commands.digest_due(self.settings, now=now):
+            return  # no owner yet, or a weekend when the digest is weekdays-only
 
         def build() -> str:
             conn = connect(self.settings.db_path)

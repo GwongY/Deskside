@@ -30,7 +30,7 @@ Keys in `.env` (see `.env.example` for defaults):
 | --- | --- |
 | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | LM Studio endpoint and exact model id (`curl http://127.0.0.1:1234/v1/models`) |
 | `DB_PATH`, `DATA_LABEL` | SQLite file and its label (`real` or `simulated`) |
-| `TIMEZONE`, `DIGEST_TIME`, `COLLECT_INTERVAL_MIN` | schedule |
+| `TIMEZONE`, `DIGEST_TIME` (07:30), `DIGEST_WEEKDAYS_ONLY` (true), `COLLECT_INTERVAL_MIN` | schedule: the digest goes out on weekday mornings and lists the next 14 days; `/week` shows 7 |
 | `DISCORD_BOT_TOKEN` | **secret** bot token |
 | `DISCORD_OWNER_ID` | your numeric Discord user id; until set, every command is refused and DMs are off |
 | `FIXTURE_PAGES_DIR` | folder of simulated pages (leave empty for real use) |

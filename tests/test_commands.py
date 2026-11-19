@@ -91,3 +91,21 @@ def test_urgent_alert_text_empty_when_nothing_urgent_or_already_alerted(conn, ad
     item_id = add_item(title="Quiz", due=NOW + timedelta(hours=20))
     repo.mark_alerted(conn, [item_id], now=NOW)
     assert commands.urgent_alert_text(conn, now=NOW, tz=TZ) == []
+
+
+def test_scheduled_digest_skips_weekends_when_weekdays_only():
+    s = make_settings(digest_weekdays_only=True)
+    fri = datetime(2026, 11, 20, 7, 30, tzinfo=TZ)
+    sat = datetime(2026, 11, 21, 7, 30, tzinfo=TZ)
+    sun = datetime(2026, 11, 22, 7, 30, tzinfo=TZ)
+    assert commands.digest_due(s, now=fri) is True
+    assert commands.digest_due(s, now=sat) is False
+    assert commands.digest_due(s, now=sun) is False
+    assert commands.digest_due(make_settings(digest_weekdays_only=False), now=sat) is True
+
+
+def test_weekday_is_judged_in_local_time():
+    # Fri 20 Nov 23:30 UTC is already Sat 21 Nov 07:30 in Hong Kong
+    from datetime import timezone
+    utc_fri_night = datetime(2026, 11, 20, 23, 30, tzinfo=timezone.utc)
+    assert commands.digest_due(make_settings(), now=utc_fri_night) is False

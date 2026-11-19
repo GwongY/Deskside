@@ -10,6 +10,8 @@ from secretary.store import repo
 
 MESSAGE_LIMIT = 1900  # Discord's hard limit is 2000 characters
 URGENT = timedelta(hours=48)
+DIGEST_DAYS = 14  # coursework needs more warning than a week
+DIGEST_DAYS = 14  # coursework needs more warning than a week
 MORE = "… (more)"
 _MD_SPECIAL = re.compile(r"([\\*_~`|>#\[\]])")
 
@@ -55,11 +57,12 @@ def fit_message(text: str, limit: int = MESSAGE_LIMIT) -> str:
     return "\n".join([*kept, MORE])
 
 
-def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
-    rows = repo.items_due_between(conn, now, now + timedelta(days=7))
+def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: int = 7) -> str:
+    rows = repo.items_due_between(conn, now, now + timedelta(days=days))
+    header = f"**Next {days} days**"
     if not rows:
-        return "**Next 7 days**\nNothing due. 🎉"
-    lines, current_day = ["**Next 7 days**"], None
+        return f"{header}\nNothing due. 🎉"
+    lines, current_day = [header], None
     for row in rows:
         day = _local(row["due_at"], tz).strftime("%a %d %b")
         if day != current_day:
@@ -82,7 +85,7 @@ def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, pause
     parts = [f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}"]
     if paused:
         parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
-    parts.append(build_week(conn, now=now, tz=tz))
+    parts.append(build_week(conn, now=now, tz=tz, days=DIGEST_DAYS))
     flagged = repo.suspicious_items(conn, since=now - timedelta(days=1))
     if flagged:
         parts.append("\n".join([
