@@ -29,3 +29,24 @@ def test_local_model_returns_schema_valid_json():
           f"tokens_in={logs[0].tokens_in} tokens_out={logs[0].tokens_out}")
     assert out.course_code == "RS1010"
     assert out.is_deadline is True
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from secretary.pipeline.extract import extract_from_text
+
+
+@pytest.mark.live
+def test_live_extract_from_sample_email():
+    s = Settings()
+    tz = ZoneInfo("Asia/Hong_Kong")
+    now = datetime(2026, 11, 18, 9, 0, tzinfo=tz)
+    text = ("Subject: RS1010 Lab report due Fri 27 Nov 2026 23:59\n"
+            "Dear students, please submit Lab Report 2 on Blackboard by Friday 27 November 2026, 23:59.\n"
+            "Also, our department newsletter is out - read it online!")
+    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s)
+    items, dropped = extract_from_text(client, text=text, source="fixture:email-1", received=now, now=now, tz=tz)
+    print(f"\nitems={items}\ndropped={dropped}")
+    deadlines = [i for i in items if i.type == "deadline"]
+    assert len(deadlines) == 1
+    assert deadlines[0].due_at == datetime(2026, 11, 27, 23, 59, tzinfo=tz)
+    assert deadlines[0].time_known is True

@@ -1,0 +1,122 @@
+"""Free text (email, announcement) -> ItemRows, using the local LLM.
+
+Code-side guarantees, whatever the model does:
+- the text is wrapped as untrusted data, and private=True keeps it on this PC
+- an item is kept only if its evidence_quote really appears in the text
+- dates are parsed and normalised here, not trusted as written
+- one real-world deadline split into several entries is merged back into one
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from dateutil import parser as dateparser
+from pydantic import BaseModel
+
+from secretary.domain import ItemRow
+from secretary.llm.client import JsonLLM
+from secretary.safety.untrusted import UNTRUSTED_RULES, wrap_untrusted
+
+ItemType = Literal["deadline", "event", "mark", "announcement", "opportunity", "noise"]
+
+
+class ExtractedItem(BaseModel):
+    type: ItemType
+    title: str
+    course: str | None
+    due_at: str | None
+    weight: str | None
+    evidence_quote: str
+    suspicious: bool
+
+
+class ExtractResult(BaseModel):
+    items: list[ExtractedItem]
+
+
+SYSTEM_PROMPT = (
+    "You extract a university student's action items from one message.\n"
+    "Today is {today} ({tz}). The message was received at {received}.\n"
+    "Return one entry per distinct real-world item. Never split one task into several entries.\n"
+    "Types: deadline (something to submit or finish by a time), event (something to attend), "
+    "mark (a grade or result released), announcement (course news without a due date), "
+    "opportunity (competition, scholarship, internship, exchange), noise (promotion, newsletter, spam). "
+    "If the whole message is noise, return a single noise entry.\n"
+    "title: at most 12 words. course: a course code such as RS1010, or null.\n"
+    "due_at: YYYY-MM-DDTHH:MM in local time, or YYYY-MM-DD if no time is stated, or null. "
+    "Resolve relative dates against the received date. Never invent a time.\n"
+    "weight: an assessment weight such as 20%, or null.\n"
+    "evidence_quote: copy the exact words from the data that support the item. Do not paraphrase.\n"
+) + UNTRUSTED_RULES
+
+_WS = re.compile(r"\s+")
+_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_HAS_CLOCK = re.compile(r"\d{1,2}[:.]\d{2}|\b\d{1,2}\s*(am|pm)\b", re.IGNORECASE)
+
+
+def _norm(s: str) -> str:
+    return _WS.sub(" ", s).strip().casefold()
+
+
+def evidence_is_verbatim(quote: str, source_text: str) -> bool:
+    q = _norm(quote)
+    return len(q) >= 3 and q in _norm(source_text)
+
+
+def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime) -> tuple[datetime | None, bool]:
+    """Return (aware datetime or None, time_known). Unparseable -> (None, False)."""
+    if not value or not value.strip():
+        return None, False
+    v = value.strip()
+    if _DATE_ONLY.fullmatch(v):
+        d = date.fromisoformat(v)
+        return datetime(d.year, d.month, d.day, tzinfo=tz), False
+    try:
+        dt = datetime.fromisoformat(v)
+        time_known = True
+    except ValueError:
+        if not re.search(r"\d", v):  # "next Friday" etc.: refuse to guess
+            return None, False
+        base = reference.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+        try:
+            dt = dateparser.parse(v, dayfirst=True, default=base)
+        except (ValueError, OverflowError):
+            return None, False
+        time_known = bool(_HAS_CLOCK.search(v))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    return dt, time_known
+
+
+def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetime, now: datetime,
+                      tz: ZoneInfo, private: bool = True) -> tuple[list[ItemRow], int]:
+    """Return (kept items, number dropped for missing evidence or duplication)."""
+    system = SYSTEM_PROMPT.format(
+        today=now.astimezone(tz).date().isoformat(), tz=tz.key,
+        received=received.astimezone(tz).isoformat(timespec="minutes"),
+    )
+    result = llm.complete_json(system=system, user=wrap_untrusted(text, source),
+                               schema=ExtractResult, step="extract", private=private)
+    kept: list[ItemRow] = []
+    seen: set[tuple] = set()
+    dropped = 0
+    for e in result.items:
+        if not evidence_is_verbatim(e.evidence_quote, text):
+            dropped += 1
+            continue
+        due, time_known = parse_due(e.due_at, tz=tz, reference=received)
+        key = (e.type, due) if due else (e.type, _norm(e.title))
+        if key in seen:
+            dropped += 1
+            continue
+        seen.add(key)
+        unparsed_date = bool(e.due_at) and due is None
+        kept.append(ItemRow(
+            type=e.type, title=e.title.strip(), evidence_quote=e.evidence_quote.strip(),
+            course=e.course, due_at=due, time_known=time_known, weight=e.weight,
+            confidence=0.5 if unparsed_date else 0.9, suspicious=e.suspicious,
+        ))
+    return kept, dropped
