@@ -8,7 +8,7 @@ PERSONAS = {
         "name": "Bosco Leung",
         "institution": "PolyU",
         "programme": "BSc in Radiography",
-        "year": "3",
+        "year": "1",
         "interests": "AI, medical imaging, hackathons, robotics",
         "workload_profile": "Heavy lab reports, clinical placements, technical competitions",
     },

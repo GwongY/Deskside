@@ -3,7 +3,7 @@
 **Date:** 2026-11-19  
 **Branch:** `main`  
 **Git Commit:** Clean tree, all unit tests passing (150/150).  
-**Author / Entrant:** Bosco Leung (Solo entry, Year 3 PolyU student)  
+**Author / Entrant:** Bosco Leung (Solo entry, Year 1 PolyU student)  
 **Target Competitions:**
 1. **Cyberport Hong Kong AI Agents Challenge 2026/27** (Student Stream, Deadline: 3 Jan 2027)
 2. **Hong Kong Techathon+ (HKSTP)** (Milestone: 11 Jan 2027, Note: requires $\ge 2$ members)

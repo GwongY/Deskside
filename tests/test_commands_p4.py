@@ -58,13 +58,13 @@ def test_cmd_profile(tmp_path):
         assert "Profile is currently empty" in commands.cmd_profile(conn)
 
         # Update profile key=value
-        res = commands.cmd_profile(conn, update_str="programme=BSc Radiography, year=3")
+        res = commands.cmd_profile(conn, update_str="programme=BSc Radiography, year=1")
         assert "Updated profile" in res
 
         # View profile
         view = commands.cmd_profile(conn)
         assert "programme: BSc Radiography" in view
-        assert "year: 3" in view
+        assert "year: 1" in view
     finally:
         conn.close()
 

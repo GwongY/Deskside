@@ -1,6 +1,6 @@
 # Campus Secretary Agent — Evaluation Report
 
-**Run Timestamp:** 2026-11-19 15:19 UTC  
+**Run Timestamp:** 2026-11-19 15:46 UTC  
 **Hardware Profile:** Windows PC, RTX 4070 Ti SUPER (16 GB), Local Qwen 27B model  
 **Evaluation Methodology:** All metrics strictly labelled as `[Simulated]` (synthetic test fixtures and personas) or `[Real]` (live mailbox and browser dogfooding).
 
@@ -40,7 +40,7 @@
 
 ### 2.3 Multi-Persona Deadline Extraction `[Simulated]`
 Evaluated across 5 diverse AI-generated student personas representing distinct university disciplines:
-1. **Bosco** (Year 3 BSc Radiography, PolyU) — Heavy clinical placement rotas and lab reports.
+1. **Bosco** (Year 1 BSc Radiography, PolyU) — Heavy clinical placement rotas and lab reports.
 2. **Emily** (Year 2 BEng Computer Science, HKUST) — Coding project milestones and algorithm quizzes.
 3. **Kevin** (Year 1 BBA Marketing, CUHK) — Group presentation decks and case competitions.
 4. **Wing** (Year 4 BSc Nursing, PolyU) — Hospital clinical shifts and licensing exams.

@@ -216,7 +216,7 @@ def write_markdown_report(summary: dict, promo: dict, inj: dict, personas: dict,
 
 ### 2.3 Multi-Persona Deadline Extraction `[Simulated]`
 Evaluated across 5 diverse AI-generated student personas representing distinct university disciplines:
-1. **Bosco** (Year 3 BSc Radiography, PolyU) — Heavy clinical placement rotas and lab reports.
+1. **Bosco** (Year 1 BSc Radiography, PolyU) — Heavy clinical placement rotas and lab reports.
 2. **Emily** (Year 2 BEng Computer Science, HKUST) — Coding project milestones and algorithm quizzes.
 3. **Kevin** (Year 1 BBA Marketing, CUHK) — Group presentation decks and case competitions.
 4. **Wing** (Year 4 BSc Nursing, PolyU) — Hospital clinical shifts and licensing exams.
