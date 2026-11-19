@@ -19,6 +19,7 @@ from secretary.bot.messages import fit_message
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM, LLMClient
 from secretary.pipeline.collect import collect_all
+from secretary.store import repo
 from secretary.store.db import connect
 
 log = logging.getLogger("secretary.bot")
@@ -128,6 +129,8 @@ class SecretaryBot(discord.Client):
         def build() -> tuple[str | None, list[int]]:
             conn = connect(self.settings.db_path)
             try:
+                if repo.is_paused(conn):  # paused: no alerts, mark nothing
+                    return None, []
                 return commands.urgent_alert_text(conn, now=now, tz=self.settings.tz)
             finally:
                 conn.close()
@@ -138,7 +141,6 @@ class SecretaryBot(discord.Client):
         await self._dm_owner(text)  # mark alerted only after the send succeeded
 
         def mark() -> None:
-            from secretary.store import repo
             conn = connect(self.settings.db_path)
             try:
                 repo.mark_alerted(conn, ids, now=now)

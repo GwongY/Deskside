@@ -154,3 +154,21 @@ def test_collect_tick_leaves_unalerted_when_send_fails(settings, monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(bot._collect_tick())
     assert _unalerted(settings) == 1
+
+
+def test_collect_tick_sends_nothing_and_marks_nothing_while_paused(settings, monkeypatch):
+    bot = _bot_with_urgent_item(settings, monkeypatch)
+    conn = connect(settings.db_path)
+    try:
+        repo.set_paused(conn, True)
+    finally:
+        conn.close()
+    sent = []
+
+    async def dm(text):
+        sent.append(text)
+
+    bot._dm_owner = dm
+    asyncio.run(bot._collect_tick())
+    assert sent == []
+    assert _unalerted(settings) == 1
