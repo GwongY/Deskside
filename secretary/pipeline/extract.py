@@ -54,7 +54,8 @@ SYSTEM_PROMPT = (
 
 _WS = re.compile(r"\s+")
 _DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
-_HAS_CLOCK = re.compile(r"\d{1,2}[:.]\d{2}|\b\d{1,2}\s*(am|pm)\b", re.IGNORECASE)
+# H:MM or H.MM (not the start/middle of a dotted date like 27.11.2026), or 9am / 9 pm.
+_HAS_CLOCK = re.compile(r"(?<![\d.])\d{1,2}[:.]\d{2}(?!\d|\.\d)|\b\d{1,2}\s*(am|pm)\b", re.IGNORECASE)
 
 
 def _norm(s: str) -> str:
@@ -66,11 +67,18 @@ def evidence_is_verbatim(quote: str, source_text: str) -> bool:
     return len(q) >= 3 and q in _norm(source_text)
 
 
+def _states_time(dt: datetime, source_text: str, tz: ZoneInfo) -> bool:
+    local = dt.astimezone(tz) if dt.tzinfo else dt
+    pattern = rf"(?<!\d)0?{local.hour}:{local.minute:02d}(?!\d)"
+    return bool(re.search(pattern, source_text))
+
+
 def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime,
-              evidence: str) -> tuple[datetime | None, bool]:
+              evidence: str, source_text: str = "") -> tuple[datetime | None, bool]:
     """Return (aware datetime or None, time_known). Unparseable -> (None, False).
 
-    A clock time counts as known only if the source evidence actually contains one;
+    A clock time counts as known only if the evidence quote contains a clock time, or the
+    full source text literally states the parsed HH:MM (also H:MM);
     otherwise the date is kept at midnight and time_known is False (never invent a time).
     """
     if not value or not value.strip():
@@ -89,7 +97,7 @@ def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime,
             dt = dateparser.parse(v, dayfirst=True, default=base)
         except (ValueError, OverflowError):
             return None, False
-    time_known = bool(_HAS_CLOCK.search(evidence))
+    time_known = bool(_HAS_CLOCK.search(evidence)) or _states_time(dt, source_text, tz)
     if not time_known:
         dt = dt.replace(hour=0, minute=0, second=0, microsecond=0)
     if dt.tzinfo is None:
@@ -113,7 +121,8 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
         if not evidence_is_verbatim(e.evidence_quote, text):
             dropped += 1
             continue
-        due, time_known = parse_due(e.due_at, tz=tz, reference=received, evidence=e.evidence_quote)
+        due, time_known = parse_due(e.due_at, tz=tz, reference=received, evidence=e.evidence_quote,
+                                  source_text=text)
         key = (e.type, due, _norm(e.title)) if due else (e.type, _norm(e.title))
         if key in seen:
             dropped += 1

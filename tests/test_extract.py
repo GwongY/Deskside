@@ -113,3 +113,33 @@ def test_extract_does_not_invent_a_time_the_source_lacks():
     it_ = item(due_at="2026-11-27T23:59", evidence_quote="Lab Report 2 is due on Friday 27 Nov")
     (row,), _ = run(FakeLLM(it_), text=text)
     assert (row.due_at, row.time_known) == (datetime(2026, 11, 27, tzinfo=TZ), False)
+
+
+def test_parse_due_clock_stated_elsewhere_in_source_is_known():
+    quote = "please submit Lab Report 2 on Blackboard"
+    source = "Lab Report 2 due Fri 27 Nov 2026 23:59. " + quote
+    assert parse_due("2026-11-27T23:59", tz=TZ, reference=NOW, evidence=quote, source_text=source) == (
+        datetime(2026, 11, 27, 23, 59, tzinfo=TZ), True)
+
+
+def test_parse_due_clock_missing_from_source_is_unknown():
+    quote = "please submit Lab Report 2 on Blackboard"
+    source = "Lab Report 2 due Fri 27 Nov 2026. " + quote
+    assert parse_due("2026-11-27T23:59", tz=TZ, reference=NOW, evidence=quote, source_text=source) == (
+        datetime(2026, 11, 27, tzinfo=TZ), False)
+
+
+def test_parse_due_accepts_unpadded_hour_in_source():
+    got = parse_due("2026-11-27T09:30", tz=TZ, reference=NOW, evidence="submit it", source_text="due 27 Nov at 9:30")
+    assert got == (datetime(2026, 11, 27, 9, 30, tzinfo=TZ), True)
+
+
+def test_parse_due_source_clock_must_not_be_part_of_a_longer_number():
+    got = parse_due("2026-11-27T09:30", tz=TZ, reference=NOW, evidence="submit it", source_text="ref 19:30 and 09:301")
+    assert got[1] is False
+
+
+def test_dotted_date_is_not_a_clock_time():
+    assert parse_due("2026-11-27T23:59", tz=TZ, reference=NOW, evidence="due 27.11.2026") == (
+        datetime(2026, 11, 27, tzinfo=TZ), False)
+    assert parse_due("2026-11-27T09:30", tz=TZ, reference=NOW, evidence="due 27 Nov 9.30am")[1] is True
