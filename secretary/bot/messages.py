@@ -162,7 +162,8 @@ def build_skipped(rows: list[sqlite3.Row], *, tz: ZoneInfo) -> str:
 def _reason_text(reason: str) -> str:
     if reason.startswith("skip:"):
         return f"you skip “{reason[5:]}”"
-    return {"promo_keyword_in_title": "promo words in the subject",
+    return {"sender_muted": "you marked this sender not relevant 3 times",
+            "promo_keyword_in_title": "promo words in the subject",
             "marketing_unsub_and_promo_keywords": "marketing mail",
             "commercial_sender": "commercial sender",
             "promo_density": "mostly promo wording"}.get(reason, reason)

@@ -25,21 +25,34 @@ from secretary.store.db import connect
 MAIL_KINDS = ("outlook",)  # course pages (Canvas, Blackboard) are never promo-filtered
 
 
-def mail_skip_decision(row: sqlite3.Row, interests: Interests) -> tuple[bool, str]:
-    """Whether a pending raw item is skipped before the LLM. Attacks are never skipped: they must
-    reach the extractor so they are flagged and the owner is warned."""
+MUTE_AFTER = 3  # "Not relevant" taps on one sender, with nothing ever kept from it
+
+
+def mail_skip_decision(row: sqlite3.Row, interests: Interests,
+                       muted: frozenset[str] | set[str] = frozenset()) -> tuple[bool, str]:
+    """Whether a pending raw item is skipped before the LLM.
+
+    Order: attacks are never skipped (they must be flagged) -> the owner's keep words always win ->
+    skip words and built-in promo rules -> senders the owner keeps dismissing.
+    """
     if row["kind"] not in MAIL_KINDS:
         return False, "course_page"
     if detect_injection(row["title"] + "\n" + row["body_text"]):
         return False, "possible_injection"
     sender = row["name"].split(":", 1)[-1]
-    return decide_mail(row["title"], row["body_text"], sender, interests)
+    skip, reason = decide_mail(row["title"], row["body_text"], sender, interests)
+    if skip or reason.startswith("keep:"):
+        return skip, reason
+    if sender.strip().casefold() in muted:
+        return True, "sender_muted"
+    return False, reason
 
 
 def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime) -> int:
     """Re-check skipped mail against the current lists; mail now wanted is extracted next collect."""
     interests = load_interests(conn)
-    back = [r["id"] for r in repo.filtered_raw_items(conn) if not mail_skip_decision(r, interests)[0]]
+    muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
+    back = [r["id"] for r in repo.filtered_raw_items(conn) if not mail_skip_decision(r, interests, muted)[0]]
     if back:
         repo.clear_filtered(conn, back)
         repo.audit(conn, "owner", "requeue_filtered", {"count": len(back)}, now=now)
@@ -69,10 +82,11 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         repo.mark_source_run(conn, source_id, status="ok", when=now)
 
     interests = load_interests(conn)
+    muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
     for row in repo.pending_raw_items(conn):
         received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
         text = row["title"] + "\n\n" + row["body_text"]
-        skip, reason = mail_skip_decision(row, interests)
+        skip, reason = mail_skip_decision(row, interests, muted)
         if skip:
             repo.mark_filtered(conn, row["id"], reason)
             stats["filtered"] += 1

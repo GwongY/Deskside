@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from secretary.safety.tiers import assert_tier_allowed
@@ -87,3 +87,34 @@ def execute_approved_action(action: dict[str, Any], *, approved: bool = False) -
         "action_id": action.get("id"),
         "kind": action.get("kind"),
     }
+
+
+def _ics_text(text: str) -> str:
+    """RFC 5545 TEXT escaping: a newline in a mail title can never start a new calendar property."""
+    return (text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+            .replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n"))
+
+
+def item_ics(*, item_id: int, title: str, course: str | None, due_at: datetime, time_known: bool,
+             evidence_quote: str, now: datetime) -> bytes:
+    """One calendar event for an item. With no stated clock time it is an all-day event, so the
+    calendar never shows a time the source did not give."""
+    summary = f"[{course}] {title}" if course else title
+    if time_known:
+        start = due_at.astimezone(timezone.utc)
+        when = [f"DTSTART:{start:%Y%m%dT%H%M%SZ}", f"DTEND:{start:%Y%m%dT%H%M%SZ}"]
+    else:
+        day = due_at.date()
+        when = [f"DTSTART;VALUE=DATE:{day:%Y%m%d}",
+                f"DTEND;VALUE=DATE:{date.fromordinal(day.toordinal() + 1):%Y%m%d}"]
+    lines = [
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Campus Secretary Agent//EN", "CALSCALE:GREGORIAN",
+        "BEGIN:VEVENT",
+        f"UID:item-{item_id}@campus-secretary.local",  # same item -> same UID: re-adding updates, not duplicates
+        f"DTSTAMP:{now.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",
+        *when,
+        f"SUMMARY:{_ics_text(summary)[:200]}",
+        f"DESCRIPTION:{_ics_text('From: ' + evidence_quote)[:500]}",
+        "END:VEVENT", "END:VCALENDAR",
+    ]
+    return ("\r\n".join(lines) + "\r\n").encode("utf-8")

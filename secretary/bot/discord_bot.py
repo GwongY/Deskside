@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import io
 import logging
 from typing import Callable
 
@@ -15,6 +16,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from secretary.bot import commands
+from secretary.bot.buttons import ItemButton, item_view
 from secretary.bot.messages import fit_message
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
@@ -197,9 +199,42 @@ class SecretaryBot(discord.Client):
             await run(interaction, lambda c, now: commands.cmd_skipped(c, s, now=now))
 
     # ---- scheduled work -------------------------------------------------
-    async def _dm_owner(self, text: str) -> None:
+    async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
         user = await self.fetch_user(self.settings.discord_owner_id)
-        await user.send(fit_message(text))
+        if view is None:
+            await user.send(fit_message(text))
+        else:
+            await user.send(fit_message(text), view=view)
+
+    async def handle_item_button(self, interaction: discord.Interaction, act: str, item_id: int) -> None:
+        """Done / Calendar / Not relevant taps. Owner-only, like every command."""
+        if not commands.is_owner(interaction.user.id, self.settings):
+            log.warning("Rejected button from non-owner user id %s", interaction.user.id)
+            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        now = self._now()
+
+        def work() -> tuple[str, str | None, bytes | None]:
+            conn = connect(self.settings.db_path)
+            try:
+                if act == "cal":
+                    return commands.cmd_add_to_calendar(conn, item_id, now=now)
+                fn = commands.cmd_done if act == "done" else commands.cmd_not_relevant
+                return fn(conn, item_id, now=now), None, None
+            finally:
+                conn.close()
+
+        try:
+            text, filename, data = await asyncio.to_thread(work)
+        except Exception as e:  # noqa: BLE001 - type only: messages may hold private text
+            log.error("button %s failed: %s", act, type(e).__name__)
+            text, filename, data = "Something went wrong; check the console.", None, None
+        if data is not None:
+            await interaction.followup.send(text, file=discord.File(io.BytesIO(data), filename=filename),
+                                            ephemeral=True)
+        else:
+            await interaction.followup.send(text, ephemeral=True)
 
     async def _collect_tick(self) -> None:
         now = self._now()
@@ -229,7 +264,7 @@ class SecretaryBot(discord.Client):
                 conn.close()
 
         for kind, text, ids in await asyncio.to_thread(build):
-            await self._dm_owner(text)  # mark alerted only after this message was sent
+            await self._dm_owner(text, item_view(ids))  # mark alerted only after this message was sent
             await asyncio.to_thread(mark, kind, ids)
 
     async def _digest_tick(self) -> None:
@@ -255,6 +290,7 @@ class SecretaryBot(discord.Client):
             log.error("%s failed: %s", name, type(e).__name__)
 
     async def setup_hook(self) -> None:
+        self.add_dynamic_items(ItemButton)  # buttons on old messages keep working after a restart
         await self.tree.sync()
         self.collect_loop.before_loop(self.wait_until_ready)
         self.digest_loop.before_loop(self.wait_until_ready)

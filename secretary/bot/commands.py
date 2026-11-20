@@ -60,11 +60,61 @@ def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -
                                  routine=prefs.load_routine(conn, settings))
 
 
+def _sender_of(row: sqlite3.Row) -> str | None:
+    """The mail sender an item came from, or None for course pages (never muted)."""
+    return row["source_name"].split(":", 1)[-1] if row and row["kind"] == "outlook" else None
+
+
 def cmd_done(conn: sqlite3.Connection, item_id: int, *, now: datetime) -> str:
+    row = repo.item_with_source(conn, item_id)
     if not repo.mark_done(conn, item_id):
         return f"No active item #{item_id}."
+    if sender := _sender_of(row):
+        repo.record_sender_feedback(conn, sender, kept=True, now=now)  # useful mail: never auto-mute it
     repo.audit(conn, "owner", "done", {"item_id": item_id}, now=now)
     return f"Marked #{item_id} as done."
+
+
+def cmd_not_relevant(conn: sqlite3.Connection, item_id: int, *, now: datetime) -> str:
+    """Hide an item; after MUTE_AFTER of these from one sender (and nothing kept), skip that sender."""
+    from secretary.pipeline.collect import MUTE_AFTER
+
+    row = repo.item_with_source(conn, item_id)
+    if not repo.dismiss_item(conn, item_id):
+        return f"No active item #{item_id}."
+    repo.audit(conn, "owner", "not_relevant", {"item_id": item_id}, now=now)
+    sender = _sender_of(row)
+    if not sender:
+        return f"Hidden #{item_id}."
+    fb = repo.record_sender_feedback(conn, sender, kept=False, now=now)
+    if fb["kept_count"] == 0 and fb["dismissed_count"] >= MUTE_AFTER:
+        return (f"Hidden #{item_id}. Mail from {messages.esc(sender)} will now be skipped "
+                f"(see /skipped; `/interests keep:` a word to let some through).")
+    if fb["kept_count"] == 0:
+        return f"Hidden #{item_id} ({fb['dismissed_count']} of {MUTE_AFTER} before this sender is muted)."
+    return f"Hidden #{item_id}."
+
+
+def cmd_add_to_calendar(conn: sqlite3.Connection, item_id: int, *, now: datetime
+                        ) -> tuple[str, str | None, bytes | None]:
+    """T2, approved by the owner's own tap: record the action, return (reply, filename, .ics bytes).
+    Nothing is written to any calendar by the agent; the owner opens the file themselves."""
+    from secretary.pipeline.actions import item_ics
+
+    row = repo.item_with_source(conn, item_id)
+    if not row or row["status"] != "active" or not row["due_at"] or row["type"] not in ("deadline", "event"):
+        return f"#{item_id} has no date to add.", None, None
+    if row["suspicious"]:
+        return f"#{item_id} is flagged suspicious; not exported.", None, None
+    ics = item_ics(item_id=item_id, title=row["title"], course=row["course"],
+                   due_at=datetime.fromisoformat(row["due_at"]), time_known=bool(row["time_known"]),
+                   evidence_quote=row["evidence_quote"], now=now)
+    action_id = repo.create_action(conn, kind="export_ics", payload={"item_id": item_id}, proposed_at=now)
+    repo.decide_action(conn, action_id, "approved", decided_at=now, result="ics sent to owner")
+    if sender := _sender_of(row):
+        repo.record_sender_feedback(conn, sender, kept=True, now=now)
+    note = "" if row["time_known"] else " No time was given, so it is an all-day event."
+    return f"Open the file to add #{item_id} to your calendar.{note}", f"item-{item_id}.ics", ics
 
 
 def cmd_pause(conn: sqlite3.Connection, *, now: datetime) -> str:

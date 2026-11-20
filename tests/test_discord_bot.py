@@ -147,7 +147,7 @@ def test_collect_tick_dms_then_marks_alerted(settings, monkeypatch):
     bot = _bot_with_urgent_item(settings, monkeypatch)
     sent = []
 
-    async def dm(text):
+    async def dm(text, view=None):
         sent.append(text)
 
     bot._dm_owner = dm
@@ -159,7 +159,7 @@ def test_collect_tick_dms_then_marks_alerted(settings, monkeypatch):
 def test_collect_tick_leaves_unalerted_when_send_fails(settings, monkeypatch):
     bot = _bot_with_urgent_item(settings, monkeypatch)
 
-    async def dm(text):
+    async def dm(text, view=None):
         raise RuntimeError("discord down")
 
     bot._dm_owner = dm
@@ -177,7 +177,7 @@ def test_collect_tick_sends_nothing_and_marks_nothing_while_paused(settings, mon
         conn.close()
     sent = []
 
-    async def dm(text):
+    async def dm(text, view=None):
         sent.append(text)
 
     bot._dm_owner = dm
@@ -199,7 +199,7 @@ def test_collect_tick_delivers_every_urgent_item_in_order_and_marks_per_message(
     bot = SecretaryBot(settings, FakeLLM(), now_fn=lambda: NOW)
     sent = []
 
-    async def dm(text):
+    async def dm(text, view=None):
         assert len(text) <= 2000
         sent.append(text)
 
@@ -225,7 +225,7 @@ def test_collect_tick_marks_only_sent_chunks_when_a_later_send_fails(settings, m
     bot = SecretaryBot(settings, FakeLLM(), now_fn=lambda: NOW)
     calls = []
 
-    async def dm(text):
+    async def dm(text, view=None):
         calls.append(text)
         if len(calls) == 2:
             raise RuntimeError("discord down")

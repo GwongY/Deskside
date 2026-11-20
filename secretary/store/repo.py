@@ -219,6 +219,37 @@ def suspicious_items(conn: sqlite3.Connection, *, since: datetime) -> list[sqlit
     ).fetchall()
 
 
+def item_with_source(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        """SELECT i.*, s.kind AS kind, s.name AS source_name FROM item i
+           JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id WHERE i.id = ?""",
+        (item_id,),
+    ).fetchone()
+
+
+def record_sender_feedback(conn: sqlite3.Connection, sender: str, *, kept: bool, now: datetime) -> sqlite3.Row:
+    key = sender.strip().casefold()
+    conn.execute(
+        """INSERT INTO sender_feedback(sender, dismissed_count, kept_count, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(sender) DO UPDATE SET dismissed_count = dismissed_count + excluded.dismissed_count,
+             kept_count = kept_count + excluded.kept_count, updated_at = excluded.updated_at""",
+        (key, 0 if kept else 1, 1 if kept else 0, utc_iso(now)),
+    )
+    conn.commit()
+    return conn.execute("SELECT * FROM sender_feedback WHERE sender = ?", (key,)).fetchone()
+
+
+def muted_senders(conn: sqlite3.Connection, *, threshold: int) -> set[str]:
+    """Senders the owner dismissed `threshold`+ times and never kept anything from."""
+    return {r["sender"] for r in conn.execute(
+        "SELECT sender FROM sender_feedback WHERE dismissed_count >= ? AND kept_count = 0", (threshold,))}
+
+
+def dismiss_item(conn: sqlite3.Connection, item_id: int) -> bool:
+    """'Not relevant': the item leaves every list (stored as done; the audit log says why)."""
+    return mark_done(conn, item_id)
+
+
 def mark_done(conn: sqlite3.Connection, item_id: int) -> bool:
     cur = conn.execute("UPDATE item SET status = 'done' WHERE id = ? AND status = 'active'", (item_id,))
     conn.commit()
