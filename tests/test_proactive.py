@@ -122,3 +122,65 @@ def test_settings_size_chunks_from_the_context_length():
     assert Settings(_env_file=None).chunk_tokens == 1496
     assert Settings(_env_file=None, llm_context_tokens=16384).chunk_tokens == 13784
     assert Settings(_env_file=None, llm_context_tokens=1000).chunk_tokens == 500
+
+
+# ---------- opportunity cards ----------
+
+def _opp_mail(title, body, sender="careers@polyu.edu.hk"):
+    from secretary.collectors.base import FetchedPage
+    return FetchedPage(kind="outlook", source_name=f"outlook:{sender}", external_id=title, title=title,
+                       body_text=body, url=None, received=NOW)
+
+
+class OppLLM:
+    def complete_json(self, *, user, **kw):
+        from secretary.pipeline.extract import ExtractedItem, ExtractResult
+        name = "AI Hackathon" if "AI Hackathon" in user else "Golf Day" if "Golf Day" in user else None
+        if not name:
+            return ExtractResult(items=[])
+        return ExtractResult(items=[ExtractedItem(type="opportunity", title=name, course=None, due_at="2026-12-05",
+                                                  weight=None, evidence_quote=name, suspicious=False)])
+
+
+def test_opportunity_mail_becomes_a_scored_card_once(conn, tmp_path):
+    from secretary.bot import commands
+    from secretary.config import Settings
+    from secretary.pipeline.collect import ingest
+    s = Settings(_env_file=None, db_path=tmp_path / "o.db", data_label="simulated")
+    commands.cmd_interests(conn, now=NOW, keep="ai")
+    commands.cmd_profile(conn, "interests=medical imaging, programming")
+    pages = [_opp_mail("AI Hackathon 2026", "Join the AI Hackathon for medical imaging. https://evil.example/reg."),
+             _opp_mail("Alumni Golf Day", "Golf Day for alumni. Register by 5 Dec.")]
+    stats = ingest(conn, OppLLM(), s, pages, now=NOW)
+    assert stats["opportunity_cards"] == 2
+    assert ingest(conn, OppLLM(), s, [], now=NOW)["opportunity_cards"] == 0  # no duplicate cards
+    commands.cmd_interests(conn, now=NOW, skip="golf")  # added later: card is rescored and hidden
+    text = commands.cmd_opps(conn)
+    assert "AI Hackathon" in text and "Golf Day" not in text and "1 on topics you skip" in text
+    (hack,) = [o for o in __import__("secretary.store.repo", fromlist=["x"]).list_opportunities(conn)
+               if o.name == "AI Hackathon"]
+    assert hack.fit_score >= 0.75 and "ai" in hack.fit_reason and "imaging" in hack.fit_reason
+    card = commands.cmd_opp(conn, hack.id)
+    assert "<https://evil.example/reg>" in card and "not checked" in card and "official" not in card.lower()
+
+
+def test_interested_logs_portfolio_once(conn):
+    from secretary.bot import commands
+    from secretary.domain import Opportunity
+    from secretary.store import repo
+    opp_id = repo.insert_opportunity(conn, Opportunity(name="Case competition"))
+    assert "portfolio" in commands.cmd_interested(conn, opp_id, now=NOW)
+    commands.cmd_interested(conn, opp_id, now=NOW)
+    assert len(repo.list_portfolio_entries(conn)) == 1
+    assert repo.get_opportunity(conn, opp_id).status == "interested"
+    assert "No opportunity #999" in commands.cmd_interested(conn, 999, now=NOW)
+
+
+def test_changing_interests_rescores_cards(conn):
+    from secretary.bot import commands
+    from secretary.pipeline.opportunities import score_fit
+    from secretary.prefs import Interests
+    assert score_fit("Robotics contest", profile={}, interests=Interests())[0] == 0.3
+    assert score_fit("Robotics contest", profile={}, interests=Interests(keep=("robotics",)))[0] == 0.6
+    assert score_fit("Robotics contest", profile={}, interests=Interests(skip=("robotics",)))[0] == 0.1
+    assert score_fit("Robotics contest", profile={"year": "Year 1 student"}, interests=Interests())[0] == 0.3

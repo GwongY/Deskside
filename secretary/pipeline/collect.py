@@ -14,6 +14,7 @@ from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.extract import extract_from_text
 from secretary.pipeline.filter import decide_mail
+from secretary.pipeline.opportunities import sync_opportunity_cards
 from secretary.prefs import Interests, load_interests
 from secretary.safety.untrusted import detect_injection
 from secretary.store import repo
@@ -94,6 +95,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         stats["items"] += len(items)
         stats["dropped"] += dropped
 
+    stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
     repo.audit(conn, "collector", "ingest", stats, now=now)
     return stats
 

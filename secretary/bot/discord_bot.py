@@ -41,6 +41,7 @@ COMMAND_NAMES = (
     "routine",
     "interests",
     "skipped",
+    "interested",
 )
 NOT_AUTHORISED = "Not authorised."
 
@@ -183,6 +184,12 @@ class SecretaryBot(discord.Client):
                             skip: str | None = None, remove: str | None = None):
             await run(interaction, lambda c, now: commands.cmd_interests(
                 c, now=now, keep=keep, skip=skip, remove=remove))
+
+        @self.tree.command(name="interested", description="Track an opportunity and add it to your portfolio")
+        @app_commands.describe(opp_id="The opportunity # from /opps")
+        @deco
+        async def interested(interaction: discord.Interaction, opp_id: int):
+            await run(interaction, lambda c, now: commands.cmd_interested(c, opp_id, now=now))
 
         @self.tree.command(name="skipped", description="Mail the promo filter skipped (last 3 days)")
         @deco

@@ -70,7 +70,7 @@ def _items(conn):
 
 def test_all_five_fixtures_ingest(conn, settings, pages):
     stats = ingest(conn, FakeLLM(), settings, pages, now=NOW)
-    assert stats == {"pages": 5, "new": 5, "extracted": 5, "items": 5, "dropped": 0, "errors": 0, "filtered": 0}
+    assert stats == {"pages": 5, "new": 5, "extracted": 5, "items": 5, "dropped": 0, "errors": 0, "filtered": 0, "opportunity_cards": 0}
     by_ext = {r["external_id"]: r for r in _items(conn)}
     lab = by_ext["canvas-rs1010-ann-201"]
     assert lab["due_at"] == "2026-11-27T15:59:00+00:00" and lab["time_known"] == 1

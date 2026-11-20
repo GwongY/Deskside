@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
+from secretary.pipeline.opportunities import rescore_all
 from secretary.store import repo
 
 URGENT_WITHIN = timedelta(hours=48)
@@ -95,9 +96,30 @@ def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
     return messages.build_urgent(rows, now=now, tz=tz) if rows else []
 
 
+OPPS_SHOWN = 15
+
+
 def cmd_opps(conn: sqlite3.Connection) -> str:
-    opps = repo.list_opportunities(conn)
-    return messages.build_opps(opps)
+    """Open opportunities, best fit first; ones on a skipped topic (score 0.1) are left out."""
+    opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+    hidden = [o for o in opps if (o.fit_score or 0) <= 0.1]
+    shown = sorted((o for o in opps if o not in hidden), key=lambda o: -(o.fit_score or 0))[:OPPS_SHOWN]
+    text = messages.build_opps(shown)
+    if hidden:
+        text += f"\n({len(hidden)} on topics you skip are hidden.)"
+    return text
+
+
+def cmd_interested(conn: sqlite3.Connection, opp_id: int, *, now: datetime) -> str:
+    """Mark an opportunity as interested and log it in the portfolio (once)."""
+    if not repo.get_opportunity(conn, opp_id):
+        return f"No opportunity #{opp_id} found."
+    repo.update_opportunity_status(conn, opp_id, "interested")
+    entry = repo.portfolio_entry_for(conn, opp_id)
+    if entry is None:
+        entry = repo.add_portfolio_entry(conn, opportunity_id=opp_id, role="participant", outcome="interested")
+    repo.audit(conn, "owner", "opp_interested", {"opp_id": opp_id, "portfolio_id": entry}, now=now)
+    return f"Marked #{opp_id} as interested. It is in your portfolio (entry #{entry}); see /portfolio."
 
 
 def cmd_opp(conn: sqlite3.Connection, opp_id: int) -> str:
@@ -136,7 +158,8 @@ def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None) -> str:
                 updates[k.strip()] = v.strip()
         if updates:
             repo.set_profile(conn, updates)
-            return f"Updated profile fields: {', '.join(updates.keys())}."
+            rescore_all(conn)
+            return f"Updated profile fields: {', '.join(updates.keys())}. Opportunity fit scores updated."
 
     prof = repo.get_profile(conn)
     if not prof:
@@ -198,6 +221,7 @@ def cmd_interests(conn: sqlite3.Connection, *, now: datetime, keep: str | None =
     interests = prefs.update_interests(conn, keep=keep or "", skip=skip or "", remove=remove or "")
     repo.audit(conn, "owner", "interests", {"keep": len(interests.keep), "skip": len(interests.skip)}, now=now)
     back = requeue_after_prefs_change(conn, now=now)
+    rescore_all(conn)
     note = f"\n{back} skipped mail{'s' if back != 1 else ''} will be read at the next collect." if back else ""
     return "Saved.\n" + build_interests_text(interests) + note
 

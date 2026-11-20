@@ -17,7 +17,7 @@ def test_cmd_opps_and_cmd_opp(tmp_path):
 
     try:
         # Empty
-        assert "No opportunities tracked yet" in commands.cmd_opps(conn)
+        assert "No opportunities yet" in commands.cmd_opps(conn)
 
         # Insert opp
         opp = Opportunity(

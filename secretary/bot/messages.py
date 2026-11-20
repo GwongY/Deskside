@@ -200,13 +200,13 @@ def build_status(conn: sqlite3.Connection, *, tz: ZoneInfo, model: str, data_lab
 def build_opps(opps: list[Opportunity]) -> str:
     """List tracked opportunities."""
     if not opps:
-        return "No opportunities tracked yet. Use /scout or wait for collectors to discover competitions."
+        return "No opportunities yet. They appear here as mail about competitions, scholarships and internships arrives."
     lines = [f"**Discovered Opportunities ({len(opps)})**"]
     for opp in opps:
         fit = f"[fit {int(opp.fit_score * 100)}%] " if opp.fit_score is not None else ""
         dl = opp.deadline.strftime("%d %b %Y") if opp.deadline else "TBD"
         lines.append(f"• #{opp.id} {fit}**{esc(opp.name)}** (status: {opp.status}, deadline: {dl})")
-    lines.append("\nUse `/opp <id>` to view full requirements, conflicts, and actions.")
+    lines.append("\nUse `/opp <id>` for the card, `/interested <id>` to track one.")
     return fit_message("\n".join(lines))
 
 
@@ -217,7 +217,8 @@ def build_opp_card(opp: Opportunity) -> str:
         f"Organiser: {esc(opp.organiser or 'Unknown')}",
     ]
     if opp.official_url:
-        lines.append(f"URL: {opp.official_url}")
+        # From the mail, not checked: <...> stops Discord previewing it. Never call it official.
+        lines.append(f"Link in the mail (not checked, open with care): <{opp.official_url.replace('>', '')}>")
 
     if opp.deadline:
         clock = opp.deadline.strftime("%H:%M") if opp.deadline_time_known else "time not published"

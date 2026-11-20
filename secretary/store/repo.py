@@ -332,6 +332,38 @@ def update_opportunity_status(conn: sqlite3.Connection, opp_id: int, status: str
     conn.commit()
 
 
+def opportunity_items_without_card(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Active, non-suspicious opportunity items with no opportunity row, plus their raw mail."""
+    return conn.execute(
+        """SELECT i.*, r.title AS raw_title, r.body_text AS raw_body, r.url AS raw_url,
+                  s.name AS source_name, s.kind AS kind
+           FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
+           LEFT JOIN opportunity o ON o.item_id = i.id
+           WHERE i.type = 'opportunity' AND i.status = 'active' AND i.suspicious = 0 AND o.id IS NULL
+           ORDER BY i.id""",
+    ).fetchall()
+
+
+def open_opportunities_with_text(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT o.id, o.name, i.evidence_quote, r.title AS raw_title, r.body_text AS raw_body
+           FROM opportunity o LEFT JOIN item i ON i.id = o.item_id
+           LEFT JOIN raw_item r ON r.id = i.raw_item_id
+           WHERE o.status NOT IN ('dropped', 'result')""",
+    ).fetchall()
+
+
+def set_opportunity_fit(conn: sqlite3.Connection, opp_id: int, score: float, reason: str) -> None:
+    conn.execute("UPDATE opportunity SET fit_score = ?, fit_reason = ? WHERE id = ?", (score, reason, opp_id))
+    conn.commit()
+
+
+def portfolio_entry_for(conn: sqlite3.Connection, opp_id: int) -> int | None:
+    row = conn.execute("SELECT id FROM portfolio_entry WHERE opportunity_id = ? ORDER BY id LIMIT 1",
+                       (opp_id,)).fetchone()
+    return row["id"] if row else None
+
+
 # ---------- actions ----------
 
 def create_action(
