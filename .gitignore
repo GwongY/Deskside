@@ -12,5 +12,6 @@ data/
 chrome-profile/
 # real personal data stays on this PC
 eval/real_log.csv
+eval/real_review.csv
 # raw recon pages contain personal data: never commit
 recon/

@@ -1,0 +1,342 @@
+"""On-demand opportunity scouting (/scout <opp_id>) with SSRF + DNS-rebinding defense."""
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import sqlite3
+from datetime import date, datetime, timedelta
+from html.parser import HTMLParser
+from typing import Callable
+from urllib.parse import urljoin, urlparse
+from zoneinfo import ZoneInfo
+
+import httpx
+from pydantic import BaseModel
+
+from secretary.domain import Opportunity
+from secretary.llm.client import JsonLLM
+from secretary.pipeline.opportunities import score_fit
+from secretary.prefs import load_interests
+from secretary.safety.allowlist import is_allowed_url
+from secretary.safety.untrusted import UNTRUSTED_RULES, detect_injection, wrap_untrusted
+from secretary.store import repo
+
+MAX_REDIRECTS = 3
+MAX_BYTES = 200_000
+MAX_TEXT_CHARS = 8000
+FETCH_TIMEOUT_S = 10.0
+ALLOWED_PORTS = {None, 80, 443}
+BLOCKED_SUFFIXES = (".local", ".internal", ".lan")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
+
+
+class BlockedURL(ValueError):
+    """Raised when a URL fails scheme, credential, port, host, or public-IP checks."""
+
+
+class ScoutResult(BaseModel):
+    organiser: str | None = None
+    deadline: str | None = None
+    eligibility: list[str] = []
+    deliverables: list[str] = []
+    prizes: list[str] = []
+    missing_info: list[str] = []
+
+
+SCOUT_SYSTEM_PROMPT = (
+    "You extract structured facts from one public opportunity web page for a university student.\n"
+    "Return concise strings (at most 120 chars each, at most 8 items per list). Never invent facts.\n"
+    "deadline: YYYY-MM-DD or YYYY-MM-DDTHH:MM in local time ONLY if stated on the page, else null.\n"
+    "missing_info: list key details missing from the page (e.g. team size, exact deadline).\n"
+) + UNTRUSTED_RULES
+
+
+def _is_forbidden_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str)
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def check_url(url: str) -> tuple[str, str, int]:
+    """Validate URL without touching the network. Returns (scheme, hostname, port)."""
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise BlockedURL("only http and https URLs are allowed")
+    if parsed.username is not None or parsed.password is not None:
+        raise BlockedURL("credentials in URL are not allowed")
+    if not parsed.hostname:
+        raise BlockedURL("missing hostname")
+    try:
+        port = parsed.port
+    except ValueError as e:
+        raise BlockedURL("invalid port") from e
+    if port not in ALLOWED_PORTS:
+        raise BlockedURL("only ports 80 and 443 are allowed")
+    host = parsed.hostname.lower()
+    if host == "localhost" or any(host.endswith(suf) for suf in BLOCKED_SUFFIXES):
+        raise BlockedURL("local hostnames are not allowed")
+    try:
+        ip_literal = ipaddress.ip_address(host)
+    except ValueError:
+        ip_literal = None
+    if ip_literal is not None and _is_forbidden_ip(host):
+        raise BlockedURL("private or non-public IP literal")
+    effective_port = port or (443 if parsed.scheme == "https" else 80)
+    return parsed.scheme, host, effective_port
+
+
+def _resolve_public_ip(host: str, port: int) -> str:
+    """Resolve host and reject if ANY returned address is non-public (prevents DNS rebinding)."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise BlockedURL("hostname did not resolve")
+    ips: list[str] = []
+    for _fam, _type, _proto, _canon, sockaddr in infos:
+        ip_str = str(sockaddr[0])
+        if _is_forbidden_ip(ip_str):
+            raise BlockedURL("resolved to non-public IP")
+        if ip_str not in ips:
+            ips.append(ip_str)
+    return ips[0]
+
+
+def _ip_pinned_url(url: str, ip_str: str, scheme: str, port: int) -> str:
+    parsed = urlparse(url)
+    host_part = f"[{ip_str}]" if ":" in ip_str else ip_str
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = host_part if default_port else f"{host_part}:{port}"
+    path = parsed.path or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{scheme}://{netloc}{path}{query}"
+
+
+class _HTMLTextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self.chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag.lower() in ("script", "style", "noscript"):
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in ("script", "style", "noscript") and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            s = data.strip()
+            if s:
+                self.chunks.append(s)
+
+
+def html_to_text(raw: str, *, max_chars: int = MAX_TEXT_CHARS) -> str:
+    p = _HTMLTextParser()
+    p.feed(raw or "")
+    text = re.sub(r"\s+", " ", " ".join(p.chunks)).strip()
+    return text[:max_chars]
+
+
+def fetch_page(
+    url: str,
+    *,
+    resolver: Callable[[str, int], str] = _resolve_public_ip,
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    """Fetch a public HTML/text page safely: manual redirects, IP pinning + SNI, 200 KB cap.
+
+    A redirect may only go to the same host or to an allowlisted site: approval (or the allowlist)
+    covers the link the owner saw, not wherever it bounces to.
+    """
+    current = url
+    first_host = check_url(url)[1]
+    with httpx.Client(
+        follow_redirects=False,
+        timeout=FETCH_TIMEOUT_S,
+        trust_env=False,
+        transport=transport,
+    ) as client:
+        for _hop in range(MAX_REDIRECTS + 1):
+            scheme, host, port = check_url(current)
+            if host != first_host and not is_allowed_url(current):
+                raise BlockedURL("redirect to another site that was not approved")
+            ip_str = resolver(host, port)
+            pinned = _ip_pinned_url(current, ip_str, scheme, port)
+            default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+            host_header = host if default_port else f"{host}:{port}"
+            extensions = {"sni_hostname": host} if scheme == "https" else {}
+
+            with client.stream(
+                "GET",
+                pinned,
+                headers={"Host": host_header, "User-Agent": "CampusSecretaryScout/1.0"},
+                extensions=extensions,
+            ) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        raise ValueError("redirect without Location header")
+                    if _hop >= MAX_REDIRECTS:
+                        raise ValueError("too many redirects")
+                    current = urljoin(current, loc)
+                    continue
+
+                resp.raise_for_status()
+                ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                if ctype not in ("text/html", "text/plain"):
+                    raise ValueError(f"unsupported content-type: {ctype or 'unknown'}")
+
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    remaining = MAX_BYTES - len(buf)
+                    if remaining <= 0:
+                        break
+                    buf.extend(chunk[:remaining])
+                    if len(buf) >= MAX_BYTES:
+                        break
+                encoding = resp.encoding or "utf-8"
+                body = bytes(buf).decode(encoding, errors="replace")
+                return html_to_text(body) if ctype == "text/html" else body[:MAX_TEXT_CHARS]
+    raise ValueError("too many redirects")
+
+
+def _clean_list(items: list[str]) -> list[str]:
+    out: list[str] = []
+    for x in items:
+        s = re.sub(r"\s+", " ", str(x)).strip()[:120]
+        if s and s not in out:
+            out.append(s)
+        if len(out) >= 8:
+            break
+    return out
+
+
+def date_on_page(d: date, page_text: str) -> bool:
+    """True when the page writes this date in a common form: 2026-12-15, 15 Dec / 15th December,
+    December 15, 15/12/2026, 15.12.2026 or 12月15日."""
+    text = page_text.casefold()
+    day, mon = d.day, d.strftime("%b").casefold()  # "dec"; "december" starts with it
+    patterns = [
+        re.escape(d.isoformat()),
+        rf"\b0?{day}(?:st|nd|rd|th)?\s+{mon}[a-z]*\b",
+        rf"\b{mon}[a-z]*\.?\s+0?{day}(?:st|nd|rd|th)?\b",
+        rf"\b0?{day}[/.]0?{d.month}[/.](?:{d.year}|{d.year % 100:02d})\b",
+        rf"{d.month}\s*月\s*{day}\s*日",
+    ]
+    return any(re.search(p, text) for p in patterns)
+
+
+def _parse_verified_deadline(raw: str | None, *, page_text: str, tz: ZoneInfo) -> tuple[datetime | None, bool]:
+    """Accept the model's YYYY-MM-DD[THH:MM] only if that date is written on the page."""
+    if not raw:
+        return None, False
+    val = raw.strip()
+    if _ISO_DATETIME.fullmatch(val):
+        dt = datetime.fromisoformat(val).replace(tzinfo=tz)
+        return (dt, True) if date_on_page(dt.date(), page_text) else (None, False)
+    if _ISO_DATE.fullmatch(val):
+        d = date.fromisoformat(val)
+        if not date_on_page(d, page_text):
+            return None, False
+        return datetime(d.year, d.month, d.day, tzinfo=tz), False
+    return None, False
+
+
+def _rescore_fit(conn: sqlite3.Connection, opp: Opportunity, page_text: str) -> tuple[float, str]:
+    """Fit against the page text, with the same scoring as mail-based cards."""
+    return score_fit(f"{opp.name}\n{page_text}", profile=repo.get_profile(conn),
+                     interests=load_interests(conn))
+
+
+def run_scout(
+    conn: sqlite3.Connection,
+    llm: JsonLLM,
+    opp_id: int,
+    *,
+    now: datetime,
+    tz: ZoneInfo,
+    fetcher: Callable[[str], str] = fetch_page,
+) -> Opportunity:
+    """Fetch, extract, clash-check, and persist scouted opportunity details."""
+    opp = repo.get_opportunity(conn, opp_id)
+    if not opp:
+        raise LookupError(f"No opportunity #{opp_id}")
+    if not opp.official_url:
+        raise ValueError("Opportunity has no URL")
+
+    _scheme, host, _port = check_url(opp.official_url)
+    raw_page = fetcher(opp.official_url)
+    text = html_to_text(raw_page) if "<" in raw_page and ">" in raw_page else raw_page[:MAX_TEXT_CHARS]
+
+    result = llm.complete_json(
+        system=SCOUT_SYSTEM_PROMPT,
+        user=wrap_untrusted(text, f"web:{host}"),
+        schema=ScoutResult,
+        step="scout",
+        private=True,
+    )
+
+    missing = _clean_list(result.missing_info)
+    if detect_injection(text):
+        note = "page contains instructions aimed at AI assistants"
+        if note not in missing:
+            missing = (missing + [note])[:8]
+
+    new_dl, new_tk = _parse_verified_deadline(result.deadline, page_text=text, tz=tz)
+    final_dl = new_dl if new_dl is not None else opp.deadline
+    final_tk = new_tk if new_dl is not None else opp.deadline_time_known
+
+    conflicts: list[str] = []
+    if final_dl is not None:
+        window_start = final_dl - timedelta(hours=48)
+        window_end = final_dl + timedelta(hours=48)
+        for row in repo.items_due_between(conn, window_start, window_end):
+            if row["type"] != "deadline":
+                continue
+            due_local = datetime.fromisoformat(row["due_at"]).astimezone(tz)
+            course = f"[{row['course']}] " if row["course"] else ""
+            conflicts.append(f"Clashes within 48h: {course}{row['title']} ({due_local:%a %d %b})")
+
+    fit_score, fit_reason = _rescore_fit(conn, opp, text)
+    organiser = result.organiser.strip()[:120] if result.organiser and result.organiser.strip() else None
+
+    repo.update_opportunity_scout(
+        conn,
+        opp_id,
+        organiser=organiser,
+        deadline=final_dl,
+        deadline_time_known=final_tk,
+        eligibility=_clean_list(result.eligibility),
+        deliverables=_clean_list(result.deliverables),
+        prizes=_clean_list(result.prizes),
+        conflicts=conflicts[:8],
+        missing_items=missing,
+        fit_score=fit_score,
+        fit_reason=fit_reason,
+    )
+    repo.audit(
+        conn,
+        "owner",
+        "scout_done",
+        {
+            "opp_id": opp_id,
+            "eligibility": len(result.eligibility),
+            "deliverables": len(result.deliverables),
+            "conflicts": len(conflicts),
+            "missing": len(missing),
+        },
+        now=now,
+    )
+    updated = repo.get_opportunity(conn, opp_id)
+    assert updated is not None
+    return updated

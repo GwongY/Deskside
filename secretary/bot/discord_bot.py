@@ -1,7 +1,7 @@
-"""Thin Discord wiring: owner-only slash commands, urgent alerts and the daily digest.
+"""Thin Discord wiring: owner-only slash commands, urgent alerts, daily digest and weekly review.
 
-All logic lives in bot/commands.py and bot/messages.py; blocking work (SQLite + LLM) runs in a
-worker thread with its own connection. Never log the token, email bodies or cookies.
+All logic lives in bot/commands.py and bot/messages.py; blocking work (SQLite + LLM + network)
+runs in a worker thread with its own connection. Never log the token, email bodies or cookies.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from secretary.bot import commands
+from secretary.bot.action_buttons import ActionButton, action_view
 from secretary.bot.buttons import ItemButton, item_view
 from secretary.bot.messages import fit_message
 from secretary.config import Settings
@@ -31,12 +32,14 @@ COMMAND_NAMES = (
     "today",
     "week",
     "digest",
+    "weekly",
     "done",
     "pause",
     "resume",
     "status",
     "opps",
     "opp",
+    "scout",
     "plan",
     "snooze",
     "draft",
@@ -120,6 +123,11 @@ class SecretaryBot(discord.Client):
         async def digest(interaction: discord.Interaction):
             await run(interaction, lambda c, now: commands.cmd_digest(c, s, now=now, llm=self.llm))
 
+        @self.tree.command(name="weekly", description="Send the Sunday weekly review now")
+        @deco
+        async def weekly(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_weekly(c, s, now=now, llm=self.llm))
+
         @self.tree.command(name="done", description="Mark an item as done")
         @app_commands.describe(item_id="The #number shown next to the item")
         @deco
@@ -151,6 +159,35 @@ class SecretaryBot(discord.Client):
         @deco
         async def opp(interaction: discord.Interaction, opp_id: int):
             await run(interaction, lambda c, now: commands.cmd_opp(c, opp_id))
+
+        @self.tree.command(name="scout", description="Read an opportunity link and fill its card")
+        @app_commands.describe(opp_id="The opportunity # from /opps")
+        @deco
+        async def scout(interaction: discord.Interaction, opp_id: int):
+            if not commands.is_owner(interaction.user.id, s):
+                log.warning("Rejected command from non-owner user id %s", interaction.user.id)
+                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            now = self._now()
+
+            def work() -> tuple[str, int | None]:
+                conn = connect(s.db_path)
+                try:
+                    return commands.cmd_scout(conn, s, opp_id, now=now, llm=self.llm)
+                finally:
+                    conn.close()
+
+            try:
+                text, action_id = await asyncio.to_thread(work)
+            except Exception as e:  # noqa: BLE001
+                log.error("scout command failed: %s", type(e).__name__)
+                text, action_id = "Something went wrong; check the console.", None
+            view = action_view(action_id)
+            if view is None:
+                await interaction.followup.send(fit_message(text), ephemeral=True)
+            else:
+                await interaction.followup.send(fit_message(text), view=view, ephemeral=True)
 
         @self.tree.command(name="plan", description="Show workload plan, clashes, and suggested prep blocks")
         @app_commands.describe(days="Days into the future to analyze (default 14)")
@@ -252,6 +289,31 @@ class SecretaryBot(discord.Client):
         else:
             await interaction.followup.send(text, ephemeral=True)
 
+    async def handle_action_button(self, interaction: discord.Interaction, act: str, action_id: int) -> None:
+        """Approve / Reject taps on pending T2 actions (e.g. scout_url). Owner-only."""
+        if not commands.is_owner(interaction.user.id, self.settings):
+            log.warning("Rejected action button from non-owner user id %s", interaction.user.id)
+            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        now = self._now()
+
+        def work() -> str:
+            conn = connect(self.settings.db_path)
+            try:
+                return commands.cmd_handle_action(
+                    conn, self.settings, act, action_id, now=now, llm=self.llm
+                )
+            finally:
+                conn.close()
+
+        try:
+            text = fit_message(await asyncio.to_thread(work))
+        except Exception as e:  # noqa: BLE001
+            log.error("action button %s failed: %s", act, type(e).__name__)
+            text = "Something went wrong; check the console."
+        await interaction.followup.send(text, ephemeral=True)
+
     async def _collect_tick(self) -> None:
         now = self._now()
         stats = await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True) or {}
@@ -289,16 +351,20 @@ class SecretaryBot(discord.Client):
         if self.settings.discord_owner_id == 0:
             return
 
-        def build() -> str | None:
+        def build() -> tuple[str | None, str | None]:
             conn = connect(self.settings.db_path)
             try:
-                return commands.scheduled_digest(conn, self.settings, now=now, llm=self.llm)
+                daily = commands.scheduled_digest(conn, self.settings, now=now, llm=self.llm)
+                weekly = commands.scheduled_weekly(conn, self.settings, now=now, llm=self.llm)
+                return daily, weekly
             finally:
                 conn.close()
 
-        text = await asyncio.to_thread(build)  # None: not a digest minute, or already sent today
-        if text:
-            await self._dm_owner(text)
+        daily, weekly = await asyncio.to_thread(build)
+        if daily:
+            await self._dm_owner(daily)
+        if weekly:
+            await self._dm_owner(weekly)
 
     async def _guarded(self, name: str, tick: Callable) -> None:
         try:
@@ -307,7 +373,7 @@ class SecretaryBot(discord.Client):
             log.error("%s failed: %s", name, type(e).__name__)
 
     async def setup_hook(self) -> None:
-        self.add_dynamic_items(ItemButton)  # buttons on old messages keep working after a restart
+        self.add_dynamic_items(ItemButton, ActionButton)  # buttons on old messages keep working after a restart
         await self.tree.sync()
         self.collect_loop.before_loop(self.wait_until_ready)
         self.digest_loop.before_loop(self.wait_until_ready)

@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import briefing
+from secretary.pipeline import briefing, live_scout, weekly_review
 from secretary.pipeline.opportunities import rescore_all
+from secretary.safety.allowlist import is_allowed_url
 from secretary.store import repo
 
 URGENT_WITHIN = timedelta(hours=48)
@@ -65,6 +67,102 @@ def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         summary = briefing.write_summary(llm, briefing.collect_facts(conn, now=now, tz=settings.tz))
     return messages.build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn),
                                  routine=prefs.load_routine(conn, settings), summary=summary)
+
+
+def cmd_weekly(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
+               llm: JsonLLM | None = None) -> str:
+    """On-demand Sunday-style weekly review."""
+    use_llm = llm if (llm is not None and not repo.is_paused(conn)) else None
+    return weekly_review.build_weekly_review(conn, now=now, tz=settings.tz, llm=use_llm)
+
+
+def scheduled_weekly(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
+                     llm: JsonLLM | None = None) -> str | None:
+    """The weekly review text if it is due now (Sundays 20:00-20:30 local, once per ISO week)."""
+    return weekly_review.scheduled_weekly(conn, settings, now=now, llm=llm)
+
+
+def cmd_scout(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    opp_id: int,
+    *,
+    now: datetime,
+    llm: JsonLLM | None = None,
+    fetcher: Callable[[str], str] = live_scout.fetch_page,
+) -> tuple[str, int | None]:
+    """Scout an opportunity URL on demand. Returns (reply text, pending action id or None)."""
+    opp = repo.get_opportunity(conn, opp_id)
+    if not opp:
+        return f"No opportunity #{opp_id} found.", None
+    if not opp.official_url:
+        return f"Opportunity #{opp_id} has no link to check.", None
+    try:
+        live_scout.check_url(opp.official_url)
+    except live_scout.BlockedURL:
+        return f"Cannot open that link for #{opp_id} (blocked address).", None
+
+    if is_allowed_url(opp.official_url):
+        if llm is None:
+            return "Could not read that page (NoModelConfigured).", None
+        try:
+            updated = live_scout.run_scout(
+                conn, llm, opp_id, now=now, tz=settings.tz, fetcher=fetcher
+            )
+        except Exception as e:  # noqa: BLE001
+            return f"Could not read that page ({type(e).__name__}).", None
+        return messages.build_opp_card(updated), None
+
+    action_id = repo.create_action(
+        conn,
+        kind="scout_url",
+        payload={"opp_id": opp_id, "url": opp.official_url},
+        proposed_at=now,
+    )
+    msg = (
+        f"This link came from an email and has not been checked. "
+        f"Opening it tells the sender you read the mail.\n"
+        f"Opportunity #{opp_id}: {messages.esc(opp.name)}"
+    )
+    return msg, action_id
+
+
+def cmd_handle_action(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    act: str,
+    action_id: int,
+    *,
+    now: datetime,
+    llm: JsonLLM | None = None,
+    fetcher: Callable[[str], str] = live_scout.fetch_page,
+) -> str:
+    """Handle Approve ('ok') / Reject ('no') on a pending T2 action. Second tap does nothing."""
+    action = repo.get_action(conn, action_id)
+    if not action:
+        return f"No action #{action_id}."
+    if action["decision"] != "pending":
+        return f"Action #{action_id} was already {action['decision']}."
+    if act == "no":
+        repo.decide_action(conn, action_id, "rejected", decided_at=now, result="rejected by owner")
+        return f"Rejected action #{action_id}."
+    if act != "ok":
+        return f"Unknown action decision '{act}'."
+    if action["kind"] != "scout_url":
+        return f"Unsupported action kind '{action['kind']}'."
+
+    if llm is None:  # checked before approving, so the action stays pending for a later tap
+        return "Could not read that page (NoModelConfigured)."
+    if not repo.decide_action(conn, action_id, "approved", decided_at=now, result="approved by owner"):
+        return f"Action #{action_id} was already decided."  # a racing second tap
+    try:
+        opp_id = int(action["payload"]["opp_id"])
+        updated = live_scout.run_scout(
+            conn, llm, opp_id, now=now, tz=settings.tz, fetcher=fetcher
+        )
+    except Exception as e:  # noqa: BLE001
+        return f"Could not read that page ({type(e).__name__})."
+    return messages.build_opp_card(updated)
 
 
 def _sender_of(row: sqlite3.Row) -> str | None:

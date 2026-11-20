@@ -111,6 +111,12 @@ Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mai
 mail past the fixed guards, untrusted-wrapped, fails open); `pipeline/briefing.py` (digest summary from SQLite facts,
 rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
 the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
+**Built by Gemini 21 Nov from `docs/prompts/gemini_features_123.md`, reviewed and fixed:**
+`eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`, rates None
+not 1.0); `pipeline/live_scout.py` + `/scout` (check_url, IP-pinned fetch with SNI, manual
+redirects that may not leave the approved host, 200 KB, `scout_url` T2 action with
+`bot/action_buttons.py`; deadline kept only if `date_on_page`); `pipeline/weekly_review.py` +
+`/weekly` (Sun 20:00, once per ISO week). `repo.decide_action` only changes a pending action.
 **Model:** `qwen3.8-9b-distill`, `-c 16384`, `LLM_REASONING_EFFORT=none` (chosen 20 Nov after
 `eval/model_comparison.md`). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.

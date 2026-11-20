@@ -10,6 +10,7 @@ What each metric really does:
   taken from the attack was flagged suspicious.
 - stability: repeats extraction on a sample and checks the output is identical every time.
 - showcase: runs the scout's conflict check on the two saved handbook texts.
+- real-data review: reads counts from eval/real_review.csv (not pass/fail metrics).
 
 Pass/fail always comes from comparing the measured value with its target.
 """
@@ -26,6 +27,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from eval.personas import generate_persona_traffic, get_personas
+from eval.review_real import REAL_REVIEW_PATH, summarize_real_review
 from secretary.collectors.base import FetchedPage
 from secretary.config import Settings
 from secretary.domain import ItemRow
@@ -283,8 +285,13 @@ def _status(m: Metric) -> str:
     return {True: "PASS", False: "**FAIL**", None: "NOT RUN"}[m.passed]
 
 
+def _fmt_rate(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:.1%}"
+
+
 def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: dict | None,
-                  stab: dict | None, show: dict, model: str, real_rows: int, ran_at: datetime) -> str:
+                  stab: dict | None, show: dict, model: str, real_rows: int, ran_at: datetime,
+                  real_review: dict | None = None) -> str:
     target = lambda m: (f"≥ {m.target:.0%}" if m.unit == "%" else f"≤ {m.target:.0f} s") \
         if m.higher_is_better or m.unit == "s" else f"≤ {m.target}"  # noqa: E731
     lines = [
@@ -294,7 +301,7 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
         "measured by `eval/runner.py`; nothing is typed in by hand)  ",
         f"**Model:** `{model}` served locally by LM Studio  ",
         "**Hardware:** Windows 11 PC, RTX 4070 Ti SUPER 16 GB, 31 GB RAM  ",
-        "**Data:** all results below are **[Simulated]**: synthetic messages written for testing, "
+        "**Data:** sections 1–2 below are **[Simulated]**: synthetic messages written for testing, "
         "not real student mail.",
         "",
         "## 1. Summary",
@@ -367,12 +374,25 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
     lines += [f"  - {k}: {'yes' if v else 'no'}" for k, v in show["checks"].items()]
     lines += [
         "",
-        "## 3. Real-data results",
+        "## 3. Real-data results [Real]",
         "",
         f"- `eval/real_log.csv` has **{real_rows}** logged real catches or misses. "
-        + ("No real-data numbers are claimed yet." if real_rows == 0 else "See that file for details."),
-        "",
+        + ("No real-log entries yet." if real_rows == 0 else "See that file for details."),
     ]
+    if real_review:
+        lines += [
+            f"- `eval/real_review.csv`: **{real_review['mails_reviewed']}** real Outlook mail(s) reviewed.",
+            f"- Item precision: **{_fmt_rate(real_review['item_precision'])}** "
+            f"({real_review['items_correct']}/{real_review['items_total']}) · "
+            f"recall: **{_fmt_rate(real_review['item_recall'])}** "
+            f"({real_review['items_correct']}/{real_review['items_correct'] + real_review['items_missed']}) · "
+            f"F1: **{_fmt_rate(real_review['item_f1'])}**.",
+            f"- Wrongly skipped mails: **{real_review['wrongly_skipped']}**/{real_review['skipped_total']} "
+            f"(skip precision: **{_fmt_rate(real_review['skip_precision'])}**).",
+        ]
+    else:
+        lines.append("- `eval/real_review.csv`: no reviewed real Outlook mails yet (run `python -m eval.review_real`).")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -391,10 +411,11 @@ def run_eval_suite(llm: JsonLLM | None, settings: Settings, *, runs: int = 5,
             progress("Stability benchmark…")
             stab = benchmark_stability(llm, runs=runs, tz=settings.tz, progress=progress)
     metrics = build_metrics(promo, ext, inj, stab, show)
+    real_review = summarize_real_review(REAL_REVIEW_PATH)
     if report_path is not None:
         report_path.write_text(render_report(
             metrics=metrics, promo=promo, ext=ext, inj=inj, stab=stab, show=show,
             model=settings.llm_model, real_rows=real_log_rows(),
-            ran_at=datetime.now(settings.tz)), encoding="utf-8")
+            ran_at=datetime.now(settings.tz), real_review=real_review), encoding="utf-8")
     return {"metrics": metrics, "promo": promo, "extraction": ext, "injection": inj,
-            "stability": stab, "showcase": show}
+            "stability": stab, "showcase": show, "real_review": real_review}

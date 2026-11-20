@@ -89,7 +89,7 @@ lms load huihui-qwen3.8-27b-abliterated --gpu max -c 4096 -y
    and put it in `.env` as `DISCORD_OWNER_ID`.
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
    `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
-   `/plan`, `/profile`, `/portfolio`, `/snooze`, `/draft`. Only the owner id can use them; anyone else gets "Not authorised"
+   `/plan`, `/profile`, `/portfolio`, `/snooze`, `/draft`, `/scout`, `/weekly`. Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 
 ## Alerts and buttons
@@ -111,6 +111,15 @@ Deadline alerts carry buttons, which keep working after a bot restart:
 Opportunity mail becomes a card in `/opps`, ranked by how well it matches your `/interests` keep
 words and your `/profile`. `/interested <id>` tracks one and logs it in `/portfolio`. The link on a
 card is just the first link in the mail, so check it before you open it.
+
+`/scout opp_id` opens an opportunity's link and fills its card (eligibility, deliverables, prizes,
+deadline, clashes with your deadlines). PolyU links open at once; any other link first asks you to
+Approve, because opening a link from an email tells the sender you read it. Only public web
+addresses are opened (never this PC or the home network), redirects may not leave the approved
+site, and a deadline is kept only if that date is written on the page.
+
+`/weekly` (and automatically on Sundays at 20:00) sends a weekly review: what you marked done,
+deadlines that passed in the last 7 days without being marked done, and the next 7 days.
 
 `/draft item_id` writes a short question email about an item (to the sender, with the notice's
 own words quoted) for you to copy into Outlook. It is text only and is never sent by the agent.
@@ -147,6 +156,13 @@ Keep them in separate databases so demo data never mixes with your real mail:
 - Real: `DB_PATH=data/secretary.db`, `DATA_LABEL=real`, `FIXTURE_PAGES_DIR=` (empty)
 
 `eval/real_log.csv` (git-ignored) is the dogfood log of what the agent caught or missed.
+
+To get honest **[Real]** numbers, review real mail in your own terminal:
+`.venv\Scripts\python -m eval.review_real --since 2026-11-21`. For each mail you mark every item
+the agent found right or wrong and say how many it missed (or whether a skip was right). Only
+counts go into the git-ignored `eval/real_review.csv`; `python -m secretary eval` then adds item
+precision, recall and wrongly skipped mail to `eval/report.md`. Use `--since` so you only score
+mail read by the current model (the 9B since 20 Nov).
 
 ## Safety rules
 

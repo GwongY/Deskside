@@ -91,6 +91,34 @@ def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqli
     ).fetchall()
 
 
+def latest_real_outlook_raw_items(conn: sqlite3.Connection, *, exclude_ids: set[int] | None = None,
+                                  limit: int = 30, since: datetime | None = None) -> list[sqlite3.Row]:
+    """Latest version of each real Outlook mail, newest first, excluding already-reviewed ids.
+    since: only mail fetched from then on (e.g. after a model switch, so reviews score one model)."""
+    skip = exclude_ids or set()
+    rows = conn.execute(
+        """SELECT r.*, s.kind AS kind, s.name AS name
+           FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE r.label = 'real' AND s.kind = 'outlook'
+             AND r.id = (SELECT MAX(id) FROM raw_item
+                         WHERE source_id = r.source_id AND external_id = r.external_id)
+             AND r.fetched_at >= ?
+           ORDER BY r.id DESC""",
+        (utc_iso(since) if since else "",),
+    ).fetchall()
+    return [r for r in rows if int(r["id"]) not in skip][:limit]
+
+
+def non_noise_items_for_raw(conn: sqlite3.Connection, raw_item_id: int) -> list[sqlite3.Row]:
+    """Extracted items (non-noise, not superseded) belonging to one raw_item."""
+    return conn.execute(
+        """SELECT * FROM item
+           WHERE raw_item_id = ? AND type != 'noise' AND status != 'superseded'
+           ORDER BY id""",
+        (raw_item_id,),
+    ).fetchall()
+
+
 def mark_filtered(conn: sqlite3.Connection, raw_item_id: int, reason: str, *, commit: bool = True) -> None:
     """Skipped by the promo filter: never sent to the LLM, but kept so /skipped can show it."""
     conn.execute("UPDATE raw_item SET filtered_reason = ? WHERE id = ?", (reason[:80], raw_item_id))
@@ -159,6 +187,26 @@ def items_due_between(conn: sqlite3.Connection, start: datetime, end: datetime) 
            ORDER BY due_at, id""",
         (utc_iso(start), utc_iso(end)),
     ).fetchall()
+
+
+def missed_deadlines(conn: sqlite3.Connection, *, since: datetime, until: datetime) -> list[sqlite3.Row]:
+    """Active, non-suspicious deadlines with since <= due_at < until (UTC comparison)."""
+    return conn.execute(
+        """SELECT * FROM item
+           WHERE status = 'active' AND suspicious = 0 AND type = 'deadline'
+             AND due_at >= ? AND due_at < ?
+           ORDER BY due_at, id""",
+        (utc_iso(since), utc_iso(until)),
+    ).fetchall()
+
+
+def done_count_since(conn: sqlite3.Connection, since: datetime) -> int:
+    """Count of owner 'done' audit events with ts >= since (UTC comparison)."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM audit WHERE event = 'done' AND ts >= ?",
+        (utc_iso(since),),
+    ).fetchone()
+    return int(row["n"]) if row else 0
 
 
 def urgent_unalerted(conn: sqlite3.Connection, *, now: datetime, within: timedelta) -> list[sqlite3.Row]:
@@ -416,6 +464,54 @@ def update_opportunity_status(conn: sqlite3.Connection, opp_id: int, status: str
     conn.commit()
 
 
+def update_opportunity_scout(
+    conn: sqlite3.Connection,
+    opp_id: int,
+    *,
+    organiser: str | None,
+    deadline: datetime | None,
+    deadline_time_known: bool,
+    eligibility: list[str],
+    deliverables: list[str],
+    prizes: list[str],
+    conflicts: list[str],
+    missing_items: list[str],
+    fit_score: float | None = None,
+    fit_reason: str | None = None,
+) -> bool:
+    """Save scouted details onto an existing opportunity card."""
+    deadline_str = utc_iso(deadline) if deadline else None
+    cur = conn.execute(
+        """UPDATE opportunity
+           SET organiser = COALESCE(?, organiser),
+               deadline = ?,
+               deadline_time_known = ?,
+               eligibility_json = ?,
+               deliverables_json = ?,
+               prizes_json = ?,
+               conflicts_json = ?,
+               missing_json = ?,
+               fit_score = COALESCE(?, fit_score),
+               fit_reason = COALESCE(?, fit_reason)
+           WHERE id = ?""",
+        (
+            organiser,
+            deadline_str,
+            int(deadline_time_known),
+            json.dumps(eligibility, ensure_ascii=False),
+            json.dumps(deliverables, ensure_ascii=False),
+            json.dumps(prizes, ensure_ascii=False),
+            json.dumps(conflicts, ensure_ascii=False),
+            json.dumps(missing_items, ensure_ascii=False),
+            fit_score,
+            fit_reason,
+            opp_id,
+        ),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
 def opportunity_items_without_card(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Active, non-suspicious opportunity items with no opportunity row, plus their raw mail."""
     return conn.execute(
@@ -476,7 +572,7 @@ def decide_action(
         """
         UPDATE action
         SET decision = ?, decided_at = ?, executed_at = ?, result = ?
-        WHERE id = ?
+        WHERE id = ? AND decision = 'pending'   -- decided once: a second or racing tap changes nothing
         """,
         (decision, utc_iso(decided_at), utc_iso(decided_at) if decision == "approved" else None, result, action_id),
     )
