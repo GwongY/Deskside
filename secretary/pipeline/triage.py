@@ -1,0 +1,86 @@
+"""LLM triage: a short second opinion on mail the keyword rules kept, before full extraction.
+
+On the first 30 real PolyU mails the built-in promo rules skipped none, because university
+mass-mail uses words like "talk" and "competition" that rules cannot judge. The small local model
+reads only the sender, subject and the first ~400 tokens and picks one of three buckets.
+
+Safety:
+- Only mail is triaged, never Canvas/Blackboard pages; mail naming a course code, matching a
+  keep word or looking like an attack is never triaged (the caller checks).
+- Only "promo_or_fyi" skips a mail, and only when the model also gives a short reason; any error
+  keeps the mail (fail open). Skipped mail shows in /skipped and returns when the lists change.
+- The mail text is wrapped as untrusted data; the reply is a strict schema.
+"""
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel
+
+from secretary.llm.client import JsonLLM
+from secretary.prefs import Interests
+from secretary.safety.untrusted import UNTRUSTED_RULES, wrap_untrusted
+from secretary.textutil import longest_prefix_within
+
+PREVIEW_TOKENS = 400
+SKIP_BUCKET = "promo_or_fyi"
+# e.g. COMP1001, ABCT2326, RS1012A: a course code means coursework, whatever the model thinks
+COURSE_CODE = re.compile(r"\b[A-Z]{2,5}\s?\d{4}[A-Z]?\b")
+
+Bucket = Literal["course_or_deadline", "opportunity", "promo_or_fyi"]
+
+
+class TriageDecision(BaseModel):
+    bucket: Bucket
+    reason: str
+
+
+SYSTEM = (
+    "You sort one email for a university student into exactly one bucket.\n"
+    "- course_or_deadline: coursework, assignments, quizzes, exams, labs, grades, timetable or room "
+    "changes, registration or fee deadlines, mandatory university notices, or a personal message "
+    "from staff or classmates.\n"
+    "- opportunity: a competition, scholarship, internship, job, research post, exchange or event "
+    "the student could apply to or join.\n"
+    "- promo_or_fyi: mass promotion, newsletter, club or shop advert, survey, sports or arts "
+    "broadcast, or general news with nothing for the student to do.\n"
+    "If unsure between course_or_deadline and anything else, choose course_or_deadline.\n"
+    "reason: at most 12 words.\n"
+    "{owner}"
+) + UNTRUSTED_RULES
+
+
+def should_triage(title: str, body: str) -> bool:
+    """False when the mail names a course code: such mail always goes to full extraction."""
+    return not COURSE_CODE.search(title + "\n" + body)
+
+
+def _owner_block(interests: Interests, profile: dict[str, str]) -> str:
+    lines = []
+    if interests.keep:
+        lines.append("The student wants mail about: " + ", ".join(interests.keep[:15]) + ".")
+    if interests.skip:
+        lines.append("The student does not want: " + ", ".join(interests.skip[:15]) + ".")
+    if major := profile.get("major") or profile.get("programme"):
+        lines.append(f"The student studies {major[:60]}.")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def triage_mail(llm: JsonLLM, *, sender: str, title: str, body: str, interests: Interests,
+                profile: dict[str, str] | None = None) -> TriageDecision:
+    body = body.strip()
+    preview = body[:longest_prefix_within(body, PREVIEW_TOKENS)]
+    decision = llm.complete_json(
+        system=SYSTEM.format(owner=_owner_block(interests, profile or {})),
+        user=wrap_untrusted(f"From: {sender}\nSubject: {title}\n\n{preview}", f"outlook:{sender}"),
+        schema=TriageDecision, step="triage", max_tokens=200,
+    )
+    return TriageDecision(bucket=decision.bucket, reason=decision.reason.strip()[:120])
+
+
+def skip_reason(decision: TriageDecision) -> str | None:
+    """The filtered_reason to store, or None to keep the mail."""
+    if decision.bucket == SKIP_BUCKET and decision.reason:
+        return "triage:promo"
+    return None

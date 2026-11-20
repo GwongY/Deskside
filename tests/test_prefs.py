@@ -16,7 +16,7 @@ from secretary.store import repo
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(_env_file=None, db_path=tmp_path / "x.db", data_label="simulated")
+    return Settings(_env_file=None, db_path=tmp_path / "x.db", data_label="simulated", llm_triage=False)
 
 
 class CountingLLM:

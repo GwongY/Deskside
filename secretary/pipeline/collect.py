@@ -16,6 +16,7 @@ from secretary.pipeline.deadlines import record_move_if_any
 from secretary.pipeline.extract import extract_from_text
 from secretary.pipeline.filter import decide_mail
 from secretary.pipeline.opportunities import sync_opportunity_cards
+from secretary.pipeline.triage import should_triage, skip_reason, triage_mail
 from secretary.prefs import Interests, load_interests
 from secretary.safety.untrusted import detect_injection
 from secretary.store import repo
@@ -48,11 +49,33 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
     return False, reason
 
 
+TRIAGE_REASON = "triage:promo"
+
+
+def triage_skips(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
+                 profile: dict[str, str], *, now: datetime) -> bool:
+    """True when the model calls the mail a mass promo. Any error keeps the mail (fail open)."""
+    sender = row["name"].split(":", 1)[-1]
+    try:
+        decision = triage_mail(llm, sender=sender, title=row["title"], body=row["body_text"],
+                               interests=interests, profile=profile)
+    except Exception as e:  # noqa: BLE001 - type only: messages may quote mail text
+        repo.audit(conn, "collector", "triage_error", {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
+        return False
+    return skip_reason(decision) is not None
+
+
 def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime) -> int:
     """Re-check skipped mail against the current lists; mail now wanted is extracted next collect."""
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
-    back = [r["id"] for r in repo.filtered_raw_items(conn) if not mail_skip_decision(r, interests, muted)[0]]
+    back = []
+    for r in repo.filtered_raw_items(conn):
+        skip, reason = mail_skip_decision(r, interests, muted)
+        if r["filtered_reason"] == TRIAGE_REASON:  # the model skipped it: only a keep word brings it back
+            skip = not reason.startswith("keep:")
+        if not skip:
+            back.append(r["id"])
     if back:
         repo.clear_filtered(conn, back)
         repo.audit(conn, "owner", "requeue_filtered", {"count": len(back)}, now=now)
@@ -65,7 +88,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         return {"paused": 1}
 
     stats = {"pages": len(pages), "new": 0, "extracted": 0, "items": 0, "dropped": 0, "errors": 0,
-             "filtered": 0, "moved": 0}
+             "filtered": 0, "triaged_out": 0, "moved": 0}
     received_by_raw: dict[int, datetime] = {}
     source_ids: dict[str, int] = {}
 
@@ -83,10 +106,16 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
 
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
+    profile = repo.get_profile(conn)
     for row in repo.pending_raw_items(conn):
         received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
         text = row["title"] + "\n\n" + row["body_text"]
         skip, reason = mail_skip_decision(row, interests, muted)
+        if not skip and settings.llm_triage and reason not in ("course_page", "possible_injection") \
+                and not reason.startswith("keep:") and should_triage(row["title"], row["body_text"]):
+            if triage_skips(conn, llm, row, interests, profile, now=now):
+                skip, reason = True, TRIAGE_REASON
+                stats["triaged_out"] += 1
         if skip:
             repo.mark_filtered(conn, row["id"], reason)
             stats["filtered"] += 1
