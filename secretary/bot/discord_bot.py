@@ -238,7 +238,7 @@ class SecretaryBot(discord.Client):
 
     async def _collect_tick(self) -> None:
         now = self._now()
-        await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True)
+        stats = await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True) or {}
         if self.settings.discord_owner_id == 0:
             return
 
@@ -248,7 +248,8 @@ class SecretaryBot(discord.Client):
                 if repo.is_paused(conn):  # paused: no alerts, mark nothing
                     return []
                 tz = self.settings.tz
-                return ([("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)]
+                return ([("login", t, []) for t in commands.login_alert_texts(conn, stats, now=now)]
+                        + [("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)]
                         + [("urgent", t, ids) for t, ids in commands.urgent_alert_text(conn, now=now, tz=tz)])
             finally:
                 conn.close()

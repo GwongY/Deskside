@@ -7,7 +7,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 from secretary.collectors.base import FetchedPage
-from secretary.collectors.cdp import is_session_expired
+from secretary.collectors.cdp import SessionExpired, is_session_expired
 
 
 class CanvasCoursesParser(HTMLParser):
@@ -176,7 +176,7 @@ def collect_canvas(browser, *, now: datetime, base_url: str = "https://canvas.po
     try:
         page.goto(f"{base_url}/courses", wait_until="networkidle", timeout=20000)
         if is_session_expired(page.url, page.title()):
-            raise PermissionError("Canvas session expired: login redirect detected")
+            raise SessionExpired("Canvas session expired: login redirect detected")
 
         courses = parse_canvas_courses_html(page.content(), base_url=base_url)
         all_pages: list[FetchedPage] = []
@@ -188,7 +188,7 @@ def collect_canvas(browser, *, now: datetime, base_url: str = "https://canvas.po
             try:
                 page.goto(announcements_url, wait_until="networkidle", timeout=15000)
                 if is_session_expired(page.url, page.title()):
-                    raise PermissionError("Canvas session expired while browsing courses")
+                    raise SessionExpired("Canvas session expired while browsing courses")
                 pages = parse_canvas_announcements_html(
                     page.content(), course_name=course_name, base_url=base_url, now=now
                 )

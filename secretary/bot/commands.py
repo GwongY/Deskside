@@ -153,6 +153,29 @@ def moved_alert_text(conn: sqlite3.Connection, *, tz: ZoneInfo) -> list[tuple[st
     return [(messages.build_moved(r, tz=tz), [r["id"]]) for r in rows]
 
 
+LOGIN_ALERT_EVERY = timedelta(hours=12)
+_SITE_NAMES = {"canvas": "Canvas", "blackboard": "Blackboard"}
+
+
+def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -> list[str]:
+    """'Please sign in' DMs for sites that sent the agent Chrome to a login page, or for a closed
+    agent Chrome; each at most once per LOGIN_ALERT_EVERY. The agent never signs in itself."""
+    wanted = [(f"login:{s}", f"🔑 **{_SITE_NAMES.get(s, s)} needs you to sign in again.** Open the agent "
+               "Chrome window, sign in yourself, and the next collect picks it up.")
+              for s in stats.get("needs_login", [])]
+    if stats.get("chrome_closed"):
+        wanted.append(("login:chrome", "🌐 **The agent Chrome window is not open**, so Canvas and Blackboard "
+                       "were skipped. Start it (port 9333) and sign in if asked."))
+    out = []
+    for key, text in wanted:
+        last = repo.get_setting(conn, key)
+        if last and now - datetime.fromisoformat(last) < LOGIN_ALERT_EVERY:
+            continue
+        repo.set_setting(conn, key, now.isoformat())
+        out.append(text)
+    return out
+
+
 OPPS_SHOWN = 15
 
 

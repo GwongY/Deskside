@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 from secretary.collectors.base import FetchedPage
-from secretary.collectors.cdp import is_session_expired
+from secretary.collectors.cdp import SessionExpired, is_session_expired
 
 
 class BlackboardStreamParser(HTMLParser):
@@ -115,7 +115,7 @@ def collect_blackboard(
     try:
         page.goto(f"{base_url}/ultra/stream", wait_until="networkidle", timeout=20000)
         if is_session_expired(page.url, page.title()):
-            raise PermissionError("Blackboard session expired: login redirect detected")
+            raise SessionExpired("Blackboard session expired: login redirect detected")
 
         html = page.content()
         return parse_blackboard_stream_html(html, base_url=base_url, now=now)

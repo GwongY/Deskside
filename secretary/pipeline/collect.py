@@ -7,7 +7,7 @@ from datetime import datetime
 from secretary.collectors.base import FetchedPage
 from secretary.collectors.blackboard import collect_blackboard
 from secretary.collectors.canvas import collect_canvas
-from secretary.collectors.cdp import connect_cdp
+from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect_cdp
 from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.config import Settings
@@ -122,6 +122,8 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
     conn = connect(settings.db_path)
     try:
         pages: list[FetchedPage] = []
+        needs_login: list[str] = []
+        chrome_closed = False
         if settings.fixture_pages_dir:
             pages = load_fixture_pages(settings.fixture_pages_dir)
         elif live:
@@ -141,18 +143,22 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             # 2. Blackboard & Canvas via agent Chrome CDP
             try:
                 with connect_cdp(settings.chrome_cdp_url) as browser:
-                    try:
-                        pages.extend(collect_canvas(browser, now=now))
-                    except Exception as e:
-                        repo.audit(conn, "collector", "canvas_error", {"error": type(e).__name__}, now=now)
-
-                    try:
-                        pages.extend(collect_blackboard(browser, now=now))
-                    except Exception as e:
-                        repo.audit(conn, "collector", "blackboard_error", {"error": type(e).__name__}, now=now)
+                    for name, collector in (("canvas", collect_canvas), ("blackboard", collect_blackboard)):
+                        try:
+                            pages.extend(collector(browser, now=now))
+                        except SessionExpired:
+                            needs_login.append(name)
+                            repo.audit(conn, "collector", "session_expired", {"source": name}, now=now)
+                        except Exception as e:
+                            repo.audit(conn, "collector", f"{name}_error", {"error": type(e).__name__}, now=now)
             except Exception as e:
+                chrome_closed = isinstance(e, CDPConnectionError)
                 repo.audit(conn, "collector", "cdp_error", {"error": type(e).__name__}, now=now)
 
-        return ingest(conn, llm, settings, pages, now=now)
+        stats = ingest(conn, llm, settings, pages, now=now)
+        if live and not settings.fixture_pages_dir:
+            stats["needs_login"] = needs_login  # the bot turns these into "please sign in" DMs
+            stats["chrome_closed"] = chrome_closed
+        return stats
     finally:
         conn.close()

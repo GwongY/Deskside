@@ -12,6 +12,10 @@ class CDPConnectionError(Exception):
     """Raised when the agent Chrome window cannot be reached over CDP."""
 
 
+class SessionExpired(PermissionError):
+    """The site sent the agent Chrome to a login page: the owner must sign in again."""
+
+
 EXPIRED_HOSTS = {
     "login.microsoftonline.com",
     "adfs.polyu.edu.hk",

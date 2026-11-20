@@ -253,3 +253,48 @@ def test_edited_page_with_new_date_counts_as_a_move(conn, tmp_path):
 def test_repeat_with_same_date_is_not_a_move(conn, tmp_path):
     _ingest(conn, tmp_path, [_mail("b1", "Essay is due 1 Dec 2026 23:59")])
     assert _ingest(conn, tmp_path, [_mail("b2", "Reminder: Essay is due 1 Dec 2026 23:59")])["moved"] == 0
+
+
+# ---------- login expiry ----------
+
+def _live_collect(tmp_path, monkeypatch, *, canvas=None, cdp_fails=False):
+    from contextlib import contextmanager
+    from secretary.collectors.cdp import CDPConnectionError
+    from secretary.config import Settings
+    from secretary.pipeline import collect as collect_mod
+
+    @contextmanager
+    def fake_cdp(url):
+        if cdp_fails:
+            raise CDPConnectionError("no chrome")
+        yield object()
+
+    monkeypatch.setattr(collect_mod, "connect_cdp", fake_cdp)
+    monkeypatch.setattr(collect_mod, "collect_canvas", canvas or (lambda b, **k: []))
+    monkeypatch.setattr(collect_mod, "collect_blackboard", lambda b, **k: [])
+    s = Settings(_env_file=None, db_path=tmp_path / "l.db", fixture_pages_dir=None)
+    return collect_mod.collect_all(s, object(), now=NOW, live=True)
+
+
+def test_collect_reports_sites_that_need_a_login(tmp_path, monkeypatch):
+    from secretary.collectors.cdp import SessionExpired
+
+    def expired(browser, **kw):
+        raise SessionExpired("login page")
+
+    stats = _live_collect(tmp_path, monkeypatch, canvas=expired)
+    assert stats["needs_login"] == ["canvas"] and stats["chrome_closed"] is False
+    closed = _live_collect(tmp_path, monkeypatch, cdp_fails=True)
+    assert closed["needs_login"] == [] and closed["chrome_closed"] is True
+
+
+def test_login_alerts_at_most_every_12_hours(conn):
+    from datetime import timedelta
+    from secretary.bot import commands
+    stats = {"needs_login": ["canvas"], "chrome_closed": False}
+    (text,) = commands.login_alert_texts(conn, stats, now=NOW)
+    assert "Canvas needs you to sign in again" in text and "yourself" in text
+    assert commands.login_alert_texts(conn, stats, now=NOW + timedelta(hours=11)) == []
+    assert len(commands.login_alert_texts(conn, stats, now=NOW + timedelta(hours=13))) == 1
+    assert "not open" in commands.login_alert_texts(conn, {"chrome_closed": True}, now=NOW)[0]
+    assert commands.login_alert_texts(conn, {}, now=NOW) == []
