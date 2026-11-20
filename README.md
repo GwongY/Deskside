@@ -29,6 +29,7 @@ Keys in `.env` (see `.env.example` for defaults):
 | Key | Meaning |
 | --- | --- |
 | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | LM Studio endpoint and exact model id (`curl http://127.0.0.1:1234/v1/models`) |
+| `LLM_CONTEXT_TOKENS` | the context the model is loaded with (`-c`); long mail is split into chunks that fit |
 | `DB_PATH`, `DATA_LABEL` | SQLite file and its label (`real` or `simulated`) |
 | `TIMEZONE`, `DIGEST_TIME` (07:30), `DIGEST_WEEKDAYS_ONLY` (true), `COLLECT_INTERVAL_MIN` | schedule: the digest goes out on weekday mornings and lists the next 14 days; `/week` shows 7 |
 | `DISCORD_BOT_TOKEN` | **secret** bot token |
@@ -85,9 +86,28 @@ lms load huihui-qwen3.8-27b-abliterated --gpu max -c 4096 -y
 4. In Discord: Settings -> Advanced -> Developer Mode on, right-click your name -> Copy User ID,
    and put it in `.env` as `DISCORD_OWNER_ID`.
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
-   `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped` (plus `/opps`, `/opp`, `/plan`,
-   `/profile`, `/portfolio`). Only the owner id can use them; anyone else gets "Not authorised"
+   `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
+   `/plan`, `/profile`, `/portfolio`. Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
+
+## Alerts and buttons
+
+The bot DMs you after a collect when:
+- a deadline is due within 48 hours;
+- a deadline **moved** (same course and task, new date; it shows the old and new time);
+- Canvas or Blackboard **logged out**, or the agent Chrome is closed (at most once per 12 hours).
+
+Deadline alerts carry buttons, which keep working after a bot restart:
+
+| Button | What it does |
+| --- | --- |
+| ✅ Done | marks the item done |
+| 📅 Calendar | sends you an `.ics` file to open in your calendar app (all-day if no time was given). Your tap is the approval; the agent never writes to a calendar itself |
+| 🚫 Not relevant | hides the item. After 3 of these from one mail sender, with nothing from it ever kept, that sender is skipped. Keep words still let its mail through |
+
+Opportunity mail becomes a card in `/opps`, ranked by how well it matches your `/interests` keep
+words and your `/profile`. `/interested <id>` tracks one and logs it in `/portfolio`. The link on a
+card is just the first link in the mail, so check it before you open it.
 
 ## Your own routine and interests
 

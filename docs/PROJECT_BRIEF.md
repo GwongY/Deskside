@@ -136,9 +136,9 @@ keys or AI integrations, so normal integrations are not possible.
 | `bot/*` | Discord bot, 15 slash commands, digest, alerts | **wired, used daily** |
 | `pipeline/plan.py` | workload view, clashes, suggested study blocks (`/plan`) | wired to a command |
 | `pipeline/scout.py`, `check.py` | opportunity scout: eligibility, EN/TC handbook conflicts, missing items, clashes | **only exercised by the eval** on two saved handbooks; regex-based for that case; never runs on real opportunities |
-| `opportunity` table, `/opps`, `/opp` | opportunity cards | table is **never filled** from extracted items, so `/opps` is empty in real use |
-| `pipeline/actions.py`, `action` table, `safety/tiers.py` | T2 actions (.ics export, email draft) with approval | functions exist, but **nothing proposes an action and there are no approve/reject buttons** in Discord |
-| `pipeline/portfolio.py`, `/portfolio` | portfolio log of opportunities entered | repo functions only; nothing creates entries |
+| `pipeline/opportunities.py`, `/opps`, `/opp`, `/interested` | opportunity cards with fit score | **wired** (cards made at the end of each collect) |
+| `bot/buttons.py`, `pipeline/actions.py`, `action` table | Done / Calendar / Not relevant buttons; T2 .ics export approved by the tap | **wired**; email drafts not built |
+| `pipeline/portfolio.py`, `/portfolio` | portfolio log of opportunities entered | entries created by `/interested` |
 | `safety/allowlist.py` | URL allowlist for scouting | used by scout only |
 | `eval/runner.py` | measures every metric, writes `eval/report.md` | working |
 
@@ -227,29 +227,22 @@ next eval run (the report is generated, never hand-edited).
 
 ## 9. Known gaps and technical debt
 
-1. **The opportunity pipeline is disconnected.** Extracted `opportunity` items never become
-   `opportunity` rows, the scout never runs on them, and there is no fit scoring against the
-   profile. This is the core of the competition story.
-2. **There is no human-in-the-loop action flow.** T2 exists on paper only: nothing proposes an
-   action, and there are no Approve / Reject / Snooze buttons.
-3. **The promo filter is weak on real campus mail** (keyword rules; "keep" words override
-   promos). A cheap local classifier, or learning from `/skipped` corrections, may help.
-4. **GPU contention.** A 27B model at 15.3 GB on a 16 GB card is fragile. Options: a smaller model
-   for filtering, a smaller extraction model, or pre-flight VRAM checks with a warning.
-5. **4096-token context.** Long mails are cut to about 1500 tokens, so a deadline at the end of a
-   long newsletter can be missed. Chunking or a two-pass approach would fix this.
-6. **Per-call `run_log` is never written in real use.** The LLM client supports an `on_log`
-   callback, but neither the CLI nor the bot passes one, so real latency and token counts aren't
-   tracked (the eval measures them separately).
-7. **Schema migrations are ad-hoc** `ALTER TABLE` checks.
-8. **Matching is substring-based** ("ai" matches "said"); no word boundaries or synonyms.
-9. **Single user.** Settings, the database and the bot all assume one owner.
-10. **No feedback loop.** `/done` exists, but there is no "this was wrong" or "not relevant"
-    button to learn from.
-11. **Session expiry** for the Chrome collectors is detected only as a generic error; there is
-    no "please log in again" DM.
-12. **Calendar feeds (ICS)** from Canvas and Blackboard are not used yet, although the SPEC
-    preferred them over browser scraping.
+**Closed later on 20 Nov** (merged from an outside 9B "proactive kit", each piece reviewed and
+fixed): opportunity cards with fit scores and `/interested`; Done / Calendar / Not relevant
+buttons (Calendar is a T2 action approved by the owner's tap); chunked extraction sized to the
+model context; `run_log` on every real call; a migration list; whole-word keep/skip matching;
+"Not relevant" feedback with sender muting; moved-deadline alerts; "please sign in again" DMs.
+
+Still open:
+1. **The scout and eligibility checks** still run only on the two saved handbooks; cards are
+   scored on keep words and profile overlap only.
+2. **The promo filter is weak on real campus mail** (keyword rules). The kit proposes a small-LLM
+   triage stage; not merged until the 9B model is benchmarked and its prompt wraps mail as untrusted.
+3. **GPU contention.** A 27B model at 15.3 GB on a 16 GB card is fragile. A 9B model (7.6 GB, 16k
+   context) is on the PC but not yet measured against the 27B.
+4. **Single user.** Settings, the database and the bot all assume one owner.
+5. **Calendar feeds (ICS)** from Canvas and Blackboard are not used yet.
+6. **Snooze** and **email drafts** (T2) are not built; only the calendar export is.
 
 ---
 

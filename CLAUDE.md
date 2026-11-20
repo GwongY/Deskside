@@ -99,6 +99,17 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 in `ingest` for mail only, before the LLM; skipped mail keeps `raw_item.filtered_reason` and is re-queued
 when the lists change. Skip lists hide items at display time; items with a course code always show.
 
+**Merged from the 9B kit (20 Nov, each piece reviewed and fixed):** `store/schema.py` MIGRATIONS
+(applied by `db.connect`); `llm/factory.make_llm` records every real call in `run_log`; whole-word
+keep/skip matching; `textutil.chunk_by_tokens` (extract splits long mail by `LLM_CONTEXT_TOKENS`);
+`pipeline/opportunities.py` (cards + fit score, `/interested`); `pipeline/deadlines.py` (strict
+moved-deadline detection, own `moved_alerted_at`); `bot/buttons.py` (persistent Done / Calendar /
+Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mail_skip_decision`
+(keep words win); `SessionExpired` and rate-limited sign-in DMs. **Not merged yet:** the kit's LLM
+triage stage and LLM digest summary (they need the 9B benchmark first, and their prompts must wrap
+mail text as untrusted). Never write backslash-escaped code through a shell heredoc: it collapses
+`\\`; use the Write/Edit tools.
+
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0, so the owner's
 skip list does most of the work for PolyU mail. The Gmail
 collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
