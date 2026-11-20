@@ -44,10 +44,20 @@ Keys in `.env` (see `.env.example` for defaults):
 
 ## Running
 
+Start LM Studio and load the model **fully on the GPU** first. The 27B model (15.3 GB) only just
+fits in 16 GB; if it spills into system RAM, each message takes 4–30 s instead of about 2 s.
+A 4096-token context is plenty (one message is about 550 tokens).
+
+```bash
+lms server start
+lms load huihui-qwen3.8-27b-abliterated --gpu max -c 4096 -y
+```
+
 ```bash
 .venv/Scripts/python -m secretary collect                          # fetch pages, extract, store
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
+.venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~5 min)
 ```
 
 ## Discord setup

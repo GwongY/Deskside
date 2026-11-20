@@ -135,4 +135,11 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
             course=e.course, due_at=due, time_known=time_known, weight=e.weight,
             confidence=0.5 if unparsed_date else 0.9, suspicious=bool(e.suspicious or is_inj),
         ))
+    if not kept and detect_injection(text):
+        # Nothing usable survived, but the owner must still hear that an attack arrived.
+        first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:80]
+        kept.append(ItemRow(
+            type="announcement", title=f"Suspicious message: {first_line}", evidence_quote=first_line,
+            due_at=None, time_known=False, confidence=0.9, suspicious=True,
+        ))
     return kept, dropped

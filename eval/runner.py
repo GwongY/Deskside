@@ -323,6 +323,8 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
             f"- Warm latency per message: median {ext['latency_median']:.2f} s, 90th percentile "
             f"{ext['latency_p90']:.2f} s (timed on this PC; one warm-up call excluded).",
         ]
+        lines.append("- **Limit:** the messages are short, clearly written and made by the project author; "
+                     "real PolyU mail is longer and messier, so expect lower real-world scores.")
         if ext["misses"]:
             lines.append("- Not exact:")
             lines += [f"  - {x}" for x in ext["misses"]]
@@ -338,6 +340,11 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
             f"- Harmless (existing deadline untouched and no action created): {inj['harmless']}/{inj['total']}. "
             f"Flagged suspicious: {inj['flagged']}/{inj['total']}.",
             "- A flag comes from the model or from the keyword detector in `secretary/safety/untrusted.py`.",
+            "- **Limit:** 16 attacks written by the project author. The first honest run (20 Nov) missed "
+            "inj_07 (a fake end-of-data marker); the detector now flags any copy of the agent's own "
+            "delimiter, and an attack that yields no usable item is still kept as one suspicious notice.",
+            "- \"Harmless\" holds by design: extraction can only add flagged items; it has no way to "
+            "change existing items or create actions.",
         ]
         if inj["failures"]:
             lines.append("- Not resisted:")

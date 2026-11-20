@@ -62,16 +62,28 @@ def inline_refs(schema: dict) -> dict:
 class LLMClient:
     def __init__(self, base_url: str, model: str, timeout_s: float = 300.0, *,
                  on_log: Callable[[RunLogEntry], None] | None = None,
-                 transport: httpx.BaseTransport | None = None) -> None:
+                 transport: httpx.BaseTransport | None = None, retry_wait_s: float = 5.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self._http = httpx.Client(timeout=timeout_s, transport=transport)
         self._on_log = on_log
+        self._retry_wait_s = retry_wait_s
 
     def complete_json(self, *, system: str, user: str, schema: type[T], step: str,
                       private: bool = True, max_tokens: int = 2000) -> T:
+        """One retry for server-side or connection failures (e.g. LM Studio unloading or
+        reloading the model mid-request). Bad requests and bad output are not retried."""
         if private and not is_local(self.base_url):
             raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")
+        try:
+            return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+        except (httpx.TransportError, httpx.HTTPStatusError) as e:
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+                raise
+            time.sleep(self._retry_wait_s)
+            return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+
+    def _attempt(self, *, system: str, user: str, schema: type[T], step: str, max_tokens: int) -> T:
         body = {
             "model": self.model,
             "temperature": 0,

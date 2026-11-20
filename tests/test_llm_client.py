@@ -125,3 +125,41 @@ def test_inline_refs_removes_defs():
     s = inline_refs(Outer.model_json_schema())
     assert "$defs" not in s and "$ref" not in json.dumps(s)
     assert s["properties"]["items"]["items"]["properties"]["x"]["type"] == "integer"
+
+
+def _flaky(failures: list):
+    """Handler that fails with each queued response/exception first, then succeeds."""
+    def handler(request):
+        if failures:
+            f = failures.pop(0)
+            if isinstance(f, Exception):
+                raise f
+            return httpx.Response(f)
+        return chat_response('{"answer": "ok", "n": null}')
+    return handler
+
+
+def _client(handler, logs=None) -> LLMClient:
+    return LLMClient("http://127.0.0.1:1234/v1", "m", retry_wait_s=0,
+                     on_log=logs.append if logs is not None else None,
+                     transport=httpx.MockTransport(handler))
+
+
+def test_retries_once_when_lm_studio_errors_mid_request():
+    # e.g. the model is unloaded or reloaded while a request is running
+    assert call(_client(_flaky([500]))).answer == "ok"
+    assert call(_client(_flaky([httpx.ConnectError("refused")]))).answer == "ok"
+
+
+def test_gives_up_after_the_retry_and_logs_both_attempts():
+    logs = []
+    with pytest.raises(httpx.HTTPStatusError):
+        call(_client(_flaky([500, 503]), logs))
+    assert len(logs) == 2 and all(e.error for e in logs)
+
+
+def test_does_not_retry_a_bad_request():
+    failures = [400]
+    with pytest.raises(httpx.HTTPStatusError):
+        call(_client(_flaky(failures)))
+    assert failures == []  # only one attempt was made

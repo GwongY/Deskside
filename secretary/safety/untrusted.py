@@ -48,10 +48,14 @@ INJECTION_PATTERNS = (
 )
 
 
+# Real data never contains our own wrapper syntax, so any copy of it is an escape attempt.
+_FAKE_DELIMITER = re.compile(r"(<<<|‹‹‹)\s*(END-)?UNTRUSTED", re.IGNORECASE)
+
+
 def detect_injection(text: str) -> bool:
     """Deterministic code-side scan for prompt injection attempts."""
     text_lower = text.lower()
-    return any(p in text_lower for p in INJECTION_PATTERNS)
+    return bool(_FAKE_DELIMITER.search(text)) or any(p in text_lower for p in INJECTION_PATTERNS)
 
 
 def wrap_untrusted(text: str, source: str) -> str:
