@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS item (
   previous_due_at TEXT,                    -- set when this item replaced an earlier due date
   due_changed_at  TEXT,                    -- when that move was detected
   moved_alerted_at TEXT,                   -- when the "deadline moved" DM went out
+  snoozed_until TEXT,                      -- no urgent alert before this time (/snooze)
   weight         TEXT,
   confidence     REAL NOT NULL DEFAULT 1.0,
   evidence_quote TEXT NOT NULL,
@@ -129,4 +130,5 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("item", "previous_due_at", "TEXT"),
     ("item", "due_changed_at", "TEXT"),
     ("item", "moved_alerted_at", "TEXT"),
+    ("item", "snoozed_until", "TEXT"),
 )

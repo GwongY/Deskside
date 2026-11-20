@@ -124,6 +124,51 @@ def cmd_add_to_calendar(conn: sqlite3.Connection, item_id: int, *, now: datetime
     return f"Open the file to add #{item_id} to your calendar.{note}", f"item-{item_id}.ics", ics
 
 
+SNOOZE_DEFAULT_HOURS = 24
+SNOOZE_MAX_HOURS = 24 * 14
+
+
+def cmd_snooze(conn: sqlite3.Connection, item_id: int, *, now: datetime, tz: ZoneInfo,
+               hours: int = SNOOZE_DEFAULT_HOURS) -> str:
+    """No urgent alert for this item until later; it stays in /today, /week and the digest."""
+    hours = max(1, min(int(hours), SNOOZE_MAX_HOURS))
+    row = repo.item_with_source(conn, item_id)
+    until = now + timedelta(hours=hours)
+    if not row or not repo.snooze_item(conn, item_id, until=until):
+        return f"No open item #{item_id}."
+    repo.audit(conn, "owner", "snooze", {"item_id": item_id, "hours": hours}, now=now)
+    note = ""
+    if row["due_at"] and datetime.fromisoformat(row["due_at"]) <= until:
+        note = " It is due before then, so there will be no more reminder; it still shows in /today."
+    return f"💤 #{item_id} snoozed until {until.astimezone(tz):%a %d %b %H:%M}.{note}"
+
+
+def cmd_draft(conn: sqlite3.Connection, item_id: int, *, now: datetime, tz: ZoneInfo) -> str:
+    """T2, approved by the owner's own command: a text-only question email to copy into Outlook.
+    The agent never sends mail; nothing here leaves this PC except the Discord reply to the owner."""
+    row = repo.item_with_source(conn, item_id)
+    if not row or row["status"] != "active":
+        return f"No open item #{item_id}."
+    if row["suspicious"]:
+        return f"#{item_id} is flagged suspicious; no draft made. Do not reply to that message."
+    name = repo.get_profile(conn).get("name", "").strip() or "[your name]"
+    to = _sender_of(row) or "your course instructor"
+    course = f"[{row['course']}] " if row["course"] else ""
+    due = ""
+    if row["due_at"]:
+        local = datetime.fromisoformat(row["due_at"]).astimezone(tz)
+        due = f" (listed as due {local:%a %d %b %H:%M})" if row["time_known"] else f" (listed as due {local:%a %d %b})"
+    draft = (f"To: {to}\nSubject: {course}Question about {row['title']}\n\n"
+             f"Dear Sir/Madam,\n\nI have a question about {row['title']}{due}.\n"
+             f"The notice says: \"{row['evidence_quote'][:200]}\"\n\n"
+             f"[Write your question here]\n\nThank you.\n\nBest regards,\n{name}")
+    draft = draft.replace("```", "'''")
+    action_id = repo.create_action(conn, kind="draft_email", payload={"item_id": item_id}, proposed_at=now)
+    repo.decide_action(conn, action_id, "approved", decided_at=now, result="draft shown to owner, not sent")
+    return (f"✉️ Draft for #{item_id}. **Not sent.** Check it, add your question and send it yourself "
+            f"from Outlook.\n```text\n{draft}\n```")
+
+
 def cmd_pause(conn: sqlite3.Connection, *, now: datetime) -> str:
     repo.set_paused(conn, True)
     repo.audit(conn, "owner", "pause", {}, now=now)

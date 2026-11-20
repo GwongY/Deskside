@@ -45,7 +45,10 @@ def _line(row: sqlite3.Row, tz: ZoneInfo, now: datetime, *, with_day: bool) -> s
     moved = ""
     if "previous_due_at" in row.keys() and row["previous_due_at"]:
         moved = f" · 🔄 moved (was {_local(row['previous_due_at'], tz):%a %d %b})"
-    return f"{icon} **{esc(row['title'])}**{course} — {_when(row, tz, with_day=with_day)}{moved} · #{row['id']}"
+    snoozed = ""
+    if "snoozed_until" in row.keys() and row["snoozed_until"] and datetime.fromisoformat(row["snoozed_until"]) > now:
+        snoozed = " · 💤"
+    return f"{icon} **{esc(row['title'])}**{course} — {_when(row, tz, with_day=with_day)}{moved}{snoozed} · #{row['id']}"
 
 
 def build_moved(row: sqlite3.Row, *, tz: ZoneInfo) -> str:

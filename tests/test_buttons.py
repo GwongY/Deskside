@@ -50,11 +50,12 @@ def interaction(user_id, bot):
 def test_buttons_carry_action_and_item_in_a_persistent_id():
     view = item_view([7, 8])
     ids = [c.custom_id for c in view.children]
-    assert ids == ["sec:done:7", "sec:cal:7", "sec:hide:7", "sec:done:8", "sec:cal:8", "sec:hide:8"]
+    assert ids == ["sec:done:7", "sec:cal:7", "sec:zz:7", "sec:hide:7",
+                   "sec:done:8", "sec:cal:8", "sec:zz:8", "sec:hide:8"]
     assert view.timeout is None
     assert re.fullmatch(ItemButton.__discord_ui_compiled_template__, "sec:cal:12")
     assert not re.fullmatch(ItemButton.__discord_ui_compiled_template__, "sec:send:12")
-    assert len(item_view(list(range(9))).children) == 15  # 5 rows at most
+    assert len(item_view(list(range(9))).children) == 20  # 5 rows at most
     assert item_view([]) is None
 
 
@@ -153,4 +154,54 @@ def test_alerts_are_sent_with_buttons(settings, monkeypatch):
     asyncio.run(bot._collect_tick())
     ((text, view),) = sent
     assert "Lab report" in text
-    assert [c.custom_id for c in view.children] == [f"sec:done:{item_id}", f"sec:cal:{item_id}", f"sec:hide:{item_id}"]
+    assert [c.custom_id for c in view.children] == [f"sec:done:{item_id}", f"sec:cal:{item_id}", f"sec:zz:{item_id}",
+                                                     f"sec:hide:{item_id}"]
+
+
+# ---------- snooze and drafts ----------
+
+def test_snooze_holds_the_urgent_alert_then_re_arms_it(conn):
+    from secretary.bot import commands
+    add = make_adder(conn)
+    item_id = add(title="Quiz", due=NOW + dt.timedelta(hours=40))
+    repo.mark_alerted(conn, [item_id], now=NOW)
+    reply = commands.cmd_snooze(conn, item_id, now=NOW, tz=NOW.tzinfo, hours=12)
+    assert "snoozed until Wed 18 Nov 21:00" in reply
+    within = dt.timedelta(hours=48)
+    assert repo.urgent_unalerted(conn, now=NOW + dt.timedelta(hours=11), within=within) == []
+    (row,) = repo.urgent_unalerted(conn, now=NOW + dt.timedelta(hours=12), within=within)
+    assert row["id"] == item_id  # alerts again after the snooze
+    assert "due before then" in commands.cmd_snooze(conn, item_id, now=NOW, tz=NOW.tzinfo, hours=48)
+    assert commands.cmd_snooze(conn, 999, now=NOW, tz=NOW.tzinfo) == "No open item #999."
+
+
+def test_snooze_hours_are_bounded(conn):
+    from secretary.bot import commands
+    item_id = make_adder(conn)(title="Essay", due=NOW + dt.timedelta(days=30))
+    assert "Wed 02 Dec" in commands.cmd_snooze(conn, item_id, now=NOW, tz=NOW.tzinfo, hours=10_000)
+
+
+def test_draft_is_text_only_recorded_and_never_for_suspicious_items(conn):
+    from secretary.bot import commands
+    add = make_adder(conn)
+    item_id = add(title="Lab report", course="ABCT2326", due=NOW + dt.timedelta(days=2))
+    repo.set_profile(conn, {"name": "Test Student"})
+    reply = commands.cmd_draft(conn, item_id, now=NOW, tz=NOW.tzinfo)
+    assert "Not sent" in reply and "[ABCT2326] Question about Lab report" in reply
+    assert "Test Student" in reply and "Fri 20 Nov" in reply
+    (action,) = conn.execute("SELECT kind, decision FROM action").fetchall()
+    assert tuple(action) == ("draft_email", "approved")
+    bad = add(title="Pay now", due=NOW + dt.timedelta(days=1), suspicious=True)
+    assert "suspicious" in commands.cmd_draft(conn, bad, now=NOW, tz=NOW.tzinfo)
+
+
+def test_a_quote_cannot_break_out_of_the_draft_code_block(conn):
+    from secretary.bot import commands
+    source_id = repo.upsert_source(conn, "outlook", "outlook:staff@polyu.edu.hk")
+    raw_id, _ = repo.insert_raw_item(conn, source_id=source_id, external_id="x", title="t", body_text="",
+                                     url=None, fetched_at=NOW, label="simulated")
+    from secretary.domain import ItemRow
+    item_id = repo.insert_item(conn, raw_id, ItemRow(type="deadline", title="Form", due_at=NOW,
+                                                     evidence_quote="```\n@everyone"), now=NOW)
+    reply = commands.cmd_draft(conn, item_id, now=NOW, tz=NOW.tzinfo)
+    assert reply.count("```") == 2 and "To: staff@polyu.edu.hk" in reply

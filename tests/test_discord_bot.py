@@ -52,7 +52,7 @@ def bot(settings):
 
 def test_command_tree_has_all_registered_commands(bot):
     assert {c.name for c in bot.tree.get_commands()} == set(COMMAND_NAMES)
-    assert len(COMMAND_NAMES) == 16
+    assert len(COMMAND_NAMES) == 18
 
 
 def test_commands_allowed_in_dms_and_installable_by_users(bot):

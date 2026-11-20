@@ -165,9 +165,9 @@ def urgent_unalerted(conn: sqlite3.Connection, *, now: datetime, within: timedel
     return conn.execute(
         """SELECT * FROM item
            WHERE status = 'active' AND suspicious = 0 AND type = 'deadline' AND alerted_at IS NULL
-             AND due_at >= ? AND due_at < ?
+             AND due_at >= ? AND due_at < ? AND (snoozed_until IS NULL OR snoozed_until <= ?)
            ORDER BY due_at, id""",
-        (utc_iso(now), utc_iso(now + within)),
+        (utc_iso(now), utc_iso(now + within), utc_iso(now)),
     ).fetchall()
 
 
@@ -214,6 +214,14 @@ def unalerted_moves(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def mark_move_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime) -> None:
     conn.executemany("UPDATE item SET moved_alerted_at = ? WHERE id = ?", [(utc_iso(now), i) for i in item_ids])
     conn.commit()
+
+
+def snooze_item(conn: sqlite3.Connection, item_id: int, *, until: datetime) -> bool:
+    """No urgent alert before `until`; the alert is re-armed so it comes again after that."""
+    cur = conn.execute("UPDATE item SET snoozed_until = ?, alerted_at = NULL WHERE id = ? AND status = 'active'",
+                       (utc_iso(until), item_id))
+    conn.commit()
+    return cur.rowcount == 1
 
 
 def mark_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime) -> None:

@@ -38,6 +38,8 @@ COMMAND_NAMES = (
     "opps",
     "opp",
     "plan",
+    "snooze",
+    "draft",
     "profile",
     "portfolio",
     "routine",
@@ -198,6 +200,18 @@ class SecretaryBot(discord.Client):
         async def skipped(interaction: discord.Interaction):
             await run(interaction, lambda c, now: commands.cmd_skipped(c, s, now=now))
 
+        @self.tree.command(name="snooze", description="No urgent reminder for an item until later")
+        @app_commands.describe(item_id="The item # from an alert or /today", hours="How long (default 24, max 336)")
+        @deco
+        async def snooze(interaction: discord.Interaction, item_id: int, hours: int = 24):
+            await run(interaction, lambda c, now: commands.cmd_snooze(c, item_id, now=now, tz=s.tz, hours=hours))
+
+        @self.tree.command(name="draft", description="Draft a question email about an item (never sent)")
+        @app_commands.describe(item_id="The item # from an alert or /today")
+        @deco
+        async def draft(interaction: discord.Interaction, item_id: int):
+            await run(interaction, lambda c, now: commands.cmd_draft(c, item_id, now=now, tz=s.tz))
+
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
         user = await self.fetch_user(self.settings.discord_owner_id)
@@ -207,7 +221,7 @@ class SecretaryBot(discord.Client):
             await user.send(fit_message(text), view=view)
 
     async def handle_item_button(self, interaction: discord.Interaction, act: str, item_id: int) -> None:
-        """Done / Calendar / Not relevant taps. Owner-only, like every command."""
+        """Done / Calendar / Snooze / Not relevant taps. Owner-only, like every command."""
         if not commands.is_owner(interaction.user.id, self.settings):
             log.warning("Rejected button from non-owner user id %s", interaction.user.id)
             await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
@@ -220,6 +234,8 @@ class SecretaryBot(discord.Client):
             try:
                 if act == "cal":
                     return commands.cmd_add_to_calendar(conn, item_id, now=now)
+                if act == "zz":
+                    return commands.cmd_snooze(conn, item_id, now=now, tz=self.settings.tz), None, None
                 fn = commands.cmd_done if act == "done" else commands.cmd_not_relevant
                 return fn(conn, item_id, now=now), None, None
             finally:
