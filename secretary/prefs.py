@@ -1,8 +1,8 @@
 """The owner's own choices: which mail to keep or skip, and when the daily routine runs.
 
 Stored as JSON in the `setting` table so they can be changed from Discord without a restart.
-Defaults come from Settings (.env). Matching is plain case-insensitive substring, so
-Chinese terms work too, and nothing here ever calls the LLM.
+Defaults come from Settings (.env). English terms match whole words, Chinese terms match
+anywhere, case is ignored, and nothing here ever calls the LLM.
 """
 from __future__ import annotations
 
@@ -70,9 +70,24 @@ def update_interests(conn: sqlite3.Connection, *, keep: str = "", skip: str = ""
     return new
 
 
+_ASCII_ALNUM = re.compile(r"[a-z0-9]")
+
+
+def term_matches(term: str, low_text: str) -> bool:
+    """English terms match whole words ("ai" does not match "said"); Chinese and other non-ASCII
+    terms match anywhere, since Chinese has no spaces between words."""
+    if not term:
+        return False
+    if not term.isascii():
+        return term in low_text
+    left = r"(?<![a-z0-9])" if _ASCII_ALNUM.match(term[0]) else ""
+    right = r"(?![a-z0-9])" if _ASCII_ALNUM.match(term[-1]) else ""
+    return re.search(left + re.escape(term) + right, low_text) is not None
+
+
 def first_match(text: str, terms: tuple[str, ...]) -> str | None:
     low = text.casefold()
-    return next((t for t in terms if t in low), None)
+    return next((t for t in terms if term_matches(t, low)), None)
 
 
 def interest_verdict(text: str, interests: Interests) -> tuple[str, str] | None:

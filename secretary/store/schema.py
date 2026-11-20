@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS item (
   course         TEXT,
   due_at         TEXT,
   time_known     INTEGER NOT NULL DEFAULT 1,
+  previous_due_at TEXT,                    -- set when this item replaced an earlier due date
+  due_changed_at  TEXT,                    -- when that move was detected
   weight         TEXT,
   confidence     REAL NOT NULL DEFAULT 1.0,
   evidence_quote TEXT NOT NULL,
@@ -63,6 +65,14 @@ CREATE TABLE IF NOT EXISTS opportunity (
   fit_reason          TEXT,
   status              TEXT NOT NULL DEFAULT 'new'
                       CHECK (status IN ('new','interested','registered','submitted','result','dropped'))
+);
+
+-- One row per mail sender: how often the owner tapped "Not relevant" vs kept its items.
+CREATE TABLE IF NOT EXISTS sender_feedback (
+  sender          TEXT PRIMARY KEY,           -- casefolded From header
+  dismissed_count INTEGER NOT NULL DEFAULT 0,
+  kept_count      INTEGER NOT NULL DEFAULT 0,
+  updated_at      TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -109,3 +119,12 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT NOT NULL DEFAULT '{}'
 );
 """
+
+# Columns added after the first real database was created: (table, column, column definition).
+# db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
+MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("raw_item", "extracted_at", "TEXT"),
+    ("raw_item", "filtered_reason", "TEXT"),
+    ("item", "previous_due_at", "TEXT"),
+    ("item", "due_changed_at", "TEXT"),
+)

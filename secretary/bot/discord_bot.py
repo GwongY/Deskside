@@ -17,7 +17,8 @@ from discord.ext import tasks
 from secretary.bot import commands
 from secretary.bot.messages import fit_message
 from secretary.config import Settings
-from secretary.llm.client import JsonLLM, LLMClient
+from secretary.llm.client import JsonLLM
+from secretary.llm.factory import make_llm
 from secretary.pipeline.collect import collect_all
 from secretary.store import repo
 from secretary.store.db import connect
@@ -260,5 +261,5 @@ def run_bot(settings: Settings, llm: JsonLLM | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if settings.discord_owner_id == 0:
         log.warning("DISCORD_OWNER_ID is not set: DMs are disabled and every command is refused")
-    llm = llm or LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_timeout_s)
+    llm = llm or make_llm(settings)
     SecretaryBot(settings, llm).run(settings.discord_bot_token, log_handler=None)

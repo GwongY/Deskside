@@ -7,16 +7,11 @@ import sys
 from datetime import datetime
 
 from secretary.bot.discord_bot import run_bot
-from secretary.bot.messages import build_digest
+from secretary.bot.commands import cmd_digest
 from secretary.config import Settings
-from secretary.llm.client import JsonLLM, LLMClient
+from secretary.llm.factory import make_llm
 from secretary.pipeline.collect import collect_all
-from secretary.store import repo
 from secretary.store.db import connect
-
-
-def make_llm(settings: Settings) -> JsonLLM:
-    return LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_timeout_s)
 
 
 def _now(arg: str | None, settings: Settings) -> datetime:
@@ -46,13 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "digest":
         conn = connect(settings.db_path)
         try:
-            print(build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn)))
+            print(cmd_digest(conn, settings, now=now))
         finally:
             conn.close()
     elif args.command == "eval":
         from eval.runner import run_eval_suite  # eval/ lives at the repo root, next to secretary/
 
-        out = run_eval_suite(None if args.offline else make_llm(settings), settings, runs=args.runs,
+        out = run_eval_suite(None if args.offline else make_llm(settings, record=False), settings, runs=args.runs,
                              progress=lambda msg: print(msg, file=sys.stderr))
         for m in out["metrics"]:
             print(f"{m.name}: {m.fmt(m.value)} ({'PASS' if m.passed else 'NOT RUN' if m.passed is None else 'FAIL'})")
