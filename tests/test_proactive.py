@@ -67,3 +67,58 @@ def test_run_logger_writes_one_row_and_never_raises(tmp_path):
         conn.close()
     db_run_logger(tmp_path / "missing" / "\0bad")(  # unusable path: logged as a warning, not raised
         RunLogEntry(started=t, finished=t, step="x", model=None, ms=1))
+
+
+# ---------- chunked extraction ----------
+
+def test_chunks_fit_budget_overlap_and_cover_everything():
+    from secretary.textutil import chunk_by_tokens, estimate_tokens
+    text = "\n".join(f"line {i} " + "word " * 20 for i in range(400))  # ~10,000 tokens
+    chunks = chunk_by_tokens(text, budget=1500, overlap=150)
+    assert len(chunks) > 5
+    assert all(estimate_tokens(c) <= 1500 for c in chunks)
+    assert "line 0 " in chunks[0] and "line 399 " in chunks[-1]
+    for a, b in zip(chunks, chunks[1:]):
+        assert a.splitlines()[-1] in b  # the boundary line is repeated in the next chunk
+    zh = "理大" * 3000
+    assert all(estimate_tokens(c) <= 1500 for c in chunk_by_tokens(zh, budget=1500, overlap=150))
+    assert chunk_by_tokens("short", budget=1500, overlap=150) == ["short"]
+
+
+class ChunkLLM:
+    """Returns the deadline only for the chunk that contains it; the footer chunk says noise."""
+
+    def __init__(self):
+        self.users = []
+
+    def complete_json(self, *, user, schema, **kw):
+        from secretary.pipeline.extract import ExtractedItem, ExtractResult
+        self.users.append(user)
+        items = []
+        if "Final essay is due 30 Nov 2026 23:59" in user:
+            items.append(ExtractedItem(type="deadline", title="Final essay", course="RS1010",
+                                       due_at="2026-11-30T23:59", weight=None,
+                                       evidence_quote="Final essay is due 30 Nov 2026 23:59", suspicious=False))
+        else:
+            items.append(ExtractedItem(type="noise", title="Newsletter", course=None, due_at=None, weight=None,
+                                       evidence_quote="Newsletter", suspicious=False))
+        return ExtractResult(items=items)
+
+
+def test_deadline_at_the_bottom_of_a_long_mail_is_found_once():
+    from secretary.pipeline.extract import extract_from_text
+    body = "Newsletter\n" + "\n".join("Club news and photos from the week. " * 8 for _ in range(300))
+    text = body + "\nFinal essay is due 30 Nov 2026 23:59\n" + "Unsubscribe here.\n" * 3
+    llm = ChunkLLM()
+    items, dropped = extract_from_text(llm, text=text, source="outlook:x", received=NOW, now=NOW,
+                                       tz=NOW.tzinfo, chunk_tokens=1500)
+    assert len(llm.users) > 3
+    assert "source=outlook:x_part1of" in llm.users[0]  # '#' is sanitised in the wrapper
+    assert [(i.type, i.title, i.time_known) for i in items] == [("deadline", "Final essay", True)]
+
+
+def test_settings_size_chunks_from_the_context_length():
+    from secretary.config import Settings
+    assert Settings(_env_file=None).chunk_tokens == 1496
+    assert Settings(_env_file=None, llm_context_tokens=16384).chunk_tokens == 13784
+    assert Settings(_env_file=None, llm_context_tokens=1000).chunk_tokens == 500

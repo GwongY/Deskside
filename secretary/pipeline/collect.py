@@ -78,7 +78,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         try:
             items, dropped = extract_from_text(
                 llm, text=text, source=f"{row['kind']}:{row['name']}", received=received,
-                now=now, tz=settings.tz,
+                now=now, tz=settings.tz, chunk_tokens=settings.chunk_tokens,
             )
             for item in items:  # all items of this raw item and its mark commit together
                 repo.insert_item(conn, row["id"], item, now=now, commit=False)

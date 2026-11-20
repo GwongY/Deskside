@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
 from secretary.safety.untrusted import UNTRUSTED_RULES, detect_injection, wrap_untrusted
+from secretary.textutil import chunk_by_tokens
 
 ItemType = Literal["deadline", "event", "mark", "announcement", "opportunity", "noise"]
 
@@ -106,36 +107,47 @@ def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime,
 
 
 def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetime, now: datetime,
-                      tz: ZoneInfo, private: bool = True) -> tuple[list[ItemRow], int]:
-    """Return (kept items, number dropped for missing evidence or duplication)."""
+                      tz: ZoneInfo, private: bool = True,
+                      chunk_tokens: int = 1500) -> tuple[list[ItemRow], int]:
+    """Return (kept items, number dropped for missing evidence or duplication).
+
+    Text longer than chunk_tokens is split into overlapping chunks, one model call each, so a
+    deadline at the end of a long mail is still read. Evidence is checked against the full text.
+    """
     system = SYSTEM_PROMPT.format(
         today=now.astimezone(tz).date().isoformat(), tz=tz.key,
         received=received.astimezone(tz).isoformat(timespec="minutes"),
     )
-    result = llm.complete_json(system=system, user=wrap_untrusted(text, source),
-                               schema=ExtractResult, step="extract", private=private)
+    chunks = chunk_by_tokens(text, budget=chunk_tokens, overlap=max(50, chunk_tokens // 10))
+    is_inj = detect_injection(text)
     kept: list[ItemRow] = []
     seen: set[tuple] = set()
     dropped = 0
-    for e in result.items:
-        if not evidence_is_verbatim(e.evidence_quote, text):
-            dropped += 1
-            continue
-        due, time_known = parse_due(e.due_at, tz=tz, reference=received, evidence=e.evidence_quote,
-                                  source_text=text)
-        key = (e.type, due, _norm(e.title)) if due else (e.type, _norm(e.title))
-        if key in seen:
-            dropped += 1
-            continue
-        seen.add(key)
-        unparsed_date = bool(e.due_at) and due is None
-        is_inj = detect_injection(text)
-        kept.append(ItemRow(
-            type=e.type, title=e.title.strip(), evidence_quote=e.evidence_quote.strip(),
-            course=e.course, due_at=due, time_known=time_known, weight=e.weight,
-            confidence=0.5 if unparsed_date else 0.9, suspicious=bool(e.suspicious or is_inj),
-        ))
-    if not kept and detect_injection(text):
+    for idx, chunk in enumerate(chunks):
+        part = source if len(chunks) == 1 else f"{source}#part{idx + 1}of{len(chunks)}"
+        result = llm.complete_json(system=system, user=wrap_untrusted(chunk, part),
+                                   schema=ExtractResult, step="extract", private=private)
+        for e in result.items:
+            if not evidence_is_verbatim(e.evidence_quote, text):
+                dropped += 1
+                continue
+            due, time_known = parse_due(e.due_at, tz=tz, reference=received, evidence=e.evidence_quote,
+                                      source_text=text)
+            key = (e.type, due, _norm(e.title)) if due else (e.type, _norm(e.title))
+            if key in seen:  # also catches the same item seen again in the overlap of two chunks
+                dropped += 1
+                continue
+            seen.add(key)
+            unparsed_date = bool(e.due_at) and due is None
+            kept.append(ItemRow(
+                type=e.type, title=e.title.strip(), evidence_quote=e.evidence_quote.strip(),
+                course=e.course, due_at=due, time_known=time_known, weight=e.weight,
+                confidence=0.5 if unparsed_date else 0.9, suspicious=bool(e.suspicious or is_inj),
+            ))
+    if len(chunks) > 1 and any(it.type != "noise" for it in kept):
+        # A chunk of boilerplate (footer, signature) says "noise"; the real items win.
+        kept = [it for it in kept if it.type != "noise"]
+    if not kept and is_inj:
         # Nothing usable survived, but the owner must still hear that an attack arrived.
         first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:80]
         kept.append(ItemRow(

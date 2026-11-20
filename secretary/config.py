@@ -16,6 +16,12 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://127.0.0.1:1234/v1"
     llm_model: str = "qwen3.8-27b"
     llm_timeout_s: float = 300.0
+    llm_context_tokens: int = 4096  # the context length the model is loaded with in LM Studio
+
+    @property
+    def chunk_tokens(self) -> int:
+        """Mail text per model call: the context minus the prompt (~600) and the reply (2000)."""
+        return max(500, self.llm_context_tokens - 2600)
 
     db_path: Path = Path("data/secretary.db")
     data_label: Literal["real", "simulated"] = "real"

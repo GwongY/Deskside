@@ -7,7 +7,8 @@ themselves. Nothing else is installed and the mail goes straight from Google to 
   so messages are never marked read, moved or deleted.
 - The search is a Gmail search string (X-GM-RAW), e.g. "newer_than:7d polyu.edu.hk".
 - The app password is never logged; errors are reported by type only (see pipeline/collect.py).
-- Bodies are cut to fit the local model's context window (about 1500 tokens of mail text).
+- Very long bodies are capped (about 6000 tokens); the extractor splits the rest into chunks
+  that fit the model's context.
 """
 from __future__ import annotations
 
@@ -22,13 +23,13 @@ from email.utils import parsedate_to_datetime
 from typing import Callable, Protocol
 
 from secretary.collectors.base import FetchedPage
+from secretary.textutil import estimate_tokens, longest_prefix_within
 
 IMAP_HOST = "imap.gmail.com"
-TOKEN_BUDGET = 1500  # mail text the 4096-token context can take next to the prompt and reply
-TRUNCATED_MARK = "\n[... message cut to fit the local model ...]"
+TOKEN_BUDGET = 6000  # safety cap; extract.py chunks long mail to fit the model's context
+TRUNCATED_MARK = "\n[... rest of a very long message not read ...]"
 
 _LIST_LINE = re.compile(r'\((?P<flags>[^)]*)\) "(?P<delim>[^"]*)" (?P<name>.+)')
-_CJK = re.compile(r"[⺀-鿿가-힯豈-﫿＀-￯]")
 
 
 class ImapLike(Protocol):
@@ -52,23 +53,10 @@ def _clean_html_text(html: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def estimate_tokens(text: str) -> float:
-    """Rough count: a CJK character is about one token, other text about four characters per token."""
-    cjk = len(_CJK.findall(text))
-    return cjk + (len(text) - cjk) / 4
-
-
 def fit_to_budget(text: str, budget: int = TOKEN_BUDGET) -> str:
     if estimate_tokens(text) <= budget:
         return text
-    lo, hi = 0, len(text)
-    while lo < hi:  # longest prefix that fits
-        mid = (lo + hi + 1) // 2
-        if estimate_tokens(text[:mid]) <= budget:
-            lo = mid
-        else:
-            hi = mid - 1
-    return text[:lo].rstrip() + TRUNCATED_MARK
+    return text[:longest_prefix_within(text, budget)].rstrip() + TRUNCATED_MARK
 
 
 def _body_text(msg: EmailMessage) -> str:

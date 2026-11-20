@@ -112,11 +112,11 @@ def test_chinese_mail_decodes():
 
 def test_long_body_is_cut_to_budget():
     assert fit_to_budget("short") == "short"
-    long_en = "word " * 4000
+    long_en = "word " * 30000
     cut = fit_to_budget(long_en)
     assert cut.endswith(TRUNCATED_MARK)
     assert estimate_tokens(cut) <= TOKEN_BUDGET + estimate_tokens(TRUNCATED_MARK)
-    cut_zh = fit_to_budget("理" * 5000)
+    cut_zh = fit_to_budget("理" * 9000)
     assert cut_zh.count("理") == TOKEN_BUDGET  # one CJK character is about one token
 
 
