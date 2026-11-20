@@ -105,12 +105,16 @@ keep/skip matching; `textutil.chunk_by_tokens` (extract splits long mail by `LLM
 `pipeline/opportunities.py` (cards + fit score, `/interested`); `pipeline/deadlines.py` (strict
 moved-deadline detection, own `moved_alerted_at`); `bot/buttons.py` (persistent Done / Calendar /
 Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mail_skip_decision`
-(keep words win); `SessionExpired` and rate-limited sign-in DMs. **Not merged yet:** the kit's LLM
-triage stage and LLM digest summary (they need the 9B benchmark first, and their prompts must wrap
-mail text as untrusted). Never write backslash-escaped code through a shell heredoc: it collapses
+(keep words win); `SessionExpired` and rate-limited sign-in DMs; `pipeline/triage.py` (9B second
+opinion on kept mail, untrusted-wrapped, fails open, never for course codes / keep words / attacks;
+only a keep word re-queues triaged mail); `pipeline/briefing.py` (digest summary from SQLite facts,
+rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
+the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
+**Model:** `qwen3.8-9b-distill`, `-c 16384`, `LLM_REASONING_EFFORT=none` (chosen 20 Nov after
+`eval/model_comparison.md`). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.
 
-**Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0, so the owner's
-skip list does most of the work for PolyU mail. The Gmail
+**Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
+would skip 3 of them (counts only, no answer key yet). The Gmail
 collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
 `.env`, filled in by Bosco, never by the agent); until both are set, mail is skipped.

@@ -236,13 +236,14 @@ model context; `run_log` on every real call; a migration list; whole-word keep/s
 Still open:
 1. **The scout and eligibility checks** still run only on the two saved handbooks; cards are
    scored on keep words and profile overlap only.
-2. **The promo filter is weak on real campus mail** (keyword rules). The kit proposes a small-LLM
-   triage stage; not merged until the 9B model is benchmarked and its prompt wraps mail as untrusted.
-3. **GPU contention.** A 27B model at 15.3 GB on a 16 GB card is fragile. A 9B model (7.6 GB, 16k
-   context) is on the PC but not yet measured against the 27B.
+2. **The promo filter is weak on real campus mail** (keyword rules skipped 0 of 30). A 9B triage
+   step now runs after the rules; it would skip 3 of the 30. Its accuracy on real mail is unmeasured.
+3. **Model choice.** The agent now runs the 9B (thinking off): same simulated scores as the 27B,
+   about 2x faster, 8.9 GB VRAM. On real mail it agrees with the 27B on only 58% of dated items,
+   and which model is right is not yet known (`eval/model_comparison.md`).
 4. **Single user.** Settings, the database and the bot all assume one owner.
 5. **Calendar feeds (ICS)** from Canvas and Blackboard are not used yet.
-6. **Snooze** and **email drafts** (T2) are not built; only the calendar export is.
+6. **Snooze** holds an item's urgent alert only; **email drafts** are templates, not model-written.
 
 ---
 
