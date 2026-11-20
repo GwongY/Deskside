@@ -30,6 +30,20 @@ def call(client: LLMClient, **kw):
     return client.complete_json(system="s", user="u", schema=Echo, step="t", **kw)
 
 
+def test_reasoning_effort_is_sent_only_when_set():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return chat_response('{"answer": "a", "n": null}')
+
+    call(make_client(handler))
+    call(LLMClient("http://127.0.0.1:1234/v1", "m", transport=httpx.MockTransport(handler),
+                   reasoning_effort="none"))
+    assert "reasoning_effort" not in bodies[0]
+    assert bodies[1]["reasoning_effort"] == "none"
+
+
 def test_returns_validated_model():
     assert call(make_client(lambda r: chat_response('{"answer": "hi", "n": 3}'))) == Echo(answer="hi", n=3)
 

@@ -32,4 +32,5 @@ def db_run_logger(db_path: Path) -> Callable[[RunLogEntry], None]:
 
 def make_llm(settings: Settings, *, record: bool = True) -> LLMClient:
     return LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_timeout_s,
-                     on_log=db_run_logger(settings.db_path) if record else None)
+                     on_log=db_run_logger(settings.db_path) if record else None,
+                     reasoning_effort=settings.llm_reasoning_effort)

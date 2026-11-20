@@ -62,9 +62,12 @@ def inline_refs(schema: dict) -> dict:
 class LLMClient:
     def __init__(self, base_url: str, model: str, timeout_s: float = 300.0, *,
                  on_log: Callable[[RunLogEntry], None] | None = None,
-                 transport: httpx.BaseTransport | None = None, retry_wait_s: float = 5.0) -> None:
+                 transport: httpx.BaseTransport | None = None, retry_wait_s: float = 5.0,
+                 reasoning_effort: str | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
+        # "none" turns off a reasoning model's hidden thinking, which otherwise eats the reply budget
+        self.reasoning_effort = reasoning_effort or None
         self._http = httpx.Client(timeout=timeout_s, transport=transport)
         self._on_log = on_log
         self._retry_wait_s = retry_wait_s
@@ -95,6 +98,8 @@ class LLMClient:
                                 "schema": inline_refs(schema.model_json_schema())},
             },
         }
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
         started = datetime.now(timezone.utc)
         t0 = time.perf_counter()
         tokens_in = tokens_out = None

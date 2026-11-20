@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     llm_model: str = "qwen3.8-27b"
     llm_timeout_s: float = 300.0
     llm_context_tokens: int = 4096  # the context length the model is loaded with in LM Studio
+    llm_reasoning_effort: str = ""  # "none" for a thinking model (e.g. the 9B); empty = not sent
 
     @property
     def chunk_tokens(self) -> int:
