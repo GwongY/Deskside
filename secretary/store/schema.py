@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS raw_item (
   url         TEXT,
   hash        TEXT NOT NULL,
   label       TEXT NOT NULL CHECK (label IN ('real', 'simulated')),
-  extracted_at TEXT                        -- NULL until the extractor has processed this row
+  extracted_at TEXT,                       -- NULL until the extractor has processed this row
+  filtered_reason TEXT                     -- set when the promo filter skipped it (never sent to the LLM)
 );
 CREATE INDEX IF NOT EXISTS ix_raw_item_external ON raw_item(source_id, external_id);
 

@@ -145,3 +145,18 @@ def classify_promo_noise(title: str, text: str, sender: str = "") -> tuple[bool,
 
     # Default: if neither, keep it so we don't accidentally drop genuine announcements
     return False, "default_neutral"
+
+
+def decide_mail(title: str, text: str, sender: str, interests) -> tuple[bool, str]:
+    """(skip, reason) for one mail before it reaches the LLM.
+
+    The owner's keep/skip lists win over the built-in promo rules; keep wins over skip.
+    `interests` is a secretary.prefs.Interests.
+    """
+    from secretary.prefs import interest_verdict
+
+    verdict = interest_verdict(f"{title}\n{text}\n{sender}", interests)
+    if verdict:
+        kind, term = verdict
+        return kind == "skip", f"{kind}:{term}"
+    return classify_promo_noise(title, text, sender)

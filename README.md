@@ -85,8 +85,26 @@ lms load huihui-qwen3.8-27b-abliterated --gpu max -c 4096 -y
 4. In Discord: Settings -> Advanced -> Developer Mode on, right-click your name -> Copy User ID,
    and put it in `.env` as `DISCORD_OWNER_ID`.
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
-   `/pause`, `/resume`, `/status`. Only the owner id can use them; anyone else gets "Not authorised"
+   `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped` (plus `/opps`, `/opp`, `/plan`,
+   `/profile`, `/portfolio`). Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
+
+## Your own routine and interests
+
+Everyone wants different mail, so the agent asks you instead of guessing. Changes apply at once
+(no restart) and are stored in the local database.
+
+| Command | What it does |
+| --- | --- |
+| `/routine` | Shows the routine. Options: `time:07:30`, `days:mon-fri` (or `daily`, `mon,wed,fri`), `window:14` (days ahead), `opps_days:mon,thu` (days the digest lists opportunities, or `none`) |
+| `/interests` | Shows your lists. `keep:hackathon, AI, exchange` always keeps mail and items on those topics, even if they look like promos; `skip:sports, alumni` hides them; `remove:` takes words off both lists. Keep wins if both match; items with a course code always show |
+| `/skipped` | Mail the promo filter skipped in the last 3 days, with the reason. Wrong one? Add a `keep:` word and it is read at the next collect |
+
+How mail is filtered, before it reaches the model (so skipped mail costs no GPU time):
+your keep list, then your skip list, then the built-in promo rules (bank and shop offers,
+coupons, "unsubscribe" marketing). Canvas and Blackboard pages are never filtered, and a mail
+that looks like a prompt-injection attack is never skipped, so you are still warned about it.
+`.env`'s `DIGEST_TIME` and `DIGEST_WEEKDAYS_ONLY` are only the starting values.
 
 ## Simulated vs real data
 

@@ -94,18 +94,67 @@ def test_urgent_alert_text_empty_when_nothing_urgent_or_already_alerted(conn, ad
 
 
 def test_scheduled_digest_skips_weekends_when_weekdays_only():
-    s = make_settings(digest_weekdays_only=True)
+    from secretary.prefs import default_routine
+    r = default_routine(make_settings(digest_weekdays_only=True))
     fri = datetime(2026, 11, 20, 7, 30, tzinfo=TZ)
     sat = datetime(2026, 11, 21, 7, 30, tzinfo=TZ)
     sun = datetime(2026, 11, 22, 7, 30, tzinfo=TZ)
-    assert commands.digest_due(s, now=fri) is True
-    assert commands.digest_due(s, now=sat) is False
-    assert commands.digest_due(s, now=sun) is False
-    assert commands.digest_due(make_settings(digest_weekdays_only=False), now=sat) is True
+    assert commands.digest_due(r, now=fri, tz=TZ, last_sent=None) is True
+    assert commands.digest_due(r, now=sat, tz=TZ, last_sent=None) is False
+    assert commands.digest_due(r, now=sun, tz=TZ, last_sent=None) is False
+    r_all = default_routine(make_settings(digest_weekdays_only=False))
+    assert commands.digest_due(r_all, now=sat, tz=TZ, last_sent=None) is True
 
 
 def test_weekday_is_judged_in_local_time():
     # Fri 20 Nov 23:30 UTC is already Sat 21 Nov 07:30 in Hong Kong
     from datetime import timezone
+    from secretary.prefs import default_routine
     utc_fri_night = datetime(2026, 11, 20, 23, 30, tzinfo=timezone.utc)
-    assert commands.digest_due(make_settings(), now=utc_fri_night) is False
+    assert commands.digest_due(default_routine(make_settings()), now=utc_fri_night, tz=TZ,
+                               last_sent=None) is False
+
+
+def test_digest_due_window_and_once_per_day():
+    from secretary.prefs import default_routine
+    r = default_routine(make_settings())
+    at = lambda h, m: datetime(2026, 11, 20, h, m, tzinfo=TZ)  # a Friday
+    assert commands.digest_due(r, now=at(7, 29), tz=TZ, last_sent=None) is False
+    assert commands.digest_due(r, now=at(7, 45), tz=TZ, last_sent=None) is True  # started a bit late
+    assert commands.digest_due(r, now=at(8, 0), tz=TZ, last_sent=None) is False   # too late today
+    assert commands.digest_due(r, now=at(7, 31), tz=TZ, last_sent="2026-11-20") is False
+
+
+def test_scheduled_digest_follows_custom_routine_and_sends_once(conn):
+    s = make_settings()
+    assert "Saved" in commands.cmd_routine(conn, s, now=NOW, time="21:15", days="daily", window=3,
+                                           opps_days="none")
+    sat_evening = datetime(2026, 11, 21, 21, 16, tzinfo=TZ)
+    assert commands.scheduled_digest(conn, s, now=datetime(2026, 11, 21, 7, 30, tzinfo=TZ)) is None
+    text = commands.scheduled_digest(conn, s, now=sat_evening)
+    assert text and "Next 3 days" in text
+    assert commands.scheduled_digest(conn, s, now=sat_evening) is None  # already sent today
+
+
+def test_routine_rejects_bad_values_and_changes_nothing(conn):
+    s = make_settings()
+    before = commands.cmd_routine(conn, s, now=NOW)
+    assert "07:30" in before and "Mon–Fri" in before and "14 days" in before
+    assert commands.cmd_routine(conn, s, now=NOW, time="25:00").startswith("Not changed")
+    assert commands.cmd_routine(conn, s, now=NOW, days="someday").startswith("Not changed")
+    assert commands.cmd_routine(conn, s, now=NOW, window=0).startswith("Not changed")
+    assert commands.cmd_routine(conn, s, now=NOW) == before
+    assert "routine" not in audit_events(conn)
+
+
+def test_interests_hide_skipped_topics_but_never_course_items(conn, add_item):
+    add_item(title="Alumni sports day", due=NOW + timedelta(days=2), type_="event")
+    add_item(title="Sports science quiz", due=NOW + timedelta(days=2), course="RS1010")
+    assert "Alumni sports day" in commands.cmd_week(conn, make_settings(), now=NOW)
+    reply = commands.cmd_interests(conn, now=NOW, skip="sports")
+    assert "sports" in reply
+    week = commands.cmd_week(conn, make_settings(), now=NOW)
+    assert "Alumni sports day" not in week
+    assert "Sports science quiz" in week  # has a course code
+    commands.cmd_interests(conn, now=NOW, keep="alumni")  # keep wins over skip
+    assert "Alumni sports day" in commands.cmd_week(conn, make_settings(), now=NOW)

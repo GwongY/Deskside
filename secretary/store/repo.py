@@ -83,11 +83,46 @@ def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqli
     return conn.execute(
         """SELECT r.*, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id
-           WHERE r.extracted_at IS NULL
+           WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL
              AND r.id = (SELECT MAX(id) FROM raw_item
                          WHERE source_id = r.source_id AND external_id = r.external_id)
            ORDER BY r.id LIMIT ?""",
         (limit,),
+    ).fetchall()
+
+
+def mark_filtered(conn: sqlite3.Connection, raw_item_id: int, reason: str, *, commit: bool = True) -> None:
+    """Skipped by the promo filter: never sent to the LLM, but kept so /skipped can show it."""
+    conn.execute("UPDATE raw_item SET filtered_reason = ? WHERE id = ?", (reason[:80], raw_item_id))
+    if commit:
+        conn.commit()
+
+
+def clear_filtered(conn: sqlite3.Connection, raw_item_ids: list[int]) -> None:
+    """Send skipped mail back to the queue: the next collect extracts it."""
+    conn.executemany("UPDATE raw_item SET filtered_reason = NULL WHERE id = ?", [(i,) for i in raw_item_ids])
+    conn.commit()
+
+
+def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = None,
+                       limit: int = 500) -> list[sqlite3.Row]:
+    """Skipped mail, newest first, with source kind and name."""
+    return conn.execute(
+        """SELECT r.*, s.kind AS kind, s.name AS name
+           FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE r.filtered_reason IS NOT NULL AND r.extracted_at IS NULL AND r.fetched_at >= ?
+           ORDER BY r.id DESC LIMIT ?""",
+        (utc_iso(since) if since else "", limit),
+    ).fetchall()
+
+
+def recent_items(conn: sqlite3.Connection, item_type: str, *, since: datetime,
+                 limit: int = 50) -> list[sqlite3.Row]:
+    """Active, non-suspicious items of one type created since `since`, newest first."""
+    return conn.execute(
+        """SELECT * FROM item WHERE status = 'active' AND suspicious = 0 AND type = ?
+             AND created_at >= ? ORDER BY id DESC LIMIT ?""",
+        (item_type, utc_iso(since), limit),
     ).fetchall()
 
 

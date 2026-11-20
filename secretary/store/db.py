@@ -25,4 +25,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
         conn.execute("UPDATE raw_item SET extracted_at = fetched_at "
                      "WHERE id IN (SELECT raw_item_id FROM item)")
         conn.commit()
+    if "filtered_reason" not in cols:
+        conn.execute("ALTER TABLE raw_item ADD COLUMN filtered_reason TEXT")
+        conn.commit()
     return conn

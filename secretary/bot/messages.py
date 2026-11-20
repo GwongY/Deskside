@@ -7,11 +7,11 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from secretary.domain import Opportunity
+from secretary.prefs import Interests, Routine, interest_verdict, load_interests
 from secretary.store import repo
 
 MESSAGE_LIMIT = 1900  # Discord's hard limit is 2000 characters
 URGENT = timedelta(hours=48)
-DIGEST_DAYS = 14  # coursework needs more warning than a week
 DIGEST_DAYS = 14  # coursework needs more warning than a week
 MORE = "… (more)"
 _MD_SPECIAL = re.compile(r"([\\*_~`|>#\[\]])")
@@ -58,8 +58,18 @@ def fit_message(text: str, limit: int = MESSAGE_LIMIT) -> str:
     return "\n".join([*kept, MORE])
 
 
+def visible(rows: list[sqlite3.Row], interests: Interests) -> list[sqlite3.Row]:
+    """Hide items on topics the owner skips. Course items (with a course code) always show."""
+    def shown(r: sqlite3.Row) -> bool:
+        if r["course"]:
+            return True
+        verdict = interest_verdict(f"{r['title']}\n{r['evidence_quote']}", interests)
+        return not verdict or verdict[0] == "keep"
+    return [r for r in rows if shown(r)]
+
+
 def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: int = 7) -> str:
-    rows = repo.items_due_between(conn, now, now + timedelta(days=days))
+    rows = visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn))
     header = f"**Next {days} days**"
     if not rows:
         return f"{header}\nNothing due. 🎉"
@@ -76,24 +86,73 @@ def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: i
 def build_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
     local = now.astimezone(tz)
     midnight = datetime(local.year, local.month, local.day, tzinfo=tz) + timedelta(days=1)
-    rows = repo.items_due_between(conn, now, midnight)
+    rows = visible(repo.items_due_between(conn, now, midnight), load_interests(conn))
     if not rows:
         return "**Today**\nNothing else due today."
     return fit_message("\n".join(["**Today**", *(_line(r, tz, now, with_day=False) for r in rows)]))
 
 
-def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool) -> str:
+OPPS_LOOKBACK = timedelta(days=7)
+OPPS_MAX = 8
+
+
+def build_opportunity_section(conn: sqlite3.Connection, *, now: datetime) -> str | None:
+    """Opportunities found in the last week: ones matching a keep term first (⭐), skipped topics hidden."""
+    interests = load_interests(conn)
+    rows = visible(repo.recent_items(conn, "opportunity", since=now - OPPS_LOOKBACK), interests)
+    if not rows:
+        return None
+    starred = [r for r in rows if interest_verdict(f"{r['title']}\n{r['evidence_quote']}", interests)]
+    rest = [r for r in rows if r not in starred]
+    lines = ["**🎯 Opportunities this week**"]
+    for r in [*starred, *rest][:OPPS_MAX]:
+        star = "⭐ " if r in starred else ""
+        lines.append(f"• {star}{esc(r['title'])} · #{r['id']}")
+    if len(rows) > OPPS_MAX:
+        lines.append(f"…and {len(rows) - OPPS_MAX} more. Use /interests to tune what shows here.")
+    return "\n".join(lines)
+
+
+def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool,
+                 routine: Routine | None = None) -> str:
+    window = routine.window_days if routine else DIGEST_DAYS
     parts = [f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}"]
     if paused:
         parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
-    parts.append(build_week(conn, now=now, tz=tz, days=DIGEST_DAYS))
+    parts.append(build_week(conn, now=now, tz=tz, days=window))
     flagged = repo.suspicious_items(conn, since=now - timedelta(days=1))
     if flagged:
         parts.append("\n".join([
             "**⚠️ Suspicious messages — no action taken**",
             *(f"• {esc(r['title'])} · #{r['id']}" for r in flagged),
         ]))
+    if routine and now.astimezone(tz).weekday() in routine.opps_days:
+        if section := build_opportunity_section(conn, now=now):
+            parts.append(section)
+    skipped = len(repo.filtered_raw_items(conn, since=now - timedelta(days=1)))
+    if skipped:
+        parts.append(f"🗑 Skipped {skipped} promo mail{'s' if skipped != 1 else ''} since yesterday. "
+                     "Check with /skipped.")
     return fit_message("\n\n".join(parts))
+
+
+def build_skipped(rows: list[sqlite3.Row], *, tz: ZoneInfo) -> str:
+    if not rows:
+        return "**Skipped mail**\nNothing skipped in the last 3 days."
+    lines = ["**Skipped mail** (never sent to the model). Wrong? `/interests keep:<word>`"]
+    for r in rows:
+        when = _local(r["fetched_at"], tz).strftime("%d %b")
+        lines.append(f"• {esc(r['title'])} — {when}, {esc(_reason_text(r['filtered_reason']))}")
+    return fit_message("\n".join(lines))
+
+
+def _reason_text(reason: str) -> str:
+    if reason.startswith("skip:"):
+        return f"you skip “{reason[5:]}”"
+    return {"promo_keyword_in_title": "promo words in the subject",
+            "marketing_unsub_and_promo_keywords": "marketing mail",
+            "commercial_sender": "commercial sender",
+            "promo_density": "mostly promo wording"}.get(reason, reason)
 
 
 URGENT_HEADER = "⏰ **Due within 48 hours**"

@@ -37,6 +37,9 @@ COMMAND_NAMES = (
     "plan",
     "profile",
     "portfolio",
+    "routine",
+    "interests",
+    "skipped",
 )
 NOT_AUTHORISED = "Not authorised."
 
@@ -60,9 +63,8 @@ class SecretaryBot(discord.Client):
             await self._guarded("digest", self._digest_tick)
 
         self.collect_loop = tasks.loop(minutes=settings.collect_interval_min)(collect_body)
-        self.digest_loop = tasks.loop(
-            time=dt.time(settings.digest_time.hour, settings.digest_time.minute, tzinfo=settings.tz)
-        )(digest_body)
+        # Checks every minute so a /routine change applies without a restart.
+        self.digest_loop = tasks.loop(minutes=1)(digest_body)
 
     # ---- slash commands -------------------------------------------------
     async def _run_owner_command(self, interaction: discord.Interaction, fn: Callable) -> None:
@@ -161,6 +163,31 @@ class SecretaryBot(discord.Client):
         async def portfolio(interaction: discord.Interaction):
             await run(interaction, lambda c, now: commands.cmd_portfolio(c))
 
+        @self.tree.command(name="routine", description="View or change when the daily digest runs")
+        @app_commands.describe(time="Digest time, e.g. 07:30", days="mon-fri, daily, mon,wed,fri ...",
+                               window="Days ahead to show (1-60)",
+                               opps_days="Days the digest lists opportunities, e.g. mon,thu or none")
+        @deco
+        async def routine(interaction: discord.Interaction, time: str | None = None, days: str | None = None,
+                          window: int | None = None, opps_days: str | None = None):
+            await run(interaction, lambda c, now: commands.cmd_routine(
+                c, s, now=now, time=time, days=days, window=window, opps_days=opps_days))
+
+        @self.tree.command(name="interests", description="Choose which promos and opportunities to keep or skip")
+        @app_commands.describe(keep="Words to always keep, comma-separated (e.g. hackathon, AI, exchange)",
+                               skip="Words to always skip, comma-separated (e.g. sports, alumni)",
+                               remove="Words to take off both lists")
+        @deco
+        async def interests(interaction: discord.Interaction, keep: str | None = None,
+                            skip: str | None = None, remove: str | None = None):
+            await run(interaction, lambda c, now: commands.cmd_interests(
+                c, now=now, keep=keep, skip=skip, remove=remove))
+
+        @self.tree.command(name="skipped", description="Mail the promo filter skipped (last 3 days)")
+        @deco
+        async def skipped(interaction: discord.Interaction):
+            await run(interaction, lambda c, now: commands.cmd_skipped(c, s, now=now))
+
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str) -> None:
         user = await self.fetch_user(self.settings.discord_owner_id)
@@ -194,17 +221,19 @@ class SecretaryBot(discord.Client):
 
     async def _digest_tick(self) -> None:
         now = self._now()
-        if self.settings.discord_owner_id == 0 or not commands.digest_due(self.settings, now=now):
-            return  # no owner yet, or a weekend when the digest is weekdays-only
+        if self.settings.discord_owner_id == 0:
+            return
 
-        def build() -> str:
+        def build() -> str | None:
             conn = connect(self.settings.db_path)
             try:
-                return commands.cmd_digest(conn, self.settings, now=now)
+                return commands.scheduled_digest(conn, self.settings, now=now)
             finally:
                 conn.close()
 
-        await self._dm_owner(await asyncio.to_thread(build))
+        text = await asyncio.to_thread(build)  # None: not a digest minute, or already sent today
+        if text:
+            await self._dm_owner(text)
 
     async def _guarded(self, name: str, tick: Callable) -> None:
         try:

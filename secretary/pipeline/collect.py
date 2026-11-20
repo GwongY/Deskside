@@ -13,8 +13,35 @@ from secretary.collectors.gmail import collect_gmail_messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.extract import extract_from_text
+from secretary.pipeline.filter import decide_mail
+from secretary.prefs import Interests, load_interests
+from secretary.safety.untrusted import detect_injection
 from secretary.store import repo
 from secretary.store.db import connect
+
+
+MAIL_KINDS = ("outlook",)  # course pages (Canvas, Blackboard) are never promo-filtered
+
+
+def mail_skip_decision(row: sqlite3.Row, interests: Interests) -> tuple[bool, str]:
+    """Whether a pending raw item is skipped before the LLM. Attacks are never skipped: they must
+    reach the extractor so they are flagged and the owner is warned."""
+    if row["kind"] not in MAIL_KINDS:
+        return False, "course_page"
+    if detect_injection(row["title"] + "\n" + row["body_text"]):
+        return False, "possible_injection"
+    sender = row["name"].split(":", 1)[-1]
+    return decide_mail(row["title"], row["body_text"], sender, interests)
+
+
+def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime) -> int:
+    """Re-check skipped mail against the current lists; mail now wanted is extracted next collect."""
+    interests = load_interests(conn)
+    back = [r["id"] for r in repo.filtered_raw_items(conn) if not mail_skip_decision(r, interests)[0]]
+    if back:
+        repo.clear_filtered(conn, back)
+        repo.audit(conn, "owner", "requeue_filtered", {"count": len(back)}, now=now)
+    return len(back)
 
 
 def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: list[FetchedPage],
@@ -22,7 +49,8 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     if repo.is_paused(conn):
         return {"paused": 1}
 
-    stats = {"pages": len(pages), "new": 0, "extracted": 0, "items": 0, "dropped": 0, "errors": 0}
+    stats = {"pages": len(pages), "new": 0, "extracted": 0, "items": 0, "dropped": 0, "errors": 0,
+             "filtered": 0}
     received_by_raw: dict[int, datetime] = {}
     source_ids: dict[str, int] = {}
 
@@ -38,9 +66,15 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     for source_id in source_ids.values():
         repo.mark_source_run(conn, source_id, status="ok", when=now)
 
+    interests = load_interests(conn)
     for row in repo.pending_raw_items(conn):
         received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
         text = row["title"] + "\n\n" + row["body_text"]
+        skip, reason = mail_skip_decision(row, interests)
+        if skip:
+            repo.mark_filtered(conn, row["id"], reason)
+            stats["filtered"] += 1
+            continue
         try:
             items, dropped = extract_from_text(
                 llm, text=text, source=f"{row['kind']}:{row['name']}", received=received,

@@ -94,6 +94,12 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 └── docs/                   # SPEC.md, plans/, submission/
 ```
 
-**Known gaps (Nov 2026):** the promo filter is not yet called by `pipeline/collect.py`. The Gmail
+**Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
+`setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). The promo filter runs
+in `ingest` for mail only, before the LLM; skipped mail keeps `raw_item.filtered_reason` and is re-queued
+when the lists change. Skip lists hide items at display time; items with a course code always show.
+
+**Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0, so the owner's
+skip list does most of the work for PolyU mail. The Gmail
 collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
 `.env`, filled in by Bosco, never by the agent); until both are set, mail is skipped.

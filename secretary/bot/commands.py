@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.store import repo
@@ -28,13 +29,34 @@ def cmd_week(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> 
     return messages.build_week(conn, now=now, tz=settings.tz)
 
 
-def digest_due(settings: Settings, *, now: datetime) -> bool:
-    """Whether the scheduled digest should go out at `now` (weekday judged in local time)."""
-    return not settings.digest_weekdays_only or now.astimezone(settings.tz).weekday() < 5
+DIGEST_GRACE = timedelta(minutes=30)  # bot started a little late: still send; much later: wait
+
+
+def digest_due(routine: prefs.Routine, *, now: datetime, tz: ZoneInfo, last_sent: str | None) -> bool:
+    """Whether the scheduled digest should go out at `now` (all judged in local time).
+
+    Due on a chosen day, from the chosen time until DIGEST_GRACE later, once per day.
+    """
+    local = now.astimezone(tz)
+    if local.weekday() not in routine.digest_days or last_sent == local.date().isoformat():
+        return False
+    scheduled = datetime.combine(local.date(), routine.digest_time, tzinfo=tz)
+    return scheduled <= local < scheduled + DIGEST_GRACE
+
+
+def scheduled_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str | None:
+    """The digest text if it is due now (and record it as sent for today), else None."""
+    routine = prefs.load_routine(conn, settings)
+    if not digest_due(routine, now=now, tz=settings.tz, last_sent=repo.get_setting(conn, "last_digest")):
+        return None
+    text = cmd_digest(conn, settings, now=now)
+    repo.set_setting(conn, "last_digest", now.astimezone(settings.tz).date().isoformat())
+    return text
 
 
 def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str:
-    return messages.build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn))
+    return messages.build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn),
+                                 routine=prefs.load_routine(conn, settings))
 
 
 def cmd_done(conn: sqlite3.Connection, item_id: int, *, now: datetime) -> str:
@@ -68,7 +90,8 @@ def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
     Every urgent item appears in exactly one message, each within the Discord limit.
     Does NOT mark them alerted: the caller marks each message's ids only after its send succeeds.
     """
-    rows = repo.urgent_unalerted(conn, now=now, within=URGENT_WITHIN)
+    rows = messages.visible(repo.urgent_unalerted(conn, now=now, within=URGENT_WITHIN),
+                            prefs.load_interests(conn))
     return messages.build_urgent(rows, now=now, tz=tz) if rows else []
 
 
@@ -127,3 +150,58 @@ def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None) -> str:
 def cmd_portfolio(conn: sqlite3.Connection) -> str:
     entries = repo.list_portfolio_entries(conn)
     return messages.build_portfolio_view(entries)
+
+
+def build_routine_text(routine: prefs.Routine) -> str:
+    return "\n".join([
+        "**Your routine**",
+        f"• Daily digest: {routine.digest_time:%H:%M}, {prefs.format_days(routine.digest_days)}",
+        f"• Looks ahead: {routine.window_days} days",
+        f"• Opportunities in the digest: {prefs.format_days(routine.opps_days)}",
+        "Change with `/routine time:07:30 days:mon-fri window:14 opps_days:mon,thu`.",
+    ])
+
+
+def cmd_routine(conn: sqlite3.Connection, settings: Settings, *, now: datetime, time: str | None = None,
+                days: str | None = None, window: int | None = None, opps_days: str | None = None) -> str:
+    if all(v is None for v in (time, days, window, opps_days)):
+        return build_routine_text(prefs.load_routine(conn, settings))
+    try:
+        routine = prefs.update_routine(conn, settings, time_str=time, days=days, window=window,
+                                       opps_days=opps_days)
+    except ValueError as e:
+        return f"Not changed: {e}."
+    repo.audit(conn, "owner", "routine", {"time": f"{routine.digest_time:%H:%M}",
+                                          "days": list(routine.digest_days), "window": routine.window_days,
+                                          "opps_days": list(routine.opps_days)}, now=now)
+    return "Saved.\n" + build_routine_text(routine)
+
+
+def build_interests_text(interests: prefs.Interests) -> str:
+    keep = ", ".join(interests.keep) or "(none)"
+    skip = ", ".join(interests.skip) or "(none)"
+    return "\n".join([
+        "**Your interests**",
+        f"• Always keep: {messages.esc(keep)}",
+        f"• Always skip: {messages.esc(skip)}",
+        "Keep wins if a mail matches both. Course items always show.",
+        "Change with `/interests keep:hackathon, AI skip:sports remove:alumni`.",
+    ])
+
+
+def cmd_interests(conn: sqlite3.Connection, *, now: datetime, keep: str | None = None,
+                  skip: str | None = None, remove: str | None = None) -> str:
+    if not (keep or skip or remove):
+        return build_interests_text(prefs.load_interests(conn))
+    from secretary.pipeline.collect import requeue_after_prefs_change
+
+    interests = prefs.update_interests(conn, keep=keep or "", skip=skip or "", remove=remove or "")
+    repo.audit(conn, "owner", "interests", {"keep": len(interests.keep), "skip": len(interests.skip)}, now=now)
+    back = requeue_after_prefs_change(conn, now=now)
+    note = f"\n{back} skipped mail{'s' if back != 1 else ''} will be read at the next collect." if back else ""
+    return "Saved.\n" + build_interests_text(interests) + note
+
+
+def cmd_skipped(conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 3) -> str:
+    rows = repo.filtered_raw_items(conn, since=now - timedelta(days=days), limit=20)
+    return messages.build_skipped(rows, tz=settings.tz)

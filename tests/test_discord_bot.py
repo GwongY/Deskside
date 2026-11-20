@@ -52,7 +52,7 @@ def bot(settings):
 
 def test_command_tree_has_all_registered_commands(bot):
     assert {c.name for c in bot.tree.get_commands()} == set(COMMAND_NAMES)
-    assert len(COMMAND_NAMES) == 12
+    assert len(COMMAND_NAMES) == 15
 
 
 def test_commands_allowed_in_dms_and_installable_by_users(bot):
@@ -67,7 +67,7 @@ def test_intents_have_nothing_privileged(bot):
 
 def test_loops_configured(bot, settings):
     assert bot.collect_loop.minutes == settings.collect_interval_min
-    assert bot.digest_loop.time[0].tzinfo is not None
+    assert bot.digest_loop.minutes == 1  # reads the stored routine every minute
 
 
 def test_non_owner_rejected_and_nothing_runs(bot, settings, monkeypatch, caplog):
