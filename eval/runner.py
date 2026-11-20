@@ -310,8 +310,8 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
         "### 2.1 Promo filter",
         f"- Rule-based filter on {promo['total']} synthetic emails: {promo['correct']}/{promo['total']} correct.",
         "- **Limit:** the 160 emails come from a small set of templates written by the same author as the "
-        "filter rules, so this score is optimistic. The filter is not yet called by the collect pipeline, "
-        "so it does not yet save any LLM calls.",
+        "filter rules, so this score is optimistic. The rules run in collect before the model; on the first "
+        "30 real PolyU mails they skipped none, so a model triage step (not scored here) runs after them.",
         "",
     ]
     if ext:
