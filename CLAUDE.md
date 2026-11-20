@@ -95,9 +95,11 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
-`setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). The promo filter runs
-in `ingest` for mail only, before the LLM; skipped mail keeps `raw_item.filtered_reason` and is re-queued
-when the lists change. Skip lists hide items at display time; items with a course code always show.
+`setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). Mail sorting runs in
+`ingest` before extraction (`collect.mail_skip_decision`): fixed guards (course pages, course codes,
+possible injections, muted senders), then the 9B triage decides with keep/skip words as prompt hints;
+the keyword rules are only the `LLM_TRIAGE=false` fallback. Skipped mail keeps
+`raw_item.filtered_reason` and is judged again when the lists change. Skip lists hide items at display time; items with a course code always show.
 
 **Merged from the 9B kit (20 Nov, each piece reviewed and fixed):** `store/schema.py` MIGRATIONS
 (applied by `db.connect`); `llm/factory.make_llm` records every real call in `run_log`; whole-word
@@ -105,9 +107,8 @@ keep/skip matching; `textutil.chunk_by_tokens` (extract splits long mail by `LLM
 `pipeline/opportunities.py` (cards + fit score, `/interested`); `pipeline/deadlines.py` (strict
 moved-deadline detection, own `moved_alerted_at`); `bot/buttons.py` (persistent Done / Calendar /
 Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mail_skip_decision`
-(keep words win); `SessionExpired` and rate-limited sign-in DMs; `pipeline/triage.py` (9B second
-opinion on kept mail, untrusted-wrapped, fails open, never for course codes / keep words / attacks;
-only a keep word re-queues triaged mail); `pipeline/briefing.py` (digest summary from SQLite facts,
+(keep words win); `SessionExpired` and rate-limited sign-in DMs; `pipeline/triage.py` (9B judges every
+mail past the fixed guards, untrusted-wrapped, fails open); `pipeline/briefing.py` (digest summary from SQLite facts,
 rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
 the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
 **Model:** `qwen3.8-9b-distill`, `-c 16384`, `LLM_REASONING_EFFORT=none` (chosen 20 Nov after

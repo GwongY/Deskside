@@ -29,27 +29,34 @@ MAIL_KINDS = ("outlook",)  # course pages (Canvas, Blackboard) are never promo-f
 MUTE_AFTER = 3  # "Not relevant" taps on one sender, with nothing ever kept from it
 
 
-def mail_skip_decision(row: sqlite3.Row, interests: Interests,
-                       muted: frozenset[str] | set[str] = frozenset()) -> tuple[bool, str]:
-    """Whether a pending raw item is skipped before the LLM.
+MODEL = "model"  # pre-check result: the local model decides (triage)
+TRIAGE_REASON = "triage:promo"
 
-    Order: attacks are never skipped (they must be flagged) -> the owner's keep words always win ->
-    skip words and built-in promo rules -> senders the owner keeps dismissing.
+
+def mail_skip_decision(row: sqlite3.Row, interests: Interests,
+                       muted: frozenset[str] | set[str] = frozenset(), *,
+                       use_model: bool = False) -> tuple[bool, str]:
+    """What happens to a pending raw item before full extraction.
+
+    Fixed guards first, whatever the model would say: course pages and mail naming a course code
+    are always read in full, and a mail that looks like an attack is never skipped (it must be
+    flagged). A sender the owner has dismissed 3 times is skipped unless a keep word matches.
+    Everything else: with use_model, (False, MODEL) - the model decides, with the owner's keep and
+    skip words as hints; without it, the keyword rules (keep -> skip -> built-in promo rules).
     """
     if row["kind"] not in MAIL_KINDS:
         return False, "course_page"
     if detect_injection(row["title"] + "\n" + row["body_text"]):
         return False, "possible_injection"
+    if not should_triage(row["title"], row["body_text"]):
+        return False, "course_code"
     sender = row["name"].split(":", 1)[-1]
     skip, reason = decide_mail(row["title"], row["body_text"], sender, interests)
-    if skip or reason.startswith("keep:"):
-        return skip, reason
-    if sender.strip().casefold() in muted:
+    if sender.strip().casefold() in muted and not reason.startswith("keep:"):
         return True, "sender_muted"
-    return False, reason
-
-
-TRIAGE_REASON = "triage:promo"
+    if use_model:
+        return False, MODEL
+    return skip, reason
 
 
 def triage_skips(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
@@ -65,17 +72,16 @@ def triage_skips(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, inter
     return skip_reason(decision) is not None
 
 
-def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime) -> int:
-    """Re-check skipped mail against the current lists; mail now wanted is extracted next collect."""
+def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime, use_model: bool = False) -> int:
+    """Re-check skipped mail after the lists change; mail it brings back is handled next collect.
+
+    With the model deciding, the lists are hints in its prompt, so every skipped mail is judged
+    again with the new hints (except senders still muted). With rules, only mail the rules now keep.
+    """
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
-    back = []
-    for r in repo.filtered_raw_items(conn):
-        skip, reason = mail_skip_decision(r, interests, muted)
-        if r["filtered_reason"] == TRIAGE_REASON:  # the model skipped it: only a keep word brings it back
-            skip = not reason.startswith("keep:")
-        if not skip:
-            back.append(r["id"])
+    back = [r["id"] for r in repo.filtered_raw_items(conn)
+            if not mail_skip_decision(r, interests, muted, use_model=use_model)[0]]
     if back:
         repo.clear_filtered(conn, back)
         repo.audit(conn, "owner", "requeue_filtered", {"count": len(back)}, now=now)
@@ -110,12 +116,10 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     for row in repo.pending_raw_items(conn):
         received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
         text = row["title"] + "\n\n" + row["body_text"]
-        skip, reason = mail_skip_decision(row, interests, muted)
-        if not skip and settings.llm_triage and reason not in ("course_page", "possible_injection") \
-                and not reason.startswith("keep:") and should_triage(row["title"], row["body_text"]):
-            if triage_skips(conn, llm, row, interests, profile, now=now):
-                skip, reason = True, TRIAGE_REASON
-                stats["triaged_out"] += 1
+        skip, reason = mail_skip_decision(row, interests, muted, use_model=settings.llm_triage)
+        if reason == MODEL and triage_skips(conn, llm, row, interests, profile, now=now):
+            skip, reason = True, TRIAGE_REASON
+            stats["triaged_out"] += 1
         if skip:
             repo.mark_filtered(conn, row["id"], reason)
             stats["filtered"] += 1

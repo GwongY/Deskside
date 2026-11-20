@@ -310,8 +310,9 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
         "### 2.1 Promo filter",
         f"- Rule-based filter on {promo['total']} synthetic emails: {promo['correct']}/{promo['total']} correct.",
         "- **Limit:** the 160 emails come from a small set of templates written by the same author as the "
-        "filter rules, so this score is optimistic. The rules run in collect before the model; on the first "
-        "30 real PolyU mails they skipped none, so a model triage step (not scored here) runs after them.",
+        "filter rules, so this score is optimistic. On the first 30 real PolyU mails the rules skipped none, "
+        "so collect now lets the local model sort mail (not scored here) and keeps these rules only as "
+        "the fallback when model triage is switched off.",
         "",
     ]
     if ext:

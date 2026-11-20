@@ -187,7 +187,7 @@ class SecretaryBot(discord.Client):
         async def interests(interaction: discord.Interaction, keep: str | None = None,
                             skip: str | None = None, remove: str | None = None):
             await run(interaction, lambda c, now: commands.cmd_interests(
-                c, now=now, keep=keep, skip=skip, remove=remove))
+                c, now=now, keep=keep, skip=skip, remove=remove, use_model=s.llm_triage))
 
         @self.tree.command(name="interested", description="Track an opportunity and add it to your portfolio")
         @app_commands.describe(opp_id="The opportunity # from /opps")

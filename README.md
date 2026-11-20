@@ -126,15 +126,17 @@ Everyone wants different mail, so the agent asks you instead of guessing. Change
 | Command | What it does |
 | --- | --- |
 | `/routine` | Shows the routine. Options: `time:07:30`, `days:mon-fri` (or `daily`, `mon,wed,fri`), `window:14` (days ahead), `opps_days:mon,thu` (days the digest lists opportunities, or `none`) |
-| `/interests` | Shows your lists. `keep:hackathon, AI, exchange` always keeps mail and items on those topics, even if they look like promos; `skip:sports, alumni` hides them; `remove:` takes words off both lists. Keep wins if both match; items with a course code always show |
-| `/skipped` | Mail the promo filter skipped in the last 3 days, with the reason. Wrong one? Add a `keep:` word and it is read at the next collect |
+| `/interests` | Shows your lists. `keep:hackathon, AI, exchange` and `skip:sports, alumni` tell the local model what you want when it sorts new mail, and skip topics are hidden from your lists; `remove:` takes words off both lists. Items with a course code always show |
+| `/skipped` | Mail skipped in the last 3 days, with the reason. Wrong one? Add a `keep:` word; skipped mail is judged again at the next collect |
 
-How mail is filtered, before it reaches the model (so skipped mail costs no GPU time):
-your keep list, then your skip list, then the built-in promo rules (bank and shop offers,
-coupons, "unsubscribe" marketing), then a quick check by the local model on the subject and first
-lines (`LLM_TRIAGE`): mass newsletters and adverts are skipped, and anything else, or any error,
-goes on to full reading. Mail naming a course code is never sent to this check. Canvas and Blackboard pages are never filtered, and a mail
-that looks like a prompt-injection attack is never skipped, so you are still warned about it.
+How mail is sorted: the local model reads every new mail's sender, subject and first lines and
+decides (`LLM_TRIAGE`). Mass newsletters and adverts are skipped; anything else, or any model error,
+goes on to a full read. Your keep and skip words are given to the model as what you want, not as
+hard rules. A few fixed guards apply whatever the model says: Canvas and Blackboard pages, and
+mail naming a course code, are always read in full; a mail that looks like a prompt-injection attack
+is never skipped, so you are still warned; a sender you marked "Not relevant" 3 times is skipped
+unless a keep word matches. With `LLM_TRIAGE=false` the older keyword rules (bank and shop offers,
+coupons, "unsubscribe" marketing) are used instead.
 `.env`'s `DIGEST_TIME` and `DIGEST_WEEKDAYS_ONLY` are only the starting values.
 
 ## Simulated vs real data

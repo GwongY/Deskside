@@ -59,9 +59,12 @@ def should_triage(title: str, body: str) -> bool:
 def _owner_block(interests: Interests, profile: dict[str, str]) -> str:
     lines = []
     if interests.keep:
-        lines.append("The student wants mail about: " + ", ".join(interests.keep[:15]) + ".")
+        lines.append("The student wants mail about: " + ", ".join(interests.keep[:15])
+                     + ". Never choose promo_or_fyi for mail mainly about these.")
     if interests.skip:
-        lines.append("The student does not want: " + ", ".join(interests.skip[:15]) + ".")
+        lines.append("The student does not want mail about: " + ", ".join(interests.skip[:15])
+                     + ". Choose promo_or_fyi for mail mainly about these, unless it is coursework "
+                     "or a mandatory notice.")
     if major := profile.get("major") or profile.get("programme"):
         lines.append(f"The student studies {major[:60]}.")
     return ("\n".join(lines) + "\n") if lines else ""

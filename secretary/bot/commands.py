@@ -337,24 +337,27 @@ def build_interests_text(interests: prefs.Interests) -> str:
     skip = ", ".join(interests.skip) or "(none)"
     return "\n".join([
         "**Your interests**",
-        f"• Always keep: {messages.esc(keep)}",
-        f"• Always skip: {messages.esc(skip)}",
-        "Keep wins if a mail matches both. Course items always show.",
+        f"• Keep: {messages.esc(keep)}",
+        f"• Skip: {messages.esc(skip)}",
+        "The local model weighs these when it sorts new mail; items on skip topics are hidden from "
+        "your lists. Course mail and course items always show.",
         "Change with `/interests keep:hackathon, AI skip:sports remove:alumni`.",
     ])
 
 
 def cmd_interests(conn: sqlite3.Connection, *, now: datetime, keep: str | None = None,
-                  skip: str | None = None, remove: str | None = None) -> str:
+                  skip: str | None = None, remove: str | None = None, use_model: bool = False) -> str:
+    """use_model: the local model judges mail (settings.llm_triage), so skipped mail is re-judged."""
     if not (keep or skip or remove):
         return build_interests_text(prefs.load_interests(conn))
     from secretary.pipeline.collect import requeue_after_prefs_change
 
     interests = prefs.update_interests(conn, keep=keep or "", skip=skip or "", remove=remove or "")
     repo.audit(conn, "owner", "interests", {"keep": len(interests.keep), "skip": len(interests.skip)}, now=now)
-    back = requeue_after_prefs_change(conn, now=now)
+    back = requeue_after_prefs_change(conn, now=now, use_model=use_model)
     rescore_all(conn)
-    note = f"\n{back} skipped mail{'s' if back != 1 else ''} will be read at the next collect." if back else ""
+    verb = "checked again" if use_model else "read"
+    note = f"\n{back} skipped mail{'s' if back != 1 else ''} will be {verb} at the next collect." if back else ""
     return "Saved.\n" + build_interests_text(interests) + note
 
 
