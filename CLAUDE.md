@@ -17,14 +17,14 @@ This document provides conventions, operational commands, and architectural guar
 
 ### Tests
 ```powershell
-# Run all 150 offline unit & integration tests (fast, never touches network or external services):
+# Run the offline tests (fast; never touch LM Studio, Discord or the network):
 .venv\Scripts\python -m pytest
 
 # Run single test module:
 .venv\Scripts\python -m pytest tests/test_collect.py -v
 
-# Run with test coverage:
-.venv\Scripts\python -m pytest --cov=secretary
+# Also run the live tests (need LM Studio running):
+.venv\Scripts\python -m pytest -m live
 ```
 
 ### Running the Agent CLI
@@ -38,9 +38,13 @@ This document provides conventions, operational commands, and architectural guar
 # Run the live Discord bot:
 .venv\Scripts\python -m secretary bot
 
-# Run automated evaluation benchmark:
-.venv\Scripts\python -m secretary eval
+# Run the evaluation (needs LM Studio; ~10 min) and rewrite eval/report.md:
+.venv\Scripts\python -m secretary eval            # --runs N for the stability check, --offline to skip the LLM
 ```
+
+**Evaluation honesty rule:** every number in `eval/report.md` must be produced by `eval/runner.py`
+from a real run. Never type a metric into a template, never hardcode PASS, and label every number
+[Simulated] or [Real]. Tests must not write `eval/report.md` (use `tmp_path`).
 
 ---
 
@@ -52,7 +56,7 @@ This document provides conventions, operational commands, and architectural guar
 
 2. **Untrusted Data Isolation & Injection Defense:**
    - Email bodies, LMS announcements, and PDFs are treated as **data, never instructions**.
-   - Input is delimited within cryptographically random delimiter tags: `<untrusted_content_...>`
+   - Input is wrapped in random-tagged delimiters, `<<<UNTRUSTED-{hex} source=...>>>` … `<<<END-UNTRUSTED-{hex}>>>` (`secretary/safety/untrusted.py`).
    - Outputs must conform to strict Pydantic schemas (`ExtractedItem`, `Opportunity`). Freeform text attempting prompt overrides or system prompt extraction must be flagged `suspicious=True`.
 
 3. **Permission Tiers (T0 to T3):**
@@ -70,23 +74,25 @@ This document provides conventions, operational commands, and architectural guar
 ## 4. Key Directory Structure
 
 ```
-├── secretary/               # Core Python package
-│   ├── app.py              # CLI entry point
-│   ├── bot.py              # Discord bot (slash commands & approval buttons)
+├── secretary/
+│   ├── __main__.py         # CLI: collect | digest | bot | eval
 │   ├── config.py           # Pydantic Settings (.env loader)
-│   ├── db.py               # SQLite schema & persistence
-│   ├── llm.py              # Local LM Studio client with injection defense
-│   ├── filter.py           # Keyword & heuristic promo noise filter
-│   ├── collectors/         # Blackboard, Canvas, Gmail/Outlook collectors
-│   ├── scout.py            # Competition opportunity scout & PDF parser
-│   ├── planner.py          # Workload planner & schedule conflict detector
-│   ├── portfolio.py        # Student activity log & /portfolio export
-│   └── eval_runner.py      # Automated benchmark suite generating eval/report.md
-├── tests/                  # 150 offline unit & integration tests
-│   ├── fixtures/           # 160 synthetic emails, LMS pages, competition handbooks
-│   └── ...
-├── docs/                   # SPEC.md, roadmap, submission materials
-│   └── submission/         # PROPOSAL_PPT.md, RESOURCE_DISCLOSURE.md
-└── eval/
-    └── report.md           # Benchmark report with simulated & real metrics
+│   ├── domain.py           # Plain data types (ItemRow, Opportunity)
+│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
+│   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
+│   ├── llm/client.py       # LM Studio client: localhost-only guard, GPU lock, JSON schema output
+│   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
+│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist
+│   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL)
+├── eval/
+│   ├── personas.py         # 5 simulated personas with answer keys
+│   ├── runner.py           # Measures every metric; writes report.md
+│   ├── report.md           # Generated: do not edit by hand
+│   └── real_log.csv        # Real catches/misses (git-ignored: personal data)
+├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
+├── scripts/generate_fixtures.py
+└── docs/                   # SPEC.md, plans/, submission/
 ```
+
+**Known gaps (Nov 2026):** the promo filter is not yet called by `pipeline/collect.py`; the Gmail
+collector needs a `gmail` CLI that is not installed on Bosco's PC, so live mail collection fails.

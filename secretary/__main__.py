@@ -1,4 +1,4 @@
-"""python -m secretary [--now ISO] collect|digest|bot"""
+"""python -m secretary [--now ISO] collect|digest|bot|eval [--runs N] [--offline]"""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +33,9 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
-    parser.add_argument("command", choices=["collect", "digest", "bot"])
+    parser.add_argument("command", choices=["collect", "digest", "bot", "eval"])
+    parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
+    parser.add_argument("--offline", action="store_true", help="eval: skip everything that needs the LLM")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -47,6 +49,14 @@ def main(argv: list[str] | None = None) -> int:
             print(build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn)))
         finally:
             conn.close()
+    elif args.command == "eval":
+        from eval.runner import run_eval_suite  # eval/ lives at the repo root, next to secretary/
+
+        out = run_eval_suite(None if args.offline else make_llm(settings), settings, runs=args.runs,
+                             progress=lambda msg: print(msg, file=sys.stderr))
+        for m in out["metrics"]:
+            print(f"{m.name}: {m.fmt(m.value)} ({'PASS' if m.passed else 'NOT RUN' if m.passed is None else 'FAIL'})")
+        print("Report written to eval/report.md")
     else:
         run_bot(settings)
     return 0
