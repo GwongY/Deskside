@@ -73,10 +73,17 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             pages = load_fixture_pages(settings.fixture_pages_dir)
         elif live:
             # 1. Forwarded Outlook via Gmail
-            try:
-                pages.extend(collect_gmail_messages(now=now))
-            except Exception as e:
-                repo.audit(conn, "collector", "gmail_error", {"error": type(e).__name__}, now=now)
+            if settings.gmail_configured:
+                try:
+                    pages.extend(collect_gmail_messages(
+                        address=settings.gmail_address.strip(),
+                        app_password=settings.gmail_app_password.replace(" ", ""),
+                        query=settings.gmail_query, max_results=settings.gmail_max_messages, now=now,
+                    ))
+                except Exception as e:  # type only: the message could echo account details
+                    repo.audit(conn, "collector", "gmail_error", {"error": type(e).__name__}, now=now)
+            else:
+                repo.audit(conn, "collector", "gmail_skipped", {"reason": "not_configured"}, now=now)
 
             # 2. Blackboard & Canvas via agent Chrome CDP
             try:

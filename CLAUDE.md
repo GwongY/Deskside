@@ -94,5 +94,6 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 └── docs/                   # SPEC.md, plans/, submission/
 ```
 
-**Known gaps (Nov 2026):** the promo filter is not yet called by `pipeline/collect.py`; the Gmail
-collector needs a `gmail` CLI that is not installed on Bosco's PC, so live mail collection fails.
+**Known gaps (Nov 2026):** the promo filter is not yet called by `pipeline/collect.py`. The Gmail
+collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
+`.env`, filled in by Bosco, never by the agent); until both are set, mail is skipped.

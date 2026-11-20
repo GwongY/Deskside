@@ -17,7 +17,7 @@ All 5 core development plans are implemented, verified, and backed by automated 
 | Phase | Subsystem | Delivered Features | Test Coverage |
 | :--- | :--- | :--- | :--- |
 | **Plan 1** | Foundation & DB | SQLite schema, Pydantic settings, local LLM client (LM Studio / Qwen 27B), Discord bot core with slash commands (`/today`, `/week`, `/digest`, `/done`, `/pause`, `/resume`, `/status`). | 32 tests |
-| **Plan 2** | Browser Collectors & Promo Filter | Playwright CDP browser connector (Blackboard Ultra & Canvas on port 9333), Gmail collector (needs a `gmail` CLI that is **not installed**, so it does not run yet), rule-based promo filter (**not yet wired into collect**). | Offline tests |
+| **Plan 2** | Browser Collectors & Promo Filter | Playwright CDP browser connector (Blackboard Ultra & Canvas on port 9333), Gmail collector (read-only IMAP with an app password; runs once Bosco adds the password to `.env`), rule-based promo filter (**not yet wired into collect**). | Offline tests |
 | **Plan 3** | Security, Tiers & Scout | 4-tier permission model (T0–T3), random-tag delimiter injection guard, opportunity scout (`pipeline/scout.py`), Section 9 showcase checks on the saved handbooks. | Offline tests |
 | **Plan 4** | Planner, Actions & Portfolio | T2 human-in-the-loop actions (`.ics` calendar export, draft query text), workload planner (clash detection & study blocks), portfolio logger, Discord commands (`/opps`, `/opp`, `/plan`, `/profile`, `/portfolio`). | Offline tests |
 | **Plan 5** | Benchmark & Evaluation | `eval/runner.py` (rewritten 20 Nov: every metric measured with the real pipeline and local model), `python -m secretary eval`, generated `eval/report.md`. | Offline tests with a fake LLM |
@@ -28,7 +28,7 @@ Run `.venv\Scripts\python -m pytest` for the current test count.
 
 ## 2. Real-World Dogfooding & Recon Status
 
-- **PolyU Outlook:** Auto-forwards to Bosco's Gmail, so Gmail is the mail source. The Gmail collector cannot run yet (missing `gmail` CLI); no real mail has gone through the pipeline, and `eval/real_log.csv` is empty.
+- **PolyU Outlook:** Auto-forwards to Bosco's Gmail, so Gmail is the mail source. The Gmail collector reads over read-only IMAP once `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` are in `.env`; so far no real mail has gone through the pipeline, and `eval/real_log.csv` is empty.
 - **PolyU Blackboard Learn Ultra & Canvas LMS:**
   - Browser profile initialized on Chrome CDP port 9333.
   - Page DOM structures parsed and fixtures verified.

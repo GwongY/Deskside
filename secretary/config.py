@@ -30,6 +30,16 @@ class Settings(BaseSettings):
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
 
+    # Gmail (PolyU Outlook auto-forwards here). Both empty -> mail collection is skipped.
+    gmail_address: str = ""
+    gmail_app_password: str = ""  # SECRET: Google app password, never log
+    gmail_query: str = "newer_than:7d {polyu.edu.hk connect.polyu.hk}"  # Gmail search syntax
+    gmail_max_messages: int = 30
+
+    @property
+    def gmail_configured(self) -> bool:
+        return bool(self.gmail_address.strip() and self.gmail_app_password.strip())
+
     @field_validator("fixture_pages_dir", mode="before")
     @classmethod
     def _empty_dir_is_none(cls, v):

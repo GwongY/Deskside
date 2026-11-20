@@ -34,6 +34,22 @@ Keys in `.env` (see `.env.example` for defaults):
 | `DISCORD_BOT_TOKEN` | **secret** bot token |
 | `DISCORD_OWNER_ID` | your numeric Discord user id; until set, every command is refused and DMs are off |
 | `FIXTURE_PAGES_DIR` | folder of simulated pages (leave empty for real use) |
+| `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` | Gmail that PolyU Outlook forwards to; the app password is **secret**. Empty = mail skipped |
+| `GMAIL_QUERY`, `GMAIL_MAX_MESSAGES` | which mail to read (Gmail search syntax) and how many per run |
+
+## Gmail setup (PolyU Outlook is forwarded to Gmail)
+
+Mail is read over IMAP, read-only: nothing is marked read, moved or deleted, and it goes
+straight from Google to this PC (then only to the local model).
+
+1. Google Account -> Security -> turn on 2-Step Verification.
+2. Open https://myaccount.google.com/apppasswords, create one named "Campus Secretary", and copy
+   the 16 letters into `.env` as `GMAIL_APP_PASSWORD` yourself. Set `GMAIL_ADDRESS` too.
+3. Run `.venv/Scripts/python -m secretary collect`. Long mails are cut to about 1500 tokens so they
+   fit the model's 4096-token context.
+
+An app password can read all of that Gmail account, so keep `.env` private. To revoke it, delete it
+on the same Google page.
 
 ## Tests
 
