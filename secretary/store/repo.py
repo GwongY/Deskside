@@ -196,6 +196,14 @@ def mark_deadline_moved(conn: sqlite3.Connection, *, new_item_id: int, old_item_
                  (old_due_iso, utc_iso(now), new_item_id))
 
 
+def recently_moved(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT * FROM item WHERE status = 'active' AND suspicious = 0 AND previous_due_at IS NOT NULL
+             AND due_changed_at >= ? ORDER BY due_at, id""",
+        (utc_iso(since),),
+    ).fetchall()
+
+
 def unalerted_moves(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         """SELECT * FROM item WHERE status = 'active' AND suspicious = 0 AND previous_due_at IS NOT NULL

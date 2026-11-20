@@ -127,9 +127,11 @@ def build_opportunity_section(conn: sqlite3.Connection, *, now: datetime) -> str
 
 
 def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool,
-                 routine: Routine | None = None) -> str:
+                 routine: Routine | None = None, summary: str | None = None) -> str:
     window = routine.window_days if routine else DIGEST_DAYS
     parts = [f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}"]
+    if summary:  # written by the local model, checked against the facts in pipeline/briefing.py
+        parts.append(f"🧠 {esc(summary)}")
     if paused:
         parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
     parts.append(build_week(conn, now=now, tz=tz, days=window))
@@ -163,6 +165,7 @@ def _reason_text(reason: str) -> str:
     if reason.startswith("skip:"):
         return f"you skip “{reason[5:]}”"
     return {"sender_muted": "you marked this sender not relevant 3 times",
+            "triage:promo": "the local model judged it mass mail with nothing to do",
             "promo_keyword_in_title": "promo words in the subject",
             "marketing_unsub_and_promo_keywords": "marketing mail",
             "commercial_sender": "commercial sender",

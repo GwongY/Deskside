@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
+from secretary.llm.client import JsonLLM
+from secretary.pipeline import briefing
 from secretary.pipeline.opportunities import rescore_all
 from secretary.store import repo
 
@@ -45,19 +47,24 @@ def digest_due(routine: prefs.Routine, *, now: datetime, tz: ZoneInfo, last_sent
     return scheduled <= local < scheduled + DIGEST_GRACE
 
 
-def scheduled_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str | None:
+def scheduled_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
+                     llm: JsonLLM | None = None) -> str | None:
     """The digest text if it is due now (and record it as sent for today), else None."""
     routine = prefs.load_routine(conn, settings)
     if not digest_due(routine, now=now, tz=settings.tz, last_sent=repo.get_setting(conn, "last_digest")):
         return None
-    text = cmd_digest(conn, settings, now=now)
+    text = cmd_digest(conn, settings, now=now, llm=llm)
     repo.set_setting(conn, "last_digest", now.astimezone(settings.tz).date().isoformat())
     return text
 
 
-def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str:
+def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
+               llm: JsonLLM | None = None) -> str:
+    summary = None
+    if llm is not None and settings.llm_digest_summary and not repo.is_paused(conn):
+        summary = briefing.write_summary(llm, briefing.collect_facts(conn, now=now, tz=settings.tz))
     return messages.build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn),
-                                 routine=prefs.load_routine(conn, settings))
+                                 routine=prefs.load_routine(conn, settings), summary=summary)
 
 
 def _sender_of(row: sqlite3.Row) -> str | None:

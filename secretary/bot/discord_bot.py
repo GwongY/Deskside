@@ -116,7 +116,7 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="digest", description="Send the daily digest now")
         @deco
         async def digest(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_digest(c, s, now=now))
+            await run(interaction, lambda c, now: commands.cmd_digest(c, s, now=now, llm=self.llm))
 
         @self.tree.command(name="done", description="Mark an item as done")
         @app_commands.describe(item_id="The #number shown next to the item")
@@ -276,7 +276,7 @@ class SecretaryBot(discord.Client):
         def build() -> str | None:
             conn = connect(self.settings.db_path)
             try:
-                return commands.scheduled_digest(conn, self.settings, now=now)
+                return commands.scheduled_digest(conn, self.settings, now=now, llm=self.llm)
             finally:
                 conn.close()
 

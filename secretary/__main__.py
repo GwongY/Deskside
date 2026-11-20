@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval"])
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
-    parser.add_argument("--offline", action="store_true", help="eval: skip everything that needs the LLM")
+    parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "digest":
         conn = connect(settings.db_path)
         try:
-            print(cmd_digest(conn, settings, now=now))
+            print(cmd_digest(conn, settings, now=now, llm=None if args.offline else make_llm(settings)))
         finally:
             conn.close()
     elif args.command == "eval":

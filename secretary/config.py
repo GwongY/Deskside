@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     llm_context_tokens: int = 4096  # the context length the model is loaded with in LM Studio
     llm_reasoning_effort: str = ""  # "none" for a thinking model (e.g. the 9B); empty = not sent
 
+    llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
+    llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts
+
     @property
     def chunk_tokens(self) -> int:
         """Mail text per model call: the context minus the prompt (~600) and the reply (2000)."""
