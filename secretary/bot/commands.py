@@ -96,6 +96,13 @@ def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
     return messages.build_urgent(rows, now=now, tz=tz) if rows else []
 
 
+def moved_alert_text(conn: sqlite3.Connection, *, tz: ZoneInfo) -> list[tuple[str, list[int]]]:
+    """(text, [item id]) per moved deadline not yet announced. The caller marks each one only
+    after its message was sent. Items on topics the owner skips stay quiet."""
+    rows = messages.visible(repo.unalerted_moves(conn), prefs.load_interests(conn))
+    return [(messages.build_moved(r, tz=tz), [r["id"]]) for r in rows]
+
+
 OPPS_SHOWN = 15
 
 

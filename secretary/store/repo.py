@@ -171,6 +171,43 @@ def urgent_unalerted(conn: sqlite3.Connection, *, now: datetime, within: timedel
     ).fetchall()
 
 
+def deadline_candidates(conn: sqlite3.Connection, *, raw_item_id: int, exclude_item_id: int) -> list[sqlite3.Row]:
+    """Deadlines a new item could replace: active ones anywhere, plus ones just superseded by
+    this page's own update (same source and external id), newest first."""
+    return conn.execute(
+        """SELECT i.* FROM item i
+           WHERE i.type = 'deadline' AND i.due_at IS NOT NULL AND i.id != ? AND i.suspicious = 0
+             AND i.raw_item_id != ?  -- items from the same message are siblings, never a move
+             AND (i.status = 'active'
+                  OR (i.status = 'superseded' AND i.raw_item_id IN (
+                        SELECT o.id FROM raw_item o JOIN raw_item n
+                          ON n.source_id = o.source_id AND n.external_id = o.external_id
+                        WHERE n.id = ? AND o.id != n.id)))
+           ORDER BY i.id DESC""",
+        (exclude_item_id, raw_item_id, raw_item_id),
+    ).fetchall()
+
+
+def mark_deadline_moved(conn: sqlite3.Connection, *, new_item_id: int, old_item_id: int, old_due_iso: str,
+                        now: datetime) -> None:
+    """The old item is superseded; the new one remembers the old due time. No commit."""
+    conn.execute("UPDATE item SET status = 'superseded' WHERE id = ? AND status = 'active'", (old_item_id,))
+    conn.execute("UPDATE item SET previous_due_at = ?, due_changed_at = ? WHERE id = ?",
+                 (old_due_iso, utc_iso(now), new_item_id))
+
+
+def unalerted_moves(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT * FROM item WHERE status = 'active' AND suspicious = 0 AND previous_due_at IS NOT NULL
+             AND moved_alerted_at IS NULL ORDER BY id""",
+    ).fetchall()
+
+
+def mark_move_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime) -> None:
+    conn.executemany("UPDATE item SET moved_alerted_at = ? WHERE id = ?", [(utc_iso(now), i) for i in item_ids])
+    conn.commit()
+
+
 def mark_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime) -> None:
     conn.executemany("UPDATE item SET alerted_at = ? WHERE id = ?", [(utc_iso(now), i) for i in item_ids])
     conn.commit()

@@ -12,6 +12,7 @@ from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
+from secretary.pipeline.deadlines import record_move_if_any
 from secretary.pipeline.extract import extract_from_text
 from secretary.pipeline.filter import decide_mail
 from secretary.pipeline.opportunities import sync_opportunity_cards
@@ -51,7 +52,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         return {"paused": 1}
 
     stats = {"pages": len(pages), "new": 0, "extracted": 0, "items": 0, "dropped": 0, "errors": 0,
-             "filtered": 0}
+             "filtered": 0, "moved": 0}
     received_by_raw: dict[int, datetime] = {}
     source_ids: dict[str, int] = {}
 
@@ -81,8 +82,10 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 llm, text=text, source=f"{row['kind']}:{row['name']}", received=received,
                 now=now, tz=settings.tz, chunk_tokens=settings.chunk_tokens,
             )
-            for item in items:  # all items of this raw item and its mark commit together
-                repo.insert_item(conn, row["id"], item, now=now, commit=False)
+            for item in items:  # all items of this raw item, any moves and its mark commit together
+                item_id = repo.insert_item(conn, row["id"], item, now=now, commit=False)
+                if record_move_if_any(conn, raw_item_id=row["id"], new_item_id=item_id, item=item, now=now):
+                    stats["moved"] += 1
             repo.mark_extracted(conn, row["id"], now=now, commit=False)
             conn.commit()
         except Exception as e:  # noqa: BLE001 - one bad item must not stop the rest

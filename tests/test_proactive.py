@@ -184,3 +184,72 @@ def test_changing_interests_rescores_cards(conn):
     assert score_fit("Robotics contest", profile={}, interests=Interests(keep=("robotics",)))[0] == 0.6
     assert score_fit("Robotics contest", profile={}, interests=Interests(skip=("robotics",)))[0] == 0.1
     assert score_fit("Robotics contest", profile={"year": "Year 1 student"}, interests=Interests())[0] == 0.3
+
+
+# ---------- moved deadlines ----------
+
+def test_same_task_is_strict():
+    from secretary.pipeline.deadlines import same_task
+    assert same_task("Lab Report 2", "RS1010", "Lab report 2 submission", "RS1010")
+    assert same_task("Essay (extended)", "RS1010", "Essay", "RS1010")
+    assert not same_task("Assignment 1 Part A", "RS1010", "Assignment 1 Part B", "RS1010")
+    assert not same_task("Lab Report 2", "RS1010", "Lab Report 3", "RS1010")
+    assert not same_task("Quiz 1 makeup", "RS1010", "Quiz 1", "RS1010")
+    assert not same_task("Lab Report 2", "RS1010", "Lab Report 2", "RS1020")
+    assert same_task("Scholarship application", None, "Scholarship application", None)
+    assert not same_task("Scholarship application form", None, "Scholarship application", None)
+
+
+class DueLLM:
+    """Extracts 'Essay' for RS1010 with the date written in the mail."""
+
+    def complete_json(self, *, user, **kw):
+        import re
+        from secretary.pipeline.extract import ExtractedItem, ExtractResult
+        m = re.search(r"Essay is due (\d+) Dec 2026 23:59", user)
+        if not m:
+            return ExtractResult(items=[])
+        return ExtractResult(items=[ExtractedItem(
+            type="deadline", title="Essay", course="RS1010", due_at=f"2026-12-{int(m.group(1)):02d}T23:59",
+            weight=None, evidence_quote=m.group(0), suspicious=False)])
+
+
+def _ingest(conn, tmp_path, pages):
+    from secretary.config import Settings
+    from secretary.pipeline.collect import ingest
+    s = Settings(_env_file=None, db_path=tmp_path / "m.db", data_label="simulated")
+    return ingest(conn, DueLLM(), s, pages, now=NOW)
+
+
+def _mail(ext, body):
+    from secretary.collectors.base import FetchedPage
+    return FetchedPage(kind="canvas", source_name="canvas:RS1010", external_id=ext, title="Essay",
+                       body_text=body, url=None, received=NOW)
+
+
+def test_new_mail_with_new_date_moves_the_deadline_and_alerts_once(conn, tmp_path):
+    from secretary.bot import commands
+    from secretary.store import repo
+    _ingest(conn, tmp_path, [_mail("a1", "Essay is due 1 Dec 2026 23:59")])
+    assert commands.moved_alert_text(conn, tz=NOW.tzinfo) == []
+    stats = _ingest(conn, tmp_path, [_mail("a2", "Update: Essay is due 8 Dec 2026 23:59")])
+    assert stats["moved"] == 1
+    active = conn.execute("SELECT * FROM item WHERE status = 'active'").fetchall()
+    assert len(active) == 1 and active[0]["due_at"].startswith("2026-12-08")
+    ((text, ids),) = commands.moved_alert_text(conn, tz=NOW.tzinfo)
+    assert "Deadline moved" in text and "Tue 01 Dec 23:59" in text and "Tue 08 Dec 23:59" in text
+    repo.mark_move_alerted(conn, ids, now=NOW)
+    assert commands.moved_alert_text(conn, tz=NOW.tzinfo) == []
+    from secretary.bot import messages
+    assert "moved (was Tue 01 Dec)" in messages.build_week(conn, now=NOW, tz=NOW.tzinfo, days=30)
+
+
+def test_edited_page_with_new_date_counts_as_a_move(conn, tmp_path):
+    _ingest(conn, tmp_path, [_mail("same", "Essay is due 1 Dec 2026 23:59")])
+    stats = _ingest(conn, tmp_path, [_mail("same", "Essay is due 3 Dec 2026 23:59 (edited)")])
+    assert stats["moved"] == 1
+
+
+def test_repeat_with_same_date_is_not_a_move(conn, tmp_path):
+    _ingest(conn, tmp_path, [_mail("b1", "Essay is due 1 Dec 2026 23:59")])
+    assert _ingest(conn, tmp_path, [_mail("b2", "Reminder: Essay is due 1 Dec 2026 23:59")])["moved"] == 0

@@ -42,7 +42,20 @@ def _line(row: sqlite3.Row, tz: ZoneInfo, now: datetime, *, with_day: bool) -> s
     else:
         icon = "📅"
     course = f" ({esc(row['course'])})" if row["course"] else ""
-    return f"{icon} **{esc(row['title'])}**{course} — {_when(row, tz, with_day=with_day)} · #{row['id']}"
+    moved = ""
+    if "previous_due_at" in row.keys() and row["previous_due_at"]:
+        moved = f" · 🔄 moved (was {_local(row['previous_due_at'], tz):%a %d %b})"
+    return f"{icon} **{esc(row['title'])}**{course} — {_when(row, tz, with_day=with_day)}{moved} · #{row['id']}"
+
+
+def build_moved(row: sqlite3.Row, *, tz: ZoneInfo) -> str:
+    """One "deadline moved" alert, old and new time side by side."""
+    def when(iso: str) -> str:
+        dt = _local(iso, tz)
+        return dt.strftime("%a %d %b %H:%M") if row["time_known"] else dt.strftime("%a %d %b")
+    course = f" ({esc(row['course'])})" if row["course"] else ""
+    return (f"🔄 **Deadline moved** · #{row['id']}\n**{esc(row['title'])}**{course}\n"
+            f"Was {when(row['previous_due_at'])} → now **{when(row['due_at'])}**")
 
 
 def fit_message(text: str, limit: int = MESSAGE_LIMIT) -> str:
