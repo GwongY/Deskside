@@ -1,0 +1,9 @@
+model_name_or_path: Qwen/Qwen3-8B
+adapter_name_or_path: training/outputs/campus-slm-8b-sft-lora
+template: qwen3
+enable_thinking: false
+finetuning_type: lora
+export_dir: training/outputs/campus-slm-8b-sft-merged
+export_size: 4
+export_device: auto
+export_legacy_format: false

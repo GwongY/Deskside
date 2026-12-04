@@ -1,5 +1,79 @@
 # Project Engineering Handoff — Campus Secretary Agent
 
+## 0. Latest: Cyberport upgrade pack (4 Dec 2026)
+
+Four workstreams from the 4 Dec handoff are in the repo. The offline suite passes (279 tests,
+15 of them new). Competition: OC-SS-1022, due **Sun 3 Jan 2027, 23:59 HKT**.
+
+### 0.1 What was added
+
+| Workstream | Files | State |
+| :--- | :--- | :--- |
+| **A. Agent state machine** | `secretary/agents/` (`state.py`, `graph.py`, `nodes.py`), `tests/test_agent_graph.py` | Done and tested. **Not wired into the live pipeline yet** (see 0.4). |
+| **B. SCNet training** | `training/verifier.py`, `synth_factory.py`, `train_grpo_scnet.py`, `scnet_setup.sh`, `export_gguf.sh`, `configs/*.yaml`, `data_scnet/dataset_info.json` | Code only; nothing has been run. Only `verifier.py` is covered by tests. |
+| **C. Local benchmark** | `eval/redteam_100.py` → `eval/redteam_100.jsonl` (generated), `eval/label_real.py`, `eval/models.json`, `eval/compare_multi.py`, `tests/test_compare_multi.py` | Red-team set generated; no model has been run on it yet. |
+| **D. Judge sandbox** | `sandbox/app.py`, `sandbox/index.html`, `sandbox/Dockerfile`, `tests/test_sandbox.py` | Runs locally; all three tabs checked in a browser. Not hosted anywhere. |
+
+**How the agent graph works:** ingest → triage → extract → verify → scout_propose → commit.
+- It is a fixed sequence of typed (Pydantic) states. Each node declares which nodes may come next, and the highest permission tier it may use.
+- T3 actions (sending, submitting) can't be expressed at all: `ProposedAction` only accepts T2.
+- Every evidence quote must appear word for word in the source text, or the item is dropped.
+- A deadline from email is checked against the LMS record. A clash becomes `conflict_with_lms`.
+- Hidden HTML, zero-width text and injection phrases move the item to quarantine.
+- Failed nodes retry with backoff, then go to a dead-letter record. Audit and dead-letter records store the exception type only, never message text.
+
+### 0.2 Where the code differs from the 4 Dec handoff, and why
+
+1. **New file name for the benchmark.** The handoff would have replaced `eval/compare_models.py`, the 27B-vs-9B comparison behind `eval/model_comparison.md`, and broken `tests/test_compare_models.py`. The new harness is `eval/compare_multi.py`.
+   - It writes `eval/model_comparison_multi.md`.
+   - Its JSON goes to `data/model_comparison_multi.json`, which is git-ignored because it holds course codes and due dates from real mail.
+2. **No fake 100% scores.** With no real answer key, the report prints `n/a` for the [Real] columns instead of 100%.
+3. **Bugs in the pasted code that were fixed:**
+   - URLs had turned into Markdown links (`"[http://…](http://…)"`), breaking the localhost check and the health URL.
+   - Two `source="outlook"` strings were syntax errors.
+   - In the Dockerfile, an unquoted `pydantic>=2.7.0` would have redirected output instead of installing pydantic.
+4. **Smaller changes:**
+   - `label_real.py` opens the database read-only.
+   - The sandbox's "Approve T2" button looks the action up by its number instead of putting JSON in an HTML attribute.
+   - `pyproject.toml` has optional extras `sandbox` (fastapi, uvicorn) and `bench` (openai). They are installed in `.venv` with `uv` (the venv has no pip).
+5. **`.gitignore`:** now covers `eval/real_gold.jsonl`, `training/data*/*` (except `data_scnet/dataset_info.json`) and `training/outputs/`.
+
+### 0.3 Commands
+
+Run these in PowerShell from the repo root.
+
+```powershell
+# Offline tests (no LM Studio, Discord or network)
+.venv\Scripts\python -m pytest
+
+# Judge sandbox -> http://127.0.0.1:8080
+.venv\Scripts\python -m uvicorn sandbox.app:app --port 8080
+
+# Rebuild the 100-case red-team set [Simulated]
+.venv\Scripts\python eval\redteam_100.py
+
+# Label real mail (Bosco only; writes eval/real_gold.jsonl, git-ignored)
+.venv\Scripts\python eval\label_real.py --db data\secretary.db --limit 40
+
+# Benchmark (needs the model loaded in LM Studio, or a gguf_path in eval/models.json)
+.venv\Scripts\python eval\compare_multi.py --only Qwen3.8 Inkling
+```
+
+### 0.4 Still to do (in order)
+
+1. **Label real mail.** Run `label_real.py` on about 40 mails. Without this there are no [Real] extraction numbers.
+2. **Run the benchmark.** Run `compare_multi.py` on the 9B (and Inkling, if it is wanted). Only quote numbers from its generated report.
+3. **Run the Inkling smoke test.** Start llama-server with the Inkling model, then run `synth_factory.py --smoke --base-url http://127.0.0.1:1234/v1 --out-dir training/data_smoke`. This costs nothing and checks the factory's yield before SCNet money is spent.
+4. **SCNet training (optional).** It spends the US$150 voucher and needs an SCNet API key in the environment, set by Bosco. Upload `training/` only: no real mail, `data/` or `real_gold.jsonl`. Steps: setup → factory → `llamafactory-cli` SFT and merge → `train_grpo_scnet.py` → `export_gguf.sh`. Then add the GGUF to `eval/models.json` and rerun step 2.
+5. **Wire the agent graph into the pipeline (optional).** Implement the five ports over `prefs.py`, `llm/`, `safety/allowlist.py` and `store/repo.py`, then call `build_campus_agent_graph` from `pipeline/collect.py`. Until this is done, describe the graph in the proposal as the verification architecture shown in the sandbox, not as the live pipeline.
+6. **Fix the stale model default.** `secretary/config.py` still defaults `llm_model` to `qwen3.8-27b`. `.env` overrides it with the 9B.
+7. **Host the sandbox (optional).** Hosting it publicly gives judges a link they can open. The Dockerfile is ready. It serves synthetic data only; the live-LLM mode is off unless `SANDBOX_LLM_URL` is set.
+8. **Submit.** Proposal PPT, demo video, and a student ID copy to aiagent_contest@cyberport.hk. Subject: `OC-SS-1022 - AI Agent Challenge Proposal Submission`.
+
+---
+
+## Earlier status (19–20 Nov 2026)
+
 **Date:** 2026-11-19  
 **Branch:** `main`  
 **Updated:** 20 Nov 2026 (eval rewritten so every metric is measured).  

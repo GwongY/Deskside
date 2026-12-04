@@ -1,0 +1,44 @@
+[
+  {
+    "name": "Qwen3.8-9B (Stock)",
+    "model_id": "qwen3.8-9b-distill",
+    "base_url": "http://127.0.0.1:1234/v1",
+    "gguf_path": null,
+    "extra_body": { "chat_template_kwargs": { "enable_thinking": false } },
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100
+  },
+  {
+    "name": "Qwen3.8-27B (Stock)",
+    "model_id": "qwen3.8-27b",
+    "base_url": "http://127.0.0.1:1234/v1",
+    "gguf_path": null,
+    "extra_body": { "chat_template_kwargs": { "enable_thinking": false } },
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100
+  },
+  {
+    "name": "Inkling-2-Mini-IQ3_S (low)",
+    "model_id": "Inkling-2-Mini-GSQ-RCO-IQ3_S",
+    "base_url": "http://127.0.0.1:1234/v1",
+    "gguf_path": "E:/AI/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "server_args": ["--ctx-size", "32768", "--cache-type-k", "q8_0", "--reasoning-effort", "low", "-ngl", "99"],
+    "extra_body": { "reasoning_effort": "low" },
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 2048
+  },
+  {
+    "name": "Campus-SLM-8B (SCNet SFT+GRPO)",
+    "model_id": "campus-slm-8b-q6_k",
+    "base_url": "http://127.0.0.1:1234/v1",
+    "gguf_path": "E:/AI/models/campus-slm-8b-q6_k.gguf",
+    "server_args": ["--ctx-size", "16384", "--cache-type-k", "q8_0", "--reasoning", "off", "-ngl", "99"],
+    "extra_body": { "chat_template_kwargs": { "enable_thinking": false } },
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100
+  }
+]

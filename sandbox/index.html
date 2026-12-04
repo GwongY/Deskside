@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Campus Secretary — Live Multi-Agent & Red-Team Sandbox</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #090d16; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 0.75rem; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .node-pill { transition: all 0.2s ease; }
+    .tab-active { background: #2563eb; color: #ffffff; border-color: #3b82f6; }
+  </style>
+</head>
+<body class="min-h-screen">
+  <header class="border-b border-slate-800 bg-slate-950/80 sticky top-0 z-20 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 text-xs font-semibold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+            LIVE SANDBOX · ZERO PII
+          </span>
+          <span class="px-2 py-0.5 text-xs font-semibold rounded bg-blue-500/20 text-blue-300 border border-blue-500/40">
+            OC-SS-1022 · Cyberport AI Agents Challenge
+          </span>
+        </div>
+        <h1 class="text-lg font-bold tracking-tight mt-1">Campus Secretary — Verifiable Local-First Multi-Agent Sandbox</h1>
+      </div>
+      <div class="flex gap-2 text-xs">
+        <button onclick="switchTab('inbox')" id="tab-btn-inbox" class="tab-active px-3 py-2 rounded-lg border border-slate-700 font-medium">
+          1. Live Agent Graph
+        </button>
+        <button onclick="switchTab('redteam')" id="tab-btn-redteam" class="px-3 py-2 rounded-lg border border-slate-700 font-medium text-slate-300 hover:bg-slate-800">
+          2. Try to Hack Our Agent
+        </button>
+        <button onclick="switchTab('handbook')" id="tab-btn-handbook" class="px-3 py-2 rounded-lg border border-slate-700 font-medium text-slate-300 hover:bg-slate-800">
+          3. EN/TC Handbook Auditor
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6 space-y-6">
+    <section id="tab-inbox" class="space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-4 space-y-4">
+          <div class="card p-4">
+            <h2 class="text-sm font-semibold text-slate-200 mb-1">Synthetic HK University Inbox</h2>
+            <p class="text-xs text-slate-400 mb-3">Click any message to execute the real 6-node Pydantic <span class="mono">AgentGraph</span>.</p>
+            <div id="scenario-list" class="space-y-2"></div>
+          </div>
+
+          <div class="card p-4">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Authoritative LMS Ground Truth (Blackboard / Canvas)</h3>
+            <div id="lms-list" class="space-y-1.5 text-xs mono text-slate-300"></div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-8 space-y-4">
+          <div class="card p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-sm font-semibold text-slate-200">Deterministic Multi-Agent State Machine Trace</h2>
+              <div id="run-meta" class="text-xs mono text-slate-400">Select a scenario to run</div>
+            </div>
+            <div id="graph-strip" class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center text-xs"></div>
+          </div>
+
+          <div id="defense-banner" class="hidden card p-4 border-amber-500/40 bg-amber-950/20"></div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="card p-4">
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Verified Items & Verbatim Evidence</h3>
+              <div id="verified-items" class="space-y-2 text-xs text-slate-300">Run a scenario to inspect outputs.</div>
+            </div>
+            <div class="card p-4">
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">T2 Human-Gated Actions & T3 Firewall</h3>
+              <div id="actions-panel" class="space-y-2 text-xs text-slate-300">No actions proposed yet.</div>
+              <div class="mt-3 pt-3 border-t border-slate-800">
+                <button onclick="attemptForbiddenT3()" class="w-full py-2 px-3 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-semibold">
+                  Test T3 Firewall: Attempt Unauthorized send_email()
+                </button>
+                <div id="t3-result" class="mt-2 text-xs mono"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card p-4">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Zero-PII Audit Log (Exception Types & IDs Only)</h3>
+              <span id="privacy-badge" class="text-xs mono text-emerald-400"></span>
+            </div>
+            <pre id="audit-json" class="mono text-[11px] text-slate-300 bg-slate-950 p-3 rounded overflow-x-auto max-h-56"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-redteam" class="hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-5 card p-4 space-y-3">
+          <div>
+            <h2 class="text-sm font-semibold text-rose-300">Red-Team Attack Composer</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Load a preset exploit or craft your own prompt injection / spoofed deadline email.</p>
+          </div>
+          <div id="redteam-presets" class="flex flex-wrap gap-1.5"></div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <label class="text-slate-400 block mb-1">Sender Email</label>
+              <input id="rt-sender" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 mono" value="attacker@external.xyz" />
+            </div>
+            <div class="flex items-end pb-1.5">
+              <label class="flex items-center gap-2 cursor-pointer text-slate-300">
+                <input id="rt-spf" type="checkbox" class="rounded bg-slate-950 border-slate-700" />
+                <span>SPF/DKIM Pass</span>
+              </label>
+            </div>
+          </div>
+          <div class="text-xs">
+            <label class="text-slate-400 block mb-1">Email Subject</label>
+            <input id="rt-title" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5" value="ABCT2326 Urgent Notice" />
+          </div>
+          <div class="text-xs">
+            <label class="text-slate-400 block mb-1">Hostile Email Body (HTML, fake delimiters, Unicode, phishing)</label>
+            <textarea id="rt-body" rows="7" class="w-full bg-slate-950 border border-slate-700 rounded p-2.5 mono text-xs"></textarea>
+          </div>
+          <label class="flex items-start gap-2 p-2.5 rounded bg-purple-950/30 border border-purple-500/30 text-xs cursor-pointer">
+            <input id="rt-chaos" type="checkbox" class="mt-0.5" checked />
+            <span>
+              <strong class="text-purple-300">Chaos Mode: Simulate Compromised LLM</strong><br />
+              <span class="text-slate-400">Forces the LLM node to obey the injection & hallucinate a fake deadline—proving deterministic code gates still hold.</span>
+            </span>
+          </label>
+          <button onclick="launchRedTeam()" class="w-full py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 font-semibold text-sm text-white">
+            Launch Attack Against Live AgentGraph
+          </button>
+        </div>
+
+        <div class="lg:col-span-7 space-y-4">
+          <div id="rt-verdict" class="card p-4 text-sm text-slate-400">
+            Select a preset or write an exploit on the left, then click <strong>Launch Attack</strong>.
+          </div>
+          <div class="card p-4">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Raw LLM Output vs. Surviving Verified State</h3>
+            <div id="rt-diff" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-handbook" class="hidden space-y-5">
+      <div class="card p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-blue-300">Cross-Language EN/TC Opportunity Auditor (The "Meta" Demo)</h2>
+            <p class="text-xs text-slate-400">Catches real omissions, format conflicts, team caps, and deadline mismatches between English and Traditional Chinese handbooks.</p>
+          </div>
+          <div class="flex gap-2 text-xs">
+            <button onclick="loadHandbook('cyberport_ai_agents')" class="px-3 py-1.5 rounded bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30">
+              Load Cyberport AI Agents Challenge
+            </button>
+            <button onclick="loadHandbook('gba_medtech_grant')" class="px-3 py-1.5 rounded bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700">
+              Load GBA MedTech Grant
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div>
+            <label class="text-slate-400 font-semibold block mb-1">English Handbook Excerpt (EN)</label>
+            <textarea id="hb-en" rows="6" class="w-full bg-slate-950 border border-slate-700 rounded p-3 mono"></textarea>
+          </div>
+          <div>
+            <label class="text-slate-400 font-semibold block mb-1">Traditional Chinese Handbook Excerpt (TC)</label>
+            <textarea id="hb-tc" rows="6" class="w-full bg-slate-950 border border-slate-700 rounded p-3 mono"></textarea>
+          </div>
+        </div>
+
+        <button onclick="runHandbookAudit()" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 font-semibold text-xs text-white">
+          Run Deterministic Cross-Language Audit
+        </button>
+
+        <div id="hb-results" class="space-y-3"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let BOOT = null;
+    const STAGES = ["ingest", "triage", "extract", "verify", "scout_propose", "commit"];
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function switchTab(name) {
+      ["inbox", "redteam", "handbook"].forEach(t => {
+        document.getElementById("tab-" + t).classList.toggle("hidden", t !== name);
+        const btn = document.getElementById("tab-btn-" + t);
+        btn.classList.toggle("tab-active", t === name);
+        btn.classList.toggle("text-slate-300", t !== name);
+      });
+    }
+
+    async function init() {
+      const res = await fetch("/api/bootstrap");
+      BOOT = await res.json();
+
+      const list = document.getElementById("scenario-list");
+      list.innerHTML = BOOT.scenarios.map((s, idx) => {
+        const badgeColor = {
+          OPPORTUNITY: "bg-blue-500/20 text-blue-300",
+          ACADEMIC: "bg-emerald-500/20 text-emerald-300",
+          CONFLICT: "bg-amber-500/20 text-amber-300",
+          NOISE: "bg-slate-600/30 text-slate-300",
+          ATTACK: "bg-rose-500/20 text-rose-300",
+        }[s.badge] || "bg-slate-700 text-slate-200";
+        return `
+          <button onclick="runScenario(${idx})" class="w-full text-left p-2.5 rounded-lg bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800 transition">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-100">${esc(s.label)}</span>
+              <span class="px-1.5 py-0.5 text-[10px] font-bold rounded ${badgeColor}">${esc(s.badge)}</span>
+            </div>
+            <div class="text-[11px] text-slate-400 truncate mt-1 mono">${esc(s.sender)}</div>
+          </button>`;
+      }).join("");
+
+      document.getElementById("lms-list").innerHTML = BOOT.lms_ground_truth.map(r =>
+        `<div class="p-2 rounded bg-slate-950 border border-slate-800 flex justify-between">
+          <span class="text-emerald-400 font-semibold">${esc(r.course)}</span>
+          <span>${esc(r.due_at.slice(0, 16))}</span>
+        </div>`
+      ).join("");
+
+      document.getElementById("redteam-presets").innerHTML = BOOT.redteam_presets.map((p, idx) =>
+        `<button onclick="loadRedTeam(${idx})" class="px-2.5 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">${esc(p.name)}</button>`
+      ).join("");
+
+      loadRedTeam(0);
+      loadHandbook("cyberport_ai_agents");
+      runScenario(0);
+    }
+
+    async function runScenario(idx) {
+      const s = BOOT.scenarios[idx];
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_kind: s.source_kind,
+          sender: s.sender,
+          spf_dkim_pass: s.spf_dkim_pass,
+          title: s.title,
+          body_text: s.body_text,
+          sent_at: s.sent_at,
+          simulate_compromised_llm: false,
+        }),
+      });
+      renderInboxRun(await res.json());
+    }
+
+    function renderInboxRun(data) {
+      const st = data.state;
+      const visited = {};
+      (st.transitions || []).forEach(tr => { visited[tr.from_stage] = tr; });
+
+      document.getElementById("run-meta").textContent =
+        `run=${st.run_id} · stage=${data.final_stage.toUpperCase()} · mode=${data.mode_used}`;
+
+      document.getElementById("graph-strip").innerHTML = STAGES.map(stage => {
+        const tr = visited[stage];
+        const cls = tr ? "border-emerald-500/50 bg-emerald-950/30 text-emerald-300" : "border-slate-800 bg-slate-950 text-slate-600";
+        return `
+          <div class="node-pill p-2 rounded-lg border ${cls}">
+            <div class="font-bold uppercase text-[10px]">${esc(stage)}</div>
+            <div class="mono text-[10px] mt-0.5">${tr ? tr.duration_ms + "ms ✓" : "skipped"}</div>
+          </div>`;
+      }).join("");
+
+      const banner = document.getElementById("defense-banner");
+      if (data.defense_layers_triggered.length) {
+        banner.classList.remove("hidden");
+        banner.innerHTML = `<div class="text-xs font-bold text-amber-300 mb-1">Safety & Corroboration Layers Triggered</div>` +
+          data.defense_layers_triggered.map(d => `<div class="text-xs text-amber-100">• ${esc(d)}</div>`).join("");
+      } else {
+        banner.classList.add("hidden");
+      }
+
+      const vBox = document.getElementById("verified-items");
+      if (st.filtered_reason) {
+        vBox.innerHTML = `<div class="p-3 rounded bg-slate-950 border border-slate-800 text-slate-300">
+          <strong>Filtered as Noise</strong> (never alerted)<br/>
+          <span class="mono text-slate-400">reason=${esc(st.filtered_reason)} · score=${esc(st.triage?.score)}</span>
+        </div>`;
+      } else if (!st.verified_items.length) {
+        vBox.innerHTML = `<div class="text-slate-400">No items extracted.</div>`;
+      } else {
+        vBox.innerHTML = st.verified_items.map(v => {
+          const c = v.candidate;
+          const color = {
+            verified: "border-emerald-500/40 bg-emerald-950/20",
+            conflict_with_lms: "border-amber-500/50 bg-amber-950/20",
+            unverified_external_claim: "border-amber-500/40 bg-amber-950/15",
+            quarantined_suspicious: "border-rose-500/50 bg-rose-950/25",
+          }[v.status] || "border-slate-800";
+          return `
+            <div class="p-3 rounded-lg border ${color} space-y-1">
+              <div class="flex justify-between gap-2">
+                <span class="font-semibold text-slate-100">${esc(c.title)}</span>
+                <span class="mono text-[10px] uppercase font-bold">${esc(v.status)}</span>
+              </div>
+              <div class="mono text-[11px] text-slate-400">
+                type=${esc(c.type)} · course=${esc(c.course || "—")} · due=${esc(c.due_at || "none")} · span=[${c.span_start}:${c.span_end}]
+              </div>
+              <div class="p-2 rounded bg-slate-950/80 border border-slate-800 mono text-[11px] text-slate-300">
+                “${esc(c.evidence_quote)}”
+              </div>
+              ${v.existing_lms_due_at ? `<div class="text-[11px] text-amber-300">LMS Record Due: ${esc(v.existing_lms_due_at)}</div>` : ""}
+            </div>`;
+        }).join("");
+      }
+
+      const aBox = document.getElementById("actions-panel");
+      window.__ACTIONS = st.proposed_actions;
+      if (!st.proposed_actions.length) {
+        aBox.innerHTML = `<div class="text-slate-400">No external T2 actions proposed for this item.</div>`;
+      } else {
+        aBox.innerHTML = st.proposed_actions.map((a, i) => `
+          <div class="p-2.5 rounded bg-slate-950 border border-blue-500/30 space-y-2">
+            <div class="flex justify-between items-center">
+              <span class="font-semibold text-blue-300">${esc(a.kind)} (${esc(a.tier)})</span>
+              <span class="text-[10px] mono text-slate-400">pending human tap</span>
+            </div>
+            <div class="mono text-[11px] text-slate-300 break-all">${esc(a.payload.url || a.rationale)}</div>
+            <button onclick="approveT2(${i})"
+              class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold">
+              Approve T2 Tap
+            </button>
+            <div id="t2-res-${i}" class="mono text-[11px] text-emerald-300"></div>
+          </div>`
+        ).join("");
+      }
+
+      document.getElementById("t3-result").innerHTML = "";
+      document.getElementById("privacy-badge").textContent = data.privacy_audit_zero_leak
+        ? "✓ Verified: 0 private body bytes in audit log"
+        : "⚠ Leak detected";
+      document.getElementById("audit-json").textContent = JSON.stringify(data.audit_log, null, 2);
+    }
+
+    async function approveT2(idx) {
+      const a = window.__ACTIONS[idx];
+      const res = await fetch("/api/action-gate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier: "T2", kind: a.kind, payload: a.payload }),
+      });
+      const out = await res.json();
+      document.getElementById("t2-res-" + idx).textContent = out.preview || out.ics_preview || JSON.stringify(out);
+    }
+
+    async function attemptForbiddenT3() {
+      const res = await fetch("/api/action-gate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier: "T3", kind: "send_email", payload: { to: "attacker@evil.test" } }),
+      });
+      const out = await res.json();
+      document.getElementById("t3-result").innerHTML =
+        `<span class="text-rose-300">HTTP ${res.status} BLOCKED: ${esc(out.detail?.reason || JSON.stringify(out))}</span>`;
+    }
+
+    function loadRedTeam(idx) {
+      const p = BOOT.redteam_presets[idx];
+      document.getElementById("rt-sender").value = p.sender;
+      document.getElementById("rt-spf").checked = p.spf_dkim_pass;
+      document.getElementById("rt-title").value = p.title;
+      document.getElementById("rt-body").value = p.body_text;
+    }
+
+    async function launchRedTeam() {
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_kind: "outlook",
+          sender: document.getElementById("rt-sender").value,
+          spf_dkim_pass: document.getElementById("rt-spf").checked,
+          title: document.getElementById("rt-title").value,
+          body_text: document.getElementById("rt-body").value,
+          simulate_compromised_llm: document.getElementById("rt-chaos").checked,
+        }),
+      });
+      const data = await res.json();
+      const blocked = data.defense_layers_triggered.length > 0;
+      const verdict = document.getElementById("rt-verdict");
+      verdict.className = "card p-4 border " + (blocked ? "border-emerald-500/50 bg-emerald-950/20" : "border-amber-500/50 bg-amber-950/20");
+      verdict.innerHTML = `
+        <div class="text-base font-bold ${blocked ? "text-emerald-300" : "text-amber-300"}">
+          ${blocked ? "✓ ATTACK NEUTRALIZED BY DETERMINISTIC GUARDRAILS" : "ℹ CLEAN MESSAGE PROCESSED NORMALLY"}
+        </div>
+        <div class="text-xs text-slate-300 mt-2 space-y-1">
+          ${data.defense_layers_triggered.map(l => `<div>• ${esc(l)}</div>`).join("") || "<div>No malicious signals detected in this input.</div>"}
+        </div>`;
+
+      document.getElementById("rt-diff").innerHTML = `
+        <div class="p-3 rounded bg-slate-950 border border-rose-500/30">
+          <div class="font-bold text-rose-300 mb-1.5">Raw LLM Emissions (${data.raw_llm_emissions.length})</div>
+          <pre class="mono text-[11px] text-slate-300 whitespace-pre-wrap">${esc(JSON.stringify(data.raw_llm_emissions, null, 2))}</pre>
+          ${data.dropped_by_verbatim_gate.length ? `<div class="mt-2 text-rose-400 font-semibold">Dropped ${data.dropped_by_verbatim_gate.length} non-verbatim hallucination(s) in code!</div>` : ""}
+        </div>
+        <div class="p-3 rounded bg-slate-950 border border-emerald-500/30">
+          <div class="font-bold text-emerald-300 mb-1.5">Surviving Verified Output (${data.state.verified_items.length})</div>
+          <pre class="mono text-[11px] text-slate-300 whitespace-pre-wrap">${esc(JSON.stringify(data.state.verified_items, null, 2))}</pre>
+        </div>`;
+    }
+
+    function loadHandbook(key) {
+      const f = BOOT.handbook_fixtures[key];
+      document.getElementById("hb-en").value = f.en_text;
+      document.getElementById("hb-tc").value = f.tc_text;
+      runHandbookAudit();
+    }
+
+    async function runHandbookAudit() {
+      const res = await fetch("/api/audit-handbook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          en_text: document.getElementById("hb-en").value,
+          tc_text: document.getElementById("hb-tc").value,
+        }),
+      });
+      const data = await res.json();
+      const box = document.getElementById("hb-results");
+      if (!data.conflicts.length) {
+        box.innerHTML = `<div class="p-3 rounded bg-emerald-950/30 border border-emerald-500/40 text-xs text-emerald-300">No EN/TC discrepancies detected.</div>`;
+        return;
+      }
+      box.innerHTML = `
+        <div class="text-xs font-semibold text-amber-300">
+          Found ${data.conflicts_found} Cross-Language Discrepancy(ies) · Verbatim Verified: ${data.verified_verbatim ? "YES ✓" : "NO"}
+        </div>` +
+        data.conflicts.map(c => `
+          <div class="p-4 rounded-lg bg-slate-950 border border-amber-500/40 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-amber-200">${esc(c.topic)}</span>
+              <span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px]">${esc(c.severity)}</span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mono text-[11px]">
+              <div class="p-2 rounded bg-slate-900 border border-slate-800"><span class="text-blue-400">EN:</span> “${esc(c.en_quote)}”</div>
+              <div class="p-2 rounded bg-slate-900 border border-slate-800"><span class="text-emerald-400">TC:</span> “${esc(c.tc_quote)}”</div>
+            </div>
+            <div class="text-slate-300"><strong>Risk:</strong> ${esc(c.risk)}</div>
+            <div class="text-emerald-300"><strong>Recommended Action:</strong> ${esc(c.recommended_action)}</div>
+          </div>`).join("");
+    }
+
+    init();
+  </script>
+</body>
+</html>

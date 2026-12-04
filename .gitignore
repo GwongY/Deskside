@@ -15,3 +15,8 @@ eval/real_log.csv
 eval/real_review.csv
 # raw recon pages contain personal data: never commit
 recon/
+# private real-mail answer key and training artefacts (never commit or upload)
+eval/real_gold.jsonl
+training/data*/*
+!training/data_scnet/dataset_info.json
+training/outputs/
