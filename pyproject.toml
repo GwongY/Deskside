@@ -28,4 +28,4 @@ include = ["secretary*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not live'"
-markers = ["live: needs LM Studio running at LLM_BASE_URL (run with: pytest -m live)"]
+markers = ["live: needs local LLM server (Strata) running at LLM_BASE_URL (run with: pytest -m live)"]

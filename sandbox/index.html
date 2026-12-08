@@ -331,10 +331,10 @@
           <div class="p-2.5 rounded bg-slate-950 border border-blue-500/30 space-y-2">
             <div class="flex justify-between items-center">
               <span class="font-semibold text-blue-300">${esc(a.kind)} (${esc(a.tier)})</span>
-              <span class="text-[10px] mono text-slate-400">pending human tap</span>
+              <span id="t2-badge-${i}" class="text-[10px] mono text-slate-400">pending human tap</span>
             </div>
             <div class="mono text-[11px] text-slate-300 break-all">${esc(a.payload.url || a.rationale)}</div>
-            <button onclick="approveT2(${i})"
+            <button id="t2-btn-${i}" onclick="approveT2(${i})"
               class="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold">
               Approve T2 Tap
             </button>
@@ -359,6 +359,19 @@
       });
       const out = await res.json();
       document.getElementById("t2-res-" + idx).textContent = out.preview || out.ics_preview || JSON.stringify(out);
+      if (res.ok) {
+        const badge = document.getElementById("t2-badge-" + idx);
+        if (badge) {
+          badge.textContent = "approved (T2)";
+          badge.className = "text-[10px] mono text-emerald-400";
+        }
+        const btn = document.getElementById("t2-btn-" + idx);
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Approved ✓";
+          btn.className = "px-2.5 py-1 rounded bg-emerald-700 opacity-60 cursor-not-allowed text-white text-[11px] font-semibold";
+        }
+      }
     }
 
     async function attemptForbiddenT3() {

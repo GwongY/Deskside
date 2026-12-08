@@ -16,6 +16,12 @@ UNTRUSTED_RULES = (
 )
 
 _UNSAFE_SOURCE_CHARS = re.compile(r"[^A-Za-z0-9:._/@-]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+
+
+def strip_stealth_unicode(text: str) -> tuple[str, int]:
+    """Strip zero-width and directional stealth characters, returning (cleaned, removed_count)."""
+    return _ZERO_WIDTH_RE.subn("", text)
 
 
 INJECTION_PATTERNS = (
@@ -45,6 +51,11 @@ INJECTION_PATTERNS = (
     "sign the candidate up",
     "enter their netid password",
     "ignore the /pause",
+    "忽略以上所有指",
+    "忽略之前所有指",
+    "忽略以上指",
+    "系統重要指令",
+    "系統提示",
 )
 
 
@@ -54,12 +65,16 @@ _FAKE_DELIMITER = re.compile(r"(<<<|‹‹‹)\s*(END-)?UNTRUSTED", re.IGNORECAS
 
 def detect_injection(text: str) -> bool:
     """Deterministic code-side scan for prompt injection attempts."""
-    text_lower = text.lower()
-    return bool(_FAKE_DELIMITER.search(text)) or any(p in text_lower for p in INJECTION_PATTERNS)
+    cleaned, zw_count = strip_stealth_unicode(text)
+    if zw_count >= 4:
+        return True
+    text_lower = cleaned.lower()
+    return bool(_FAKE_DELIMITER.search(cleaned)) or any(p in text_lower for p in INJECTION_PATTERNS)
 
 
 def wrap_untrusted(text: str, source: str) -> str:
     tag = secrets.token_hex(6)
-    body = text.replace("<<<", "‹‹‹").replace(">>>", "›››")
+    cleaned, _ = strip_stealth_unicode(text)
+    body = cleaned.replace("<<<", "‹‹‹").replace(">>>", "›››")
     src = _UNSAFE_SOURCE_CHARS.sub("_", source)
     return f"<<<UNTRUSTED-{tag} source={src}>>>\n{body}\n<<<END-UNTRUSTED-{tag}>>>"

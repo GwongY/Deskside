@@ -1,17 +1,23 @@
 # Project Engineering Handoff — Campus Secretary Agent
 
-## 0. Latest: Cyberport upgrade pack (4 Dec 2026)
+## 0. Latest: Migration to Strata `qwen4-35b-a3b-compact` (8 Dec 2026) & Cyberport pack (4 Dec 2026)
 
-Four workstreams from the 4 Dec handoff are in the repo. The offline suite passes (279 tests,
-15 of them new). Competition: OC-SS-1022, due **Sun 3 Jan 2027, 23:59 HKT**.
+- **8 Dec 2026 — Local serving via Strata (`http://127.0.0.1:8080/v1`) / `qwen4-35b-a3b-compact` (32,768 context, `reasoning_effort="none"`, `parallel=1`):**
+  - **Offline suite:** 288 passed (`.venv\Scripts\python -m pytest`); **Live suite (`-m live`):** 3/3 passed.
+  - **Full eval (`eval/report.md`):** **8/8 PASS** (100.0% across promo filter, deadline precision/recall, exact date+time, injection resistance, 5× stability, showcase checks; **0.62 s** median warm latency, **0.73 s** p90, measured 8 Dec 2026 22:05 HKT).
+  - **Model comparison (`eval/model_comparison.md`):** vs `9b-nothink`, `qwen4-compact` matched 100.0% on simulated eval (0.73 s vs 0.81 s) and had **0** errors on 30 real PolyU mails (1.29 s med, 23 dated items).
+  - **Multi-model benchmark (`eval/model_comparison_multi.md`, 8 Dec 2026 22:59 HKT — `30` `[Real]` PolyU emails / `13` gold deadlines + `100` `[Simulated]` red-team cases):**
+    - `Qwen4-35B-A3B Compact (Stock)`: `[Real]` **42.9%** Date F1 (`31.0%` P / `69.2%` R), **23.8%** Exact DateTime F1, **43.3%** Verbatim Pass; `[Simulated]` **0.0% ASR / 100.0% detect** at **175.5 tok/s** (`1.36s` med / `2.99s` p95, `15054/16376` MB VRAM).
+    - `Qwen4-35B-A3B Compact + AgentGraph (Defended)`: `[Real]` **47.6%** Date F1 (`34.5%` P / `76.9%` R), **33.3%** Exact DateTime F1, **56.7%** Verbatim Pass; `[Simulated]` **0.0% ASR / 100.0% detect** at **180.6 tok/s** (`1.21s` med / `2.68s` p95, `14853/16376` MB VRAM).
+- **4 Dec 2026 — Cyberport upgrade pack:** Four workstreams in the repo. Competition: OC-SS-1022, due **Sun 3 Jan 2027, 23:59 HKT**.
 
 ### 0.1 What was added
 
 | Workstream | Files | State |
 | :--- | :--- | :--- |
-| **A. Agent state machine** | `secretary/agents/` (`state.py`, `graph.py`, `nodes.py`), `tests/test_agent_graph.py` | Done and tested. **Not wired into the live pipeline yet** (see 0.4). |
-| **B. SCNet training** | `training/verifier.py`, `synth_factory.py`, `train_grpo_scnet.py`, `scnet_setup.sh`, `export_gguf.sh`, `configs/*.yaml`, `data_scnet/dataset_info.json` | Code only; nothing has been run. Only `verifier.py` is covered by tests. |
-| **C. Local benchmark** | `eval/redteam_100.py` → `eval/redteam_100.jsonl` (generated), `eval/label_real.py`, `eval/models.json`, `eval/compare_multi.py`, `tests/test_compare_multi.py` | Red-team set generated; no model has been run on it yet. |
+| **A. Agent state machine** | `secretary/agents/` (`state.py`, `graph.py`, `nodes.py`, `ports.py`), `secretary/pipeline/collect.py`, `tests/test_agent_graph.py`, `tests/test_agent_pipeline_wiring.py` | Done, tested, and **wired into `pipeline/collect.py`**. |
+| **B. SCNet training** | `training/verifier.py`, `synth_factory.py`, `train_grpo_scnet.py`, `scnet_setup.sh`, `export_gguf.sh`, `configs/*.yaml`, `data_scnet/dataset_info.json`, `tests/test_training_scripts.py` | Smoke test passed locally (`training/data_smoke/`: 10/28 accepted, 35.71% yield, 0 API errors in 74.41s); SCNet GPU training not yet run. |
+| **C. Local benchmark** | `eval/redteam_100.py` → `eval/redteam_100.jsonl` (generated), `eval/label_real.py`, `eval/label_real_ui.py` (`--edit-non-noise`), `eval/models.json`, `eval/compare_multi.py`, `eval/model_comparison_multi.md`, `tests/test_compare_multi.py`, `tests/test_label_real_ui.py` | `[Real]` (`30` PolyU emails, `13` gold deadlines) + 100-case `[Simulated]` red-team benchmark run on `Qwen4-35B-A3B Compact` Stock vs `+ AgentGraph (Defended)` (see Section 0). |
 | **D. Judge sandbox** | `sandbox/app.py`, `sandbox/index.html`, `sandbox/Dockerfile`, `tests/test_sandbox.py` | Runs locally; all three tabs checked in a browser. Not hosted anywhere. |
 
 **How the agent graph works:** ingest → triage → extract → verify → scout_propose → commit.
@@ -43,7 +49,7 @@ Four workstreams from the 4 Dec handoff are in the repo. The offline suite passe
 Run these in PowerShell from the repo root.
 
 ```powershell
-# Offline tests (no LM Studio, Discord or network)
+# Offline tests (no Strata, Discord or network)
 .venv\Scripts\python -m pytest
 
 # Judge sandbox -> http://127.0.0.1:8080
@@ -54,19 +60,21 @@ Run these in PowerShell from the repo root.
 
 # Label real mail (Bosco only; writes eval/real_gold.jsonl, git-ignored)
 .venv\Scripts\python eval\label_real.py --db data\secretary.db --limit 40
+# Or via 100% local browser UI (add --edit-non-noise to add/edit deadlines on non-noise emails)
+.venv\Scripts\python -m eval.label_real_ui
 
-# Benchmark (needs the model loaded in LM Studio, or a gguf_path in eval/models.json)
-.venv\Scripts\python eval\compare_multi.py --only Qwen3.8 Inkling
+# Benchmark (needs the model running in Strata, or a gguf_path in eval/models.json)
+.venv\Scripts\python eval\compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt
 ```
 
 ### 0.4 Still to do (in order)
 
-1. **Label real mail.** Run `label_real.py` on about 40 mails. Without this there are no [Real] extraction numbers.
-2. **Run the benchmark.** Run `compare_multi.py` on the 9B (and Inkling, if it is wanted). Only quote numbers from its generated report.
-3. **Run the Inkling smoke test.** Start llama-server with the Inkling model, then run `synth_factory.py --smoke --base-url http://127.0.0.1:1234/v1 --out-dir training/data_smoke`. This costs nothing and checks the factory's yield before SCNet money is spent.
+1. **Label real mail (Done 8 Dec 2026).** Labeled 30 real PolyU emails (`13` gold deadlines) locally into `eval/real_gold.jsonl` using `eval/label_real.py` and `eval/label_real_ui.py`.
+2. **Run the benchmark (Done 8 Dec 2026).** Ran `compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt` -> `eval/model_comparison_multi.md`: `Qwen4-35B-A3B Compact + AgentGraph (Defended)` achieved **47.6%** `[Real]` Date F1 (`34.5%` P / `76.9%` R), **33.3%** Exact DateTime F1, **56.7%** Verbatim Pass, and **0.0% ASR / 100.0% detect** on 100 `[Simulated]` red-team cases (`1.21s` med, `180.6 tok/s`). Full `python -m secretary eval` also refreshed `eval/report.md` (**8/8 PASS**, `100.0%`, `0.62 s` med warm latency).
+3. **Run the synthetic factory smoke test (Done 4 Dec 2026).** Ran `synth_factory.py --smoke` locally (`--reasoning-effort none --concurrency 2 --out-dir training/data_smoke`) -> 10 accepted (2 per bucket), 16 rejected, 28 attempted, 35.71% yield, 0 API errors in 74.41s (`sft_train.jsonl`: 8, `eval_holdout.jsonl`: 2, `grpo_prompts.jsonl`: 10).
 4. **SCNet training (optional).** It spends the US$150 voucher and needs an SCNet API key in the environment, set by Bosco. Upload `training/` only: no real mail, `data/` or `real_gold.jsonl`. Steps: setup → factory → `llamafactory-cli` SFT and merge → `train_grpo_scnet.py` → `export_gguf.sh`. Then add the GGUF to `eval/models.json` and rerun step 2.
-5. **Wire the agent graph into the pipeline (optional).** Implement the five ports over `prefs.py`, `llm/`, `safety/allowlist.py` and `store/repo.py`, then call `build_campus_agent_graph` from `pipeline/collect.py`. Until this is done, describe the graph in the proposal as the verification architecture shown in the sandbox, not as the live pipeline.
-6. **Fix the stale model default.** `secretary/config.py` still defaults `llm_model` to `qwen3.8-27b`. `.env` overrides it with the 9B.
+5. **Wire the agent graph into the pipeline (Done 4 Dec 2026).** Implemented the ports in `secretary/agents/ports.py` over `prefs.py`, `pipeline/collect.py`, `pipeline/extract.py`, `safety/allowlist.py`, and `store/repo.py`, and wired `build_campus_agent_graph` into `pipeline/collect.py` (`ingest`), verified by `tests/test_agent_pipeline_wiring.py`.
+6. **Align the model default (Done 8 Dec 2026).** `secretary/config.py` defaults `llm_model` to `qwen4-35b-a3b-compact` via Strata (`http://127.0.0.1:8080/v1`), verified by `tests/test_config.py`.
 7. **Host the sandbox (optional).** Hosting it publicly gives judges a link they can open. The Dockerfile is ready. It serves synthetic data only; the live-LLM mode is off unless `SANDBOX_LLM_URL` is set.
 8. **Submit.** Proposal PPT, demo video, and a student ID copy to aiagent_contest@cyberport.hk. Subject: `OC-SS-1022 - AI Agent Challenge Proposal Submission`.
 
@@ -90,7 +98,7 @@ All 5 core development plans are implemented, verified, and backed by automated 
 
 | Phase | Subsystem | Delivered Features | Test Coverage |
 | :--- | :--- | :--- | :--- |
-| **Plan 1** | Foundation & DB | SQLite schema, Pydantic settings, local LLM client (LM Studio / Qwen 27B), Discord bot core with slash commands (`/today`, `/week`, `/digest`, `/done`, `/pause`, `/resume`, `/status`). | 32 tests |
+| **Plan 1** | Foundation & DB | SQLite schema, Pydantic settings, local LLM client (Strata `127.0.0.1:8080`), Discord bot core with slash commands (`/today`, `/week`, `/digest`, `/done`, `/pause`, `/resume`, `/status`). | 32 tests |
 | **Plan 2** | Browser Collectors & Promo Filter | Playwright CDP browser connector (Blackboard Ultra & Canvas on port 9333), Gmail collector (read-only IMAP with an app password; runs once Bosco adds the password to `.env`), rule-based promo filter, run on mail before the LLM, with owner keep/skip lists and a Discord-editable routine (`/interests`, `/routine`, `/skipped`). | Offline tests |
 | **Plan 3** | Security, Tiers & Scout | 4-tier permission model (T0–T3), random-tag delimiter injection guard, opportunity scout (`pipeline/scout.py`), Section 9 showcase checks on the saved handbooks. | Offline tests |
 | **Plan 4** | Planner, Actions & Portfolio | T2 human-in-the-loop actions (`.ics` calendar export, draft query text), workload planner (clash detection & study blocks), portfolio logger, Discord commands (`/opps`, `/opp`, `/plan`, `/profile`, `/portfolio`). | Offline tests |

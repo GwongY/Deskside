@@ -13,11 +13,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    llm_base_url: str = "http://127.0.0.1:1234/v1"
-    llm_model: str = "qwen3.8-27b"
+    llm_base_url: str = "http://127.0.0.1:8080/v1"
+    llm_model: str = "qwen4-35b-a3b-compact"
     llm_timeout_s: float = 300.0
-    llm_context_tokens: int = 4096  # the context length the model is loaded with in LM Studio
-    llm_reasoning_effort: str = ""  # "none" for a thinking model (e.g. the 9B); empty = not sent
+    llm_context_tokens: int = 32768  # the context length the model is loaded with in Strata
+    llm_reasoning_effort: str = "none"  # "none" turns off hidden thinking on reasoning models; empty = not sent
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

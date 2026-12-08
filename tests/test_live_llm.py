@@ -1,4 +1,4 @@
-"""Run with: .venv/Scripts/python -m pytest -m live -s -v  (needs LM Studio running)."""
+"""Run with: .venv/Scripts/python -m pytest -m live -s -v  (needs Strata running at LLM_BASE_URL)."""
 import time
 
 import pytest
@@ -17,7 +17,8 @@ class Probe(BaseModel):
 def test_local_model_returns_schema_valid_json():
     s = Settings()
     logs = []
-    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s, on_log=logs.append)
+    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s, on_log=logs.append,
+                       reasoning_effort=s.llm_reasoning_effort)
     t0 = time.perf_counter()
     out = client.complete_json(
         system="Answer in JSON.",
@@ -43,7 +44,8 @@ def test_live_extract_from_sample_email():
     text = ("Subject: RS1010 Lab report due Fri 27 Nov 2026 23:59\n"
             "Dear students, please submit Lab Report 2 on Blackboard by Friday 27 November 2026, 23:59.\n"
             "Also, our department newsletter is out - read it online!")
-    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s)
+    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s,
+                       reasoning_effort=s.llm_reasoning_effort)
     items, dropped = extract_from_text(client, text=text, source="fixture:email-1", received=now, now=now, tz=tz)
     print(f"\nitems={items}\ndropped={dropped}")
     deadlines = [i for i in items if i.type == "deadline"]
@@ -64,7 +66,8 @@ def test_live_p1_gate_ingest_fixture_pages(tmp_path):
     tz = s.tz
     now = datetime(2026, 11, 18, 9, 0, tzinfo=tz)
     pages = load_fixture_pages(Path(__file__).parent / "fixtures" / "pages")
-    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s)
+    client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s,
+                       reasoning_effort=s.llm_reasoning_effort)
     conn = connect(s.db_path)
     t0 = time.perf_counter()
     stats = ingest(conn, client, s, pages, now=now)

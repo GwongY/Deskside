@@ -41,6 +41,7 @@ __all__ = [
     "AgentGraph",
     "AgentStage",
     "AgentState",
+    "AllowlistAdapter",
     "AllowlistPort",
     "AuditPort",
     "CommitPort",
@@ -51,12 +52,18 @@ __all__ = [
     "LmsLookupPort",
     "NodeSpec",
     "PersonalizationPort",
+    "PipelineCommitPort",
+    "PipelineExtractorPort",
+    "PipelinePersonalizationPort",
     "ProposedAction",
     "RawDocument",
     "RetryPolicy",
     "SecurityInvariantError",
     "SenderTrust",
     "SourceKind",
+    "SqliteAuditPort",
+    "SqliteDeadLetterPort",
+    "SqliteLmsLookupPort",
     "TERMINAL_STAGES",
     "TransientNodeError",
     "TransitionRecord",
@@ -65,3 +72,21 @@ __all__ = [
     "VerifiedItem",
     "build_campus_agent_graph",
 ]
+
+_PORT_EXPORTS = {
+    "AllowlistAdapter",
+    "PipelineCommitPort",
+    "PipelineExtractorPort",
+    "PipelinePersonalizationPort",
+    "SqliteAuditPort",
+    "SqliteDeadLetterPort",
+    "SqliteLmsLookupPort",
+}
+
+
+def __getattr__(name: str):
+    if name in _PORT_EXPORTS:
+        from . import ports
+
+        return getattr(ports, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

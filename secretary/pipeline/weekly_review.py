@@ -1,4 +1,4 @@
-"""Sunday weekly review: done count, missed last 7 days, next 7 days load, and grounded 9B recap."""
+"""Sunday weekly review: done count, missed last 7 days, next 7 days load, and grounded local LLM recap."""
 from __future__ import annotations
 
 import sqlite3

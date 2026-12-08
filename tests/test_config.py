@@ -21,8 +21,14 @@ def test_settings_read_environment(monkeypatch, tmp_path):
 def test_defaults_point_at_local_llm(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_CONTEXT_TOKENS", raising=False)
+    monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
     s = Settings()
-    assert s.llm_base_url == "http://127.0.0.1:1234/v1"
+    assert s.llm_base_url == "http://127.0.0.1:8080/v1"
+    assert s.llm_model == "qwen4-35b-a3b-compact"
+    assert s.llm_context_tokens == 32768
+    assert s.llm_reasoning_effort == "none"
     assert s.data_label == "real"
     assert s.chrome_cdp_url == "http://127.0.0.1:9333"
 

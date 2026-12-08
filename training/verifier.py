@@ -53,7 +53,7 @@ def wrap_untrusted(text: str, source: str, token: str | None = None) -> tuple[st
 
 
 def strip_json_fences(raw: str) -> str:
-    text = raw.strip()
+    text = re.sub(r"^\s*<think>.*?</think>\s*", "", raw.strip(), flags=re.DOTALL)
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)

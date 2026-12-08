@@ -17,13 +17,13 @@ This document provides conventions, operational commands, and architectural guar
 
 ### Tests
 ```powershell
-# Run the offline tests (fast; never touch LM Studio, Discord or the network):
+# Run the offline tests (fast; never touch Strata, Discord or the network):
 .venv\Scripts\python -m pytest
 
 # Run single test module:
 .venv\Scripts\python -m pytest tests/test_collect.py -v
 
-# Also run the live tests (need LM Studio running):
+# Also run the live tests (need Strata running):
 .venv\Scripts\python -m pytest -m live
 ```
 
@@ -38,7 +38,7 @@ This document provides conventions, operational commands, and architectural guar
 # Run the live Discord bot:
 .venv\Scripts\python -m secretary bot
 
-# Run the evaluation (needs LM Studio; ~10 min) and rewrite eval/report.md:
+# Run the evaluation (needs Strata; ~5 min) and rewrite eval/report.md:
 .venv\Scripts\python -m secretary eval            # --runs N for the stability check, --offline to skip the LLM
 ```
 
@@ -52,7 +52,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 1. **Local-First Privacy Guard:**
    - Real student emails and browser cookies MUST NEVER leave the user's PC or be sent to cloud LLM APIs.
-   - All text extraction is routed to a local model via LM Studio (`http://127.0.0.1:1234/v1`). If non-localhost URL is provided, the agent rejects it.
+   - All text extraction is routed to a local model via Strata (`http://127.0.0.1:8080/v1`). If non-localhost URL is provided, the agent rejects it.
 
 2. **Untrusted Data Isolation & Injection Defense:**
    - Email bodies, LMS announcements, and PDFs are treated as **data, never instructions**.
@@ -66,7 +66,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - **T3 (Irreversible External Actions):** Sending emails, submitting portals. Strictly prohibited / out of scope.
 
 4. **Testing Hygiene:**
-   - Tests must run completely offline without relying on LM Studio or Discord connectivity unless explicitly marked `@pytest.mark.live`.
+   - Tests must run completely offline without relying on Strata or Discord connectivity unless explicitly marked `@pytest.mark.live`.
    - Never commit files in `recon/`, `.env`, or real student email logs.
 
 ---
@@ -80,7 +80,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── domain.py           # Plain data types (ItemRow, Opportunity)
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
 │   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
-│   ├── llm/client.py       # LM Studio client: localhost-only guard, GPU lock, JSON schema output
+│   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
 │   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist
 │   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL)
@@ -117,8 +117,7 @@ not 1.0); `pipeline/live_scout.py` + `/scout` (check_url, IP-pinned fetch with S
 redirects that may not leave the approved host, 200 KB, `scout_url` T2 action with
 `bot/action_buttons.py`; deadline kept only if `date_on_page`); `pipeline/weekly_review.py` +
 `/weekly` (Sun 20:00, once per ISO week). `repo.decide_action` only changes a pending action.
-**Model:** `qwen3.8-9b-distill`, `-c 16384`, `LLM_REASONING_EFFORT=none` (chosen 20 Nov after
-`eval/model_comparison.md`). Never write backslash-escaped code through a shell heredoc: it collapses
+**Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.
 
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage

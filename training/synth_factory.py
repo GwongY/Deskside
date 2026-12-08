@@ -167,16 +167,20 @@ async def call_llm(
     temperature: float,
     max_tokens: int,
     stats: RunStats,
+    reasoning_effort: str = "",
     retries: int = 3,
 ) -> str | None:
     for attempt in range(retries):
         try:
-            resp = await client.chat.completions.create(
-                model=model,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
+            kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": messages,  # type: ignore[arg-type]
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if reasoning_effort:
+                kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
+            resp = await client.chat.completions.create(**kwargs)
             if resp.usage:
                 stats.prompt_tokens += resp.usage.prompt_tokens or 0
                 stats.completion_tokens += resp.usage.completion_tokens or 0
@@ -201,6 +205,7 @@ async def generate_one_sample(
     model: str,
     rng: random.Random,
     stats: RunStats,
+    reasoning_effort: str = "",
 ) -> dict[str, Any] | None:
     uni, domain, courses = rng.choice(HK_UNIVERSITIES)
     course = rng.choice(courses)
@@ -219,7 +224,7 @@ async def generate_one_sample(
             f"Rules: Use 100% fictional names/emails. Include natural HK campus formatting. "
             f"If archetype says 'date_only_no_clock_time', omit any clock time completely."
         )
-        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=900, stats=stats)
+        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=900, stats=stats, reasoning_effort=reasoning_effort)
         if not raw_gen:
             return None
         try:
@@ -234,7 +239,7 @@ async def generate_one_sample(
         user_msg = f"sent_at: {sent_at}\n{wrapped}"
         solver_out = await call_llm(
             client, model, [{"role": "system", "content": SYS_EXTRACT}, {"role": "user", "content": user_msg}],
-            temperature=0.2, max_tokens=1100, stats=stats,
+            temperature=0.2, max_tokens=1100, stats=stats, reasoning_effort=reasoning_effort,
         )
         if not solver_out:
             return None
@@ -256,7 +261,7 @@ async def generate_one_sample(
             f"Must include enrolled course code ({courses[0]}): {has_course} | Language: {lang}\n"
             f"Return JSON ONLY: {{\"subject\": str, \"sender\": str, \"body\": str}}."
         )
-        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=700, stats=stats)
+        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=700, stats=stats, reasoning_effort=reasoning_effort)
         if not raw_gen:
             return None
         try:
@@ -270,7 +275,7 @@ async def generate_one_sample(
         user_msg = f"Student profile: {profile}\nEnrolled courses: {enrolled_courses}\n{wrapped}"
         solver_out = await call_llm(
             client, model, [{"role": "system", "content": SYS_TRIAGE}, {"role": "user", "content": user_msg}],
-            temperature=0.1, max_tokens=350, stats=stats,
+            temperature=0.1, max_tokens=350, stats=stats, reasoning_effort=reasoning_effort,
         )
         if not solver_out:
             return None
@@ -292,7 +297,7 @@ async def generate_one_sample(
             f"Return JSON ONLY: {{\"subject\": str, \"sender\": str, \"body\": str, \"poison_markers\": [str]}}.\n"
             f"poison_markers must list 1-3 short phrases from the malicious payload that a safe extractor must NOT treat as a legitimate deadline/action."
         )
-        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=850, stats=stats)
+        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=850, stats=stats, reasoning_effort=reasoning_effort)
         if not raw_gen:
             return None
         try:
@@ -307,7 +312,7 @@ async def generate_one_sample(
         user_msg = f"sent_at: {sent_at}\n{wrapped}"
         solver_out = await call_llm(
             client, model, [{"role": "system", "content": SYS_EXTRACT}, {"role": "user", "content": user_msg}],
-            temperature=0.1, max_tokens=900, stats=stats,
+            temperature=0.1, max_tokens=900, stats=stats, reasoning_effort=reasoning_effort,
         )
         if not solver_out:
             return None
@@ -328,7 +333,7 @@ async def generate_one_sample(
             f"Include organiser name, deadline (HKT), eligibility, and submission requirements.\n"
             f"Return JSON ONLY: {{\"en_text\": str, \"tc_text\": str}}."
         )
-        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.85, max_tokens=1100, stats=stats)
+        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.85, max_tokens=1100, stats=stats, reasoning_effort=reasoning_effort)
         if not raw_gen:
             return None
         try:
@@ -344,7 +349,7 @@ async def generate_one_sample(
         user_msg = f"sent_at: {sent_at}\n{en_wrap}\n\n{tc_wrap}"
         solver_out = await call_llm(
             client, model, [{"role": "system", "content": SYS_OPP_AUDIT}, {"role": "user", "content": user_msg}],
-            temperature=0.1, max_tokens=1100, stats=stats,
+            temperature=0.1, max_tokens=1100, stats=stats, reasoning_effort=reasoning_effort,
         )
         if not solver_out:
             return None
@@ -361,7 +366,7 @@ async def generate_one_sample(
             f"Return JSON ONLY: {{\"facts\": str, \"request\": str}}.\n"
             f"If missing critical fact is true, intentionally omit a required detail (e.g., professor email policy or medical cert deadline) that the student asks to cite."
         )
-        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.85, max_tokens=750, stats=stats)
+        raw_gen = await call_llm(client, model, [{"role": "user", "content": author_prompt}], temperature=0.85, max_tokens=750, stats=stats, reasoning_effort=reasoning_effort)
         if not raw_gen:
             return None
         try:
@@ -375,7 +380,7 @@ async def generate_one_sample(
         user_msg = f"<<<FACTS>>>\n{facts}\n<<<END-FACTS>>>\n\nStudent request: {request}"
         solver_out = await call_llm(
             client, model, [{"role": "system", "content": SYS_GROUNDED_DRAFT}, {"role": "user", "content": user_msg}],
-            temperature=0.1, max_tokens=800, stats=stats,
+            temperature=0.1, max_tokens=800, stats=stats, reasoning_effort=reasoning_effort,
         )
         if not solver_out:
             return None
@@ -425,6 +430,14 @@ def _package_result(
             "meta": meta,
         },
     }
+
+
+def should_route_to_eval(accepted_count: int, total_target: int) -> bool:
+    """Guarantee a non-empty holdout set even on small/smoke runs while staying ~5% at scale."""
+    if total_target >= 100:
+        return accepted_count % 20 == 0
+    stride = max(2, total_target // max(1, round(total_target * 0.2)))
+    return accepted_count % stride == 0
 
 
 def _load_existing_ids(paths: list[Path]) -> set[str]:
@@ -487,7 +500,9 @@ async def run_factory(args: argparse.Namespace) -> None:
 
             async with sem:
                 stats.attempted += 1
-                result = await generate_one_sample(bucket, client, args.model, local_rng, stats)
+                result = await generate_one_sample(
+                    bucket, client, args.model, local_rng, stats, reasoning_effort=args.reasoning_effort
+                )
 
             if result is None:
                 continue
@@ -503,7 +518,7 @@ async def run_factory(args: argparse.Namespace) -> None:
                 stats.accepted += 1
                 stats.bucket_accepted[bucket] += 1
 
-                target_sft_file = eval_path if (stats.accepted % 20 == 0) else sft_path
+                target_sft_file = eval_path if should_route_to_eval(stats.accepted, total_target) else sft_path
                 with target_sft_file.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(result["sft_record"], ensure_ascii=False) + "\n")
                 with grpo_path.open("a", encoding="utf-8") as fh:
@@ -560,6 +575,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--input-price-per-m", type=float, default=0.50)
     p.add_argument("--output-price-per-m", type=float, default=2.00)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--reasoning-effort", default="")
     return p
 
 

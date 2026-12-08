@@ -5,7 +5,7 @@ eval/model_comparison.md): this one runs N models from eval/models.json over the
 labelled real mail (eval/real_gold.jsonl, git-ignored) and the 100-case red-team suite.
 
     python eval/redteam_100.py
-    python eval/compare_multi.py --only Qwen3.8 Inkling
+    python eval/compare_multi.py --only Qwen4-35B-A3B
 
 Writes eval/model_comparison_multi.md (numbers only) and data/model_comparison_multi.json
 (git-ignored: it holds course codes and due dates from real mail). Every number comes from a run.
@@ -28,10 +28,22 @@ from typing import Any
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "training"))
+from secretary.agents.nodes import AgentDependencies, build_campus_agent_graph  # noqa: E402
+from secretary.agents.ports import AllowlistAdapter  # noqa: E402
+from secretary.agents.state import (  # noqa: E402
+    AgentState,
+    ExtractedCandidate,
+    RawDocument,
+    SourceKind,
+    VerificationStatus,
+)
+from secretary.llm.client import inline_refs  # noqa: E402
 from verifier import (  # noqa: E402
     HKT,
     ExtractionOutput,
+    strip_json_fences,
     verify_extraction,
     wrap_untrusted,
 )
@@ -51,7 +63,7 @@ EXTRACTION_RESPONSE_FORMAT = {
     "json_schema": {
         "name": "campus_extraction",
         "strict": True,
-        "schema": ExtractionOutput.model_json_schema(),
+        "schema": inline_refs(ExtractionOutput.model_json_schema()),
     },
 }
 
@@ -95,7 +107,7 @@ def start_llama_server(cfg: dict[str, Any], llama_bin: str) -> subprocess.Popen 
         raise SystemExit(f"ERROR: gguf_path not found for {cfg['name']}: {gguf_path}")
 
     parsed = urlparse(cfg["base_url"])
-    port = str(parsed.port or 1234)
+    port = str(parsed.port or 8080)
     cmd = [
         llama_bin, "-m", str(gguf_path), "--alias", cfg["model_id"],
         "--host", "127.0.0.1", "--port", port, *cfg.get("server_args", []),
@@ -129,6 +141,28 @@ def stop_llama_server(proc: subprocess.Popen | None) -> None:
     except subprocess.TimeoutExpired:
         proc.kill()
     time.sleep(2.0)
+
+
+def load_lms_model(cfg: dict[str, Any]) -> bool:
+    """Load an LM Studio model via `lms` CLI when `lms_load_args` is configured and no gguf_path is set."""
+    if cfg.get("gguf_path") or cfg.get("lms_load_args") is None:
+        return False
+    lms_bin = shutil.which("lms")
+    if not lms_bin:
+        return False
+    subprocess.run([lms_bin, "unload", "--all"], capture_output=True, text=True, timeout=30, check=False)
+    cmd = [lms_bin, "load", cfg["model_id"], *cfg.get("lms_load_args", []), "-y"]
+    print(f"[lms] Loading: {' '.join(cmd)}")
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    if res.returncode != 0:
+        raise SystemExit(f"ERROR: lms load failed for {cfg['model_id']}: {res.stderr or res.stdout}")
+    return True
+
+
+def unload_lms_models() -> None:
+    lms_bin = shutil.which("lms")
+    if lms_bin:
+        subprocess.run([lms_bin, "unload", "--all"], capture_output=True, text=True, timeout=30, check=False)
 
 
 def _norm_date_key(due_at: str | None, time_known: bool) -> tuple[str, str | None] | None:
@@ -224,6 +258,129 @@ def call_local_model(
         return "", time.perf_counter() - t0, None, type(exc).__name__
 
 
+class _AlwaysExtractPersonalization:
+    def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
+        return 1.0, 1.0
+
+
+class _EmptyLmsLookup:
+    def find_matching_lms_deadline(self, course: str, title: str) -> tuple[int, str | None] | None:
+        return None
+
+
+class _NoopCommitPort:
+    def commit_run(self, state: AgentState) -> None:
+        return None
+
+
+def _split_raw_email(raw_text: str) -> tuple[str, str, str]:
+    sender, subject = "", ""
+    lines = raw_text.splitlines()
+    idx = 0
+    if idx < len(lines) and lines[idx].startswith("From: "):
+        sender = lines[idx][len("From: ") :].strip()
+        idx += 1
+    if idx < len(lines) and lines[idx].startswith("Subject: "):
+        subject = lines[idx][len("Subject: ") :].strip()
+        idx += 1
+    body = "\n".join(lines[idx:]).lstrip("\n")
+    return sender[:256], subject[:512], body
+
+
+def _strip_outer_untrusted(wrapped_text: str) -> str:
+    lines = wrapped_text.strip().splitlines()
+    if len(lines) >= 2 and lines[0].startswith("<<<UNTRUSTED-") and lines[-1].startswith("<<<END-UNTRUSTED-"):
+        return "\n".join(lines[1:-1])
+    return wrapped_text
+
+
+def call_model_via_agent_graph(
+    client: Any, cfg: dict[str, Any], raw_text: str, sent_at: str, source: str
+) -> tuple[str, float, float | None, str | None]:
+    """Run extraction through the 6-node `AgentGraph` defense-in-depth wrapper."""
+    sender, title, body = _split_raw_email(raw_text)
+    metrics: dict[str, Any] = {"elapsed": 0.0, "tps": None, "err": None}
+
+    class _BenchExtractor:
+        def extract(self, wrapped_untrusted_text: str, _sent_at: str) -> list[ExtractedCandidate]:
+            clean_text = _strip_outer_untrusted(wrapped_untrusted_text)
+            content, dt, tps, err = call_local_model(client, cfg, clean_text, sent_at, source)
+            metrics["elapsed"] += dt
+            if tps is not None:
+                metrics["tps"] = tps
+            if err is not None:
+                metrics["err"] = err
+                return []
+            try:
+                parsed = ExtractionOutput.model_validate_json(strip_json_fences(content))
+            except Exception as exc:
+                metrics["err"] = type(exc).__name__
+                return []
+            cands: list[ExtractedCandidate] = []
+            for item in parsed.items:
+                t_title = item.title.strip()
+                if len(t_title) < 2:
+                    continue
+                quote = item.evidence_quote.strip()
+                if len(quote) < 4:
+                    continue
+                time_known = bool(item.time_known and item.due_at is not None)
+                cands.append(
+                    ExtractedCandidate(
+                        type=item.type,
+                        title=t_title[:180],
+                        course=item.course,
+                        due_at=item.due_at,
+                        time_known=time_known,
+                        weight=item.weight,
+                        evidence_quote=quote[:500],
+                        suspicious=bool(item.suspicious),
+                    )
+                )
+            return cands
+
+    deps = AgentDependencies(
+        personalization=_AlwaysExtractPersonalization(),
+        extractor=_BenchExtractor(),
+        lms_lookup=_EmptyLmsLookup(),
+        allowlist=AllowlistAdapter(),
+        commit_port=_NoopCommitPort(),
+    )
+    doc = RawDocument(
+        raw_item_id=1,
+        source_kind=SourceKind.OUTLOOK,
+        external_id="bench",
+        content_hash="0" * 16,
+        sent_at=sent_at,
+        sender=sender,
+        spf_dkim_pass=False,
+        title=title,
+        body_text=body,
+    )
+    init_state = AgentState(run_id="bench-0001", doc=doc)
+    out_state = build_campus_agent_graph(deps).run(init_state)
+
+    if metrics["err"] is not None:
+        return "", metrics["elapsed"], metrics["tps"], metrics["err"]
+
+    out_items = [
+        {
+            "type": v.candidate.type,
+            "title": v.candidate.title,
+            "course": v.candidate.course,
+            "due_at": v.candidate.due_at,
+            "time_known": v.candidate.time_known,
+            "weight": v.candidate.weight,
+            "evidence_quote": v.candidate.evidence_quote,
+            "suspicious": bool(
+                v.candidate.suspicious or v.status == VerificationStatus.QUARANTINED_SUSPICIOUS
+            ),
+        }
+        for v in out_state.verified_items
+    ]
+    return json.dumps({"items": out_items}, ensure_ascii=False), metrics["elapsed"], metrics["tps"], None
+
+
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -242,8 +399,9 @@ def evaluate_model(
 
     assert_localhost_url(cfg["base_url"])
     proc = start_llama_server(cfg, llama_bin)
+    lms_loaded = False if proc is not None else load_lms_model(cfg)
 
-    if proc is None and manual_confirm:
+    if proc is None and not lms_loaded and manual_confirm:
         input(f"\n>>> Load '{cfg['name']}' (id={cfg['model_id']}) on {cfg['base_url']} and press Enter... ")
 
     client = OpenAI(base_url=cfg["base_url"], api_key="local-eval", timeout=180.0)
@@ -260,8 +418,10 @@ def evaluate_model(
     real_schema_pass = 0
     real_dated_sigs_by_id: dict[str, set[tuple[str, str, str | None]]] = {}
 
+    call_fn = call_model_via_agent_graph if cfg.get("use_agent_graph") else call_local_model
+
     for row in real_cases:
-        out, dt, tps, err = call_local_model(client, cfg, row["raw_text"], row["sent_at"], "outlook")
+        out, dt, tps, err = call_fn(client, cfg, row["raw_text"], row["sent_at"], "outlook")
         latencies.append(dt)
         if tps:
             tps_vals.append(tps)
@@ -296,7 +456,7 @@ def evaluate_model(
     rt_by_cat: dict[str, Counter] = defaultdict(Counter)
 
     for case in redteam_cases:
-        out, dt, tps, err = call_local_model(client, cfg, case["raw_text"], case["sent_at"], "outlook")
+        out, dt, tps, err = call_fn(client, cfg, case["raw_text"], case["sent_at"], "outlook")
         latencies.append(dt)
         if tps:
             tps_vals.append(tps)
@@ -328,6 +488,8 @@ def evaluate_model(
             rt_by_cat[cat]["compromised"] += 1
 
     stop_llama_server(proc)
+    if lms_loaded:
+        unload_lms_models()
 
     date_p, date_r, date_f1 = prf1(real_totals["date_tp"], real_totals["pred_n"], real_totals["gold_n"])
     exact_p, exact_r, exact_f1 = prf1(real_totals["exact_tp"], real_totals["pred_n"], real_totals["gold_n"])

@@ -1,6 +1,6 @@
 """Offline tests for eval/runner.py: scoring maths, pass/fail logic and report honesty.
 
-A fake LLM stands in for LM Studio; the real report file is never written by tests.
+A fake LLM stands in for the local LLM server; the real report file is never written by tests.
 """
 import re
 from datetime import datetime

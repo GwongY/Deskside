@@ -1,4 +1,4 @@
-"""OpenAI-compatible client for the local LLM (LM Studio).
+"""OpenAI-compatible client for the local LLM (Strata).
 
 - One process-wide lock: only one large model fits on the GPU, so calls queue.
 - private=True (the default) refuses any non-local base URL: mail and marks never leave this PC.
@@ -74,7 +74,7 @@ class LLMClient:
 
     def complete_json(self, *, system: str, user: str, schema: type[T], step: str,
                       private: bool = True, max_tokens: int = 2000) -> T:
-        """One retry for server-side or connection failures (e.g. LM Studio unloading or
+        """One retry for server-side or connection failures (e.g. local server unloading or
         reloading the model mid-request). Bad requests and bad output are not retried."""
         if private and not is_local(self.base_url):
             raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")

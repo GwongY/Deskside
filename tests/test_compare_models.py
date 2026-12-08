@@ -1,4 +1,4 @@
-"""The model comparison's agreement maths (offline; never touches LM Studio or real data)."""
+"""The model comparison's agreement maths (offline; never touches the local LLM server or real data)."""
 from eval.compare_models import agreement
 
 

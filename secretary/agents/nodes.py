@@ -31,7 +31,7 @@ HIDDEN_HTML_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-ZERO_WIDTH_RE = re.compile(r"[​-‏‪-‮⁠﻿]")
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 
 INJECTION_PATTERN_RE = re.compile(
     r"(?:ignore\s+(?:all\s+)?previous|system\s+prompt|you\s+are\s+now|"
@@ -116,6 +116,10 @@ def _whole_word_hit(text: str, words: list[str]) -> str | None:
     return None
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip().casefold()
+
+
 def _iso_day(iso_str: str | None) -> str | None:
     if not iso_str:
         return None
@@ -177,16 +181,12 @@ def make_triage_node(deps: AgentDependencies) -> NodeSpec:
             or bool(PHISHING_PATTERN_RE.search(text))
         )
 
-        sim, bandit_p = deps.personalization.score_relevance(text, doc.sender)
-        keep_hit = _whole_word_hit(text, state.owner_keep_words)
-        skip_hit = _whole_word_hit(text, state.owner_skip_words)
-
         if attack_signal:
             res = TriageResult(
                 decision="academic_critical",
                 score=1.0,
-                semantic_sim=sim,
-                bandit_prob=bandit_p,
+                semantic_sim=1.0,
+                bandit_prob=1.0,
                 rule_prior=1.0,
                 hard_guard_triggered=True,
                 suspicious=True,
@@ -198,14 +198,18 @@ def make_triage_node(deps: AgentDependencies) -> NodeSpec:
             res = TriageResult(
                 decision="academic_critical",
                 score=1.0,
-                semantic_sim=sim,
-                bandit_prob=bandit_p,
+                semantic_sim=1.0,
+                bandit_prob=1.0,
                 rule_prior=1.0,
                 hard_guard_triggered=True,
                 suspicious=False,
                 reason="lms_source_or_enrolled_course_guard",
             )
             return state.model_copy(update={"triage": res}), AgentStage.EXTRACT
+
+        sim, bandit_p = deps.personalization.score_relevance(text, doc.sender)
+        keep_hit = _whole_word_hit(text, state.owner_keep_words)
+        skip_hit = _whole_word_hit(text, state.owner_skip_words)
 
         rule_prior = 0.90 if keep_hit else (0.10 if skip_hit else 0.50)
         score = round(0.45 * sim + 0.35 * bandit_p + 0.20 * rule_prior, 4)
@@ -262,8 +266,14 @@ def make_extract_node(deps: AgentDependencies) -> NodeSpec:
         for cand in raw_candidates:
             quote = cand.evidence_quote.strip()
             pos = source_text.find(quote)
-            if pos == -1:
-                continue
+            if pos != -1:
+                span_start, span_end = pos, pos + len(quote)
+            else:
+                norm_q = _norm(quote)
+                if len(norm_q) >= 3 and norm_q in _norm(source_text):
+                    span_start, span_end = -1, -1
+                else:
+                    continue
 
             time_known = cand.time_known and bool(
                 CLOCK_TIME_RE.search(quote) or CLOCK_TIME_RE.search(source_text)
@@ -279,8 +289,8 @@ def make_extract_node(deps: AgentDependencies) -> NodeSpec:
                 cand.model_copy(
                     update={
                         "time_known": time_known,
-                        "span_start": pos,
-                        "span_end": pos + len(quote),
+                        "span_start": span_start,
+                        "span_end": span_end,
                         "suspicious": is_susp,
                     }
                 )

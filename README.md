@@ -1,7 +1,7 @@
 # Campus Secretary Agent
 
 A local-first agent that reads campus mail and course pages (Outlook, Blackboard, Canvas), extracts
-deadlines and events with a local LLM (LM Studio), stores them in SQLite and sends you a Discord
+deadlines and events with a local LLM (Strata), stores them in SQLite and sends you a Discord
 daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
 quote from the source text, and untrusted page text is treated as data, never as instructions.
 
@@ -28,9 +28,9 @@ Keys in `.env` (see `.env.example` for defaults):
 
 | Key | Meaning |
 | --- | --- |
-| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | LM Studio endpoint and exact model id (`curl http://127.0.0.1:1234/v1/models`) |
-| `LLM_CONTEXT_TOKENS` | the context the model is loaded with (`-c`); long mail is split into chunks that fit |
-| `LLM_REASONING_EFFORT` | `none` for a thinking model (the 9B); without it, hidden thinking can use up the reply |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | Strata OpenAI-compatible endpoint and exact model id (`curl http://127.0.0.1:8080/v1/models`) |
+| `LLM_CONTEXT_TOKENS` | the context the model is loaded with (32768 in Strata); long mail is split into chunks that fit |
+| `LLM_REASONING_EFFORT` | `none` turns off hidden thinking on reasoning models (recommended for `qwen4-35b-a3b-compact`) |
 | `LLM_TRIAGE`, `LLM_DIGEST_SUMMARY` | model triage of mail the rules kept, and the digest's opening line (both on) |
 | `DB_PATH`, `DATA_LABEL` | SQLite file and its label (`real` or `simulated`) |
 | `TIMEZONE`, `DIGEST_TIME` (07:30), `DIGEST_WEEKDAYS_ONLY` (true), `COLLECT_INTERVAL_MIN` | schedule: the digest goes out on weekday mornings and lists the next 14 days; `/week` shows 7 |
@@ -57,26 +57,25 @@ on the same Google page.
 ## Tests
 
 ```bash
-.venv/Scripts/python -m pytest          # offline; never touches Discord or LM Studio
-.venv/Scripts/python -m pytest -m live  # needs LM Studio running at LLM_BASE_URL
+.venv/Scripts/python -m pytest          # offline; never touches Discord or Strata
+.venv/Scripts/python -m pytest -m live  # needs Strata running at LLM_BASE_URL
 ```
 
 ## Running
 
-Start LM Studio and load the model **fully on the GPU** first. The 27B model (15.3 GB) only just
-fits in 16 GB; if it spills into system RAM, each message takes 4–30 s instead of about 2 s.
-A 4096-token context is plenty (one message is about 550 tokens).
+Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the GPU (`run-qwen4-35b-a3b-compact.bat` in `%LOCALAPPDATA%\Strata\install`). A 32,768-token context is configured by default.
 
-```bash
-lms server start
-lms load huihui-qwen3.8-27b-abliterated --gpu max -c 4096 -y
+```powershell
+& "$env:LOCALAPPDATA\Strata\install\run-qwen4-35b-a3b-compact.bat"
 ```
 
 ```bash
 .venv/Scripts/python -m secretary collect                          # fetch pages, extract, store
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
-.venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~5 min)
+.venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)
+.venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
+.venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
 ```
 
 ## Discord setup
@@ -162,7 +161,7 @@ To get honest **[Real]** numbers, review real mail in your own terminal:
 the agent found right or wrong and say how many it missed (or whether a skip was right). Only
 counts go into the git-ignored `eval/real_review.csv`; `python -m secretary eval` then adds item
 precision, recall and wrongly skipped mail to `eval/report.md`. Use `--since` so you only score
-mail read by the current model (the 9B since 20 Nov).
+mail read by the current model (`qwen4-35b-a3b-compact` since 8 Dec).
 
 ## Safety rules
 

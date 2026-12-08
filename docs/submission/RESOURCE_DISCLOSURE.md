@@ -10,7 +10,7 @@
 
 | Model | Provider / Engine | Role | Privacy & Execution Boundary |
 |---|---|---|---|
-| **Qwen 2.5 / 3.8 27B** (`qwen3.8-27b`) | Local LM Studio (`http://127.0.0.1:1234/v1`) | Core Information Extraction & Classification | **100% Local GPU Execution** (Nvidia RTX 4070 Ti SUPER 16GB). Zero external network requests; zero student data transmitted to third-party cloud APIs. |
+| **Qwen4-35B-A3B Compact** (`qwen4-35b-a3b-compact`) | Local Strata (`http://127.0.0.1:8080/v1`) | Core Information Extraction & Classification | **100% Local GPU Execution** (Nvidia RTX 4070 Ti SUPER 16GB). Zero external network requests; zero student data transmitted to third-party cloud APIs. |
 | **Rule-Based Heuristic Classifiers** | In-house Python algorithms | Promo filtering, prompt injection detection, and date normalization | Deterministic, offline execution with zero latency and zero token cost. |
 
 ---
@@ -27,7 +27,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 | **pydantic** | $\ge 2.6$ | MIT Licence | Schema validation for structured LLM outputs |
 | **pydantic-settings**| $\ge 2.2$ | MIT Licence | Environment and secret configuration |
 | **python-dateutil** | $\ge 2.9$ | Apache 2.0 / Dual | Robust ISO and relative date parsing |
-| **httpx** | $\ge 0.27$ | BSD 3-Clause | Local REST API client for LM Studio |
+| **httpx** | $\ge 0.27$ | BSD 3-Clause | Local REST API client for Strata |
 | **SQLite3** | Standard Library | Public Domain | Relational persistence, audit log, and state tracking |
 | **pytest** | $\ge 8.0$ | MIT Licence | Unit, integration, and offline evaluation test harness |
 

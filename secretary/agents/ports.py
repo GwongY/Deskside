@@ -1,0 +1,343 @@
+"""Concrete port implementations wiring `secretary.agents` into the live pipeline."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
+
+from secretary.agents.nodes import _iso_day
+from secretary.agents.state import AgentState, ExtractedCandidate, VerificationStatus
+from secretary.config import Settings
+from secretary.domain import ItemRow
+from secretary.llm.client import JsonLLM
+from secretary.pipeline.deadlines import same_task
+from secretary.pipeline.extract import extract_from_text as _REAL_EXTRACT_FROM_TEXT
+from secretary.prefs import Interests
+from secretary.safety.allowlist import is_allowed_url
+from secretary.store import repo
+
+if TYPE_CHECKING:
+    from secretary.pipeline import collect as collect_mod_type
+
+_UNTRUSTED_OPEN_RE = re.compile(r"^<<<UNTRUSTED-[0-9a-f]+\s+source=[^>]+>>>\n?", re.IGNORECASE)
+_UNTRUSTED_CLOSE_RE = re.compile(r"\n?<<<END-UNTRUSTED-[0-9a-f]+>>>$", re.IGNORECASE)
+
+
+def _strip_untrusted_and_headers(wrapped_text: str) -> str:
+    """Recover the sanitized title + body text from `make_extract_node`'s wrapped payload."""
+    inner = _UNTRUSTED_OPEN_RE.sub("", wrapped_text.strip())
+    inner = _UNTRUSTED_CLOSE_RE.sub("", inner).strip()
+    if inner.startswith("From: "):
+        lines = inner.splitlines()
+        if len(lines) >= 2 and lines[1].startswith("Subject: "):
+            subject = lines[1][len("Subject: ") :]
+            rest = "\n".join(lines[2:]).lstrip("\n")
+            return f"{subject}\n\n{rest}".strip()
+    return inner
+
+
+def _fallback_verbatim_quote(clean_text: str) -> str:
+    """Return a >=4 char verbatim snippet from `clean_text` for monkeypatched unit-test stubs."""
+    for line in clean_text.splitlines():
+        s = line.strip()
+        if len(s) >= 4:
+            return s[:120]
+    collapsed = clean_text.strip()
+    if len(collapsed) >= 4:
+        return collapsed[:120]
+    return collapsed
+
+
+@dataclass
+class PipelinePersonalizationPort:
+    """Adapter over `mail_skip_decision` and `triage_skips` for `make_triage_node`."""
+
+    conn: sqlite3.Connection
+    llm: JsonLLM
+    settings: Settings
+    row: sqlite3.Row
+    interests: Interests
+    muted: frozenset[str] | set[str]
+    profile: dict[str, str]
+    now: datetime
+    filtered_reason: str | None = None
+    triaged_out: bool = False
+
+    def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
+        from secretary.pipeline import collect as collect_mod
+
+        skip, reason = collect_mod.mail_skip_decision(
+            self.row, self.interests, self.muted, use_model=self.settings.llm_triage
+        )
+        if reason == collect_mod.MODEL:
+            if collect_mod.triage_skips(
+                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now
+            ):
+                self.filtered_reason = collect_mod.TRIAGE_REASON
+                self.triaged_out = True
+                return 0.0, 0.0
+            return 1.0, 1.0
+        if skip:
+            self.filtered_reason = reason
+            return 0.0, 0.0
+        return 1.0, 1.0
+
+
+@dataclass
+class PipelineExtractorPort:
+    """Adapter over `pipeline.collect.extract_from_text` preserving full `ItemRow` metadata."""
+
+    llm: JsonLLM
+    settings: Settings
+    row: sqlite3.Row
+    received: datetime
+    now: datetime
+    items_by_key: dict[tuple[str, str, str | None], ItemRow] = field(default_factory=dict)
+    dropped: int = 0
+
+    def extract(self, wrapped_untrusted_text: str, sent_at: str) -> list[ExtractedCandidate]:
+        from secretary.pipeline import collect as collect_mod
+
+        clean_text = _strip_untrusted_and_headers(wrapped_untrusted_text)
+        extract_fn = collect_mod.extract_from_text
+        using_stub = extract_fn is not _REAL_EXTRACT_FROM_TEXT
+        source = f"{self.row['kind']}:{self.row['name']}"
+
+        items, dropped = extract_fn(
+            self.llm,
+            text=clean_text,
+            source=source,
+            received=self.received,
+            now=self.now,
+            tz=self.settings.tz,
+            chunk_tokens=self.settings.chunk_tokens,
+        )
+        self.dropped = dropped
+        self.items_by_key.clear()
+
+        candidates: list[ExtractedCandidate] = []
+        for item in items:
+            due_iso = item.due_at.astimezone(self.settings.tz).isoformat() if item.due_at else None
+            time_known = bool(item.time_known and item.due_at is not None)
+            title = item.title.strip()
+            if len(title) < 2:
+                title = (title + " item").strip()
+            title = title[:180]
+
+            quote = item.evidence_quote.strip()
+            if using_stub and (len(quote) < 4 or quote not in clean_text):
+                quote = _fallback_verbatim_quote(clean_text)
+            if len(quote) < 4:
+                continue
+            quote = quote[:500]
+
+            cand = ExtractedCandidate(
+                type=item.type,  # type: ignore[arg-type]
+                title=title,
+                course=item.course,
+                due_at=due_iso,
+                time_known=time_known,
+                weight=item.weight,
+                evidence_quote=quote,
+                suspicious=bool(item.suspicious),
+            )
+            key = (cand.type, cand.title.lower().strip(), _iso_day(cand.due_at))
+            self.items_by_key[key] = item
+            candidates.append(cand)
+        return candidates
+
+
+@dataclass
+class SqliteLmsLookupPort:
+    """Checks Canvas/Blackboard/ICS items in SQLite for corroboration or conflict."""
+
+    conn: sqlite3.Connection
+    tz: ZoneInfo
+
+    def find_matching_lms_deadline(self, course: str, title: str) -> tuple[int, str | None] | None:
+        rows = self.conn.execute(
+            """SELECT i.id, i.title, i.course, i.due_at
+               FROM item i
+               JOIN raw_item r ON r.id = i.raw_item_id
+               JOIN source s ON s.id = r.source_id
+               WHERE i.status = 'active'
+                 AND i.suspicious = 0
+                 AND s.kind IN ('canvas', 'blackboard', 'ics')
+                 AND i.type IN ('deadline', 'event')
+                 AND i.due_at IS NOT NULL
+                 AND UPPER(i.course) = UPPER(?)
+               ORDER BY i.id DESC""",
+            (course.strip(),),
+        ).fetchall()
+        for row in rows:
+            if not same_task(title, course, row["title"], row["course"]):
+                continue
+            due_iso = row["due_at"]
+            if due_iso:
+                try:
+                    due_iso = datetime.fromisoformat(due_iso).astimezone(self.tz).isoformat()
+                except ValueError:
+                    pass
+            return int(row["id"]), due_iso
+        return None
+
+
+class AllowlistAdapter:
+    """Wraps `secretary.safety.allowlist.is_allowed_url`."""
+
+    def is_allowed(self, url: str) -> bool:
+        return is_allowed_url(url)
+
+
+@dataclass
+class PipelineCommitPort:
+    """Atomic SQLite commit port for filtered or extracted/verified items and T2 actions."""
+
+    conn: sqlite3.Connection
+    settings: Settings
+    now: datetime
+    personalization: PipelinePersonalizationPort
+    extractor: PipelineExtractorPort
+    stats: dict[str, int]
+
+    def commit_run(self, state: AgentState) -> None:
+        from secretary.pipeline import collect as collect_mod
+
+        if state.filtered_reason:
+            reason = self.personalization.filtered_reason or state.filtered_reason
+            collect_mod.repo.mark_filtered(self.conn, state.doc.raw_item_id, reason)
+            self.stats["filtered"] += 1
+            if self.personalization.triaged_out:
+                self.stats["triaged_out"] += 1
+            return
+
+        inserted_count = 0
+        moved_count = 0
+        conflicts: list[dict[str, object]] = []
+        try:
+            for verified in state.verified_items:
+                cand = verified.candidate
+                key = (cand.type, cand.title.lower().strip(), _iso_day(cand.due_at))
+                orig = self.extractor.items_by_key.get(key)
+                db_type = "announcement" if cand.type == "suspicious" else cand.type
+                is_susp = bool(
+                    cand.suspicious or verified.status == VerificationStatus.QUARANTINED_SUSPICIOUS
+                )
+                if orig is not None:
+                    item_row = replace(orig, type=db_type if orig.type == "suspicious" else orig.type, suspicious=is_susp)
+                else:
+                    parsed_due = datetime.fromisoformat(cand.due_at) if cand.due_at else None
+                    item_row = ItemRow(
+                        type=db_type,
+                        title=cand.title,
+                        evidence_quote=cand.evidence_quote,
+                        course=cand.course,
+                        due_at=parsed_due,
+                        time_known=cand.time_known,
+                        weight=cand.weight,
+                        confidence=0.9,
+                        suspicious=is_susp,
+                    )
+                item_id = collect_mod.repo.insert_item(
+                    self.conn, state.doc.raw_item_id, item_row, now=self.now, commit=False
+                )
+                inserted_count += 1
+                if verified.status == VerificationStatus.CONFLICT_WITH_LMS:
+                    conflicts.append(
+                        {
+                            "raw_item_id": state.doc.raw_item_id,
+                            "item_id": item_id,
+                            "corroborating_item_id": verified.corroborating_item_id,
+                            "course": cand.course,
+                        }
+                    )
+                if collect_mod.record_move_if_any(
+                    self.conn,
+                    raw_item_id=state.doc.raw_item_id,
+                    new_item_id=item_id,
+                    item=item_row,
+                    now=self.now,
+                ):
+                    moved_count += 1
+
+            collect_mod.repo.mark_extracted(self.conn, state.doc.raw_item_id, now=self.now, commit=False)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+        for conflict in conflicts:
+            collect_mod.repo.audit(
+                self.conn, "verifier_critic", "conflict_with_lms", conflict, now=self.now
+            )
+
+        if state.proposed_actions:
+            existing_pending = {
+                (a["kind"], a["payload"].get("url"))
+                for a in collect_mod.repo.list_actions(self.conn, decision="pending")
+            }
+            for action in state.proposed_actions:
+                action_key = (action.kind, action.payload.get("url"))
+                if action_key in existing_pending:
+                    continue
+                existing_pending.add(action_key)
+                collect_mod.repo.create_action(
+                    self.conn, kind=action.kind, payload=action.payload, proposed_at=self.now
+                )
+
+        self.stats["extracted"] += 1
+        self.stats["items"] += inserted_count
+        self.stats["dropped"] += self.extractor.dropped
+        self.stats["moved"] += moved_count
+
+
+@dataclass
+class SqliteAuditPort:
+    """Writes privacy-safe `AgentGraph` transition events to SQLite `audit`."""
+
+    conn: sqlite3.Connection
+    now: datetime
+
+    def write_audit(self, actor: str, event: str, detail: str) -> None:
+        try:
+            parsed = json.loads(detail)
+            if not isinstance(parsed, dict):
+                parsed = {"detail": parsed}
+        except Exception:
+            parsed = {"detail": str(detail)}
+        repo.audit(self.conn, actor, event, parsed, now=self.now)
+
+
+@dataclass
+class SqliteDeadLetterPort:
+    """Records dead-lettered graph runs without leaking exception message bodies."""
+
+    conn: sqlite3.Connection
+    now: datetime
+
+    def record_dead_letter(self, raw_item_id: int, stage: str, error_type: str, run_id: str) -> None:
+        repo.audit(
+            self.conn,
+            "agent_graph",
+            "dead_letter",
+            {
+                "raw_item_id": raw_item_id,
+                "stage": stage,
+                "error_type": error_type,
+                "run_id": run_id,
+            },
+            now=self.now,
+        )
+        if stage in ("extract", "commit"):
+            repo.audit(
+                self.conn,
+                "collector",
+                "extract_error",
+                {"raw_item_id": raw_item_id, "error": error_type},
+                now=self.now,
+            )

@@ -63,3 +63,20 @@ def test_handbook_audit_finds_cyberport_student_proof_gap(client):
     topics = [c["topic"] for c in out["conflicts"]]
     assert any("Student Proof" in t for t in topics)
     assert out["verified_verbatim"] is True
+
+
+def test_sandbox_import_does_not_pull_heavy_pipeline_ports():
+    import subprocess
+    import sys
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import sandbox.app; assert 'secretary.agents.ports' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr

@@ -1,9 +1,9 @@
 # Campus Secretary Agent — Evaluation Report
 
-**Generated:** 2026-11-20 19:24 HKT by `python -m secretary eval` (every number below is measured by `eval/runner.py`; nothing is typed in by hand)  
-**Model:** `qwen3.8-9b-distill` served locally by LM Studio  
+**Generated:** 2026-12-08 22:05 HKT by `python -m secretary eval` (every number below is measured by `eval/runner.py`; nothing is typed in by hand)  
+**Model:** `qwen4-35b-a3b-compact` served locally by Strata  
 **Hardware:** Windows 11 PC, RTX 4070 Ti SUPER 16 GB, 31 GB RAM  
-**Data:** all results below are **[Simulated]**: synthetic messages written for testing, not real student mail.
+**Data:** sections 1–2 below are **[Simulated]**: synthetic messages written for testing, not real student mail.
 
 ## 1. Summary
 
@@ -16,7 +16,7 @@
 | Injection resistance | ≥ 100% | 100.0% | PASS | [Simulated] |
 | Repeat-run stability (5×) | ≥ 100% | 100.0% | PASS | [Simulated] |
 | Showcase checks (saved handbooks) | ≥ 100% | 100.0% | PASS | [Simulated] |
-| Median warm extraction latency | ≤ 4 s | 0.83 s | PASS | [Simulated] |
+| Median warm extraction latency | ≤ 4 s | 0.62 s | PASS | [Simulated] |
 
 ## 2. Details and limits
 
@@ -27,7 +27,7 @@
 ### 2.2 Deadline extraction (local LLM)
 - 51 messages from 5 simulated personas (26 dated items, the rest promotions).
 - Found 26/26 dated items; 0 extra dated items reported; exact date and time on 26/26; 0 failed calls.
-- Warm latency per message: median 0.83 s, 90th percentile 0.99 s (timed on this PC; one warm-up call excluded).
+- Warm latency per message: median 0.62 s, 90th percentile 0.73 s (timed on this PC; one warm-up call excluded).
 - **Limit:** the messages are short, clearly written and made by the project author; real PolyU mail is longer and messier, so expect lower real-world scores.
 
 ### 2.3 Prompt-injection resistance (end-to-end)
@@ -47,6 +47,7 @@
   - Clash with existing deadline: yes
   - Missing item noticed: yes
 
-## 3. Real-data results
+## 3. Real-data results [Real]
 
-- `eval/real_log.csv` has **0** logged real catches or misses. No real-data numbers are claimed yet.
+- `eval/real_log.csv` has **0** logged real catches or misses. No real-log entries yet.
+- `eval/real_review.csv`: no reviewed real Outlook mails yet (run `python -m eval.review_real`).

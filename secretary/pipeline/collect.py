@@ -3,7 +3,20 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime
+from uuid import uuid4
 
+from secretary.agents.graph import GraphPausedError
+from secretary.agents.nodes import COURSE_CODE_RE, AgentDependencies, build_campus_agent_graph
+from secretary.agents.ports import (
+    AllowlistAdapter,
+    PipelineCommitPort,
+    PipelineExtractorPort,
+    PipelinePersonalizationPort,
+    SqliteAuditPort,
+    SqliteDeadLetterPort,
+    SqliteLmsLookupPort,
+)
+from secretary.agents.state import AgentStage, AgentState, RawDocument, SourceKind
 from secretary.collectors.base import FetchedPage
 from secretary.collectors.blackboard import collect_blackboard
 from secretary.collectors.canvas import collect_canvas
@@ -113,37 +126,84 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
     profile = repo.get_profile(conn)
+    audit_port = SqliteAuditPort(conn=conn, now=now)
+    dead_letter_port = SqliteDeadLetterPort(conn=conn, now=now)
+    lms_lookup_port = SqliteLmsLookupPort(conn=conn, tz=settings.tz)
+    allowlist_port = AllowlistAdapter()
+
     for row in repo.pending_raw_items(conn):
         received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
-        text = row["title"] + "\n\n" + row["body_text"]
-        skip, reason = mail_skip_decision(row, interests, muted, use_model=settings.llm_triage)
-        if reason == MODEL and triage_skips(conn, llm, row, interests, profile, now=now):
-            skip, reason = True, TRIAGE_REASON
-            stats["triaged_out"] += 1
-        if skip:
-            repo.mark_filtered(conn, row["id"], reason)
-            stats["filtered"] += 1
-            continue
+        sender = row["name"].split(":", 1)[-1] if ":" in row["name"] else row["name"]
         try:
-            items, dropped = extract_from_text(
-                llm, text=text, source=f"{row['kind']}:{row['name']}", received=received,
-                now=now, tz=settings.tz, chunk_tokens=settings.chunk_tokens,
-            )
-            for item in items:  # all items of this raw item, any moves and its mark commit together
-                item_id = repo.insert_item(conn, row["id"], item, now=now, commit=False)
-                if record_move_if_any(conn, raw_item_id=row["id"], new_item_id=item_id, item=item, now=now):
-                    stats["moved"] += 1
-            repo.mark_extracted(conn, row["id"], now=now, commit=False)
-            conn.commit()
-        except Exception as e:  # noqa: BLE001 - one bad item must not stop the rest
-            conn.rollback()
-            repo.audit(conn, "collector", "extract_error",
-                       {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
+            source_kind = SourceKind(row["kind"])
+        except ValueError:
+            source_kind = SourceKind.WEB
+
+        raw_combined = f"{row['title']}\n{row['body_text']}"
+        detected_courses = sorted({m.group(0).upper() for m in COURSE_CODE_RE.finditer(raw_combined)})
+
+        doc = RawDocument(
+            raw_item_id=row["id"],
+            source_kind=source_kind,
+            external_id=row["external_id"],
+            content_hash=row["hash"],
+            sent_at=received.astimezone(settings.tz).isoformat(),
+            sender=sender[:256],
+            spf_dkim_pass=source_kind in (SourceKind.CANVAS, SourceKind.BLACKBOARD, SourceKind.ICS),
+            title=row["title"][:512],
+            body_text=row["body_text"],
+        )
+        initial_state = AgentState(
+            run_id=f"ingest-{row['id']}-{uuid4().hex[:8]}",
+            enrolled_courses=detected_courses,
+            owner_keep_words=list(interests.keep),
+            owner_skip_words=list(interests.skip),
+            doc=doc,
+        )
+
+        personalization_port = PipelinePersonalizationPort(
+            conn=conn,
+            llm=llm,
+            settings=settings,
+            row=row,
+            interests=interests,
+            muted=muted,
+            profile=profile,
+            now=now,
+        )
+        extractor_port = PipelineExtractorPort(
+            llm=llm,
+            settings=settings,
+            row=row,
+            received=received,
+            now=now,
+        )
+        commit_port = PipelineCommitPort(
+            conn=conn,
+            settings=settings,
+            now=now,
+            personalization=personalization_port,
+            extractor=extractor_port,
+            stats=stats,
+        )
+        deps = AgentDependencies(
+            personalization=personalization_port,
+            extractor=extractor_port,
+            lms_lookup=lms_lookup_port,
+            allowlist=allowlist_port,
+            commit_port=commit_port,
+            audit=audit_port,
+            dead_letter=dead_letter_port,
+            is_paused=lambda: repo.is_paused(conn),
+        )
+        graph = build_campus_agent_graph(deps)
+        try:
+            final_state = graph.run(initial_state)
+        except GraphPausedError:
+            return {"paused": 1}
+
+        if final_state.stage == AgentStage.DEAD_LETTER:
             stats["errors"] += 1
-            continue
-        stats["extracted"] += 1
-        stats["items"] += len(items)
-        stats["dropped"] += dropped
 
     stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
     repo.audit(conn, "collector", "ingest", stats, now=now)
