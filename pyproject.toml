@@ -15,11 +15,17 @@ dependencies = [
   "tzdata",
   "discord.py>=2.4",
   "playwright>=1.45",  # only connect_over_cdp to the agent Chrome profile; no bundled browser needed
+  "fastapi>=0.115",    # local workspace sidecar (secretary/dashboard, secretary/chat)
+  "uvicorn>=0.32",
+  "websockets>=13.0",  # live /ws/telemetry and /ws/graph (otherwise the page falls back to polling)
+  "ag-ui-protocol>=1.0,<2",  # code is written against the 1.0 event classes
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "fastapi", "uvicorn", "openai"]
-sandbox = ["fastapi", "uvicorn"]           # judge sandbox: uvicorn sandbox.app:app
+dev = ["pytest>=8", "openai"]
+# whole-file SQLCipher encryption for data/finance.db; on macOS the key goes in the login Keychain
+vault = ["sqlcipher3-wheels>=0.5.4", "keyring>=25; sys_platform == 'darwin'"]
+sandbox = ["fastapi", "uvicorn", "websockets"]  # hosted judge sandbox: uvicorn sandbox.hosted:app
 bench = ["openai"]                         # eval/compare_multi.py, training/synth_factory.py
 
 [tool.setuptools.packages.find]

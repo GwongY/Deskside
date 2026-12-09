@@ -118,7 +118,9 @@ def test_scope_helper_checks_ipv6_and_origin():
 # ---------------------------------------------------------------- REST shapes
 
 def test_rest_endpoints_return_expected_shapes(client):
-    assert client.get("/health").json() == {"status": "ok", "bind": "127.0.0.1"}
+    health = client.get("/health").json()
+    assert {k: health[k] for k in ("status", "bind")} == {"status": "ok", "bind": "127.0.0.1"}
+    assert health["data_label"] in ("real", "simulated")  # the UI shows the sandbox button only when simulated
     nodes = client.get("/api/nodes").json()
     assert {n["id"] for n in nodes["nodes"]} >= {"inbox", "calendar", "finance", "dev", "memory", "ingest",
                                                     "triage", "extract", "verify", "commit", "quarantine"}

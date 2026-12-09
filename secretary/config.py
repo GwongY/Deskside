@@ -28,8 +28,18 @@ class Settings(BaseSettings):
         return max(500, self.llm_context_tokens - 2600)
 
     db_path: Path = Path("data/secretary.db")
+    finance_db_path: Path = Path("data/finance.db")
+    vault_drop_dir: Path = Path("data/vault_drop")
     data_label: Literal["real", "simulated"] = "real"
     timezone: str = "Asia/Hong_Kong"
+
+    # Private Cortex (optional read-only local context; never leaves this PC)
+    dev_repo_path: Path | None = None
+    notes_dir: Path | None = None
+
+    # PCPD / TC260 data lifecycle controls
+    retention_raw_days: int = 30  # auto-purge raw email bodies older than N days while keeping hashed items
+    policy_version: str = "hk-pcpd-2026.1"
 
     digest_time: time = time(7, 30)  # matches Bosco's weekday morning briefing
     digest_weekdays_only: bool = True  # no scheduled digest on Sat/Sun (/digest still works)
@@ -50,7 +60,7 @@ class Settings(BaseSettings):
     def gmail_configured(self) -> bool:
         return bool(self.gmail_address.strip() and self.gmail_app_password.strip())
 
-    @field_validator("fixture_pages_dir", mode="before")
+    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", mode="before")
     @classmethod
     def _empty_dir_is_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v

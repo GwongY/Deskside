@@ -148,6 +148,90 @@ def resolve_relative_working_days(text: str, reference_date: date) -> date | Non
     return None
 
 
+# --- relative calendar dates (EN / TC / Cantonese) -------------------------------------------------
+
+_MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+           r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_EXPLICIT_DATE_RE = re.compile(
+    r"(?<!\d)\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)"                         # 2026-12-18, 2026/12/18
+    r"|(?<!\d)\d{1,2}/\d{1,2}(?:/\d{2,4})?(?!\d)"                         # 18/12, 18/12/2026
+    r"|(?<!\d)\d{1,2}[-.]\d{1,2}[-.]\d{2,4}(?!\d)"                        # 18-12-2026, 18.12.2026
+    rf"|(?<!\d)\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTHS})\b"      # 18 Dec, 18th of December
+    rf"|\b(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?!\d)"             # Dec 18, December 18th
+    r"|\d{1,2}\s*月\s*\d{1,2}\s*[日號号]",                                 # 12月18日
+    re.IGNORECASE,
+)
+
+_EN_DAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
+            "mon": 0, "tue": 1, "tues": 1, "wed": 2, "thu": 3, "thur": 3, "thurs": 3, "fri": 4, "sat": 5,
+            "sun": 6}
+_ZH_DAYS = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+_EN_FULL_DAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_EN_ANY_DAY = _EN_FULL_DAY + r"|tues|tue|wed|thurs|thur|thu|fri|sat|sun|mon"
+_ZH_WEEK = r"(?:星期|禮拜|礼拜|週|周)"
+_RELATIVE_RE = re.compile(
+    "|".join((
+        r"(?P<dayafter>\bday\s+after\s+tomorrow\b|大後日|大后日|大後天|大后天)",
+        r"(?P<twodays>後日|后日|後天|后天)",
+        r"(?P<tomorrow>\btomorrow\b|聽日|听日|明天|明日)",
+        r"(?P<today>\btoday\b|\btonight\b|今日|今天|今晚)",
+        rf"(?P<enday_nextweek>\b(?:{_EN_FULL_DAY})\s+next\s+week\b)",
+        rf"(?P<ennext>\bnext\s+(?:{_EN_ANY_DAY})\b\.?)",
+        rf"(?P<enthis>\b(?:this|coming|the\s+coming)\s+(?:{_EN_ANY_DAY})\b\.?)",
+        rf"(?P<enbare>\b(?:{_EN_FULL_DAY})\b)",
+        rf"(?P<zhnext>下(?:個|个)?{_ZH_WEEK}[一二三四五六日天])",
+        rf"(?P<zhthis>(?:今個|今个|呢個|呢个|本|這|这)?{_ZH_WEEK}[一二三四五六日天])",
+    )),
+    re.IGNORECASE,
+)
+
+
+def has_explicit_calendar_date(text: str) -> bool:
+    """True if `text` states a calendar date (ISO, D/M, 18 Dec, Dec 18, 12月18日)."""
+    return bool(text) and bool(_EXPLICIT_DATE_RE.search(text))
+
+
+def _weekday_of(token: str) -> int | None:
+    m = re.search(rf"({_EN_ANY_DAY})", token, re.IGNORECASE)
+    if m:
+        return _EN_DAYS[m.group(1).lower()]
+    zh = re.search(r"[一二三四五六日天]$", token)
+    return _ZH_DAYS[zh.group(0)] if zh else None
+
+
+def resolve_relative_date(text: str, reference_date: date, *, skip_if_explicit: bool = True) -> date | None:
+    """Resolve 'tomorrow', 'this/next Friday', '聽日', '下星期五' etc. against `reference_date`.
+
+    Conventions: a bare or 'this' weekday is the next one on or after the reference day; 'next Friday'
+    and 'Friday next week' are the Friday of the following Monday-start week. Returns None when the
+    text has no relative phrase, states an explicit date (with skip_if_explicit), or names two
+    different relative days (ambiguous: 'opens tomorrow, closes Friday').
+    """
+    if not text or (skip_if_explicit and has_explicit_calendar_date(text)):
+        return None
+    found: set[date] = set()
+    next_week_monday = reference_date - timedelta(days=reference_date.weekday()) + timedelta(days=7)
+    for m in _RELATIVE_RE.finditer(text):
+        kind = m.lastgroup
+        if kind == "today":
+            found.add(reference_date)
+        elif kind == "tomorrow":
+            found.add(reference_date + timedelta(days=1))
+        elif kind == "twodays":
+            found.add(reference_date + timedelta(days=2))
+        elif kind == "dayafter":
+            found.add(reference_date + timedelta(days=2 if "after" in m.group(0).lower() else 3))
+        else:
+            wd = _weekday_of(m.group(0))
+            if wd is None:
+                continue
+            if kind in ("ennext", "zhnext", "enday_nextweek"):
+                found.add(next_week_monday + timedelta(days=wd))
+            else:
+                found.add(reference_date + timedelta(days=(wd - reference_date.weekday()) % 7))
+    return found.pop() if len(found) == 1 else None
+
+
 def _split_local_date_time(dt: datetime, *, time_known: bool, tz) -> tuple[str, str | None]:
     local = dt.astimezone(tz) if (tz is not None and dt.tzinfo is not None) else dt
     return local.strftime("%Y-%m-%d"), (local.strftime("%H:%M") if time_known else None)

@@ -170,7 +170,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dashboard":
         from secretary.dashboard.app import serve_dashboard
 
-        serve_dashboard(settings.db_path, host=args.host, port=args.port)
+        # chat routing uses the local model; if Strata is down it falls back to the keyword router
+        serve_dashboard(settings.db_path, host=args.host, port=args.port, settings=settings,
+                        llm=make_llm(settings))
         return 0
 
     if args.command == "collect":

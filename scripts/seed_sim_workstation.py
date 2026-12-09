@@ -185,7 +185,7 @@ def seed(db_path: Path, drop_dir: Path, *, now: datetime | None = None) -> dict[
                                            error=None))
         repo.create_action(conn, kind="export_ics", payload={"item_title": "SIM1001 Assignment 2 due", "synthetic": True},
                            proposed_at=now - timedelta(minutes=50))
-        repo.create_action(conn, kind="create_draft", payload={"to": "dr.example@sim.invalid", "synthetic": True},
+        repo.create_action(conn, kind="draft_email", payload={"to": "dr.example@sim.invalid", "synthetic": True},
                            proposed_at=now - timedelta(minutes=45))
         counts["chain"] = conn.execute("SELECT COUNT(*) FROM audit_chain").fetchone()[0]
     finally:

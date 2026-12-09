@@ -1,0 +1,229 @@
+"""Live data-protection self-check, retention pruning and clean-exit wipe.
+
+Every check is computed from runtime state (config, database rows, the audit hash chain, the
+finance vault file, the permission-tier code); nothing is hardcoded to PASS. The framework labels
+name what each control is meant to evidence; they are not a legal compliance determination.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from secretary.chat.intents import _INTENT_TIERS, IntentTier
+from secretary.config import Settings
+from secretary.llm.client import is_local
+from secretary.safety.tiers import can_execute_tier
+from secretary.store import finance_db, repo
+
+# Every action kind the agent can record. All are T2 (staged, owner-approved, nothing sent).
+KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email"})
+RETENTION_PLACEHOLDER = "[REDACTED_BY_RETENTION_TTL]"
+
+# Documents the controls are mapped to (checked against public sources, Dec 2026). HKMA ART is written
+# for banks: it is cited as an alignment reference for the finance vault, not as a rule that applies here.
+REFERENCES: dict[str, dict[str, str]] = {
+    "PCPD-AGENTIC-2026": {
+        "issuer": "Office of the Privacy Commissioner for Personal Data, Hong Kong",
+        "title": "Artificial Intelligence: Model Personal Data Protection Framework - Protecting Personal Data Privacy in the Use of Agentic AI (with Annex A Security Checklist)",
+        "date": "2026-08-25",
+    },
+    "TC260-AGENT-2026": {
+        "issuer": "National Technical Committee 260 on Cybersecurity of Standardization Administration of China",
+        "title": "Practical Guidance of Cybersecurity Standards - Security Guidelines for the Deployment and Use of AI Agents",
+        "date": "2026-07",
+    },
+    "HKMA-ART-2026": {
+        "issuer": "Hong Kong Monetary Authority",
+        "title": "\"ART\" Framework (Accountability, Resilience, Trust) for responsible A.I. adoption in banking",
+        "date": "2026-10-15",
+        "scope_note": "banking sector; alignment reference only",
+    },
+}
+
+
+def _rule_of_two_check(conn: sqlite3.Connection) -> tuple[bool, str]:
+    """No path combines untrusted input with an irreversible external action."""
+    t3_refused = not can_execute_tier("T3", approved=True)[0]
+    blocked = sorted(k for k, t in _INTENT_TIERS.items() if t == IntentTier.T3_BLOCKED)
+    kinds = {r[0] for r in conn.execute("SELECT DISTINCT kind FROM action")}
+    unknown = sorted(kinds - KNOWN_T2_ACTION_KINDS)
+    pending = int(conn.execute("SELECT COUNT(*) FROM action WHERE decision = 'pending'").fetchone()[0])
+    ok = t3_refused and blocked == ["prohibited_t3"] and not unknown
+    return ok, (f"t3_refused_even_if_approved={t3_refused}, t3_intents={blocked}, "
+                f"unknown_action_kinds={unknown}, pending_t2={pending}")
+
+
+def build_compliance_report(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Live data-protection scorecard for the dashboard and the judge sandbox."""
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    local_llm_ok = is_local(settings.llm_base_url)
+    chain_ok, chain_count = repo.verify_audit_chain(conn)
+    vstatus = finance_db.vault_status(settings)
+    quarantined_count = int(conn.execute("SELECT COUNT(*) FROM item WHERE suspicious = 1").fetchone()[0])
+    cutoff = repo.utc_iso(ts - timedelta(days=settings.retention_raw_days))
+    overdue_raw = int(conn.execute(
+        "SELECT COUNT(*) FROM raw_item WHERE fetched_at < ? AND body_text != ?",
+        (cutoff, RETENTION_PLACEHOLDER)).fetchone()[0])
+    vault_ok = (not vstatus["db_present"]) or (
+        vstatus["encrypted_at_rest"] and vstatus["key_protection"] in ("dpapi", "macos_keychain", "env"))
+    rule2_ok, rule2_evidence = _rule_of_two_check(conn)
+
+    checks = [
+        {
+            "id": "DPP1-LOCAL-INFERENCE",
+            "framework": "PDPO DPP 1 & 3",
+            "references": ["PCPD-AGENTIC-2026", "TC260-AGENT-2026"],
+            "control": "Local-only inference (student data never leaves loopback)",
+            "passed": local_llm_ok,
+            "evidence": f"llm_base_url={settings.llm_base_url}",
+        },
+        {
+            "id": "DPP2-RETENTION",
+            "framework": "PDPO DPP 2 (retention)",
+            "references": ["PCPD-AGENTIC-2026"],
+            "control": "Raw mail bodies past the retention TTL have been purged",
+            "passed": 1 <= settings.retention_raw_days <= 365 and overdue_raw == 0,
+            "evidence": f"retention_raw_days={settings.retention_raw_days}, overdue_raw_bodies={overdue_raw}",
+        },
+        {
+            "id": "DPP4-VAULT",
+            "framework": "PDPO DPP 4 (security)",
+            "references": ["PCPD-AGENTIC-2026", "HKMA-ART-2026"],
+            "control": "Finance vault isolated and encrypted at rest with a protected key",
+            "passed": bool(vault_ok),
+            "evidence": (
+                f"db_present={vstatus['db_present']}, encrypted_at_rest={vstatus['encrypted_at_rest']}, "
+                f"key_protection={vstatus['key_protection']}, dpapi_evidence={vstatus['evidence_sealed_dpapi']}"
+            ),
+        },
+        {
+            "id": "RULE-OF-TWO",
+            "framework": "Dataflow isolation (CaMeL-style)",
+            "references": ["TC260-AGENT-2026", "PCPD-AGENTIC-2026"],
+            "control": "T3 irreversible actions impossible; every recorded action is a known T2 kind",
+            "passed": rule2_ok,
+            "evidence": f"{rule2_evidence}, quarantined_items={quarantined_count}",
+        },
+        {
+            "id": "AUDIT-CHAIN",
+            "framework": "Accountability",
+            "references": ["HKMA-ART-2026"],
+            "control": "Tamper-evident hash-chained audit_chain verifies",
+            "passed": bool(chain_ok),
+            "evidence": f"chain_valid={chain_ok}, entries={chain_count}",
+        },
+    ]
+
+    passed_n = sum(1 for c in checks if c["passed"])
+    return {
+        "generated_at": ts.isoformat(timespec="seconds"),
+        "policy_version": settings.policy_version,
+        "data_label": settings.data_label,
+        "score": f"{passed_n}/{len(checks)}",
+        "all_passed": passed_n == len(checks),
+        "references": REFERENCES,
+        "disclaimer": "Self-check of technical controls mapped to these documents; not a legal compliance opinion.",
+        "asset_register": {
+            "llm_endpoint": settings.llm_base_url,
+            "llm_model": settings.llm_model,
+            "campus_db": str(settings.db_path),
+            "finance_db": str(settings.finance_db_path),
+            "collectors_enabled": {
+                "gmail_imap": settings.gmail_configured,
+                "chrome_cdp": bool(settings.chrome_cdp_url),
+                "dev_cortex": settings.dev_repo_path is not None,
+                "notes_cortex": settings.notes_dir is not None,
+                "finance_drop": True,
+            },
+        },
+        "checks": checks,
+    }
+
+
+def prune_expired_raw_bodies(
+    conn: sqlite3.Connection,
+    *,
+    retention_days: int,
+    now: datetime | None = None,
+) -> int:
+    """DPP 2 retention: blank raw_item.body_text older than retention_days.
+
+    Hashes, titles and extracted items (with their short evidence quotes) are kept.
+    """
+    cutoff = repo.utc_iso((now or datetime.now(timezone.utc)) - timedelta(days=retention_days))
+    cur = conn.execute(
+        "UPDATE raw_item SET body_text = ? WHERE fetched_at < ? AND body_text != ?",
+        (RETENTION_PLACEHOLDER, cutoff, RETENTION_PLACEHOLDER),
+    )
+    conn.commit()
+    return int(cur.rowcount)
+
+
+_SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+_CHUNK = 1024 * 1024
+
+
+def _overwrite_and_unlink(p: Path) -> None:
+    size = p.stat().st_size
+    with p.open("r+b") as f:
+        written = 0
+        while written < size:
+            n = min(_CHUNK, size - written)
+            f.write(b"\x00" * n)
+            written += n
+        f.flush()
+        os.fsync(f.fileno())
+    p.unlink()
+
+
+def decommission_wipe(
+    paths: list[Path],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Clean exit: zero-overwrite and delete local DBs/keys (plus SQLite -wal/-shm/-journal files).
+
+    The overwrite is best effort: on SSDs, wear levelling can keep old blocks, so the strongest
+    protection for finance.db is that it was SQLCipher-encrypted and its key file is wiped too.
+    The receipt digest makes the receipt tamper-evident; it is not a signature.
+    """
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+    wiped: list[str] = []
+    skipped: list[str] = []
+    targets: list[Path] = []
+    keychain_removed: list[str] = []
+    for p in paths:
+        targets.append(p)
+        targets.extend(p.with_name(p.name + s) for s in _SQLITE_SIDECARS)
+        if p.suffix == ".db":
+            # crypto-shredding: the SQLCipher key goes with the database (file and macOS Keychain entry)
+            key_file = finance_db.key_file_for(p)
+            if key_file not in paths:
+                targets.append(key_file)
+            if finance_db.delete_keychain_key(p):
+                keychain_removed.append(str(p))
+    for p in targets:
+        if not p.is_file():
+            if p in paths:
+                skipped.append(str(p))
+            continue
+        _overwrite_and_unlink(p)
+        wiped.append(str(p))
+
+    receipt_body = f"{ts}|{'|'.join(sorted(wiped))}|keychain:{'|'.join(sorted(keychain_removed))}"
+    return {
+        "wiped_at": ts,
+        "wiped_files": wiped,
+        "not_present": skipped,
+        "keychain_entries_removed": keychain_removed,
+        "receipt_digest_sha256": hashlib.sha256(receipt_body.encode("utf-8")).hexdigest(),
+    }

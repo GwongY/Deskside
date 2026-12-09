@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 _IPV4_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _IPV6_ULA = ipaddress.ip_network("fc00::/7")
@@ -55,6 +55,23 @@ ALLOWED_PATTERNS = (
     "*.ieee.org",
     "ieee.org",
 )
+
+
+def normalize_url(url: str | None) -> str:
+    """Canonical form for comparing links: lower-case scheme/host, no default port, no #fragment.
+
+    Used to bind the exact link into a signed T2 approval and re-check it before fetching."""
+    if not url:
+        return ""
+    parts = urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    try:
+        port = parts.port
+    except ValueError:  # malformed port: compare the raw text, never fetch
+        return url.strip()
+    netloc = host if port is None or (scheme, port) in (("http", 80), ("https", 443)) else f"{host}:{port}"
+    return urlunsplit((scheme, netloc, parts.path or "/", parts.query, ""))
 
 
 def is_allowed_url(url: str, allowlist: tuple[str, ...] = ALLOWED_PATTERNS) -> bool:

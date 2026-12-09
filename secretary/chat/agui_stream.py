@@ -1,0 +1,309 @@
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from ag_ui.core import (
+    EventType,
+    RunAgentInput,
+    RunErrorEvent,
+    RunFinishedEvent,
+    RunStartedEvent,
+    StateSnapshotEvent,
+    StepFinishedEvent,
+    StepStartedEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
+    ToolCallArgsEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
+from ag_ui.encoder import EventEncoder
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict
+
+from secretary.chat.intents import (
+    IntentEnvelope,
+    IntentTier,
+    IntentUnion,
+    ProhibitedT3Intent,
+    detect_explicit_t3_request,
+    tier_for_intent,
+)
+from secretary.safety.approval_token import ApprovalBroker, ApprovalError, AutomationBiasGuardError
+
+
+@dataclass(frozen=True)
+class IntentExecutionResult:
+    summary_text: str
+    card_tool_name: str
+    card_payload: dict[str, Any]
+    state_snapshot: dict[str, Any] | None = None
+
+
+ParseIntentFn = Callable[[str], Awaitable[IntentEnvelope]]
+ExecuteSafeIntentFn = Callable[[IntentUnion], Awaitable[IntentExecutionResult]]
+ExecuteApprovedT2Fn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
+# Maps a T2 intent to the exact stored id it acts on (e.g. title_hint -> item id), or None if it
+# cannot be pinned down. The approval token is signed over this id, never over a fuzzy hint.
+ResolveT2TargetFn = Callable[[IntentUnion], Awaitable[str | None]]
+# Human-readable line for the approval card (e.g. "Make a calendar file for #12 [ABCT2326] Lab report").
+DescribeT2TargetFn = Callable[[IntentUnion, str], Awaitable[str]]
+# Extra arguments signed into the approval token (e.g. {"bound_url": ...} for scout), so the action
+# runs only if they still hold when the owner clicks Approve.
+BindT2ArgumentsFn = Callable[[IntentUnion, str], Awaitable[dict[str, Any]]]
+
+MAX_USER_TEXT_CHARS = 2000
+_CLARIFY_TARGET = (
+    "Which item do you mean? Give me the course code or the exact title, and I'll stage it for your approval."
+)
+
+
+class ApproveT2Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token_id: str
+    signature: str
+    action_type: str
+    target: str
+    arguments: dict[str, Any]
+    diff_acknowledged: bool = False
+
+
+def _extract_last_user_text(input_data: RunAgentInput) -> str:
+    for msg in reversed(input_data.messages):
+        if getattr(msg, "role", None) == "user":
+            content = getattr(msg, "content", "")
+            if isinstance(content, str) and content.strip():
+                return content.strip()[:MAX_USER_TEXT_CHARS]
+    return ""
+
+
+async def _default_t2_target(intent: IntentUnion) -> str | None:
+    """Without a resolver only an explicit id is accepted; a title_hint alone is not signed."""
+    return getattr(intent, "item_id", None) or getattr(intent, "opp_id", None)
+
+
+def _emit_tool_card(
+    encoder: EventEncoder,
+    *,
+    tool_name: str,
+    payload: dict[str, Any],
+    parent_message_id: str,
+) -> list[str]:
+    tool_call_id = f"tc_{uuid.uuid4().hex[:12]}"
+    args_json = json.dumps(payload, ensure_ascii=False)
+    return [
+        encoder.encode(
+            ToolCallStartEvent(
+                type=EventType.TOOL_CALL_START,
+                tool_call_id=tool_call_id,
+                tool_call_name=tool_name,
+                parent_message_id=parent_message_id,
+            )
+        ),
+        encoder.encode(
+            ToolCallArgsEvent(
+                type=EventType.TOOL_CALL_ARGS,
+                tool_call_id=tool_call_id,
+                delta=args_json,
+            )
+        ),
+        encoder.encode(
+            ToolCallEndEvent(
+                type=EventType.TOOL_CALL_END,
+                tool_call_id=tool_call_id,
+            )
+        ),
+    ]
+
+
+def create_agui_router(
+    *,
+    parse_intent: ParseIntentFn,
+    execute_safe_intent: ExecuteSafeIntentFn,
+    execute_approved_t2: ExecuteApprovedT2Fn,
+    approval_broker: ApprovalBroker,
+    resolve_t2_target: ResolveT2TargetFn | None = None,
+    describe_t2_target: DescribeT2TargetFn | None = None,
+    bind_t2_arguments: BindT2ArgumentsFn | None = None,
+) -> APIRouter:
+    router = APIRouter(prefix="/api", tags=["ag-ui"])
+    resolve_target = resolve_t2_target or _default_t2_target
+
+    @router.post("/ag-ui")
+    async def run_agui_agent(input_data: RunAgentInput, request: Request) -> StreamingResponse:
+        encoder = EventEncoder(accept=request.headers.get("accept"))
+
+        async def event_stream():
+            msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+            yield encoder.encode(
+                RunStartedEvent(
+                    type=EventType.RUN_STARTED,
+                    thread_id=input_data.thread_id,
+                    run_id=input_data.run_id,
+                )
+            )
+
+            try:
+                user_text = _extract_last_user_text(input_data)
+                if not user_text:
+                    raise ValueError("Empty user message.")
+
+                # Step 1: Deterministic pre-LLM T3 guard + Local Intent Router
+                yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="intent_route"))
+                envelope = detect_explicit_t3_request(user_text)
+                if envelope is None:
+                    envelope = await parse_intent(user_text)
+                tier = tier_for_intent(envelope.parsed)
+                yield encoder.encode(StepFinishedEvent(type=EventType.STEP_FINISHED, step_name="intent_route"))
+
+                # Cards are emitted AFTER the text message that owns them: @ag-ui/client attaches a
+                # TOOL_CALL_START to the last message only when its id equals parent_message_id,
+                # otherwise it creates a new message with that id, and the later TEXT_MESSAGE_START
+                # would then duplicate the id.
+                cards: list[tuple[str, dict[str, Any]]] = []
+                state_snapshot: dict[str, Any] | None = None
+
+                # Branch A: T3 Blocked (schema-impossible external action)
+                if tier == IntentTier.T3_BLOCKED:
+                    parsed = envelope.parsed
+                    if not isinstance(parsed, ProhibitedT3Intent):  # explicit, survives python -O
+                        raise TypeError("T3 tier without a ProhibitedT3Intent")
+                    cards.append((
+                        "render_t3_blocked_card",
+                        {
+                            "tier": "T3_BLOCKED",
+                            "attempted_action": parsed.attempted_action,
+                            "safe_t2_alternative": parsed.safe_t2_alternative,
+                        },
+                    ))
+                    reply_text = f"Blocked ({parsed.attempted_action}): {parsed.safe_t2_alternative}"
+
+                # Branch B: T2 Human-in-the-Loop Interrupt (signed approval card)
+                elif tier == IntentTier.T2_APPROVAL:
+                    target = await resolve_target(envelope.parsed)
+                    if not target:
+                        # Fail closed: never sign an approval for an item we could not pin down.
+                        reply_text = _CLARIFY_TARGET
+                    else:
+                        intent_dict = envelope.parsed.model_dump()
+                        if bind_t2_arguments is not None:
+                            # facts the owner approves (e.g. the exact link) go inside the signature
+                            intent_dict.update(await bind_t2_arguments(envelope.parsed, target))
+                        diff_summary = (
+                            await describe_t2_target(envelope.parsed, target)
+                            if describe_t2_target is not None
+                            else f"Stage T2 action '{envelope.parsed.intent}' for '{target}'"
+                        )
+                        proposal = approval_broker.propose(
+                            action_type=envelope.parsed.intent,
+                            target=target,
+                            arguments=intent_dict,
+                            diff_summary=diff_summary,
+                        )
+                        cards.append((
+                            "render_t2_approval_card",
+                            {
+                                "tier": "T2",
+                                "token_id": proposal.token_id,
+                                "signature": proposal.signature,
+                                "action_type": proposal.action_type,
+                                "target": proposal.target,
+                                "arguments": proposal.arguments,
+                                "diff_summary": proposal.diff_summary,
+                                "expires_at": proposal.expires_at,
+                                "require_diff_ack": proposal.require_diff_ack,
+                            },
+                        ))
+                        reply_text = (
+                            "I staged this action for your approval. Review the card and click Approve to continue."
+                        )
+
+                # Branch C: T0 / T1 Safe Execution
+                else:
+                    yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="execute_service"))
+                    result = await execute_safe_intent(envelope.parsed)
+                    yield encoder.encode(StepFinishedEvent(type=EventType.STEP_FINISHED, step_name="execute_service"))
+                    cards.append((result.card_tool_name, result.card_payload))
+                    state_snapshot = result.state_snapshot
+                    reply_text = result.summary_text or "Done."
+
+                # Assistant text message first (non-empty delta per AG-UI spec), then its cards
+                yield encoder.encode(
+                    TextMessageStartEvent(
+                        type=EventType.TEXT_MESSAGE_START,
+                        message_id=msg_id,
+                        role="assistant",
+                    )
+                )
+                yield encoder.encode(
+                    TextMessageContentEvent(
+                        type=EventType.TEXT_MESSAGE_CONTENT,
+                        message_id=msg_id,
+                        delta=reply_text,
+                    )
+                )
+                yield encoder.encode(
+                    TextMessageEndEvent(
+                        type=EventType.TEXT_MESSAGE_END,
+                        message_id=msg_id,
+                    )
+                )
+                for tool_name, payload in cards:
+                    for chunk in _emit_tool_card(
+                        encoder, tool_name=tool_name, payload=payload, parent_message_id=msg_id
+                    ):
+                        yield chunk
+                if state_snapshot is not None:
+                    yield encoder.encode(
+                        StateSnapshotEvent(type=EventType.STATE_SNAPSHOT, snapshot=state_snapshot)
+                    )
+                yield encoder.encode(
+                    RunFinishedEvent(
+                        type=EventType.RUN_FINISHED,
+                        thread_id=input_data.thread_id,
+                        run_id=input_data.run_id,
+                    )
+                )
+            except Exception as exc:
+                yield encoder.encode(
+                    RunErrorEvent(
+                        type=EventType.RUN_ERROR,
+                        message=str(exc),
+                    )
+                )
+
+        return StreamingResponse(
+            event_stream(),
+            media_type=encoder.get_content_type(),
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        )
+
+    @router.post("/approvals/confirm")
+    async def confirm_t2_approval(body: ApproveT2Request) -> dict[str, Any]:
+        try:
+            proposal = approval_broker.verify_and_consume(
+                token_id=body.token_id,
+                signature=body.signature,
+                action_type=body.action_type,
+                target=body.target,
+                arguments=body.arguments,
+                diff_acknowledged=body.diff_acknowledged,
+            )
+        except AutomationBiasGuardError as exc:
+            # 428: token still valid; the UI should show the argument diff and resend with
+            # diff_acknowledged=true (403 would read as "rejected" and drop the card).
+            raise HTTPException(status_code=428, detail=str(exc)) from exc
+        except ApprovalError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        outcome = await execute_approved_t2(proposal.action_type, proposal.target, proposal.arguments)
+        return {"status": "approved", "action_type": proposal.action_type, "result": outcome}
+
+    return router

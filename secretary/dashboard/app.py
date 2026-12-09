@@ -1,4 +1,4 @@
-"""Localhost-only (127.0.0.1) FastAPI workstation dashboard: telemetry, live graph, node panels.
+"""Localhost-only (127.0.0.1) FastAPI workspace: student chat (AG-UI), actions, AXON telemetry.
 
 Hard rules: binds to loopback only; every HTTP/WebSocket request is rejected unless both the peer
 address and the Host/Origin headers are loopback; the page loads nothing from the network.
@@ -8,17 +8,27 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
 import re
+import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
+from secretary.bot import commands
+from secretary.chat.agui_stream import create_agui_router
+from secretary.chat.service import UnifiedChatService
+from secretary.compliance import build_compliance_report
 from secretary.config import Settings
 from secretary.dashboard import events as ev
 from secretary.dashboard.data import NODE_DEFS, Collector
 from secretary.dashboard.finance_adapter import get_finance_panel
+from secretary.safety.approval_token import ApprovalBroker
+from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
 from secretary.store.db import connect
 
@@ -26,6 +36,9 @@ LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # Sentinels used only by Starlette's TestClient (never a real socket peer / browser Host).
 _TEST_PEERS = frozenset({"testclient"})
 _TEST_HOSTS = frozenset({"testserver"})
+# Tauri v2 (WebView2) pages send Origin http(s)://tauri.localhost; the peer socket is still loopback
+# and Host is still 127.0.0.1, so only the Origin check needs to know this name.
+_TAURI_ORIGIN_HOSTS = frozenset({"tauri.localhost"})
 _ORIGIN_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:\[([0-9a-f:.]+)\]|([^/:?#@\s]+))(?::\d+)?/?$", re.I)
 STATIC_DIR = Path(__file__).parent / "static"
 TELEMETRY_INTERVAL_S = 2.0
@@ -71,7 +84,7 @@ def scope_is_loopback(scope: dict[str, Any]) -> bool:
     origin = headers.get("origin")
     if origin is not None:
         m = _ORIGIN_RE.match(origin.strip())  # scheme://host[:port]; "null" and anything odd is refused
-        if not m or not _is_loopback_name(m.group(1) or m.group(2) or ""):
+        if not m or not _is_loopback_name(m.group(1) or m.group(2) or "", _TAURI_ORIGIN_HOSTS):
             return False
     return True
 
@@ -96,9 +109,42 @@ class LoopbackGuard:
         await self.app(scope, receive, send)
 
 
+class SnoozePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    hours: int = Field(default=24, ge=1, le=336)
+
+
+class FixDatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    date_str: str = Field(..., max_length=10)
+    time_str: str = Field(default="", max_length=5)
+
+
+class SandboxInjectPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(default="simulated_email", max_length=64)
+    payload_text: str = Field(..., min_length=1, max_length=12000)
+
+
 def _fallback_html() -> str:
     return ("<!doctype html><meta charset=utf-8><title>Local Owner Diagnostics</title>"
             "<p>Local Owner Diagnostics: static/index.html is missing.</p>")
+
+
+_REAL_DEFAULT_PATHS = (Path("data/secretary.db"), Path("data/finance.db"))
+
+
+def _assert_safe_public_sandbox(db_path: Path, settings: Settings, llm: Any) -> None:
+    """Fail closed before serving without LoopbackGuard (hosted judge sandbox only)."""
+    if settings.data_label != "simulated":
+        raise RuntimeError("Refusing public sandbox: data_label must be 'simulated'.")
+    if settings.gmail_configured or settings.discord_bot_token.strip() or settings.gmail_app_password.strip():
+        raise RuntimeError("Refusing public sandbox: real Gmail/Discord credentials detected.")
+    if llm is not None:
+        raise RuntimeError("Refusing public sandbox: a public server must not proxy the owner's local model.")
+    real = {p.resolve() for p in _REAL_DEFAULT_PATHS}
+    if db_path.resolve() in real or Path(settings.finance_db_path).resolve() in real:
+        raise RuntimeError("Refusing public sandbox: cannot mount data/secretary.db or data/finance.db.")
 
 
 def create_dashboard_app(
@@ -110,27 +156,110 @@ def create_dashboard_app(
     gpu_fn: Any = None,
     dev_repo: Path | str | None = None,
     telemetry_interval: float = TELEMETRY_INTERVAL_S,
+    llm: Any = None,
+    sandbox_public: bool = False,
 ) -> FastAPI:
+    """`sandbox_public=True` is only for the hosted judge sandbox (sandbox/hosted.py): it drops the
+    loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded."""
     base = settings or Settings()
     settings = base.model_copy(update={"db_path": Path(db_path)})
+    if sandbox_public:
+        _assert_safe_public_sandbox(Path(db_path), settings, llm)
     bus = bus or ev.default_bus
     bus.enable()  # the graph hook publishes only while a dashboard is alive in this process
     collector = Collector(settings, bus, doctor_fn=doctor_fn, gpu_fn=gpu_fn, dev_repo=dev_repo)
+    approval_broker = ApprovalBroker(policy_version=settings.policy_version)
+    chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
+                                      allow_network=not sandbox_public)
 
-    app = FastAPI(title="Campus Secretary Local Dashboard", docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(LoopbackGuard)
+    app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None)
+    if not sandbox_public:
+        app.add_middleware(LoopbackGuard)
     app.state.bus = bus
     app.state.collector = collector
+    app.state.approval_broker = approval_broker
+    app.state.chat_service = chat_service
+
+    # Natural-language chat (AG-UI stream) + signed T2 approvals
+    app.include_router(create_agui_router(
+        parse_intent=chat_service.parse_intent,
+        execute_safe_intent=chat_service.execute_safe_intent,
+        execute_approved_t2=chat_service.execute_approved_t2,
+        approval_broker=approval_broker,
+        resolve_t2_target=chat_service.resolve_t2_target,
+        describe_t2_target=chat_service.describe_t2_target,
+        bind_t2_arguments=chat_service.bind_t2_arguments,
+    ))
 
     # ---------------- pages & health ----------------
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "bind": "127.0.0.1"}
+        return {"status": "ok", "bind": "public-sandbox" if sandbox_public else "127.0.0.1",
+                "data_label": settings.data_label}
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
         page = STATIC_DIR / "index.html"
         return page.read_text(encoding="utf-8") if page.is_file() else _fallback_html()
+
+    # ---------------- student workspace & compliance ----------------
+    @app.get("/api/compliance")
+    def api_compliance() -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return build_compliance_report(conn, settings)
+        finally:
+            conn.close()
+
+    @app.post("/api/student/items/{item_id}/done")
+    def api_item_done(item_id: int) -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            msg = commands.cmd_done(conn, item_id, now=datetime.now(settings.tz))
+            return {"ok": msg.startswith("Marked"), "message": msg}
+        finally:
+            conn.close()
+
+    @app.post("/api/student/items/{item_id}/snooze")
+    def api_item_snooze(item_id: int, body: SnoozePayload) -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            msg = commands.cmd_snooze(conn, item_id, now=datetime.now(settings.tz), tz=settings.tz, hours=body.hours)
+            return {"ok": not msg.startswith("No "), "message": msg}
+        finally:
+            conn.close()
+
+    @app.post("/api/student/items/{item_id}/fix-date")
+    def api_item_fix_date(item_id: int, body: FixDatePayload) -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            msg = commands.cmd_fix_date(conn, item_id, date_str=body.date_str, time_str=body.time_str,
+                                        now=datetime.now(settings.tz), tz=settings.tz)
+            return {"ok": msg.startswith("✏️"), "message": msg}
+        finally:
+            conn.close()
+
+    @app.post("/api/sandbox/inject")
+    def api_sandbox_inject(body: SandboxInjectPayload) -> dict[str, Any]:
+        """Judge sandbox: scan a pasted attack payload with the real detectors (simulated data only).
+
+        Nothing is stored and no model is called; it only shows what the ingest guards would do."""
+        if settings.data_label != "simulated":
+            raise HTTPException(status_code=403, detail="Sandbox injection test is disabled on real data.")
+        cleaned, stripped_fragments, stealth_hits = strip_hidden_content(body.payload_text)
+        auto_q, reason = should_auto_quarantine(body.payload_text)
+        detected = detect_injection(body.payload_text)
+        bus.publish(node="quarantine" if detected else "ingest", status="quarantined" if detected else "ok",
+                    tier="T0", counts={"stealth_hits": stealth_hits, "stripped": len(stripped_fragments)})
+        return {
+            "source": body.source,
+            "detected": detected,
+            "auto_quarantined": auto_q,
+            "reason": reason or ("pattern_match" if detected else "clean"),
+            "stealth_hits": stealth_hits,
+            "stripped_fragments_count": len(stripped_fragments),
+            "cleaned_preview": cleaned[:300],
+        }
 
     # ---------------- REST ----------------
     @app.get("/api/telemetry")
@@ -151,11 +280,9 @@ def create_dashboard_app(
 
     @app.get("/api/finance")
     def api_finance() -> dict[str, Any]:
-        conn = collector.conn()
-        try:
-            return get_finance_panel(settings, conn)
-        finally:
-            conn.close()
+        # no connection passed: the summary opens data/finance.db itself (a campus-DB connection here
+        # made every query fail with "no such table" and the panel always said "not configured")
+        return get_finance_panel(settings)
 
     @app.get("/api/dev")
     def api_dev() -> dict[str, Any]:
@@ -302,8 +429,24 @@ def create_dashboard_app(
     return app
 
 
-def serve_dashboard(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 8765) -> None:
+class _DropWinConnReset(logging.Filter):
+    """Hide asyncio's 'Exception in callback ..._call_connection_lost' WinError 10054 noise.
+
+    Logging-only on purpose: patching _ProactorBasePipeTransport._call_connection_lost to swallow
+    the error would skip the socket close and server detach that follow it in CPython."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054)
+
+
+def serve_dashboard(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 8765,
+                    settings: Settings | None = None, llm: Any = None) -> None:
     import uvicorn
 
     assert_loopback_bind(host)
-    uvicorn.run(create_dashboard_app(db_path), host=host, port=port, log_level="warning")
+    if sys.platform == "win32":
+        logging.getLogger("asyncio").addFilter(_DropWinConnReset())
+    print(f"Campus Secretary workspace: http://{host}:{port}/", flush=True)
+    uvicorn.run(create_dashboard_app(db_path, settings=settings, llm=llm), host=host, port=port,
+                log_level="warning")

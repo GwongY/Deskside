@@ -7,13 +7,13 @@ import re
 import sqlite3
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
 from secretary.agents.nodes import _iso_day, format_repair_note
 from secretary.agents.state import AgentState, ExtractedCandidate, VerificationStatus
 from secretary.config import Settings
-from secretary.domain import ItemRow
+from secretary.domain import ItemRow, ItemType as GranularItemType
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.deadlines import same_task
 from secretary.pipeline.extract import extract_from_text as _REAL_EXTRACT_FROM_TEXT
@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 
 _UNTRUSTED_OPEN_RE = re.compile(r"^<<<UNTRUSTED-[0-9a-f]+\s+source=[^>]+>>>\n?", re.IGNORECASE)
 _UNTRUSTED_CLOSE_RE = re.compile(r"\n?<<<END-UNTRUSTED-[0-9a-f]+>>>$", re.IGNORECASE)
+_VALID_GRANULAR_TYPES = frozenset({
+    "academic_deadline", "admin_action", "schedule_change", "optional_event", "opportunity",
+})
 
 
 def _strip_untrusted_and_headers(wrapped_text: str) -> str:
@@ -144,6 +147,8 @@ class PipelineExtractorPort:
     received: datetime
     now: datetime
     items_by_key: dict[tuple[str, str, str | None], ItemRow] = field(default_factory=dict)
+    # (type, title) -> ItemRow, for when a repair pass changed the date; None = title seen on two items
+    items_by_title: dict[tuple[str, str], ItemRow | None] = field(default_factory=dict)
     dropped: int = 0
 
     def extract(self, wrapped_untrusted_text: str, sent_at: str,
@@ -173,8 +178,10 @@ class PipelineExtractorPort:
         else:
             self.dropped = dropped
             self.items_by_key.clear()
+            self.items_by_title.clear()
 
         candidates: list[ExtractedCandidate] = []
+        this_pass: dict[tuple[str, str], ItemRow | None] = {}
         for item in items:
             quote = item.evidence_quote.strip()
             if using_stub and (len(quote) < 4 or quote not in clean_text):
@@ -183,15 +190,20 @@ class PipelineExtractorPort:
             cand = row_to_candidate(item, self.settings.tz, quote=quote)
             if cand is None:
                 continue
-            key = (cand.type, cand.title.lower().strip(), _iso_day(cand.due_at))
-            self.items_by_key[key] = item
+            title_norm = cand.title.lower().strip()
+            self.items_by_key[(cand.type, title_norm, _iso_day(cand.due_at))] = item
+            tkey = (cand.type, title_norm)
+            # two items in one pass share this title: the title alone cannot say which one is meant
+            this_pass[tkey] = item if tkey not in this_pass else None
             candidates.append(cand)
+        # the latest pass wins for its titles (a repair pass re-reads the whole message)
+        self.items_by_title.update(this_pass)
         return candidates
 
 
 @dataclass
 class SqliteLmsLookupPort:
-    """Checks Canvas/Blackboard/ICS items in SQLite for corroboration or conflict."""
+    """Checks Canvas/Blackboard/Moodle/ICS items in SQLite for corroboration or conflict."""
 
     conn: sqlite3.Connection
     tz: ZoneInfo
@@ -204,7 +216,7 @@ class SqliteLmsLookupPort:
                JOIN source s ON s.id = r.source_id
                WHERE i.status = 'active'
                  AND i.suspicious = 0
-                 AND s.kind IN ('canvas', 'blackboard', 'ics')
+                 AND s.kind IN ('canvas', 'blackboard', 'moodle', 'ics')
                  AND i.type IN ('deadline', 'event')
                  AND i.due_at IS NOT NULL
                  AND UPPER(i.course) = UPPER(?)
@@ -229,6 +241,18 @@ class AllowlistAdapter:
 
     def is_allowed(self, url: str) -> bool:
         return is_allowed_url(url)
+
+
+def _granular_item_type(raw: str | None, fallback_db_type: str) -> GranularItemType:
+    if raw in _VALID_GRANULAR_TYPES:
+        return cast(GranularItemType, raw)
+    if fallback_db_type == "opportunity":
+        return "opportunity"
+    if fallback_db_type == "event":
+        return "optional_event"
+    if fallback_db_type == "announcement":
+        return "admin_action"
+    return "academic_deadline"
 
 
 @dataclass
@@ -259,26 +283,41 @@ class PipelineCommitPort:
         try:
             for verified in state.verified_items:
                 cand = verified.candidate
-                key = (cand.type, cand.title.lower().strip(), _iso_day(cand.due_at))
-                orig = self.extractor.items_by_key.get(key)
+                title_norm = cand.title.lower().strip()
+                orig = self.extractor.items_by_key.get((cand.type, title_norm, _iso_day(cand.due_at)))
+                if orig is None:  # the repair pass changed or cleared the date
+                    orig = self.extractor.items_by_title.get((cand.type, title_norm))
                 db_type = "announcement" if cand.type == "suspicious" else cand.type
                 is_susp = bool(
                     cand.suspicious or verified.status == VerificationStatus.QUARANTINED_SUSPICIOUS
                 )
+                # the verified candidate's date wins (verify may have repaired or cleared it)
+                parsed_due = datetime.fromisoformat(cand.due_at) if cand.due_at else None
+                local_due = parsed_due.astimezone(self.settings.tz) if parsed_due else None
+                time_known = bool(cand.time_known and parsed_due is not None)
+                due_date_str = local_due.strftime("%Y-%m-%d") if local_due else None
+                due_time_str = local_due.strftime("%H:%M") if (local_due and time_known) else None
                 if orig is not None:
-                    item_row = replace(orig, type=db_type if orig.type == "suspicious" else orig.type, suspicious=is_susp)
+                    item_row = replace(
+                        orig, type=db_type if orig.type == "suspicious" else orig.type,
+                        due_at=parsed_due, time_known=time_known, due_date=due_date_str,
+                        due_time=due_time_str, suspicious=is_susp,
+                    )
                 else:
-                    parsed_due = datetime.fromisoformat(cand.due_at) if cand.due_at else None
                     item_row = ItemRow(
                         type=db_type,
                         title=cand.title,
                         evidence_quote=cand.evidence_quote,
                         course=cand.course,
                         due_at=parsed_due,
-                        time_known=cand.time_known,
+                        time_known=time_known,
                         weight=cand.weight,
-                        confidence=0.9,
+                        confidence=cand.confidence,
                         suspicious=is_susp,
+                        item_type=_granular_item_type(cand.item_type, db_type),
+                        is_mandatory=cand.is_mandatory,
+                        due_date=due_date_str,
+                        due_time=due_time_str,
                     )
                 item_id = collect_mod.repo.insert_item(
                     self.conn, state.doc.raw_item_id, item_row, now=self.now, commit=False

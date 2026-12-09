@@ -51,6 +51,7 @@ def not_configured(reason: str) -> dict[str, Any]:
 
 
 def get_finance_panel(settings: Any, conn: Any = None) -> dict[str, Any]:
+    """`conn`, if given, must be a FINANCE VAULT connection (finance_db.connect), never the campus DB."""
     try:
         pipeline = importlib.import_module("secretary.pipeline.finance")
     except Exception as exc:  # ImportError, or a half-written module raising anything at import

@@ -468,4 +468,6 @@ def test_dashboard_summary_is_aggregate_only(tmp_path):
     assert "SECRET" not in json.dumps(out)
     conn.close()
     status = finance_db.vault_status(SimpleNamespace(finance_db_path=path, vault_drop_dir=tmp_path / "none"))
-    assert status["db_present"] and status["files_ingested"] == 1 and status["encrypted_at_rest"] is False
+    assert status["db_present"] and status["files_ingested"] == 1
+    # encrypted exactly when the SQLCipher `vault` extra is installed and enabled
+    assert status["encrypted_at_rest"] is finance_db.sqlcipher_available()

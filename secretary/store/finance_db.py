@@ -1,33 +1,55 @@
-"""Isolated SQLite store for the read-only finance vault (data/finance.db).
+"""Isolated SQLite/SQLCipher store for the read-only finance vault (data/finance.db).
 
 Kept in its own file, never in secretary.db, so the campus database can be shared, exported or
 backed up without ever carrying money data. Only masked accounts (****1234) are stored; the
 domain models refuse full card/account numbers.
 
 At-rest protection (honest summary):
-- SQLCipher is NOT available in this environment and nothing may be installed, so the SQLite file
-  itself is plaintext. TODO: swap `connect()` for a SQLCipher connection if sqlcipher3 is ever
-  vendored; the schema and API stay the same.
-- On Windows, the raw statement line (`evidence_quote`) is wrapped with DPAPI (CryptProtectData,
-  bound to the current Windows user) before it is written, so a copied finance.db does not leak the
-  original statement text. Merchants/amounts stay plaintext on purpose so SQL can aggregate them.
-  Off Windows the value is stored as-is. Disable with FINANCE_DB_DPAPI=0.
+- With the `vault` extra installed (`sqlcipher3-wheels`) the whole file is SQLCipher-encrypted
+  (AES-256). The key is a random 256-bit raw key: in data/finance.key sealed with DPAPI on Windows
+  (bound to the current Windows user); in the login Keychain on macOS (finance.key then holds only a
+  marker); or derived from FINANCE_DB_KEY if that is set. An existing
+  plaintext finance.db is re-encrypted on first connect. Disable with FINANCE_DB_ENCRYPT=0.
+  Losing finance.key makes finance.db unreadable; re-import the statements from the drop folder.
+  Elsewhere (Linux, or macOS without `keyring`) the key file is plain text, and vault_status says so
+  (`key_protection="plain_file"`), because that is not real protection.
+- Without SQLCipher the file is plain SQLite and vault_status reports encrypted_at_rest=False.
+- On Windows, the raw statement line (`evidence_quote`) is additionally wrapped with DPAPI
+  (CryptProtectData) before it is written. Merchants/amounts stay plain inside the database so SQL
+  can aggregate them. Off Windows the value is stored as-is. Disable with FINANCE_DB_DPAPI=0.
 - data/ is git-ignored; data/finance.db and data/vault_drop/ are also listed explicitly.
 """
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import os
+import secrets
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Literal
 
 from secretary.domain import AnomalyFlag, BillDue, TransactionRecord
 
+try:
+    from sqlcipher3 import dbapi2 as _sqlcipher  # type: ignore[import-not-found]
+except Exception:  # pragma: no cover - optional `vault` extra
+    _sqlcipher = None
+
 DEFAULT_FINANCE_DB = Path("data/finance.db")
 _DPAPI_PREFIX = "dpapi1:"
+_SQLITE_PLAIN_HEADER = b"SQLite format 3\x00"
+_KEY_SALT = b"campus-secretary/finance-db/v1"
+KeyProtection = Literal["dpapi", "macos_keychain", "env", "plain_file", "none"]
+# macOS: the key lives in the login Keychain; finance.key then only holds this marker.
+_KEYCHAIN_SERVICE = "campus-secretary.finance-vault"
+_KEYCHAIN_MARKER = "keychain1:"
+RECOVERY_NOTE = ("Vault key is device-bound; if it is lost or reset, delete finance.db and "
+                 "re-import statements from vault_drop/.")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS transactions (
@@ -139,13 +161,172 @@ def unseal(stored: str) -> str:
     return _dpapi(base64.b64decode(stored[len(_DPAPI_PREFIX):]), protect=False).decode("utf-8")
 
 
+# --- SQLCipher key management & migration ------------------------------------------------------
+
+def sqlcipher_available() -> bool:
+    return _sqlcipher is not None and os.environ.get("FINANCE_DB_ENCRYPT", "1") != "0"
+
+
+def is_plaintext_sqlite(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size < 16:
+        return False
+    with path.open("rb") as f:
+        return f.read(16) == _SQLITE_PLAIN_HEADER
+
+
+def key_file_for(db_path: Path) -> Path:
+    return db_path.with_suffix(".key")
+
+
+@functools.lru_cache(maxsize=4)
+def _key_from_passphrase(passphrase: str) -> str:
+    # one slow KDF per process, not per connection (the dashboard reconnects every few seconds)
+    return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), _KEY_SALT, 300_000).hex()
+
+
+def _keyring():
+    """The `keyring` module on macOS (login Keychain), else None. Disable with FINANCE_DB_KEYCHAIN=0."""
+    if sys.platform != "darwin" or os.environ.get("FINANCE_DB_KEYCHAIN", "1") == "0":
+        return None
+    try:
+        import keyring  # type: ignore[import-not-found]  # `vault` extra, macOS only
+    except Exception:
+        return None
+    return keyring
+
+
+def _keychain_account(db_path: Path) -> str:
+    return str(Path(db_path).resolve())
+
+
+def _keychain_save(db_path: Path, key_hex: str) -> bool:
+    kr = _keyring()
+    if kr is None:
+        return False
+    try:
+        kr.set_password(_KEYCHAIN_SERVICE, _keychain_account(db_path), key_hex)
+        return kr.get_password(_KEYCHAIN_SERVICE, _keychain_account(db_path)) == key_hex
+    except Exception:
+        return False
+
+
+def _keychain_load(db_path: Path) -> str | None:
+    kr = _keyring()
+    if kr is None:
+        return None
+    try:
+        return kr.get_password(_KEYCHAIN_SERVICE, _keychain_account(db_path))
+    except Exception:
+        return None
+
+
+def delete_keychain_key(db_path: Path) -> bool:
+    """Crypto-shred on macOS: remove the vault key from the Keychain. False if there was none."""
+    kr = _keyring()
+    if kr is None:
+        return False
+    try:
+        kr.delete_password(_KEYCHAIN_SERVICE, _keychain_account(db_path))
+        return True
+    except Exception:
+        return False
+
+
+def _valid_key(key: str | None) -> bool:
+    return bool(key) and len(key) == 64 and all(c in "0123456789abcdef" for c in key)
+
+
+def _read_existing_key(key_file: Path, db_path: Path) -> str:
+    # The winner of the exclusive create may not have written yet: wait briefly instead of failing.
+    for _ in range(40):
+        content = key_file.read_text(encoding="utf-8").strip()
+        if content:
+            key = _keychain_load(db_path) if content.startswith(_KEYCHAIN_MARKER) else unseal(content).strip()
+            if _valid_key(key):
+                return key  # type: ignore[return-value]
+        time.sleep(0.05)
+    if key_file.read_text(encoding="utf-8").startswith(_KEYCHAIN_MARKER):
+        raise ValueError(f"the finance vault key for {db_path} is missing from the macOS Keychain. {RECOVERY_NOTE}")
+    raise ValueError(f"{key_file} is not a valid finance vault key. {RECOVERY_NOTE}")
+
+
+def _load_or_create_key(db_path: Path) -> str:
+    """64 hex chars = a 256-bit raw SQLCipher key (no per-connection KDF)."""
+    env_key = os.environ.get("FINANCE_DB_KEY", "").strip()
+    if env_key:
+        return _key_from_passphrase(env_key)
+    key_file = key_file_for(db_path)
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    new_key = secrets.token_hex(32)
+    try:
+        # exclusive create: two first-time connects must not each write (and use) a different key
+        with key_file.open("x", encoding="utf-8") as f:
+            f.write(_KEYCHAIN_MARKER if _keychain_save(db_path, new_key) else seal(new_key))
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+        return new_key
+    except FileExistsError:
+        return _read_existing_key(key_file, db_path)
+
+
+def key_protection(db_path: Path) -> KeyProtection:
+    if os.environ.get("FINANCE_DB_KEY", "").strip():
+        return "env"
+    key_file = key_file_for(db_path)
+    if not key_file.is_file():
+        return "none"
+    content = key_file.read_text(encoding="utf-8")
+    if content.startswith(_KEYCHAIN_MARKER):
+        return "macos_keychain"
+    return "dpapi" if content.startswith(_DPAPI_PREFIX) else "plain_file"
+
+
+def _apply_key(conn: Any, key_hex: str) -> None:
+    conn.execute(f"PRAGMA key = \"x'{key_hex}'\"")  # key_hex is our own validated hex, never user text
+
+
+def _migrate_plaintext_to_sqlcipher(path: Path, key_hex: str) -> None:
+    """Re-encrypt an existing plaintext finance.db in place (write a temp copy, then swap)."""
+    tmp = path.with_suffix(".enc.tmp")
+    tmp.unlink(missing_ok=True)
+    plain = sqlite3.connect(str(path), timeout=30)
+    try:
+        dump_sql = "\n".join(plain.iterdump())
+    finally:
+        plain.close()
+    enc = _sqlcipher.connect(str(tmp), timeout=30)
+    try:
+        _apply_key(enc, key_hex)
+        enc.executescript(dump_sql)
+        enc.commit()
+    finally:
+        enc.close()
+    os.replace(tmp, path)
+
+
 # --- connection ---------------------------------------------------------------------------------
 
-def connect(path: Path | str | None = None) -> sqlite3.Connection:
+def connect(path: Path | str | None = None) -> Any:
+    """sqlite3-compatible connection (a sqlcipher3 one when encryption is on); rows support r["col"]."""
     p = Path(path) if path is not None else default_path()
     in_memory = str(p) == ":memory:"
     if not in_memory:
         p.parent.mkdir(parents=True, exist_ok=True)
+
+    if sqlcipher_available():
+        key_hex = secrets.token_hex(32) if in_memory else _load_or_create_key(p)
+        if not in_memory and is_plaintext_sqlite(p):
+            _migrate_plaintext_to_sqlcipher(p, key_hex)
+        conn = _sqlcipher.connect(str(p), timeout=30)
+        conn.row_factory = _sqlcipher.Row
+        _apply_key(conn, key_hex)
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # wrong key fails loudly here
+        conn.executescript(SCHEMA)
+        conn.commit()
+        return conn
+
     conn = sqlite3.connect(str(p), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
@@ -277,15 +458,22 @@ def vault_status(settings: object | None = None) -> dict:
     """Non-sensitive status for the dashboard: file presence, protection level, file counts."""
     path = _db_path_from(settings)
     drop = Path(getattr(settings, "vault_drop_dir", None) or "data/vault_drop")
+    db_present = path.exists()
     status = {
-        "db_present": path.exists(),
-        "encrypted_at_rest": False,  # whole-file encryption is not available (no SQLCipher)
+        "db_present": db_present,
+        # read from the file itself, not from whether the module imports
+        "encrypted_at_rest": bool(db_present and path.stat().st_size >= 16 and not is_plaintext_sqlite(path)),
+        "sqlcipher_installed": sqlcipher_available(),
+        "key_protection": key_protection(path),
         "evidence_sealed_dpapi": dpapi_available(),
         "drop_files_waiting": (sum(1 for p in drop.iterdir() if p.is_file() and p.suffix.lower() in (".pdf", ".csv"))
                                if drop.is_dir() else 0),
         "files_ingested": 0, "files_quarantined": 0,
+        "recovery_note": RECOVERY_NOTE,
     }
-    if status["db_present"]:
+    if db_present and status["encrypted_at_rest"] and not status["sqlcipher_installed"]:
+        status["unreadable_reason"] = "encrypted vault but SQLCipher is not installed or is disabled"
+    elif db_present:
         conn = connect(path)
         try:
             for st, key in (("ingested", "files_ingested"), ("quarantined", "files_quarantined")):
