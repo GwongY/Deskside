@@ -1,0 +1,109 @@
+# Handoff — Campus Secretary Agent
+
+**Current state as of 2026-12-10 (HKT).** This file is rewritten after each batch of work, not appended to: it holds the current state and the open work only. For what exists and how it works, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
+
+**Entrant:** Bosco Leung (solo entry `OC-SS-1022`, Year 1 PolyU student).
+**Deadline:** Cyberport HK AI Agents Challenge 2026/27 (Student Stream), **Sun 3 Jan 2027, 23:59 HKT**. Submit to `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`. HKSTP Techathon+ (11 Jan 2027) needs a 2–6 person team, so it is out unless a team forms.
+
+---
+
+## Current state
+
+**Built and committed on `main`:**
+- the AgentGraph mail/LMS pipeline with its pre-LLM defences and Discord bot;
+- the read-only Finance Vault, now SQLCipher-encrypted (DPAPI / macOS Keychain key);
+- the Private Cortex collectors;
+- the localhost workspace: dashboard plus a chat panel with signed single-use T2 approval cards;
+- the PDPO/PCPD/TC260 compliance self-check;
+- relative-date resolution (EN/TC/Cantonese);
+- the hosted judge sandbox;
+- the Tauri desktop shell and its CI workflow.
+
+**Verified on 10 Dec:**
+- **Offline suite:** `578 passed, 3 deselected` (`574 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
+- **Docker image:** builds and runs: health ok, compliance 5/5, red-team 340/340 caught, rate limit returns 429.
+- **Chat panel:** tested in the browser against the simulated sandbox: deadlines, Cantonese, a T3 refusal, compliance, and two calendar approvals with download.
+- **Desktop app:** compiles on Windows and starts its backend on `127.0.0.1:8765`.
+
+**Numbers:**
+- The `[Simulated]` red-team is 340 cases across 17 categories at detect 100% / ASR 0%.
+- `eval/report.md` is 8/8 PASS.
+- Benchmarks are in `eval/model_comparison_multi.md`, but they predate the 9–10 Dec fixes (see U1).
+
+**Models:**
+- Default is `qwen4-35b-a3b-compact` in Strata.
+- Low-VRAM mode is Nanbeige4.3-3B Q4_K_M on llama.cpp b13098, safe only behind the AgentGraph (stock ASR 42% → 0% defended).
+- Hardware: RTX 4070 Ti SUPER 16 GB; models in `C:\AI\models`; llama.cpp in `C:\AI\llama.cpp\b13098`.
+
+---
+
+## Open work (priority order)
+
+### U1. Make the numbers defensible (before the deck)
+- **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4–8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50.
+- **Re-run the benchmark.** Run `eval\compare_multi.py --no-prompt` for Qwen4 and Nanbeige (stop Strata for the Nanbeige run; both use port 8080). The current rows predate the LLM-client fix and the deterministic relative-date fix, so the `relative_date` errors should drop. Confirm that, and check whether `optional_event_fp` and missed application deadlines remain.
+- **Re-run the live tests.** `.venv\Scripts\python -m pytest -m live` was last run before the 9 Dec fixes.
+
+### U2. Submission pack (hard deadline 3 Jan 2027)
+- **Demo:** 3 minutes, on simulated data only.
+  - Seed with `.venv\Scripts\python scripts\seed_sim_workstation.py`.
+  - Run `$env:DATA_LABEL="simulated"; $env:DB_PATH="data/sim_workstation.db"; .venv\Scripts\python -m secretary dashboard`.
+  - Show the chat (a question, a T3 refusal, an approval card) and the graph.
+  - Alternatively, use the hosted sandbox once deployed (U3).
+- **Deck:** ≤15 slides as PDF/PPTX, plus a copy of the student ID. Quote only regenerated `[Real]` / `[Simulated]` numbers (U1).
+- **Disclosure:** finalise `docs/submission/RESOURCE_DISCLOSURE.md`; re-check its numbers after U1.
+- **Email:** Bosco sends it himself.
+
+### U3. Product gaps
+- **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
+- **Desktop app:**
+  - Quit from the tray (which must also stop the `pythonw` backend) has not been checked by hand.
+  - No single-instance guard: two copies would run two backends on one database.
+  - The CI workflow has never run.
+  - macOS has not been built.
+  - Installers are unsigned (documented in `desktop/README.md`).
+- **Chat:** without the model, routing is by keyword. In the sandbox it handles the suggestion chips, deadlines, opportunities, finance, compliance, calendar and draft requests; free-form phrasing outside those keywords falls back to a help reply.
+- **Private Cortex:** `DEV_REPO_PATH` / `NOTES_DIR` settings exist, but there are no `doctor` checks, its tables are not in `store/schema.py` MIGRATIONS, and its text is not yet wrapped in untrusted delimiters before reaching the LLM.
+- **Finance Vault:**
+  - PDF statements are cut at 12,000 characters.
+  - The key is device-bound: losing it means re-importing from `data/vault_drop/`.
+- **Low-VRAM mode is benchmark-only.** To run the product on Nanbeige, start `llama-server` with the args in `eval/models.json` and set `LLM_MODEL=nanbeige4.3-3b-q4_k_m`. There is no launcher or `doctor` check.
+
+### U4. Optional: Campus-SLM-9B fine-tune (skip if it threatens U1/U2)
+- **Dataset done** (100% synthetic): `training/data_scnet/` holds 5,085 SFT, 5,352 GRPO prompts and 267 holdout records. Estimated MaaS spend is about USD 55.
+- **Blocker:** SCNet `APAC-1` GPU notebook activation fails ("Failed to apply for region activation"). The consultant was emailed on 9 Dec; contact details are in git-ignored `docs/HANDOFF.private.md`.
+- **Fallback:** local 4-bit QLoRA (`training/configs/sft_campus_slm_9b_qlora_local.yaml`), only if Bosco OKs the time.
+- **Pipeline:** `scnet_setup.sh` → SFT → merge → GRPO (`train_grpo_scnet.py`) → `export_gguf.sh` → `eval/models.json` → benchmark. Shut down the SCNet notebook right after export.
+- **Why optional:** Qwen4 and Nanbeige score the same; the shared errors point at the pipeline and the small gold set, not the model.
+
+### U5. Housekeeping
+- Optionally delete the unused `C:\AI\models\Nanbeige4.3-3B-Q6_K.gguf` (3.7 GB).
+- Keep `proactive_kit/` untracked.
+- After each batch: refresh the docs, and propose removing specs and plans that are fully implemented (`docs/UNIFIED_APP_SPEC.md` is only partly built, so keep it for now). Project docs live in `docs/`; only `README.md`, `CLAUDE.md` and `AGENTS.md` stay in the root.
+
+---
+
+## Guardrails
+- **Privacy:**
+  - Never upload or commit `.env`, `data/`, `eval/real_gold.jsonl`, `eval/real_log.csv`, `recon/`, `docs/HANDOFF.private.md` or real student emails.
+  - Real emails, grades, cookies and gold labels never leave the PC.
+  - `GMAIL_*` credentials are filled in by Bosco only.
+- **Eval integrity:** never edit `eval/report.md` or `eval/model_comparison_multi.md` by hand; regenerate them. Label every number `[Real]` or `[Simulated]`.
+- **Safety:**
+  - T3 actions (send, pay, transfer, submit, log in) stay schema-impossible, and finance is read-only.
+  - The hosted sandbox only ever runs simulated data.
+
+## Standard commands (PowerShell)
+
+```powershell
+.venv\Scripts\python -m pytest                 # offline
+.venv\Scripts\python -m pytest -m live         # needs Strata
+.venv\Scripts\python -m secretary doctor
+.venv\Scripts\python -m secretary dashboard    # http://127.0.0.1:8765/ (chat + dashboard)
+.venv\Scripts\python -m uvicorn sandbox.hosted:app --port 8000   # simulated judge sandbox
+.venv\Scripts\python eval\redteam_300.py       # 340 cases [Simulated]
+.venv\Scripts\python -m secretary eval         # -> eval/report.md
+.venv\Scripts\python eval\compare_multi.py --no-prompt --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+```
+
+Desktop (from `desktop/`): `cargo tauri dev`. Rust and the VS C++ build tools are installed on this PC.
