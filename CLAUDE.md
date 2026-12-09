@@ -82,16 +82,20 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
-│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist
-│   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL)
+│   ├── chat/               # unified chat: intents, service, agui_stream (POST /ag-ui)
+│   ├── compliance.py       # PDPO/PCPD/TC260 self-check, decommission_wipe
+│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist, approval_token
+│   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL), finance_db.py
 ├── eval/
 │   ├── personas.py         # 5 simulated personas with answer keys
 │   ├── runner.py           # Measures every metric; writes report.md
 │   ├── report.md           # Generated: do not edit by hand
 │   └── real_log.csv        # Real catches/misses (git-ignored: personal data)
+├── sandbox/                # app.py (Red-Team Playground), hosted.py (public judge sandbox)
+├── desktop/                # Tauri v2 desktop shell
 ├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
-├── scripts/generate_fixtures.py
-└── docs/                   # SPEC.md, plans/, submission/
+├── scripts/                # generate_fixtures.py, seed_sim_workstation.py
+└── docs/                   # SPEC.md, ARCHITECTURE.md, submission/
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
@@ -123,6 +127,18 @@ redirects that may not leave the approved host, 200 KB, `scout_url` T2 action wi
 **Finance Vault, Private Cortex, AXON dashboard (Phases 7–9, 9 Dec):** see AGENTS.md; finance data lives in a separate
 `data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
 Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `HANDOFF.md`.
+**Unified app v2 (10 Dec, from `unified_student_app_architecture_spec.md`):** `secretary/chat/` (intents,
+`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback) and
+`safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
+link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
+fetching). `store/finance_db.py`: SQLCipher whole-file encryption (`vault` extra), key sealed by DPAPI
+or the macOS Keychain (`keyring`), `FINANCE_DB_KEY` / `FINANCE_DB_ENCRYPT=0` overrides, device-bound
+`RECOVERY_NOTE`. `secretary/compliance.py`: PDPO checks citing PCPD agentic-AI (25 Aug 2026), TC260
+AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` crypto-shredding.
+`pipeline/deadlines.resolve_relative_date` (EN/TC/Cantonese). `sandbox/hosted.py`
+(`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
+`Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
+The dashboard page has no chat panel yet (API only).
 
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
 would skip 3 of them (counts only, no answer key yet). The Gmail

@@ -1,6 +1,6 @@
 # Project Engineering Handoff — Campus Secretary Agent
 
-**Updated:** 2026-12-09 (HKT)
+**Updated:** 2026-12-10 (HKT)
 **Branch:** `main`. All built features are committed, and this file lists only what is **not done yet**. For what exists, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
 **Entrant:** Bosco Leung (solo entry `OC-SS-1022`, Year 1 PolyU student)
 **Deadline:** Cyberport HK AI Agents Challenge 2026/27 (Student Stream), **Sun 3 Jan 2027, 23:59 HKT**. Submit to `aiagent_contest@cyberport.hk` with subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`.
@@ -17,7 +17,15 @@ Phases 1–9 are built:
 - Read-only Finance Vault.
 - Localhost AXON dashboard.
 
-The offline suite is `459 passed, 3 deselected`. The `[Simulated]` red-team is 340 cases across 17 categories, at `detect 100% / ASR 0%`. `eval/report.md` is 8/8 PASS.
+Unified app v2 (10 Dec) adds:
+- the chat API with signed single-use T2 approvals;
+- the SQLCipher-encrypted finance vault (DPAPI / macOS Keychain key);
+- the PDPO/PCPD/TC260 compliance report;
+- relative-date resolution;
+- the hosted judge sandbox (Docker image built and checked locally);
+- the Tauri desktop shell and its CI workflow.
+
+The offline suite is `567 passed, 3 deselected` (`563 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`). The `[Simulated]` red-team is 340 cases across 17 categories, at `detect 100% / ASR 0%`. `eval/report.md` is 8/8 PASS.
 
 **Model decision (9 Dec):**
 - **Default:** Qwen4-35B-A3B in Strata.
@@ -50,19 +58,12 @@ Benchmark numbers are in `eval/model_comparison_multi.md`. Hardware and paths:
 - **Disclosure:** finalise `docs/submission/RESOURCE_DISCLOSURE.md`; it already lists Nanbeige Q4_K_M and the 9B status, so re-check its numbers after U1.
 - **Email:** send to the contest address. Bosco sends it himself.
 
-### U3. Small product gaps
-- **Dashboard:**
-  - `websockets` is not installed, so the live sockets fail and the page falls back to polling after about 3 s. Fix with `uv pip install --python .venv/Scripts/python.exe websockets`, and add it to `pyproject.toml`.
-  - The server prints no URL on start; it should print `http://127.0.0.1:8765/`.
-  - Windows prints a harmless `WinError 10054` asyncio message when the browser disconnects.
-- **Private Cortex** (`collectors/dev_cortex.py`, `collectors/notes_cortex.py`) works in tests but is not wired in yet:
-  - move its tables into `store/schema.py` MIGRATIONS;
-  - add `DEV_REPO_PATH` / `NOTES_DIR` settings and `doctor` checks;
-  - add a dashboard panel;
-  - wrap its text in untrusted delimiters before it goes to the LLM.
-- **Finance Vault:**
-  - `data/finance.db` is plaintext SQLite, because SQLCipher is not installed. Only the evidence quotes are DPAPI-sealed, and `vault_status` honestly reports `encrypted_at_rest=false`.
-  - PDF statements are cut at 12,000 characters.
+### U3. Product gaps
+- **Chat has no UI.** `POST /ag-ui` and `POST /approvals/confirm` work and are tested, but `secretary/dashboard/static/index.html` has no chat panel or approval card, so the unified chat cannot be used or demoed from the page. This is the biggest gap for the demo.
+- **Desktop app not yet built.** Rust is installed; the first `cargo tauri dev` is in progress. Installers come from CI and are unsigned (documented in `desktop/README.md`). No single-instance guard.
+- **Hosted sandbox not deployed.** The image builds and passes locally; deploy with `render.yaml` and check the live URL (rate limit per visitor via `True-Client-IP`).
+- **Private Cortex** (`collectors/dev_cortex.py`, `collectors/notes_cortex.py`): `DEV_REPO_PATH` / `NOTES_DIR` settings exist now, but there are still no `doctor` checks, and its tables are not in `store/schema.py` MIGRATIONS. Its text is not yet wrapped in untrusted delimiters before reaching the LLM.
+- **Finance Vault:** PDF statements are cut at 12,000 characters. The key is device-bound: losing it means re-importing from `data/vault_drop/`.
 - **Low-VRAM mode is benchmark-only.** To run the product on Nanbeige, start `llama-server` on `127.0.0.1:8080` with the args in `eval/models.json` and set `LLM_MODEL=nanbeige4.3-3b-q4_k_m`. A one-command launcher or a `doctor` check would make this easier.
 
 ### U4. Optional: Campus-SLM-9B fine-tune (skip if it threatens U1/U2)
@@ -74,7 +75,8 @@ Benchmark numbers are in `eval/model_comparison_multi.md`. Hardware and paths:
 
 ### U5. Housekeeping
 - Optionally delete the unused `C:\AI\models\Nanbeige4.3-3B-Q6_K.gguf` (3.7 GB).
-- Keep `proactive_kit/` and `submission_production_plan_video_animations_ppt.md` untracked.
+- Keep `proactive_kit/` untracked.
+- Remove specs and plans once they are implemented (on Bosco's OK). Candidates now: `docs/prompts/gemini_features_123.md` (built 21 Nov), `docs/superpowers/plans/` (Nov plans, all shipped), `docs/PROJECT_BRIEF.md` (4 Dec snapshot, outdated counts).
 
 ---
 

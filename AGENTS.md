@@ -82,10 +82,13 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py
 │   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
 │   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
-│   ├── dashboard/          # Localhost-only AXON dashboard (app, events, data, finance_adapter, static/)
+│   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /ag-ui)
+│   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
+│   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance
-│   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist
+│   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist,
+│   │                       #   approval_token (signed single-use T2 approvals)
 │   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL),
 │                           #   finance_db.py (separate data/finance.db)
 ├── eval/
@@ -93,9 +96,12 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── runner.py           # Measures every metric; writes report.md
 │   ├── report.md           # Generated: do not edit by hand
 │   └── real_log.csv        # Real catches/misses (git-ignored: personal data)
+├── sandbox/                # app.py (Red-Team Playground), hosted.py (public judge sandbox, simulated only)
+├── desktop/                # Tauri v2 desktop shell (src-tauri/), backend_entry.py for the PyInstaller sidecar
 ├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
-├── scripts/generate_fixtures.py
-└── docs/                   # SPEC.md, plans/, submission/
+├── scripts/                # generate_fixtures.py, seed_sim_workstation.py
+├── Dockerfile, render.yaml # hosted sandbox image / Render deploy
+└── docs/                   # SPEC.md, ARCHITECTURE.md, submission/
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
@@ -118,6 +124,18 @@ non-overlapping study blocks); `bot/buttons.py` (persistent Done / Calendar / Sn
 masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
 (`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `HANDOFF.md`.
+**Unified app v2 (10 Dec, from `unified_student_app_architecture_spec.md`):** `secretary/chat/` (intents,
+`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback) and
+`safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
+link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
+fetching). `store/finance_db.py`: SQLCipher whole-file encryption (`vault` extra), key sealed by DPAPI
+or the macOS Keychain (`keyring`), `FINANCE_DB_KEY` / `FINANCE_DB_ENCRYPT=0` overrides, device-bound
+`RECOVERY_NOTE`. `secretary/compliance.py`: PDPO checks citing PCPD agentic-AI (25 Aug 2026), TC260
+AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` crypto-shredding.
+`pipeline/deadlines.resolve_relative_date` (EN/TC/Cantonese). `sandbox/hosted.py`
+(`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
+`Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
+The dashboard page has no chat panel yet (API only).
 **Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.

@@ -50,3 +50,37 @@ stateDiagram-v2
     done --> [*]
     skipped --> [*]
 ```
+
+---
+
+## 4. Chat and Signed T2 Approvals
+
+```mermaid
+sequenceDiagram
+    participant U as Student (workspace / desktop)
+    participant R as AG-UI router (POST /ag-ui)
+    participant M as Local LLM / keyword fallback
+    participant S as UnifiedChatService
+    participant B as Approval broker (HMAC)
+    U->>R: message (EN / TC / Cantonese)
+    R->>M: classify into a strict intent schema
+    M-->>R: intent (T0/T1 read, T2 staged, never T3)
+    alt T0/T1
+        R->>S: run now, stream the answer card
+    else T2 (calendar export, draft, link check)
+        R->>S: resolve one exact target id, bind arguments (scout: normalised bound_url)
+        R->>B: propose -> signed single-use token over the exact arguments
+        B-->>U: approval card
+        U->>B: POST /approvals/confirm (token)
+        B->>S: execute only if signature, expiry and single use hold
+        S->>S: scout: re-check bound_url == current link, else refuse
+    end
+```
+
+## 5. Deployment Modes
+
+| Mode | Entry | Data | Network |
+| --- | --- | --- | --- |
+| Local workspace | `python -m secretary dashboard` | real or simulated, `data/` | `127.0.0.1` only (LoopbackGuard) |
+| Desktop app | `desktop/` (Tauri v2) starts the same backend | per-user app data folder when installed | `127.0.0.1` only |
+| Hosted judge sandbox | `uvicorn sandbox.hosted:app` (Docker / Render) | simulated only, reset from a snapshot | public; refuses real data, secrets and a model; never opens links; rate-limited |

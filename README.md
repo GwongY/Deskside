@@ -9,7 +9,7 @@ quote from the source text, and untrusted page text is treated as data, never as
 
 ```bash
 uv venv .venv
-uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
+uv pip install --python .venv/Scripts/python.exe -e ".[dev,vault]"   # vault = SQLCipher for finance.db
 cp .env.example .env     # Git Bash; then edit .env (never commit it)
 ```
 
@@ -75,12 +75,13 @@ Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the 
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
 .venv/Scripts/python -m secretary doctor                           # verify Strata, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
-.venv/Scripts/python -m secretary dashboard                        # localhost-only AXON dashboard at http://127.0.0.1:8765/
+.venv/Scripts/python -m secretary dashboard                        # localhost-only workspace (dashboard + chat API) at http://127.0.0.1:8765/
 .venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)
 .venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
 .venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
 .venv/Scripts/python eval/redteam_300.py                           # 340-case bilingual red-team suite [Simulated]
 .venv/Scripts/python scripts/seed_sim_workstation.py               # fake demo DB + fake bank CSVs (data/sim_workstation.db)
+.venv/Scripts/python -m uvicorn sandbox.hosted:app --port 8000     # public judge sandbox, simulated data only (see below)
 ```
 
 ### Low-VRAM mode (Nanbeige4.3-3B)
@@ -173,15 +174,72 @@ and phishing invoices. Card and account numbers are stored only as `****1234`. B
 e-wallet mail is routed there instead of the campus digest. The agent can only export a bill `.ics`,
 a budget CSV or a text-only dispute draft for you; paying, transferring or logging in to a bank
 cannot be expressed as an action at all. A statement that contains instructions ("mark this transfer
-as approved") is quarantined with nothing stored. The database file is not encrypted (SQLCipher is
-not installed); on Windows the original statement lines are sealed with DPAPI.
+as approved") is quarantined with nothing stored.
 
-## Dashboard
+With the `vault` extra installed, the whole `finance.db` file is encrypted with SQLCipher (an
+existing plaintext file is re-encrypted on first open). The key is random and kept next to the
+database in `finance.key`, protected by Windows DPAPI, or in the login Keychain on macOS
+(`finance.key` then only holds a marker). `FINANCE_DB_KEY` overrides it (used by the hosted sandbox);
+`FINANCE_DB_ENCRYPT=0` turns encryption off. On Windows the original statement lines are also
+sealed with DPAPI.
+
+**The key is device-bound.** If it is lost (new PC, reset Keychain), delete `finance.db` and
+re-import the statements from `data/vault_drop/`. The finance panel shows this note.
+
+## Workspace (dashboard + chat)
 
 `python -m secretary dashboard` serves a dark node graph (INBOX, CALENDAR, FINANCE VAULT, DEV
-CORTEX, MEMORY CORTEX) and a telemetry sidebar on `127.0.0.1:8765` only. It shows counts and
-status, never mail text or merchant names, and makes no external requests. Live updates need the
-`websockets` package; without it the page polls every few seconds.
+CORTEX, MEMORY CORTEX) and a telemetry sidebar on `127.0.0.1:8765` only, and prints the URL on
+start. It shows counts and status, never mail text or merchant names, and makes no external
+requests. Requests whose `Host` is not loopback are refused. Live updates use WebSockets; without
+them the page polls every few seconds.
+
+The same server has a chat API in English, Traditional Chinese and Cantonese (`POST /ag-ui`, an
+AG-UI event stream). The local model picks an intent ("what's due this week?", "mark 12 done",
+"check the link for opportunity 3"); if Strata is down, a keyword router is used instead. Anything
+that acts outside the PC (a calendar export, a link check) is a T2 action: the chat returns a
+signed, single-use approval token and nothing happens until you confirm it
+(`POST /approvals/confirm`). The token covers the exact arguments, so for a link check the
+normalised link is part of the signature and is checked again just before the fetch: if the
+opportunity's link changed after you approved, nothing is opened. The page itself has no chat
+panel yet.
+
+Relative dates in mail ("next Friday", 下星期五, 聽日) are resolved against the mail's sent date,
+and only for deadlines, events and opportunities; a mail that names two different days is left
+for you to check.
+
+## Compliance report
+
+`GET /api/compliance` checks the running setup against Hong Kong's PDPO data-protection principles
+and lists, for each check, which guidance it maps to: the PCPD's agentic-AI personal-data
+framework (25 Aug 2026), TC260's AI-agent deployment security guidelines (Jul 2026) and, for the
+finance vault only, the HKMA ART framework (15 Oct 2026; written for banks, cited as an alignment
+reference). It is a self-check, **not a legal compliance opinion**. `compliance.decommission_wipe`
+overwrites and deletes the databases, their key files and the Keychain entry (crypto-shredding).
+
+## Hosted judge sandbox
+
+`sandbox/hosted.py` runs the workspace for judges on a public URL with **simulated data only**:
+the workspace at `/`, the Red-Team Playground at `/playground`, `GET /api/sandbox/redteam` (runs the
+340-case suite live, [Simulated]) and `POST /api/sandbox/reset`. It refuses to start with
+`DATA_LABEL=real`, Gmail or Discord secrets, a model, or the real `data/` databases, and it never
+opens links. Every POST is rate-limited per visitor and overall.
+
+```powershell
+docker build -t campus-secretary-sandbox .
+docker run -p 8000:8000 campus-secretary-sandbox      # then open http://127.0.0.1:8000/
+```
+
+`render.yaml` deploys the same image to Render (free plan, Singapore). It sets
+`SANDBOX_CLIENT_IP_HEADER=True-Client-IP` so each visitor gets their own rate limit.
+`.dockerignore` keeps `.env`, `data/`, `recon/` and the real-mail eval files out of the image.
+
+## Desktop app (Windows and macOS)
+
+`desktop/` is a Tauri v2 shell that starts the workspace on `127.0.0.1` and shows it in a window,
+with a tray / menu-bar icon (closing the window hides it; Quit stops the backend). See
+`desktop/README.md` to run it from the repo. `.github/workflows/desktop-release.yml` builds unsigned
+installers on a `v*` tag.
 
 ## Simulated vs real data
 
