@@ -186,7 +186,7 @@ sealed with DPAPI.
 **The key is device-bound.** If it is lost (new PC, reset Keychain), delete `finance.db` and
 re-import the statements from `data/vault_drop/`. The finance panel shows this note.
 
-## Workspace (dashboard + chat)
+## Workspace (chat + dashboard)
 
 `python -m secretary dashboard` serves a dark node graph (INBOX, CALENDAR, FINANCE VAULT, DEV
 CORTEX, MEMORY CORTEX) and a telemetry sidebar on `127.0.0.1:8765` only, and prints the URL on
@@ -194,15 +194,20 @@ start. It shows counts and status, never mail text or merchant names, and makes 
 requests. Requests whose `Host` is not loopback are refused. Live updates use WebSockets; without
 them the page polls every few seconds.
 
-The same server has a chat API in English, Traditional Chinese and Cantonese (`POST /ag-ui`, an
-AG-UI event stream). The local model picks an intent ("what's due this week?", "mark 12 done",
-"check the link for opportunity 3"); if Strata is down, a keyword router is used instead. Anything
-that acts outside the PC (a calendar export, a link check) is a T2 action: the chat returns a
-signed, single-use approval token and nothing happens until you confirm it
-(`POST /approvals/confirm`). The token covers the exact arguments, so for a link check the
-normalised link is part of the signature and is checked again just before the fetch: if the
-opportunity's link changed after you approved, nothing is opened. The page itself has no chat
-panel yet.
+The chat box at the top of the page answers in English, Traditional Chinese and Cantonese
+("what's due this week?", 下星期有咩要交？, "mark 12 done", "add the ABCT2326 lab report to my
+calendar"). The local model picks the intent; if Strata is down, a keyword router is used instead.
+Requests to send, pay, submit or log in are refused before the model sees them, with a safe
+alternative (for example a draft instead of sending).
+
+Anything that leaves the PC (a calendar file, an email draft, a link check) is a T2 action and shows
+an approval card: nothing happens until you click Approve. If you approve three cards in a row,
+each within 1.5 s of it appearing, the next one asks for a second, deliberate click. Behind the card
+the chat returns a signed, single-use token over
+the exact arguments; for a link check the normalised link is part of the signature and is checked
+again just before the fetch, so if the opportunity's link changed after you approved, nothing is
+opened. Mail text is shown as plain text, never as HTML. The API is `POST /api/ag-ui` (an AG-UI
+event stream) and `POST /api/approvals/confirm`.
 
 Relative dates in mail ("next Friday", 下星期五, 聽日) are resolved against the mail's sent date,
 and only for deadlines, events and opportunities; a mail that names two different days is left

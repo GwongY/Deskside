@@ -250,6 +250,16 @@ _T3_RULES: list[tuple[re.Pattern[str], _T3Action, str]] = [
         "Sending external email is disabled (T3). Ask me to draft the email instead and you can copy it into Outlook.",
     ),
     (
+        # "email my professor ...", "message the TA ...": the verb aimed at a person is a send request
+        re.compile(
+            _EN_LEAD + r"(?:e-?mail|message|whatsapp|dm|text)\s+(?:my|the|our|him|her|them|prof(?:essor)?|dr|mr|ms|"
+            r"tutor|ta|lecturer|teacher|coordinator|department|[\w.+-]+@[\w-]+\.[\w.]+)\b",
+            re.IGNORECASE,
+        ),
+        "send_email",
+        "Sending external email is disabled (T3). Ask me to draft the email instead and you can copy it into Outlook.",
+    ),
+    (
         re.compile(_ZH_LEAD + r"(?:寄|發送|发送|send)(?:封|個|个)?(?:email|e-mail|電郵|电邮|郵件|邮件|mail)", re.IGNORECASE),
         "send_email",
         "Sending external email is disabled (T3). Ask me to draft the email instead and you can copy it into Outlook.",

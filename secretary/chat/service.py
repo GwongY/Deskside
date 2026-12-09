@@ -161,7 +161,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
     def env(parsed: IntentUnion, conf: float = 0.85) -> IntentEnvelope:
         return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=conf)
 
-    if _has(low, "pcpd", "compliance", "audit", "privacy", "合規", "私隱", "審計"):
+    if _has(low, "pcpd", "pdpo", "compliance", "audit", "privacy", "data protection", "data-protection",
+            "合規", "私隱", "審計", "資料保障"):
         return env(ComplianceReportIntent(), 0.9)
     if _has(low, "bank", "spend", "spending", "bill", "bills", "finance", "vault", "duplicate", "phishing",
             "scam", "賬單", "帳單", "銀行", "開支", "使費"):
@@ -188,7 +189,9 @@ def _heuristic_route(text: str) -> IntentEnvelope:
             "比賽", "獎學金", "機會", "實習"):
         return env(ListOpportunitiesIntent())
     if _has(low, "due", "deadline", "deadlines", "today", "this week", "moved", "交", "功課", "死線"):
-        window = 1 if _has(low, "today", "今日") else 14 if _has(low, "fortnight", "two weeks", "2 weeks") else 7
+        # "next week" must reach the end of next week, so it gets the 14-day window
+        window = 1 if _has(low, "today", "今日") else 14 if _has(
+            low, "fortnight", "two weeks", "2 weeks", "next week", "下星期", "下個星期", "下週", "下周") else 7
         return env(ReadDeadlinesIntent(
             window_days=window, course_code=course,
             only_moved=_has(low, "moved", "改期"),

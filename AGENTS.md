@@ -82,7 +82,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py
 │   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
 │   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
-│   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /ag-ui)
+│   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui)
 │   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
 │   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
@@ -101,7 +101,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 ├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
 ├── scripts/                # generate_fixtures.py, seed_sim_workstation.py
 ├── Dockerfile, render.yaml # hosted sandbox image / Render deploy
-└── docs/                   # SPEC.md, ARCHITECTURE.md, submission/
+└── docs/                   # HANDOFF.md (open work), SPEC.md, ARCHITECTURE.md, UNIFIED_APP_SPEC.md, submission/
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
@@ -123,9 +123,9 @@ non-overlapping study blocks); `bot/buttons.py` (persistent Done / Calendar / Sn
 **Phases 7–9 (9 Dec):** read-only Finance Vault (`collectors/finance_drop.py`, `pipeline/finance.py`, `store/finance_db.py`;
 masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
-(`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `HANDOFF.md`.
-**Unified app v2 (10 Dec, from `unified_student_app_architecture_spec.md`):** `secretary/chat/` (intents,
-`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback) and
+(`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
+**Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
+`service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
 `safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
 link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
 fetching). `store/finance_db.py`: SQLCipher whole-file encryption (`vault` extra), key sealed by DPAPI
@@ -135,7 +135,7 @@ AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` c
 `pipeline/deadlines.resolve_relative_date` (EN/TC/Cantonese). `sandbox/hosted.py`
 (`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
 `Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
-The dashboard page has no chat panel yet (API only).
+The dashboard page has a chat panel (top of `static/index.html`): plain-text rendering only, T2 Approve/Cancel cards, `.ics` download, draft copy.
 **Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.

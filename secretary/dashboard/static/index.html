@@ -63,6 +63,24 @@ input[type=search]{background:#0b1325;color:var(--text);border:1px solid var(--l
 #log div{border-bottom:1px solid #1a2540;padding:1px 0}
 .warn{color:var(--amber)} .bad{color:var(--red)} .good{color:var(--green)}
 footer{color:var(--muted);font-size:11px;padding:0 4px}
+#chat h2{color:var(--cyan)}
+#chat-log{max-height:46vh;min-height:90px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px 2px 6px}
+.msg{max-width:92%;padding:7px 10px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+.msg.user{align-self:flex-end;background:#13305a;border:1px solid #24508f}
+.msg.bot{align-self:flex-start;background:#0b1325;border:1px solid var(--line)}
+.msg.err{align-self:flex-start;background:#2a0d17;border:1px solid var(--red);color:#ffb3c1}
+.ccard{align-self:stretch;background:#0a1222;border:1px solid var(--line);border-left:3px solid var(--cyan);border-radius:6px;padding:8px 10px;font-size:12px}
+.ccard.t2{border-left-color:var(--amber)} .ccard.t3{border-left-color:var(--red);background:#1d0a12}
+.ccard h3{margin:0 0 6px;font-size:11px;letter-spacing:.12em;color:var(--muted)}
+.ccard ul{margin:0;padding-left:16px} .ccard li{margin:2px 0}
+.ccard q{display:block;color:var(--muted);font-style:italic;margin-top:1px}
+.ccard pre{white-space:pre-wrap;margin:0;font:inherit}
+.btns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+button{background:#13305a;color:var(--text);border:1px solid #2f5ea8;border-radius:6px;padding:5px 12px;font:inherit;cursor:pointer}
+button:hover{background:#1a3d72} button:disabled{opacity:.5;cursor:default}
+button.ok{border-color:var(--green);color:var(--green);background:#0b2a1f} button.no{border-color:var(--line);background:transparent}
+#chat-form{display:flex;gap:8px} #chat-input{flex:1;background:#0b1325;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font:inherit}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px} .chips button{padding:2px 9px;font-size:12px;border-color:var(--line);background:#0b1325}
 @media (max-width:900px){.app{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid var(--line)}header{grid-column:1}}
 </style>
 </head>
@@ -74,6 +92,23 @@ footer{color:var(--muted);font-size:11px;padding:0 4px}
   </header>
 
   <main>
+    <section class="card" id="chat" aria-label="Chat">
+      <h2>ASK YOUR SECRETARY (English / 中文 / 廣東話)</h2>
+      <div id="chat-log" role="log" aria-live="polite"></div>
+      <div class="chips" id="chat-chips">
+        <button type="button">What's due this week?</button>
+        <button type="button">下星期有咩要交？</button>
+        <button type="button">Show my opportunities</button>
+        <button type="button">Finance summary</button>
+        <button type="button">Run the data-protection check</button>
+      </div>
+      <form id="chat-form" autocomplete="off">
+        <label for="chat-input" class="muted" style="position:absolute;left:-9999px">Message</label>
+        <input id="chat-input" maxlength="2000" placeholder="e.g. add the ABCT2326 lab report to my calendar">
+        <button type="submit" id="chat-send">Send</button>
+      </form>
+      <div class="muted" style="font-size:11px;margin-top:6px">Answers come from your local database and local model. Anything that leaves this PC (calendar file, draft, link check) waits for your Approve; sending, paying and submitting are not possible.</div>
+    </section>
     <div id="graphwrap">
       <svg id="graph" viewBox="0 0 1000 600" role="group" aria-label="Agent graph. Use Tab to move between nodes, Enter to open a node panel.">
         <g id="edges"></g>
@@ -456,6 +491,219 @@ footer{color:var(--muted);font-size:11px;padding:0 4px}
   setInterval(refreshSublabels, 15000);
   startTelemetry();
   startGraph();
+})();
+</script>
+<script>
+(function () {
+  'use strict';
+  var log = document.getElementById('chat-log'), form = document.getElementById('chat-form');
+  var input = document.getElementById('chat-input'), send = document.getElementById('chat-send');
+  var threadId = 'thread_' + Math.random().toString(36).slice(2, 10);
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);  // textContent only: mail text is untrusted
+    return n;
+  }
+  function add(node) { log.appendChild(node); log.scrollTop = log.scrollHeight; return node; }
+  function fmtDate(iso) {
+    if (!iso) return 'no date';
+    var d = new Date(iso);
+    return isNaN(d) ? iso : d.toLocaleString(undefined, {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  }
+  function card(title, cls) { var c = el('div', 'ccard' + (cls ? ' ' + cls : '')); c.appendChild(el('h3', null, title)); return c; }
+  function kv(obj, parent) {
+    var dl = el('dl', 'kv');
+    Object.keys(obj || {}).forEach(function (k) {
+      var v = obj[k];
+      if (v !== null && typeof v === 'object') v = JSON.stringify(v);
+      dl.appendChild(el('dt', null, k)); dl.appendChild(el('dd', null, v === null || v === undefined ? '-' : v));
+    });
+    parent.appendChild(dl);
+  }
+  function list(parent, rows, line) {
+    if (!rows || !rows.length) { parent.appendChild(el('div', 'muted', 'Nothing to show.')); return; }
+    var ul = el('ul'); rows.forEach(function (r) { ul.appendChild(line(r)); }); parent.appendChild(ul);
+  }
+  function download(name, b64, mime) {
+    var bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var a = el('a'); a.href = URL.createObjectURL(new Blob([bytes], {type: mime}));
+    a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  var RENDER = {
+    render_deadlines_card: function (d) {
+      var c = card('UPCOMING (' + d.window_days + ' DAYS)');
+      list(c, d.items, function (it) {
+        var li = el('li', null, '#' + it.id + ' ' + (it.course ? '[' + it.course + '] ' : '') + it.title + ' - ' + fmtDate(it.due_at) + (it.time_known ? '' : ' (time not given)'));
+        if (it.previous_due_at) li.appendChild(el('span', 'warn', '  moved from ' + fmtDate(it.previous_due_at)));
+        if (it.evidence_quote) li.appendChild(el('q', null, it.evidence_quote));
+        return li;
+      });
+      return c;
+    },
+    render_search_card: function (d) {
+      var c = card('SEARCH: ' + d.query);
+      list(c, d.hits, function (h) {
+        var li = el('li', h.suspicious ? 'bad' : null, '#' + h.id + ' ' + (h.course ? '[' + h.course + '] ' : '') + h.title + ' - ' + fmtDate(h.due_at) + ' (' + h.status + ')');
+        if (h.evidence_quote) li.appendChild(el('q', null, h.evidence_quote));
+        return li;
+      });
+      return c;
+    },
+    render_opportunities_card: function (d) {
+      var c = card('OPPORTUNITIES');
+      list(c, d.opportunities, function (o) {
+        var li = el('li', null, '#' + o.id + ' ' + o.name + (o.organiser ? ' (' + o.organiser + ')' : '') + ' - ' + (o.deadline || 'no deadline') + ' - fit ' + (o.fit_score === null ? '-' : o.fit_score) + ' - ' + o.status);
+        if (o.official_url) li.appendChild(el('q', null, 'link (not opened): ' + o.official_url));
+        return li;
+      });
+      return c;
+    },
+    render_plan_card: function (d) { var c = card(d.horizon_days + '-DAY STUDY PLAN'); c.appendChild(el('pre', null, d.markdown)); return c; },
+    render_finance_card: function (d) {
+      var c = card('FINANCE VAULT (aggregates only)'), p = d.panel || {};
+      c.appendChild(el('div', p.configured ? 'good' : 'warn', p.configured ? 'Vault configured' : 'Not configured: ' + (p.reason || '')));
+      if (p.summary) kv(p.summary, c);
+      if (p.vault) kv(p.vault, c);
+      return c;
+    },
+    render_compliance_card: function (d) {
+      var c = card('DATA-PROTECTION SELF-CHECK: ' + d.score);
+      list(c, d.checks, function (k) {
+        var li = el('li', k.passed ? 'good' : 'bad', (k.passed ? 'PASS ' : 'FAIL ') + k.id + ' - ' + k.control);
+        if (k.references && k.references.length) li.appendChild(el('q', null, 'maps to: ' + k.references.join(', ')));
+        return li;
+      });
+      if (d.disclaimer) c.appendChild(el('div', 'muted', d.disclaimer));
+      return c;
+    },
+    render_t3_blocked_card: function (d) {
+      var c = card('BLOCKED (T3): ' + d.attempted_action, 't3');
+      c.appendChild(el('div', null, d.safe_t2_alternative));
+      return c;
+    },
+    render_t2_approval_card: function (d) { return approvalCard(d); }
+  };
+  function genericCard(name, d) {
+    var c = card(name.replace(/^render_/, '').replace(/_/g, ' ').toUpperCase());
+    if (d && d.message) c.appendChild(el('pre', null, d.message)); else kv(d, c);
+    return c;
+  }
+
+  function approvalCard(d) {
+    var c = card('NEEDS YOUR APPROVAL (T2): ' + d.action_type.replace(/_/g, ' '), 't2');
+    c.appendChild(el('div', null, d.diff_summary));
+    if (d.arguments && d.arguments.bound_url) c.appendChild(el('q', null, 'exact link: ' + d.arguments.bound_url));
+    if (d.expires_at) {  // Unix seconds from the approval broker
+      var exp = new Date(d.expires_at * 1000);
+      c.appendChild(el('div', 'muted', 'expires at ' + exp.toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'})));
+    }
+    var row = el('div', 'btns'), ok = el('button', 'ok', 'Approve'), no = el('button', 'no', 'Cancel');
+    ok.type = no.type = 'button';
+    row.appendChild(ok); row.appendChild(no); c.appendChild(row);
+    var status = c.appendChild(el('div', 'muted'));
+    function finish(text, cls) {
+      ok.disabled = no.disabled = true; status.className = cls || 'muted'; status.textContent = text;
+      c.appendChild(status);  // keep the outcome line under any result
+    }
+    function confirm(ack) {
+      ok.disabled = no.disabled = true; status.className = 'muted'; status.textContent = 'Running...';
+      fetch('/api/approvals/confirm', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({token_id: d.token_id, signature: d.signature, action_type: d.action_type,
+                              target: d.target, arguments: d.arguments, diff_acknowledged: !!ack})
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (body) { return {status: r.status, body: body}; });
+      }).then(function (res) {
+        if (res.status === 428) {  // approved too fast after another one: ask for a deliberate second click
+          status.className = 'warn'; status.textContent = 'You approved another action seconds ago. Read the action above, then confirm.';
+          ok.textContent = 'I checked it - approve'; ok.disabled = no.disabled = false;
+          ok.onclick = function () { confirm(true); };
+          return;
+        }
+        if (res.status !== 200) { finish('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'bad'); return; }
+        showResult(c, res.body.result || {}); finish(res.body.result && res.body.result.ok === false ? 'Finished with a problem (see above).' : 'Approved and done.', res.body.result && res.body.result.ok === false ? 'warn' : 'good');
+      }).catch(function (e) { finish('Network error: ' + e.message, 'bad'); });
+    }
+    ok.onclick = function () { confirm(false); };
+    no.onclick = function () { finish('Cancelled. Nothing was done.'); };
+    return c;
+  }
+  function showResult(c, r) {
+    if (r.message) c.appendChild(el('pre', null, r.message));
+    if (r.ics_base64 && r.filename) {
+      var b = el('button', null, 'Download ' + r.filename); b.type = 'button';
+      b.onclick = function () { download(r.filename, r.ics_base64, 'text/calendar'); };
+      var row = el('div', 'btns'); row.appendChild(b); c.appendChild(row);
+      download(r.filename, r.ics_base64, 'text/calendar');
+    }
+    if (r.draft) {
+      c.appendChild(el('pre', null, r.draft));
+      var cp = el('button', null, 'Copy draft'); cp.type = 'button';
+      cp.onclick = function () { navigator.clipboard && navigator.clipboard.writeText(r.draft).then(function () { cp.textContent = 'Copied'; }); };
+      var row2 = el('div', 'btns'); row2.appendChild(cp); c.appendChild(row2);
+      c.appendChild(el('div', 'muted', 'Not sent. Paste it into Outlook yourself.'));
+    }
+  }
+
+  function handle(ev, st) {
+    switch (ev.type) {
+      case 'TEXT_MESSAGE_START': st.text[ev.messageId] = add(el('div', 'msg bot', '')); break;
+      case 'TEXT_MESSAGE_CONTENT': if (st.text[ev.messageId]) st.text[ev.messageId].textContent += ev.delta; break;
+      case 'TOOL_CALL_START': st.tools[ev.toolCallId] = {name: ev.toolCallName, args: ''}; break;
+      case 'TOOL_CALL_ARGS': if (st.tools[ev.toolCallId]) st.tools[ev.toolCallId].args += ev.delta; break;
+      case 'TOOL_CALL_END':
+        var t = st.tools[ev.toolCallId]; if (!t) break;
+        var data = {}; try { data = JSON.parse(t.args || '{}'); } catch (e) { data = {raw: t.args}; }
+        add((RENDER[t.name] || function (d) { return genericCard(t.name, d); })(data));
+        break;
+      case 'RUN_ERROR': add(el('div', 'msg err', 'Error: ' + (ev.message || 'unknown'))); break;
+    }
+  }
+
+  function ask(text) {
+    text = (text || '').trim(); if (!text) return;
+    add(el('div', 'msg user', text));
+    input.value = ''; send.disabled = true;
+    var thinking = add(el('div', 'msg bot muted', 'Thinking...'));
+    var runId = 'run_' + Math.random().toString(36).slice(2, 10);
+    fetch('/api/ag-ui', {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
+      body: JSON.stringify({threadId: threadId, runId: runId, state: {}, tools: [], context: [], forwardedProps: {},
+                            messages: [{id: 'u_' + runId, role: 'user', content: text}]})
+    }).then(function (r) {
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}}, first = true;
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) return;
+          buf += dec.decode(res.value, {stream: true});
+          var parts = buf.split('\n\n'); buf = parts.pop();
+          parts.forEach(function (block) {
+            var data = block.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })
+                            .map(function (l) { return l.slice(5).trim(); }).join('\n');
+            if (!data) return;
+            if (first) { thinking.remove(); first = false; }
+            try { handle(JSON.parse(data), st); } catch (e) { /* skip a malformed frame */ }
+          });
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function (e) {
+      thinking.remove(); add(el('div', 'msg err', 'Could not reach the local workspace: ' + e.message));
+    }).then(function () { if (thinking.parentNode) thinking.remove(); send.disabled = false; input.focus(); });
+  }
+
+  form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
+  Array.prototype.forEach.call(document.querySelectorAll('#chat-chips button'), function (b) {
+    b.addEventListener('click', function () { ask(b.textContent); });
+  });
+  add(el('div', 'msg bot', 'Hi! Ask about deadlines, opportunities, your study plan or your finances. I only read your local data.'));
 })();
 </script>
 </body>

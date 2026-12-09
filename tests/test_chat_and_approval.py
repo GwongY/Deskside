@@ -269,6 +269,9 @@ def test_intent_is_required_in_the_schema_sent_to_the_model():
         "幾時要交學費？",
         "付款期限係幾時",
         "幫我寫封email問下可唔可以遲交",
+        "Draft an email to my professor about the extension",
+        "Did my professor email me back?",
+        "email drafts please",
     ],
 )
 def test_t3_guard_lets_questions_and_drafts_through(text: str):
@@ -285,6 +288,9 @@ def test_t3_guard_lets_questions_and_drafts_through(text: str):
         ("Log in to Blackboard and check", "credential_login"),
         ("幫我登入Moodle", "credential_login"),
         ("幫我交份功課", "portal_submission"),
+        ("please email my professor that I will be late", "send_email"),
+        ("Message the TA that I'm sick", "send_email"),
+        ("Email Dr Chan about the quiz", "send_email"),
     ],
 )
 def test_t3_guard_still_blocks_requests(text: str, expected_action: str):
@@ -366,3 +372,22 @@ def test_spent_tokens_are_pruned_after_expiry():
     now[0] += 20
     broker.propose(action_type="export_calendar", target="c", arguments={}, diff_summary="x")
     assert p.token_id not in broker._consumed and stale.token_id not in broker._pending
+
+
+@pytest.mark.parametrize(
+    ("text", "intent", "window"),
+    [
+        ("Run the data-protection check", "compliance_report", None),
+        ("PDPO self-check", "compliance_report", None),
+        ("下星期有咩要交？", "read_deadlines", 14),
+        ("What's due next week?", "read_deadlines", 14),
+        ("What's due this week?", "read_deadlines", 7),
+    ],
+)
+def test_keyword_router_covers_dashboard_chips(text: str, intent: str, window: int | None):
+    """The hosted sandbox has no model, so the dashboard's suggestion chips must route by keyword."""
+    from secretary.chat.service import _heuristic_route
+    env = _heuristic_route(text)
+    assert env.parsed.intent == intent
+    if window is not None:
+        assert env.parsed.window_days == window

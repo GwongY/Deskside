@@ -82,7 +82,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
-│   ├── chat/               # unified chat: intents, service, agui_stream (POST /ag-ui)
+│   ├── chat/               # unified chat: intents, service, agui_stream (POST /api/ag-ui)
 │   ├── compliance.py       # PDPO/PCPD/TC260 self-check, decommission_wipe
 │   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist, approval_token
 │   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL), finance_db.py
@@ -95,7 +95,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 ├── desktop/                # Tauri v2 desktop shell
 ├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
 ├── scripts/                # generate_fixtures.py, seed_sim_workstation.py
-└── docs/                   # SPEC.md, ARCHITECTURE.md, submission/
+└── docs/                   # HANDOFF.md (open work), SPEC.md, ARCHITECTURE.md, UNIFIED_APP_SPEC.md, submission/
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
@@ -115,7 +115,7 @@ Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mai
 mail past the fixed guards, untrusted-wrapped, fails open); `pipeline/briefing.py` (digest summary from SQLite facts,
 rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
 the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
-**Built by Gemini 21 Nov from `docs/prompts/gemini_features_123.md`, reviewed and fixed:**
+**Built by Gemini 21 Nov, reviewed and fixed:**
 `eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`, rates None
 not 1.0); `pipeline/live_scout.py` + `/scout` (check_url, IP-pinned fetch with SNI, manual
 redirects that may not leave the approved host, 200 KB, `scout_url` T2 action with
@@ -126,9 +126,9 @@ redirects that may not leave the approved host, 200 KB, `scout_url` T2 action wi
 
 **Finance Vault, Private Cortex, AXON dashboard (Phases 7–9, 9 Dec):** see AGENTS.md; finance data lives in a separate
 `data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
-Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `HANDOFF.md`.
-**Unified app v2 (10 Dec, from `unified_student_app_architecture_spec.md`):** `secretary/chat/` (intents,
-`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback) and
+Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `docs/HANDOFF.md`.
+**Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
+`service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
 `safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
 link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
 fetching). `store/finance_db.py`: SQLCipher whole-file encryption (`vault` extra), key sealed by DPAPI
@@ -138,7 +138,7 @@ AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` c
 `pipeline/deadlines.resolve_relative_date` (EN/TC/Cantonese). `sandbox/hosted.py`
 (`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
 `Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
-The dashboard page has no chat panel yet (API only).
+The dashboard page has a chat panel (top of `static/index.html`): plain-text rendering only, T2 Approve/Cancel cards, `.ics` download, draft copy.
 
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
 would skip 3 of them (counts only, no answer key yet). The Gmail

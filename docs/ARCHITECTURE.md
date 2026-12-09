@@ -58,7 +58,7 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
     participant U as Student (workspace / desktop)
-    participant R as AG-UI router (POST /ag-ui)
+    participant R as AG-UI router (POST /api/ag-ui)
     participant M as Local LLM / keyword fallback
     participant S as UnifiedChatService
     participant B as Approval broker (HMAC)
@@ -71,7 +71,7 @@ sequenceDiagram
         R->>S: resolve one exact target id, bind arguments (scout: normalised bound_url)
         R->>B: propose -> signed single-use token over the exact arguments
         B-->>U: approval card
-        U->>B: POST /approvals/confirm (token)
+        U->>B: POST /api/approvals/confirm (token)
         B->>S: execute only if signature, expiry and single use hold
         S->>S: scout: re-check bound_url == current link, else refuse
     end

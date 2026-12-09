@@ -17,7 +17,7 @@ chrome-profile/
 eval/real_gold.jsonl
 eval/real_log.csv
 eval/real_review.csv
-HANDOFF.private.md
+docs/HANDOFF.private.md
 training/
 desktop/
 proactive_kit/
