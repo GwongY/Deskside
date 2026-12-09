@@ -19,6 +19,8 @@ dependencies = [
   "uvicorn>=0.32",
   "websockets>=13.0",  # live /ws/telemetry and /ws/graph (otherwise the page falls back to polling)
   "ag-ui-protocol>=1.0,<2",  # code is written against the 1.0 event classes
+  "pymupdf>=1.24",     # PDF attachments and bank statements (collectors/attachments.py)
+  "holidays>=0.60",    # HK public holidays for working-day deadlines (pipeline/deadlines.py)
 ]
 
 [project.optional-dependencies]
