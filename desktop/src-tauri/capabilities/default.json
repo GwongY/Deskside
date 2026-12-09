@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Boot screen only. The workspace page (http://127.0.0.1) is remote content and gets no Tauri IPC.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

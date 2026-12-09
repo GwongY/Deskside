@@ -1,0 +1,25 @@
+# Real student data, secrets and local artefacts must never enter the image.
+.git
+.github
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.env
+.env.*
+data/
+recon/
+chrome-profile/
+**/*.db
+**/*.db-*
+**/*.key
+eval/real_gold.jsonl
+eval/real_log.csv
+eval/real_review.csv
+HANDOFF.private.md
+training/
+desktop/
+proactive_kit/
+tests/
+docs/

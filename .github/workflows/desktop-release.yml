@@ -1,0 +1,108 @@
+name: Build Desktop Installers (Windows & macOS)
+
+# Runs only when you push a v* tag or start it by hand; nothing is published anywhere:
+# the installers are kept as workflow artifacts (unsigned).
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    name: Offline tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and run the offline suite
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,vault]"
+          pytest -q
+
+  build-desktop:
+    name: Build ${{ matrix.label }}
+    needs: offline-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows (x64)
+            data_sep: ";"
+            exe: ".exe"
+          - os: macos-latest
+            label: macOS (Apple Silicon)
+            data_sep: ":"
+            exe: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Install Python deps and PyInstaller (regular install, not editable)
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[vault]" pyinstaller
+
+      - name: Freeze the backend and name it for Tauri's externalBin
+        shell: bash
+        run: |
+          TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+          pyinstaller --onefile --name secretary-backend --distpath dist-backend --paths . \
+            --add-data "secretary/dashboard/static${{ matrix.data_sep }}secretary/dashboard/static" \
+            --hidden-import uvicorn.logging \
+            --hidden-import uvicorn.loops.auto \
+            --hidden-import uvicorn.protocols.http.auto \
+            --hidden-import uvicorn.protocols.websockets.auto \
+            --hidden-import uvicorn.lifespan.on \
+            --hidden-import websockets \
+            --collect-submodules holidays \
+            --collect-data tzdata \
+            --collect-all ag_ui \
+            desktop/backend_entry.py
+          mkdir -p desktop/src-tauri/binaries
+          mv "dist-backend/secretary-backend${{ matrix.exe }}" \
+             "desktop/src-tauri/binaries/secretary-backend-${TRIPLE}${{ matrix.exe }}"
+          # smoke test: the frozen CLI starts and prints its help
+          "desktop/src-tauri/binaries/secretary-backend-${TRIPLE}${{ matrix.exe }}" --help > /dev/null
+
+      - name: Generate app icons
+        working-directory: desktop
+        run: cargo tauri icon app-icon.png
+
+      - name: Build the Tauri bundle
+        working-directory: desktop
+        run: cargo tauri build --config src-tauri/tauri.ci.bundle.json
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: campus-secretary-${{ matrix.os }}
+          path: |
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error

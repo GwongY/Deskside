@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Campus Secretary</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b101b;color:#e5eefc;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:grid;place-items:center}
+  .box{max-width:460px;padding:24px 28px;border:1px solid #24324c;border-radius:14px;background:#111827;text-align:center}
+  h1{margin:0 0 8px;font-size:17px;letter-spacing:.03em}
+  p{margin:0;color:#95a8c8;font-size:13px}
+  .dot{width:10px;height:10px;border-radius:999px;background:#4de2ff;margin:0 auto 14px;animation:p 1.2s ease-in-out infinite}
+  .err{margin-top:14px;padding:10px 12px;border-radius:8px;background:#2a0d17;border:1px solid #ff6b86;color:#ffb3c1;font:12px ui-monospace,SFMono-Regular,Consolas,monospace;text-align:left;display:none;white-space:pre-wrap;word-break:break-word;max-height:40vh;overflow:auto}
+  @keyframes p{50%{opacity:.25;transform:scale(.85)}}
+  @media (prefers-reduced-motion: reduce){.dot{animation:none}}
+</style>
+</head>
+<body>
+  <div class="box" role="status" aria-live="polite">
+    <div class="dot" id="dot"></div>
+    <h1>Campus Secretary</h1>
+    <p id="msg">Starting the local workspace on 127.0.0.1…</p>
+    <div class="err" id="err"></div>
+  </div>
+  <script>
+    // The Rust side calls this (it may also set window.__bootError before the page finished loading).
+    window.__showBootError = function (detail) {
+      document.getElementById('dot').style.background = '#ff6b86';
+      document.getElementById('dot').style.animation = 'none';
+      document.getElementById('msg').textContent = 'Could not start the local Python workspace.';
+      var e = document.getElementById('err');
+      e.textContent = String(detail || 'Unknown startup error');
+      e.style.display = 'block';
+    };
+    if (window.__bootError) window.__showBootError(window.__bootError);
+  </script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: campus-secretary-judge-sandbox
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: DATA_LABEL
+        value: simulated
+      # Render's edge (Cloudflare) sets True-Client-IP to the visitor's address; the last
+      # X-Forwarded-For entry is Render's own load balancer, so without this every visitor
+      # would share one rate-limit bucket.
+      - key: SANDBOX_CLIENT_IP_HEADER
+        value: True-Client-IP
