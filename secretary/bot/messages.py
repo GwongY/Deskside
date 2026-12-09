@@ -217,25 +217,28 @@ def build_status(conn: sqlite3.Connection, *, tz: ZoneInfo, model: str, data_lab
     return fit_message("\n".join(lines))
 
 
-def build_opps(opps: list[Opportunity]) -> str:
+def build_opps(opps: list[Opportunity], *, badges: dict[int, str] | None = None) -> str:
     """List tracked opportunities."""
     if not opps:
         return "No opportunities yet. They appear here as mail about competitions, scholarships and internships arrives."
     lines = [f"**Discovered Opportunities ({len(opps)})**"]
     for opp in opps:
         fit = f"[fit {int(opp.fit_score * 100)}%] " if opp.fit_score is not None else ""
+        badge = f" {badges[opp.id]}" if (badges and opp.id in badges) else ""
         dl = opp.deadline.strftime("%d %b %Y") if opp.deadline else "TBD"
-        lines.append(f"• #{opp.id} {fit}**{esc(opp.name)}** (status: {opp.status}, deadline: {dl})")
+        lines.append(f"• #{opp.id} {fit}**{esc(opp.name)}**{badge} (status: {opp.status}, deadline: {dl})")
     lines.append("\nUse `/opp <id>` for the card, `/interested <id>` to track one.")
     return fit_message("\n".join(lines))
 
 
-def build_opp_card(opp: Opportunity) -> str:
+def build_opp_card(opp: Opportunity, *, eligibility_badge: str | None = None) -> str:
     """Build full detailed card for a single opportunity."""
     lines = [
         f"🏆 **{esc(opp.name)}**",
         f"Organiser: {esc(opp.organiser or 'Unknown')}",
     ]
+    if eligibility_badge:
+        lines.append(f"Eligibility: **{esc(eligibility_badge)}**")
     if opp.official_url:
         # From the mail, not checked: <...> stops Discord previewing it. Never call it official.
         lines.append(f"Link in the mail (not checked, open with care): <{opp.official_url.replace('>', '')}>")
@@ -267,11 +270,18 @@ def build_opp_card(opp: Opportunity) -> str:
 
 
 def build_plan_report(report: dict, *, tz: ZoneInfo) -> str:
-    """Build workload view with clashes and suggested prep blocks."""
+    """Build workload view with crunch clusters, clashes, and suggested prep blocks."""
     lines = [
         f"**Workload Plan ({report['items_count']} deadlines in window)**",
         f"Overall Load: **{report['load_level'].upper()}**",
     ]
+
+    if report.get("crunch_clusters"):
+        lines.append("\n**🔥 72h Crunch Clusters:**")
+        for cl in report["crunch_clusters"]:
+            w0 = cl["window_start"].strftime("%d %b")
+            w1 = cl["window_end"].strftime("%d %b")
+            lines.append(f"• {cl['count']} deadlines ({w0} – {w1}): {', '.join(esc(t) for t in cl['titles'][:4])}")
 
     if report.get("clashes"):
         lines.append("\n**⚠️ Schedule Clashes:**")
@@ -285,6 +295,49 @@ def build_plan_report(report: dict, *, tz: ZoneInfo) -> str:
             course = f" ({esc(b['course'])})" if b.get("course") else ""
             lines.append(f"• **{esc(b['title'])}**{course} — {t} ({b['duration_hours']}h block)")
 
+    return fit_message("\n".join(lines))
+
+
+def build_search_results(query: str, rows: list[sqlite3.Row], *, tz: ZoneInfo) -> str:
+    if not rows:
+        return f"No stored items matched `{esc(query)}`."
+    lines = [f"**Search results for `{esc(query)}` ({len(rows)})**"]
+    for r in rows:
+        course = f"[{esc(r['course'])}] " if r["course"] else ""
+        due = _local(r["due_at"], tz).strftime("%a %d %b %H:%M" if r["time_known"] else "%a %d %b") if r["due_at"] else "no due date"
+        lines.append(f"• #{r['id']} {course}**{esc(r['title'])}** — {due} ({r['type']}, {r['status']})")
+    return fit_message("\n".join(lines))
+
+
+def build_audit_card(
+    row: sqlite3.Row,
+    *,
+    tz: ZoneInfo,
+    chain_ok: bool,
+    chain_count: int,
+    revisions: list[sqlite3.Row],
+    chain_rows: list[sqlite3.Row],
+) -> str:
+    due = _local(row["due_at"], tz).strftime("%Y-%m-%d %H:%M" if row["time_known"] else "%Y-%m-%d") if row["due_at"] else "none"
+    chain_badge = f"✅ Valid ({chain_count} entries)" if chain_ok else f"❌ Tampered at #{chain_count}"
+    lines = [
+        f"**Audit Trail — Item #{row['id']}**",
+        f"• Title: **{esc(row['title'])}** ({esc(row['type'])}, status: {esc(row['status'])})",
+        f"• Source: {esc(row['source_name'])} ({esc(row['kind'])}) | Due: {due}",
+        f"• Suspicious: {'Yes' if row['suspicious'] else 'No'} | Hash Chain: {chain_badge}",
+        f"• Verbatim Quote: `{esc(row['evidence_quote'][:240])}`",
+    ]
+    if revisions:
+        lines.append("• Revisions:")
+        for rev in revisions[:5]:
+            lines.append(
+                f"  - {rev['prev_due_date']} {rev['prev_due_time'] or ''} -> "
+                f"{rev['new_due_date']} {rev['new_due_time'] or ''} (authority={rev['source_authority']})"
+            )
+    if chain_rows:
+        lines.append("• Recent Graph Nodes:")
+        for ch in chain_rows[:5]:
+            lines.append(f"  - `{esc(ch['node_name'])}` [{esc(ch['tier'])}] {esc(ch['status'])} ({ch['latency_ms']}ms)")
     return fit_message("\n".join(lines))
 
 

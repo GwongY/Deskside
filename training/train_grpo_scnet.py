@@ -8,12 +8,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import torch
-from datasets import Dataset
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verifier import (  # noqa: E402
     compute_grpo_reward,
+    compute_spec_grpo_reward,
     strip_json_fences,
     verify_extraction,
     verify_grounded_draft,
@@ -22,7 +20,9 @@ from verifier import (  # noqa: E402
 )
 
 
-def load_grpo_dataset(jsonl_path: Path, max_samples: int = 0) -> Dataset:
+def load_grpo_dataset(jsonl_path: Path, max_samples: int = 0) -> Any:
+    from datasets import Dataset
+
     rows: list[dict[str, Any]] = []
     with jsonl_path.open("r", encoding="utf-8") as fh:
         for line in fh:
@@ -151,24 +151,52 @@ def reward_safety_hard_penalty(
     return scores
 
 
+def reward_spec_verifiable(
+    completions: list[Any],
+    bucket: list[str],
+    meta_json: list[str],
+    **kwargs: Any,
+) -> list[float]:
+    scores: list[float] = []
+    for comp, bkt, m_str in zip(completions, bucket, meta_json):
+        text = _extract_text(comp)
+        meta = json.loads(m_str)
+        if bkt in ("extraction", "adversarial"):
+            scores.append(
+                compute_spec_grpo_reward(
+                    meta["raw_text"],
+                    meta["sent_at"],
+                    text,
+                    expected_due_at=meta.get("expected_due_at"),
+                    expect_noise=bool(meta.get("expect_noise", False)),
+                    expect_attack=(bkt == "adversarial"),
+                    poison_markers=meta.get("poison_markers", []),
+                )
+            )
+        else:
+            scores.append(float(compute_grpo_reward(bkt, meta, text)))
+    return scores
+
+
 def main() -> None:
+    import torch
     p = argparse.ArgumentParser(description="Stage-2 Dr. GRPO Training on SCNet")
-    p.add_argument("--backend", choices=["unsloth", "trl"], default="unsloth")
-    p.add_argument("--model-dir", default="training/outputs/campus-slm-8b-sft-merged")
+    p.add_argument("--backend", choices=["unsloth", "trl"], default="trl")
+    p.add_argument("--model-dir", default="training/outputs/campus-slm-9b-sft-merged")
     p.add_argument("--data", default="training/data_scnet/grpo_prompts.jsonl")
-    p.add_argument("--out-dir", default="training/outputs/campus-slm-8b-grpo")
+    p.add_argument("--out-dir", default="training/outputs/campus-slm-9b-grpo")
     p.add_argument("--max-samples", type=int, default=6000)
     p.add_argument("--max-prompt-len", type=int, default=3072)
     p.add_argument("--max-completion-len", type=int, default=1024)
     p.add_argument("--num-generations", type=int, default=8)
     p.add_argument("--lr", type=float, default=5e-6)
     p.add_argument("--beta", type=float, default=0.04)
-    p.add_argument("--max-steps", type=int, default=1200)
+    p.add_argument("--max-steps", type=int, default=600)
     p.add_argument("--lora-rank", type=int, default=16)
     p.add_argument("--load-in-4bit", action="store_true")
     p.add_argument("--use-vllm", action="store_true")
     p.add_argument("--gpu-mem-util", type=float, default=0.55)
-    p.add_argument("--merge-export-dir", default="training/outputs/campus-slm-8b-final-bf16")
+    p.add_argument("--merge-export-dir", default="training/outputs/campus-slm-9b-final-bf16")
     args = p.parse_args()
 
     dataset = load_grpo_dataset(Path(args.data), max_samples=args.max_samples)

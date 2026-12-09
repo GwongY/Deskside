@@ -13,11 +13,42 @@ ACTIONS = {
     "cal": ("📅 Calendar", discord.ButtonStyle.primary),
     "zz": ("💤 Snooze 1 day", discord.ButtonStyle.secondary),
     "hide": ("🚫 Not relevant", discord.ButtonStyle.secondary),
+    "fix": ("✏️ Fix Date", discord.ButtonStyle.secondary),
+    "opt": ("🏷️ Mark Optional", discord.ButtonStyle.secondary),
 }
 MAX_ITEMS = 5  # Discord allows 5 rows of buttons per message
 
 
-class ItemButton(discord.ui.DynamicItem[discord.ui.Button], template=r"sec:(?P<act>done|cal|zz|hide):(?P<id>[0-9]{1,12})"):
+class FixDateModal(discord.ui.Modal):
+    """Owner modal to correct an item's due date/time and log preference feedback."""
+
+    due_date = discord.ui.TextInput(
+        label="Due Date (YYYY-MM-DD)",
+        placeholder="2026-12-15",
+        required=True,
+        max_length=10,
+    )
+    due_time = discord.ui.TextInput(
+        label="Due Time (HH:MM, leave blank if untimed)",
+        placeholder="23:59",
+        required=False,
+        max_length=5,
+    )
+
+    def __init__(self, item_id: int) -> None:
+        super().__init__(title=f"Fix Date for Item #{item_id}")
+        self.item_id = item_id
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.client.handle_fix_date_modal(
+            interaction,
+            self.item_id,
+            str(self.due_date.value),
+            str(self.due_time.value or ""),
+        )
+
+
+class ItemButton(discord.ui.DynamicItem[discord.ui.Button], template=r"sec:(?P<act>done|cal|zz|hide|fix|opt):(?P<id>[0-9]{1,12})"):
     def __init__(self, act: str, item_id: int) -> None:
         label, style = ACTIONS[act]
         super().__init__(discord.ui.Button(label=f"{label} #{item_id}", style=style,
@@ -43,4 +74,14 @@ def item_view(item_ids: list[int], *, calendar: bool = True) -> discord.ui.View 
             button = ItemButton(act, item_id)
             button.item.row = row
             view.add_item(button)
+    return view
+
+
+def deadline_card_view(item_id: int) -> discord.ui.View:
+    """Extended single-item action row including Fix Date modal trigger and Mark Optional."""
+    view = discord.ui.View(timeout=None)
+    for act in ("done", "cal", "fix", "opt", "hide"):
+        button = ItemButton(act, item_id)
+        button.item.row = 0
+        view.add_item(button)
     return view

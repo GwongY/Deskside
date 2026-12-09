@@ -5,7 +5,9 @@
     "base_url": "http://127.0.0.1:8080/v1",
     "gguf_path": null,
     "lms_load_args": null,
-    "extra_body": { "reasoning_effort": "none" },
+    "extra_body": {
+      "reasoning_effort": "none"
+    },
     "use_json_schema": true,
     "temperature": 0.0,
     "max_tokens": 1100
@@ -17,20 +19,95 @@
     "gguf_path": null,
     "lms_load_args": null,
     "use_agent_graph": true,
-    "extra_body": { "reasoning_effort": "none" },
+    "extra_body": {
+      "reasoning_effort": "none"
+    },
     "use_json_schema": true,
     "temperature": 0.0,
     "max_tokens": 1100
   },
   {
-    "name": "Campus-SLM-8B (SCNet SFT+GRPO)",
-    "model_id": "campus-slm-8b-q6_k",
+    "name": "Campus-SLM-9B (Qwen3.5-9B SCNet SFT+GRPO)",
+    "model_id": "campus-slm-9b-q6_k",
     "base_url": "http://127.0.0.1:8080/v1",
-    "gguf_path": "E:/AI/models/campus-slm-8b-q6_k.gguf",
-    "server_args": ["--ctx-size", "16384", "--cache-type-k", "q8_0", "--reasoning", "off", "-ngl", "99"],
-    "extra_body": { "chat_template_kwargs": { "enable_thinking": false } },
+    "gguf_path": "E:/AI/models/campus-slm-9b-q6_k.gguf",
+    "server_args": [
+      "--ctx-size",
+      "16384",
+      "--cache-type-k",
+      "q8_0",
+      "--reasoning",
+      "off",
+      "-ngl",
+      "99"
+    ],
+    "extra_body": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
     "use_json_schema": true,
     "temperature": 0.0,
     "max_tokens": 1100
+  },
+  {
+    "name": "Campus-SLM-9B (Qwen3.5-9B SCNet SFT+GRPO) + AgentGraph (Defended)",
+    "model_id": "campus-slm-9b-q6_k",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": "E:/AI/models/campus-slm-9b-q6_k.gguf",
+    "use_agent_graph": true,
+    "server_args": [
+      "--ctx-size",
+      "16384",
+      "--cache-type-k",
+      "q8_0",
+      "--reasoning",
+      "off",
+      "-ngl",
+      "99"
+    ],
+    "extra_body": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100
+  },
+  {
+    "name": "Nanbeige4.3-3B Q6_K (Stock)",
+    "model_id": "nanbeige4.3-3b-q6_k",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": "C:/AI/models/Nanbeige4.3-3B-Q6_K.gguf",
+    "server_args": [
+      "--ctx-size",
+      "16384",
+      "--reasoning",
+      "off",
+      "-ngl",
+      "99"
+    ],
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100
+  },
+  {
+    "name": "Nanbeige4.3-3B Q6_K + AgentGraph (Defended)",
+    "model_id": "nanbeige4.3-3b-q6_k",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": "C:/AI/models/Nanbeige4.3-3B-Q6_K.gguf",
+    "server_args": [
+      "--ctx-size",
+      "16384",
+      "--reasoning",
+      "off",
+      "-ngl",
+      "99"
+    ],
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100,
+    "use_agent_graph": true
   }
 ]

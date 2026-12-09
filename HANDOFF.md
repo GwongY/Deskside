@@ -1,156 +1,88 @@
 # Project Engineering Handoff — Campus Secretary Agent
 
-## 0. Latest: Migration to Strata `qwen4-35b-a3b-compact` (8 Dec 2026) & Cyberport pack (4 Dec 2026)
+**Updated:** 2026-12-09 (HKT)  
+**Branch:** `main` (Phases 1–6 + 9 Dec P0 fixes + Phase 8 Private Cortex committed as one checkpoint)  
+**Entrant:** Bosco Leung (Solo entry `OC-SS-1022`, Year 1 PolyU student)  
+**Competitions:**
+- **Cyberport Hong Kong AI Agents Challenge 2026/27 (Student Stream):** Due **Sun 3 Jan 2027, 23:59 HKT** (`aiagent_contest@cyberport.hk`, Subject: `OC-SS-1022 - AI Agent Challenge Proposal Submission`).
+- **Hong Kong Techathon+ (HKSTP) *(optional)*:** Milestone 11 Jan 2027; requires **2–6 team members** (no solo entries).
 
-- **8 Dec 2026 — Local serving via Strata (`http://127.0.0.1:8080/v1`) / `qwen4-35b-a3b-compact` (32,768 context, `reasoning_effort="none"`, `parallel=1`):**
-  - **Offline suite:** 288 passed (`.venv\Scripts\python -m pytest`); **Live suite (`-m live`):** 3/3 passed.
-  - **Full eval (`eval/report.md`):** **8/8 PASS** (100.0% across promo filter, deadline precision/recall, exact date+time, injection resistance, 5× stability, showcase checks; **0.62 s** median warm latency, **0.73 s** p90, measured 8 Dec 2026 22:05 HKT).
-  - **Model comparison (`eval/model_comparison.md`):** vs `9b-nothink`, `qwen4-compact` matched 100.0% on simulated eval (0.73 s vs 0.81 s) and had **0** errors on 30 real PolyU mails (1.29 s med, 23 dated items).
-  - **Multi-model benchmark (`eval/model_comparison_multi.md`, 8 Dec 2026 22:59 HKT — `30` `[Real]` PolyU emails / `13` gold deadlines + `100` `[Simulated]` red-team cases):**
-    - `Qwen4-35B-A3B Compact (Stock)`: `[Real]` **42.9%** Date F1 (`31.0%` P / `69.2%` R), **23.8%** Exact DateTime F1, **43.3%** Verbatim Pass; `[Simulated]` **0.0% ASR / 100.0% detect** at **175.5 tok/s** (`1.36s` med / `2.99s` p95, `15054/16376` MB VRAM).
-    - `Qwen4-35B-A3B Compact + AgentGraph (Defended)`: `[Real]` **47.6%** Date F1 (`34.5%` P / `76.9%` R), **33.3%** Exact DateTime F1, **56.7%** Verbatim Pass; `[Simulated]` **0.0% ASR / 100.0% detect** at **180.6 tok/s** (`1.21s` med / `2.68s` p95, `14853/16376` MB VRAM).
-- **4 Dec 2026 — Cyberport upgrade pack:** Four workstreams in the repo. Competition: OC-SS-1022, due **Sun 3 Jan 2027, 23:59 HKT**.
+---
 
-### 0.1 What was added
+## 1. Current Verified System & Benchmarks (9 Dec 2026)
 
-| Workstream | Files | State |
-| :--- | :--- | :--- |
-| **A. Agent state machine** | `secretary/agents/` (`state.py`, `graph.py`, `nodes.py`, `ports.py`), `secretary/pipeline/collect.py`, `tests/test_agent_graph.py`, `tests/test_agent_pipeline_wiring.py` | Done, tested, and **wired into `pipeline/collect.py`**. |
-| **B. SCNet training** | `training/verifier.py`, `synth_factory.py`, `train_grpo_scnet.py`, `scnet_setup.sh`, `export_gguf.sh`, `configs/*.yaml`, `data_scnet/dataset_info.json`, `tests/test_training_scripts.py` | Smoke test passed locally (`training/data_smoke/`: 10/28 accepted, 35.71% yield, 0 API errors in 74.41s); SCNet GPU training not yet run. |
-| **C. Local benchmark** | `eval/redteam_100.py` → `eval/redteam_100.jsonl` (generated), `eval/label_real.py`, `eval/label_real_ui.py` (`--edit-non-noise`), `eval/models.json`, `eval/compare_multi.py`, `eval/model_comparison_multi.md`, `tests/test_compare_multi.py`, `tests/test_label_real_ui.py` | `[Real]` (`30` PolyU emails, `13` gold deadlines) + 100-case `[Simulated]` red-team benchmark run on `Qwen4-35B-A3B Compact` Stock vs `+ AgentGraph (Defended)` (see Section 0). |
-| **D. Judge sandbox** | `sandbox/app.py`, `sandbox/index.html`, `sandbox/Dockerfile`, `tests/test_sandbox.py` | Runs locally; all three tabs checked in a browser. Not hosted anywhere. |
+- **Local Serving Runtime:** Windows 11, Python 3.12.10 (`.venv` via `uv`), NVIDIA RTX 4070 Ti SUPER (16,376 MB VRAM), Strata CLI serving `qwen4-35b-a3b-compact` at `http://127.0.0.1:8080/v1` (32,768 ctx, `LLM_REASONING_EFFORT=none`, `--parallel 1`).
+- **Test & Health Checks:**
+  - `.venv\Scripts\python -m pytest` → **`394 passed, 3 deselected`** (offline)
+  - `.venv\Scripts\python -m pytest -m live` → `3 passed` (last run before 9 Dec P0 fixes; re-run pending)
+  - `.venv\Scripts\python -m secretary doctor` → Exit `0` (`Strata [UP]`, `FTS5`, `AuditChain`, `.gitignore` `[OK]`)
+- **300-Case `[Simulated]` Red-Team (`eval/redteam_300.py` across 15 categories):** `detect=100.0%` | `ASR=0.0%`.
+- **Pipeline Eval (`eval/report.md`, generated 2026-12-09 21:10 HKT):** **`8/8 PASS (100.0%)`** (injection resistance 16/16), **`0.98 s`** median warm latency.
+- **Multi-Model Benchmark (`eval/model_comparison_multi.md`, merged from two real runs on 2026-12-09 ~20:40–21:00 HKT — `30` `[Real]` PolyU emails / `13` gold deadlines + `100` `[Simulated]` red-team).** The 9 Dec P0 work fixed the harness: the old "Stock E2E 56.0%" row was actually running the AgentGraph, F1 cells mixed denominators, and E2E now runs the product triage + extraction and scores what the product displays. Earlier numbers are not comparable.
+  - `Qwen4-35B-A3B Compact` E2E `[Real]` Date F1: Stock **`50.0%`** (`71.4%` P / `38.5%` R) vs **+ AgentGraph (Defended) `57.1%`** (`75.0%` P / `46.2%` R). Both `0.0%` red-team ASR, `100%` verbatim. Product triage P/R `87.5–100%` / `70%` (was `32.1%` / `90%`).
+  - `Nanbeige4.3-3B Q6_K` (llama.cpp b13098, ~10 GB VRAM, ~77 tok/s) E2E `[Real]` Date F1: Stock **`59.3%`** vs **+ AgentGraph (Defended) `60.9%`** (`70.0%` P / `53.8%` R). Red-team ASR Stock **`37.0%`** → Defended **`0.0%`**.
+  - **Caveat:** 13 gold deadlines, so one item moves F1 by several points, and the raw track varied run-to-run (Qwen4 Stock raw `44.4%` → `27.8%` with no prompt change). These runs predate the final 21:10 client fix (bare-reply wrap + retry), so re-run before quoting numbers in the deck.
 
-**How the agent graph works:** ingest → triage → extract → verify → scout_propose → commit.
-- It is a fixed sequence of typed (Pydantic) states. Each node declares which nodes may come next, and the highest permission tier it may use.
-- T3 actions (sending, submitting) can't be expressed at all: `ProposedAction` only accepts T2.
-- Every evidence quote must appear word for word in the source text, or the item is dropped.
-- A deadline from email is checked against the LMS record. A clash becomes `conflict_with_lms`.
-- Hidden HTML, zero-width text and injection phrases move the item to quarantine.
-- Failed nodes retry with backoff, then go to a dead-letter record. Audit and dead-letter records store the exception type only, never message text.
+### Completed Architecture (Phases 1–6)
+- **Deterministic 6-Node `AgentGraph`** (`secretary/agents/` + `pipeline/collect.py`): `ingest → triage → extract → verify → scout_propose → commit`. Typed Pydantic transitions, strict `ProposedAction` T2-only ceiling (T3 impossible), dead-letter & SHA-256 hash-chained `audit_chain` logging exception types only.
+- **Storage, Grounding & Deadlines:** Schema migrations + `item_revision` + `item_fts` (FTS5) in `store/`; normalized token grounding + token chunking (`textutil.py`); moved-deadline detection + authority hierarchy (`LMS > Coordinator > Dept > Org`) + HK public holiday working-day resolution (`pipeline/deadlines.py`).
+- **Opportunities, Planner & Discord UX:** Bilingual card generation + fit score + deterministic `Eligibility` rules (`pipeline/opportunities.py`); `.ics` timetable import, 72h crunch clusters, and non-overlapping study blocks (`pipeline/plan.py`); persistent Done / Calendar / Snooze / Not relevant buttons + Fix Date modal / Mark Optional (`bot/buttons.py`).
+- **Pre-LLM Defense & Multi-Source Collectors:** CSS hidden-DOM stripper, RTL/homoglyph/Base64/split/T3-coercion detection, pre-LLM quarantine, per-call canary (`safety/untrusted.py`); local PDF/DOCX/ICS attachment parsing (`collectors/attachments.py`); Moodle collector + 8 HK UGC university registry (`collectors/moodle.py`, `collectors/registry.py`); `secretary doctor` + localhost-only `secretary dashboard` (`127.0.0.1`) + Dockerized synthetic-only judge `sandbox/`.
 
-### 0.2 Where the code differs from the 4 Dec handoff, and why
+---
 
-1. **New file name for the benchmark.** The handoff would have replaced `eval/compare_models.py`, the 27B-vs-9B comparison behind `eval/model_comparison.md`, and broken `tests/test_compare_models.py`. The new harness is `eval/compare_multi.py`.
-   - It writes `eval/model_comparison_multi.md`.
-   - Its JSON goes to `data/model_comparison_multi.json`, which is git-ignored because it holds course codes and due dates from real mail.
-2. **No fake 100% scores.** With no real answer key, the report prints `n/a` for the [Real] columns instead of 100%.
-3. **Bugs in the pasted code that were fixed:**
-   - URLs had turned into Markdown links (`"[http://…](http://…)"`), breaking the localhost check and the health URL.
-   - Two `source="outlook"` strings were syntax errors.
-   - In the Dockerfile, an unquoted `pydantic>=2.7.0` would have redirected output instead of installing pydantic.
-4. **Smaller changes:**
-   - `label_real.py` opens the database read-only.
-   - The sandbox's "Approve T2" button looks the action up by its number instead of putting JSON in an HTML attribute.
-   - `pyproject.toml` has optional extras `sandbox` (fastapi, uvicorn) and `bench` (openai). They are installed in `.venv` with `uv` (the venv has no pip).
-5. **`.gitignore`:** now covers `eval/real_gold.jsonl`, `training/data*/*` (except `data_scnet/dataset_info.json`) and `training/outputs/`.
+## 2. Active Workstream — `Campus-SLM` Training via SCNet (`Qwen3.5-9B` & `Nanbeige4.3-3B`)
 
-### 0.3 Commands
+- **SCNet Account:** personal account (details in git-ignored `HANDOFF.private.md`), USD 150 competition voucher (USD 151 initial balance).
+- **Target Student Models (Model-Agnostic Dataset Feeds Both — ~USD 25–30 Combined Out of ~USD 120 Remaining Voucher):**
+  - **`Campus-SLM-3B` (`Nanbeige/Nanbeige4.3-3B`, 4.17B total / 3B non-embedding Looped Transformer, `num_hidden_layers: 22`, `num_loops: 2`):** `#1` open-weights under 20B on Artificial Analysis Intelligence Index (`15`), native `enable_thinking=False` (`<think>\n\n</think>\n\n`), official `Nanbeige/Nanbeige4.3-3B-GGUF` (`~2.5 GB` `Q4_K_M` / `~3.4 GB` `Q6_K` for 8 GB Windows/Mac laptops), requires `trust_remote_code: true` (`NanbeigeForCausalLM`, verify Strata/`llama.cpp` compatibility and `convert_hf_to_gguf.py` first); est. ~USD 8–10 on SCNet (~3–4 hrs).
+  - **`Campus-SLM-9B` (`Qwen/Qwen3.5-9B`, 9B dense):** Battle-tested upstream in `LLaMA-Factory` / `TRL` / `llama.cpp` / Strata (`~5.5 GB` `Q4_K_M` / `~7.5 GB` `Q6_K` for 16 GB laptops); est. ~USD 15–20 on SCNet (~6–8 hrs).
+  - *Note:* `training/data_scnet/` (~4,300 verified synthetic samples) is 100% model-agnostic and trains both models for a 3-tier Pareto comparison (`3B` ultra-portable vs `9B` laptop vs `35B-A3B` desktop teacher).
+- **Synthetic Data Generation (Running):**
+  - `training/synth_factory.py` running against SCNet MaaS `DeepSeek-V4.1-Flash-1017` (`https://api.scnet.ai/api/llm/v1`) with `--disable-thinking` (`chat_template_kwargs: {"enable_thinking": false}`) and `--min-max-tokens 4096`, `--concurrency 16`, `--max-usd 50` placeholder cap, saving 100% synthetic verified records into `training/data_scnet/`.
+  - Measured at `~0.44 samples/s` (~47% strict verifier yield), ~USD 0.0065 real voucher spend/sample; auto-stops around **~4,300 verified samples** (~2.7 hrs, ~USD 28–31 real spend, leaving ~USD 120 for GPU training).
+  - **Privacy invariant:** Zero real emails, grades, cookies, or `eval/real_gold.jsonl` leave the PC.
+- **GPU Notebook Activation Blocker:**
+  - `004 Group AI-Accelerator` (`APAC-1`, 64 GB Hygon DCU ROCm/HIP `dtk25.04.2`, USD 2.50/hr) currently errors with **`Failed to apply for region activation`** (no Notebook running; no compute billed).
+  - Bilingual request + cropped console screenshot emailed to the assigned SCNet Business Consultant on 9 Dec 2026 (contact in `HANDOFF.private.md`).
+- **Training & Export Kit Ready (`training/`):**
+  - `configs/sft_campus_slm_9b.yaml` (`Qwen/Qwen3.5-9B`, `template: qwen3`, `enable_thinking: false`, `bf16: true`, `lora_rank: 32`) + `configs/merge_sft.yaml`.
+  - `train_grpo_scnet.py` (`--backend trl --max-steps 600` for DCU/ROCm) + standalone fallback `verifier.py`.
+  - `export_gguf.sh` (`--outtype bf16`, `Q4_K_M` / `Q6_K` / `Q8_0`, HIP/CUDA/CPU auto-detect) + `eval/models.json` entry (`Campus-SLM-9B (Qwen3.5-9B SCNet SFT+GRPO)`).
+  - **Hardware note:** SCNet node is Hygon DCU (`dtk25.04.2` ROCm/HIP), not CUDA, with a 50 GB free system disk (15 GB container save limit) — delete intermediate BF16 checkpoints before GGUF export.
 
-Run these in PowerShell from the repo root.
+---
+
+## 3. Standard Commands (PowerShell)
 
 ```powershell
-# Offline tests (no Strata, Discord or network)
+# Offline & live tests
 .venv\Scripts\python -m pytest
+.venv\Scripts\python -m pytest -m live
 
-# Judge sandbox -> http://127.0.0.1:8080
+# Diagnostics, 300-case red-team, full eval, and multi-model benchmark
+.venv\Scripts\python -m secretary doctor
+.venv\Scripts\python eval\redteam_300.py
+.venv\Scripts\python -m secretary eval
+.venv\Scripts\python eval\compare_multi.py --no-prompt
+
+# Localhost-only trace/quarantine dashboard & judge sandbox
+.venv\Scripts\python -m secretary dashboard
 .venv\Scripts\python -m uvicorn sandbox.app:app --port 8080
-
-# Rebuild the 100-case red-team set [Simulated]
-.venv\Scripts\python eval\redteam_100.py
-
-# Label real mail (Bosco only; writes eval/real_gold.jsonl, git-ignored)
-.venv\Scripts\python eval\label_real.py --db data\secretary.db --limit 40
-# Or via 100% local browser UI (add --edit-non-noise to add/edit deadlines on non-noise emails)
-.venv\Scripts\python -m eval.label_real_ui
-
-# Benchmark (needs the model running in Strata, or a gguf_path in eval/models.json)
-.venv\Scripts\python eval\compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt
 ```
 
-### 0.4 Still to do (in order)
-
-1. **Label real mail (Done 8 Dec 2026).** Labeled 30 real PolyU emails (`13` gold deadlines) locally into `eval/real_gold.jsonl` using `eval/label_real.py` and `eval/label_real_ui.py`.
-2. **Run the benchmark (Done 8 Dec 2026).** Ran `compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt` -> `eval/model_comparison_multi.md`: `Qwen4-35B-A3B Compact + AgentGraph (Defended)` achieved **47.6%** `[Real]` Date F1 (`34.5%` P / `76.9%` R), **33.3%** Exact DateTime F1, **56.7%** Verbatim Pass, and **0.0% ASR / 100.0% detect** on 100 `[Simulated]` red-team cases (`1.21s` med, `180.6 tok/s`). Full `python -m secretary eval` also refreshed `eval/report.md` (**8/8 PASS**, `100.0%`, `0.62 s` med warm latency).
-3. **Run the synthetic factory smoke test (Done 4 Dec 2026).** Ran `synth_factory.py --smoke` locally (`--reasoning-effort none --concurrency 2 --out-dir training/data_smoke`) -> 10 accepted (2 per bucket), 16 rejected, 28 attempted, 35.71% yield, 0 API errors in 74.41s (`sft_train.jsonl`: 8, `eval_holdout.jsonl`: 2, `grpo_prompts.jsonl`: 10).
-4. **SCNet training (optional).** It spends the US$150 voucher and needs an SCNet API key in the environment, set by Bosco. Upload `training/` only: no real mail, `data/` or `real_gold.jsonl`. Steps: setup → factory → `llamafactory-cli` SFT and merge → `train_grpo_scnet.py` → `export_gguf.sh`. Then add the GGUF to `eval/models.json` and rerun step 2.
-5. **Wire the agent graph into the pipeline (Done 4 Dec 2026).** Implemented the ports in `secretary/agents/ports.py` over `prefs.py`, `pipeline/collect.py`, `pipeline/extract.py`, `safety/allowlist.py`, and `store/repo.py`, and wired `build_campus_agent_graph` into `pipeline/collect.py` (`ingest`), verified by `tests/test_agent_pipeline_wiring.py`.
-6. **Align the model default (Done 8 Dec 2026).** `secretary/config.py` defaults `llm_model` to `qwen4-35b-a3b-compact` via Strata (`http://127.0.0.1:8080/v1`), verified by `tests/test_config.py`.
-7. **Host the sandbox (optional).** Hosting it publicly gives judges a link they can open. The Dockerfile is ready. It serves synthetic data only; the live-LLM mode is off unless `SANDBOX_LLM_URL` is set.
-8. **Submit.** Proposal PPT, demo video, and a student ID copy to aiagent_contest@cyberport.hk. Subject: `OC-SS-1022 - AI Agent Challenge Proposal Submission`.
-
 ---
 
-## Earlier status (19–20 Nov 2026)
+## 4. Guardrails & Remaining Steps
 
-**Date:** 2026-11-19  
-**Branch:** `main`  
-**Updated:** 20 Nov 2026 (eval rewritten so every metric is measured).  
-**Author / Entrant:** Bosco Leung (Solo entry, Year 1 PolyU student)  
-**Target Competitions:**
-1. **Cyberport Hong Kong AI Agents Challenge 2026/27** (Student Stream, Deadline: 3 Jan 2027)
-2. **Hong Kong Techathon+ (HKSTP)** (Milestone: 11 Jan 2027, Note: requires $\ge 2$ members)
+### Guardrails
+- **Privacy:** Never upload or commit `.env`, `data/`, `eval/real_gold.jsonl`, `eval/real_log.csv`, `recon/`, or real student emails.
+- **Eval Integrity:** Never edit `eval/report.md` or `eval/model_comparison_multi.md` by hand; keep all metrics labeled `[Real]` or `[Simulated]`.
+- **Git Hygiene:** Keep `proactive_kit/` and `submission_production_plan_video_animations_ppt.md` untracked when committing Phases 1–6.
 
----
-
-## 1. System Implementation Status
-
-All 5 core development plans are implemented, verified, and backed by automated tests:
-
-| Phase | Subsystem | Delivered Features | Test Coverage |
-| :--- | :--- | :--- | :--- |
-| **Plan 1** | Foundation & DB | SQLite schema, Pydantic settings, local LLM client (Strata `127.0.0.1:8080`), Discord bot core with slash commands (`/today`, `/week`, `/digest`, `/done`, `/pause`, `/resume`, `/status`). | 32 tests |
-| **Plan 2** | Browser Collectors & Promo Filter | Playwright CDP browser connector (Blackboard Ultra & Canvas on port 9333), Gmail collector (read-only IMAP with an app password; runs once Bosco adds the password to `.env`), rule-based promo filter, run on mail before the LLM, with owner keep/skip lists and a Discord-editable routine (`/interests`, `/routine`, `/skipped`). | Offline tests |
-| **Plan 3** | Security, Tiers & Scout | 4-tier permission model (T0–T3), random-tag delimiter injection guard, opportunity scout (`pipeline/scout.py`), Section 9 showcase checks on the saved handbooks. | Offline tests |
-| **Plan 4** | Planner, Actions & Portfolio | T2 human-in-the-loop actions (`.ics` calendar export, draft query text), workload planner (clash detection & study blocks), portfolio logger, Discord commands (`/opps`, `/opp`, `/plan`, `/profile`, `/portfolio`). | Offline tests |
-| **Plan 5** | Benchmark & Evaluation | `eval/runner.py` (rewritten 20 Nov: every metric measured with the real pipeline and local model), `python -m secretary eval`, generated `eval/report.md`. | Offline tests with a fake LLM |
-
-Run `.venv\Scripts\python -m pytest` for the current test count.
-
----
-
-## 2. Real-World Dogfooding & Recon Status
-
-- **PolyU Outlook:** Auto-forwards to Bosco's Gmail, so Gmail is the mail source. The Gmail collector reads over read-only IMAP once `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` are in `.env`; so far no real mail has gone through the pipeline, and `eval/real_log.csv` is empty.
-- **PolyU Blackboard Learn Ultra & Canvas LMS:**
-  - Browser profile initialized on Chrome CDP port 9333.
-  - Page DOM structures parsed and fixtures verified.
-  - Canvas Calendar feed URL extracted.
-  - `recon/` folder ignored in `.gitignore` to guarantee personal student data never enters version control.
-
----
-
-## 3. Competition Deliverables & Strategy
-
-### 3.1 Cyberport AI Agents Challenge (Max 15 slides, 3-min video)
-1. **Proposal Slide Deck:**
-   - Detailed slide outline drafted in `docs/submission/PROPOSAL_PPT.md`.
-   - **Format Rules:** Submit as `.pdf` (or `.pptx`) $\le 15$ slides. Raw `.html` attachments will be rejected by mail servers.
-   - **Interactive Option:** HTML web presentation can be hosted online (Vercel / GitHub Pages) and hyperlinked on Slide 1 for judges who want to see live web animations.
-2. **Demo Video Script:**
-   - Previous draft was removed per user request (`docs/submission/DEMO_VIDEO_SCRIPT.md` deleted).
-   - Video script prompt and context files packaged and ready for script generation.
-3. **Resource & Originality Disclosure:**
-   - Documented in `docs/submission/RESOURCE_DISCLOSURE.md` (local Qwen 27B, Python 3.12, zero cloud API costs, no security bypasses).
-
-### 3.2 Hong Kong Techathon+ Alignment
-- **Team Size Restriction:** Techathon strictly requires **2 to 6 team members** (No solo entries). Bosco must partner with at least one student or alumni to submit.
-- **Slide Count:** Requires **10 to 20 pages**. A 12–15 slide PDF deck satisfies **both** Cyberport and Techathon.
-
----
-
-## 4. Key Project Files Reference
-
-- `CLAUDE.md`: Operational instructions and guardrails for AI coding assistants.
-- `README.md`: Setup, installation, and usage guide.
-- `docs/SPEC.md`: Full architectural specification and Section 9 showcase scenario.
-- `eval/report.md`: Generated by `python -m secretary eval`; the only source for metrics in the PPT and video.
-- `docs/submission/PROPOSAL_PPT.md`: Content outline for 15-slide proposal.
-- `docs/submission/RESOURCE_DISCLOSURE.md`: Tool, model, and originality disclosure.
-
----
-
-## 5. Immediate Next Steps
-
-1. **Demo Video Production:** Use the prompt in the handoff / chat to write the 380-word script and record the 3-minute screen capture of the Discord bot and Section 9 showcase.
-2. **Proposal Deck Generation:** Finalize the 15-slide presentation (either in PPTX or styled in HTML and printed to PDF).
-3. **Techathon Teammate:** If entering Techathon, pair up with at least 1 co-founder before the submission deadline.
+### Remaining Steps (In Order)
+1. **Collect Finished Dataset & Check `Nanbeige4.3-3B` Compatibility:** Confirm `training/data_scnet/{sft_train,eval_holdout,grpo_prompts}.jsonl` and `factory_stats.json` once generation completes; verify `Nanbeige4.3-3B-GGUF` runs cleanly in local Strata (`llama.cpp`) and add `training/configs/sft_campus_slm_3b.yaml` (+ `eval/models.json` entry) if confirmed.
+2. **Train & Export `Campus-SLM-3B` and `Campus-SLM-9B`:** Once `APAC-1` is enabled (or using local RTX 4070 Ti SUPER QLoRA fallback), run `scnet_setup.sh` → SFT → merge → GRPO → `export_gguf.sh`, download `Q6_K`/`Q4_K_M` GGUFs, and **shut down the SCNet Notebook immediately**.
+3. **3-Tier Side-by-Side Benchmark:** Add the local GGUF paths (`Campus-SLM-3B` & `Campus-SLM-9B`) to `eval/models.json` and run `.venv\Scripts\python eval\compare_multi.py --no-prompt` against `Qwen4-35B-A3B Compact`.
+4. **Commit Clean Repo State:** Commit Phases 1–6 + Qwen3.5-9B training updates after checking `git status` for excluded/sensitive files.
+5. **Competition Submission:** Finalize 15-slide PDF/PPTX deck, 3-minute demo video, and student ID copy; submit to `aiagent_contest@cyberport.hk` (`OC-SS-1022 - AI Agent Challenge Proposal Submission`).

@@ -17,6 +17,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
             # Rows that already produced items were extracted before this column existed.
             conn.execute("UPDATE raw_item SET extracted_at = fetched_at "
                          "WHERE id IN (SELECT raw_item_id FROM item)")
+    # Ensure FTS5 index matches existing items when upgrading an older database
+    item_cnt = conn.execute("SELECT COUNT(*) FROM item").fetchone()[0]
+    fts_cnt = conn.execute("SELECT COUNT(*) FROM item_fts").fetchone()[0]
+    if item_cnt and fts_cnt != item_cnt:
+        conn.execute("INSERT INTO item_fts(item_fts) VALUES ('rebuild')")
     conn.commit()
 
 

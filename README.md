@@ -48,8 +48,9 @@ straight from Google to this PC (then only to the local model).
 1. Google Account -> Security -> turn on 2-Step Verification.
 2. Open https://myaccount.google.com/apppasswords, create one named "Campus Secretary", and copy
    the 16 letters into `.env` as `GMAIL_APP_PASSWORD` yourself. Set `GMAIL_ADDRESS` too.
-3. Run `.venv/Scripts/python -m secretary collect`. Long mails are cut to about 1500 tokens so they
-   fit the model's 4096-token context.
+3. Run `.venv/Scripts/python -m secretary collect`. Local attachments (`.pdf`, `.docx`, `.ics`) are
+   parsed locally, and long mails are split by `LLM_CONTEXT_TOKENS=32768` so nothing is truncated
+   at legacy 4,096-token limits.
 
 An app password can read all of that Gmail account, so keep `.env` private. To revoke it, delete it
 on the same Google page.
@@ -73,9 +74,12 @@ Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the 
 .venv/Scripts/python -m secretary collect                          # fetch pages, extract, store
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
+.venv/Scripts/python -m secretary doctor                           # verify Strata, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
+.venv/Scripts/python -m secretary dashboard                        # localhost-only (127.0.0.1) trace & quarantine viewer
 .venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)
 .venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
 .venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
+.venv/Scripts/python eval/redteam_300.py                           # 300-case bilingual red-team suite [Simulated]
 ```
 
 ## Discord setup
@@ -88,7 +92,8 @@ Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the 
    and put it in `.env` as `DISCORD_OWNER_ID`.
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
    `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
-   `/plan`, `/profile`, `/portfolio`, `/snooze`, `/draft`, `/scout`, `/weekly`. Only the owner id can use them; anyone else gets "Not authorised"
+   `/plan`, `/profile`, `/portfolio`, `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`.
+   Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 
 ## Alerts and buttons

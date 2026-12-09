@@ -10,8 +10,9 @@
 
 | Model | Provider / Engine | Role | Privacy & Execution Boundary |
 |---|---|---|---|
-| **Qwen4-35B-A3B Compact** (`qwen4-35b-a3b-compact`) | Local Strata (`http://127.0.0.1:8080/v1`) | Core Information Extraction & Classification | **100% Local GPU Execution** (Nvidia RTX 4070 Ti SUPER 16GB). Zero external network requests; zero student data transmitted to third-party cloud APIs. |
-| **Rule-Based Heuristic Classifiers** | In-house Python algorithms | Promo filtering, prompt injection detection, and date normalization | Deterministic, offline execution with zero latency and zero token cost. |
+| **Qwen4-35B-A3B Compact** (`qwen4-35b-a3b-compact`) | Local Strata (`http://127.0.0.1:8080/v1`, 32,768 ctx) | Core Information Extraction & Classification | **100% Local GPU Execution** (Nvidia RTX 4070 Ti SUPER 16GB). Zero external network requests; zero student data transmitted to third-party cloud APIs. |
+| **Campus-SLM-8B** (SCNet SFT + Dr. GRPO, GGUF Q4_K_M/Q6_K/Q8_0 — training kit ready) | Local `llama-server` / Strata (`127.0.0.1`) | Distilled 8 GB VRAM Student-Laptop Alternative | Trained exclusively on 100% synthetic bilingual scenarios (`training/synth_factory.py`); zero real student mail ever uploaded. |
+| **Rule-Based Heuristic Classifiers** | In-house Python algorithms | Promo filtering, hidden-content/canary/homoglyph injection defense, eligibility & date normalization | Deterministic, offline execution with zero latency and zero token cost. |
 
 ---
 
@@ -48,7 +49,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 ## 4. Verification & Testing Methodology
 
 * **Test-Driven Development (TDD):** Every feature was implemented following the strict TDD cycle: failing unit test $\rightarrow$ implementation $\rightarrow$ passing test $\rightarrow$ git commit.
-* **100% Offline Test Suite:** All 147 unit and integration tests run completely offline without touching the network or external Discord servers, preventing flaky runs or leaked tokens.
-* **Dual-Label Evaluation:** All reported numbers in `eval/report.md` are strictly segregated and labelled as:
-  * `[Simulated]`: Benchmarked on 160 synthetic email fixtures, 16 adversarial attack fixtures, and 5 diverse student personas.
-  * `[Real]`: Benchmarked on real-world PolyU Outlook forwarded messages and live Blackboard/Canvas DOM layouts over CDP port 9333.
+* **Offline Test Suite & Red-Team Gates:** Over 340 offline unit/integration/security/privacy tests pass without touching external networks or Discord servers, alongside a 300-case `[Simulated]` adversarial red-team suite (`eval/redteam_300.py`, 0.0% ASR / 100.0% detection).
+* **Dual-Label Evaluation:** All reported numbers in `eval/report.md` and `eval/model_comparison_multi.md` are strictly segregated and labelled as:
+  * `[Simulated]`: Benchmarked on synthetic email/LMS fixtures, 100/300 adversarial attack cases, and 5 diverse student personas.
+  * `[Real]`: Benchmarked on 30 real-world PolyU Outlook forwarded messages (`eval/real_gold.jsonl`, 13 gold deadlines) and live Blackboard/Canvas DOM layouts over CDP port 9333.

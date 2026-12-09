@@ -1,16 +1,23 @@
-"""python -m secretary [--now ISO] collect|digest|bot|eval [--runs N] [--offline]"""
+"""python -m secretary [--now ISO] collect|digest|bot|eval|doctor|dashboard"""
 from __future__ import annotations
 
 import argparse
 import logging
+import shutil
+import socket
+import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 from secretary.bot.discord_bot import run_bot
 from secretary.bot.commands import cmd_digest
 from secretary.config import Settings
+from secretary.llm.client import is_local
 from secretary.llm.factory import make_llm
 from secretary.pipeline.collect import collect_all
+from secretary.store import repo
 from secretary.store.db import connect
 
 
@@ -21,6 +28,123 @@ def _now(arg: str | None, settings: Settings) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=settings.tz)
 
 
+def _tcp_open(host: str, port: int, timeout_s: float = 1.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout_s):
+            return True
+    except OSError:
+        return False
+
+
+def _parse_host_port(url: str, default_port: int) -> tuple[str, int]:
+    without_scheme = url.split("://", 1)[-1].split("/", 1)[0]
+    if ":" in without_scheme:
+        h, p = without_scheme.rsplit(":", 1)
+        try:
+            return h.strip("[]"), int(p)
+        except ValueError:
+            return h.strip("[]"), default_port
+    return without_scheme.strip("[]"), default_port
+
+
+def _query_gpu_vram() -> dict[str, Any]:
+    if not shutil.which("nvidia-smi"):
+        return {"available": False, "detail": "nvidia-smi not found"}
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=2.5,
+        ).strip()
+        first = out.splitlines()[0].split(",")
+        return {
+            "available": True,
+            "gpu": first[0].strip(),
+            "used_mb": int(first[1].strip()),
+            "total_mb": int(first[2].strip()),
+        }
+    except Exception as exc:
+        return {"available": False, "detail": type(exc).__name__}
+
+
+def run_doctor(
+    settings: Settings,
+    *,
+    tcp_probe: Any = _tcp_open,
+    gpu_probe: Any = _query_gpu_vram,
+    env_path: Path = Path(".env"),
+    gitignore_path: Path = Path(".gitignore"),
+) -> dict[str, Any]:
+    """Run offline-safe local diagnostics across Strata, VRAM, Chrome CDP, .env, and SQLite."""
+    llm_host, llm_port = _parse_host_port(settings.llm_base_url, 8080)
+    cdp_host, cdp_port = _parse_host_port(settings.chrome_cdp_url, 9333)
+
+    strata_local = is_local(settings.llm_base_url)
+    strata_up = tcp_probe(llm_host, llm_port) if strata_local else False
+    cdp_up = tcp_probe(cdp_host, cdp_port)
+    gpu = gpu_probe()
+
+    gi_text = gitignore_path.read_text(encoding="utf-8") if gitignore_path.exists() else ""
+    env_ignored = ".env" in gi_text
+    env_exists = env_path.exists()
+
+    conn = connect(settings.db_path)
+    try:
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        chain_ok, chain_n = repo.verify_audit_chain(conn)
+        has_fts = "item_fts" in tables
+        has_revisions = "item_revision" in tables
+    finally:
+        conn.close()
+
+    return {
+        "strata": {
+            "local_only": strata_local,
+            "reachable": strata_up,
+            "endpoint": settings.llm_base_url,
+            "model": settings.llm_model,
+        },
+        "gpu": gpu,
+        "chrome_cdp": {"reachable": cdp_up, "endpoint": settings.chrome_cdp_url},
+        "env_safety": {"env_exists": env_exists, "env_gitignored": env_ignored},
+        "sqlite": {
+            "path": str(settings.db_path),
+            "schema_ok": {"source", "raw_item", "item", "audit", "audit_chain", "item_revision"}.issubset(tables),
+            "fts5_ok": has_fts,
+            "revisions_ok": has_revisions,
+            "audit_chain_ok": chain_ok,
+            "audit_chain_entries": chain_n,
+        },
+    }
+
+
+def format_doctor_report(rep: dict[str, Any]) -> str:
+    st = rep["strata"]
+    gpu = rep["gpu"]
+    cdp = rep["chrome_cdp"]
+    env = rep["env_safety"]
+    sq = rep["sqlite"]
+    gpu_str = (
+        f"{gpu['gpu']} ({gpu['used_mb']}/{gpu['total_mb']} MB)"
+        if gpu.get("available")
+        else gpu.get("detail", "unavailable")
+    )
+    lines = [
+        "=== Campus Secretary Doctor ===",
+        f"[{'OK' if st['local_only'] else 'FAIL'}] Local-Only LLM Guard: {st['endpoint']} (model={st['model']})",
+        f"[{'UP' if st['reachable'] else 'WARN'}] Strata Reachability: {'reachable' if st['reachable'] else 'offline'}",
+        f"[{'OK' if gpu.get('available') else 'INFO'}] GPU VRAM: {gpu_str}",
+        f"[{'UP' if cdp['reachable'] else 'INFO'}] Chrome CDP (9333): {'reachable' if cdp['reachable'] else 'closed'} ({cdp['endpoint']})",
+        f"[{'OK' if env['env_gitignored'] else 'FAIL'}] .env Gitignore Guard: gitignored={env['env_gitignored']} exists={env['env_exists']}",
+        f"[{'OK' if sq['schema_ok'] and sq['fts5_ok'] and sq['audit_chain_ok'] else 'FAIL'}] "
+        f"SQLite Schema/FTS5/AuditChain: schema={sq['schema_ok']} fts5={sq['fts5_ok']} chain={sq['audit_chain_ok']} ({sq['audit_chain_entries']} rows)",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -28,13 +152,26 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
-    parser.add_argument("command", choices=["collect", "digest", "bot", "eval"])
+    parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard"])
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
+    parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")
+    parser.add_argument("--port", type=int, default=8765, help="dashboard: bind port")
     args = parser.parse_args(argv)
 
     settings = Settings()
     now = _now(args.now, settings)
+
+    if args.command == "doctor":
+        rep = run_doctor(settings)
+        print(format_doctor_report(rep))
+        ok = rep["strata"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
+        return 0 if ok else 1
+    if args.command == "dashboard":
+        from secretary.dashboard.app import serve_dashboard
+
+        serve_dashboard(settings.db_path, host=args.host, port=args.port)
+        return 0
 
     if args.command == "collect":
         print(collect_all(settings, make_llm(settings), now=now, live=True))

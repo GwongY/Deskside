@@ -14,7 +14,12 @@ from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.pipeline import briefing, live_scout, weekly_review
-from secretary.pipeline.opportunities import rescore_all
+from secretary.pipeline.opportunities import (
+    evaluate_eligibility,
+    parse_eligibility_rules,
+    rank_opportunities_with_eligibility,
+    rescore_all,
+)
 from secretary.safety.allowlist import is_allowed_url
 from secretary.store import repo
 
@@ -330,11 +335,19 @@ OPPS_SHOWN = 15
 
 
 def cmd_opps(conn: sqlite3.Connection) -> str:
-    """Open opportunities, best fit first; ones on a skipped topic (score 0.1) are left out."""
+    """Open opportunities, eligible & best fit first; ineligible sorted to bottom; skipped hidden."""
     opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
     hidden = [o for o in opps if (o.fit_score or 0) <= 0.1]
-    shown = sorted((o for o in opps if o not in hidden), key=lambda o: -(o.fit_score or 0))[:OPPS_SHOWN]
-    text = messages.build_opps(shown)
+    visible_opps = [o for o in opps if o not in hidden]
+    profile = repo.get_profile(conn)
+    ranked = rank_opportunities_with_eligibility(visible_opps, profile)[:OPPS_SHOWN]
+    shown = [o for o, _ in ranked]
+    badges = {
+        o.id: v.badge
+        for o, v in ranked
+        if o.id is not None and o.eligibility
+    }
+    text = messages.build_opps(shown, badges=badges or None)
     if hidden:
         text += f"\n({len(hidden)} on topics you skip are hidden.)"
     return text
@@ -356,11 +369,21 @@ def cmd_opp(conn: sqlite3.Connection, opp_id: int) -> str:
     opp = repo.get_opportunity(conn, opp_id)
     if not opp:
         return f"No opportunity #{opp_id} found."
-    return messages.build_opp_card(opp)
+    badge = None
+    if opp.eligibility:
+        badge = evaluate_eligibility(parse_eligibility_rules(opp.eligibility), repo.get_profile(conn)).badge
+    return messages.build_opp_card(opp, eligibility_badge=badge)
 
 
-def cmd_plan(conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 14) -> str:
-    from secretary.pipeline.plan import compute_workload_plan
+def cmd_plan(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    now: datetime,
+    days: int = 14,
+    timetable_ics: bytes | None = None,
+) -> str:
+    from secretary.pipeline.plan import compute_workload_plan, parse_timetable_ics
 
     end = now + timedelta(days=days)
     rows = repo.items_due_between(conn, start=now, end=end)
@@ -375,8 +398,124 @@ def cmd_plan(conn: sqlite3.Connection, settings: Settings, *, now: datetime, day
         for r in rows
         if r["type"] == "deadline"
     ]
-    plan_report = compute_workload_plan(items, start_dt=now, days=days)
+    busy_slots = parse_timetable_ics(timetable_ics, start_dt=now, days=days) if timetable_ics else None
+    plan_report = compute_workload_plan(items, start_dt=now, days=days, busy_slots=busy_slots)
     return messages.build_plan_report(plan_report, tz=settings.tz)
+
+
+def cmd_search(conn: sqlite3.Connection, query: str, *, tz: ZoneInfo) -> str:
+    rows = repo.search_items_fts(conn, query, limit=15)
+    return messages.build_search_results(query, rows, tz=tz)
+
+
+def cmd_audit(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo) -> str:
+    row = repo.item_with_source(conn, item_id)
+    if not row:
+        return f"No item #{item_id} found."
+    chain_ok, chain_count = repo.verify_audit_chain(conn)
+    revisions = repo.list_item_revisions(conn, item_id)
+    chain_rows = repo.recent_audit_chain(conn, limit=10)
+    return messages.build_audit_card(
+        row,
+        tz=tz,
+        chain_ok=chain_ok,
+        chain_count=chain_count,
+        revisions=revisions,
+        chain_rows=chain_rows,
+    )
+
+
+def cmd_export(
+    conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 14
+) -> tuple[str, str | None, bytes | None]:
+    """T2 owner-commanded 14-day calendar export pack (.ics)."""
+    from secretary.pipeline.actions import item_ics
+    from secretary.pipeline.plan import compute_workload_plan, export_study_blocks_ics
+
+    end = now + timedelta(days=days)
+    rows = repo.items_due_between(conn, start=now, end=end)
+    deadlines = [r for r in rows if r["type"] == "deadline" and not r["suspicious"]]
+    if not deadlines:
+        return f"Nothing due in the next {days} days to export.", None, None
+
+    items_for_plan = [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "course": r["course"],
+            "due_at": datetime.fromisoformat(r["due_at"]).astimezone(settings.tz),
+            "weight": r["weight"],
+        }
+        for r in deadlines
+    ]
+    plan_report = compute_workload_plan(items_for_plan, start_dt=now, days=days)
+    # Build multi-event ICS combining deadlines + suggested prep blocks
+    study_ics = export_study_blocks_ics(plan_report["suggested_blocks"], now=now).decode("utf-8")
+    events: list[str] = []
+    for r in deadlines:
+        single = item_ics(
+            item_id=int(r["id"]),
+            title=r["title"],
+            course=r["course"],
+            due_at=datetime.fromisoformat(r["due_at"]),
+            time_known=bool(r["time_known"]),
+            evidence_quote=r["evidence_quote"],
+            now=now,
+        ).decode("utf-8")
+        if "BEGIN:VEVENT" in single and "END:VEVENT" in single:
+            ev = single.split("BEGIN:VEVENT", 1)[1].split("END:VEVENT", 1)[0]
+            events.append("BEGIN:VEVENT" + ev + "END:VEVENT")
+    if "BEGIN:VEVENT" in study_ics:
+        ev_block = study_ics.split("BEGIN:VEVENT", 1)[1].rsplit("END:VEVENT", 1)[0]
+        events.append("BEGIN:VEVENT" + ev_block + "END:VEVENT")
+
+    pack = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Campus Secretary Agent//EN\r\nCALSCALE:GREGORIAN\r\n"
+        + "\r\n".join(events)
+        + "\r\nEND:VCALENDAR\r\n"
+    ).encode("utf-8")
+    action_id = repo.create_action(
+        conn, kind="export_ics", payload={"days": days, "count": len(deadlines)}, proposed_at=now
+    )
+    repo.decide_action(conn, action_id, "approved", decided_at=now, result="14-day pack exported")
+    return f"Exported {len(deadlines)} deadline(s) + study blocks for the next {days} days.", f"campus-next-{days}d.ics", pack
+
+
+def cmd_fix_date(
+    conn: sqlite3.Connection,
+    item_id: int,
+    *,
+    date_str: str,
+    time_str: str = "",
+    now: datetime,
+    tz: ZoneInfo,
+) -> str:
+    d_clean = (date_str or "").strip()
+    t_clean = (time_str or "").strip()
+    try:
+        if t_clean:
+            due_dt = datetime.fromisoformat(f"{d_clean}T{t_clean}").replace(tzinfo=tz)
+            time_known = True
+        else:
+            due_dt = datetime.fromisoformat(d_clean).replace(tzinfo=tz)
+            time_known = False
+    except ValueError:
+        return "Invalid date/time format. Use YYYY-MM-DD and optional HH:MM."
+    if not repo.update_item_due(conn, item_id, due_at=due_dt, time_known=time_known, now=now):
+        return f"No active item #{item_id}."
+    repo.audit(conn, "owner", "fix_date", {"item_id": item_id, "time_known": time_known}, now=now)
+    when = due_dt.strftime("%a %d %b %H:%M" if time_known else "%a %d %b (all-day)")
+    return f"✏️ Updated #{item_id} due date to {when}."
+
+
+def cmd_mark_optional(conn: sqlite3.Connection, item_id: int, *, now: datetime) -> str:
+    row = repo.item_with_source(conn, item_id)
+    if not repo.mark_item_optional(conn, item_id):
+        return f"No active item #{item_id}."
+    if sender := _sender_of(row):
+        repo.record_sender_feedback(conn, sender, kept=False, now=now)
+    repo.audit(conn, "owner", "mark_optional", {"item_id": item_id}, now=now)
+    return f"🏷️ Marked #{item_id} as optional event."
 
 
 def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None) -> str:

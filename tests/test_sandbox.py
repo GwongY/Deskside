@@ -80,3 +80,15 @@ def test_sandbox_import_does_not_pull_heavy_pipeline_ports():
         check=False,
     )
     assert res.returncode == 0, res.stderr
+
+
+def test_benchmarks_and_t3_schema_proof_endpoints(client):
+    bench = client.get("/api/benchmarks").json()
+    assert "rows" in bench
+    assert bench["privacy_note"]
+    assert "Benchmark Explorer" in client.get("/").text
+    assert "Locked T3" in client.get("/").text
+
+    proof = client.post("/api/t3-proof").json()
+    assert proof["t3_unrepresentable"] is True
+    assert proof["validation_error_type"] == "ValidationError"

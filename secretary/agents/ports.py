@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from secretary.agents.nodes import _iso_day
+from secretary.agents.nodes import _iso_day, format_repair_note
 from secretary.agents.state import AgentState, ExtractedCandidate, VerificationStatus
 from secretary.config import Settings
 from secretary.domain import ItemRow
@@ -51,6 +51,52 @@ def _fallback_verbatim_quote(clean_text: str) -> str:
     if len(collapsed) >= 4:
         return collapsed[:120]
     return collapsed
+
+
+def row_to_candidate(row: ItemRow, tz: ZoneInfo, *, quote: str | None = None) -> ExtractedCandidate | None:
+    """Product `ItemRow` -> graph candidate, carrying item_type / is_mandatory / confidence.
+
+    Single implementation shared by the live port and the benchmark extractors.
+    """
+    title = row.title.strip()
+    if len(title) < 2:
+        title = (title + " item").strip()
+    q = (quote if quote is not None else row.evidence_quote).strip()
+    if len(q) < 4:
+        return None
+    due_iso = row.due_at.astimezone(tz).isoformat() if row.due_at else None
+    return ExtractedCandidate(
+        type=row.type,  # type: ignore[arg-type]
+        title=title[:180],
+        course=row.course,
+        due_at=due_iso,
+        time_known=bool(row.time_known and due_iso is not None),
+        weight=row.weight,
+        evidence_quote=q[:500],
+        suspicious=bool(row.suspicious),
+        item_type=row.item_type,
+        is_mandatory=bool(row.is_mandatory),
+        confidence=max(0.0, min(1.0, float(row.confidence))),
+    )
+
+
+class RepairNoteLLM:
+    """Wraps a `JsonLLM`: appends the code-generated repair note to the *system* prompt only.
+
+    The user message (the untrusted block) is passed through untouched.
+    """
+
+    def __init__(self, inner: JsonLLM, note: str) -> None:
+        self._inner = inner
+        self._note = note
+
+    def complete_json(self, *, system: str, user: str, **kwargs):
+        if self._note:
+            system = f"{system}\n\n{self._note}"
+        return self._inner.complete_json(system=system, user=user, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
 
 
 @dataclass
@@ -100,16 +146,20 @@ class PipelineExtractorPort:
     items_by_key: dict[tuple[str, str, str | None], ItemRow] = field(default_factory=dict)
     dropped: int = 0
 
-    def extract(self, wrapped_untrusted_text: str, sent_at: str) -> list[ExtractedCandidate]:
+    def extract(self, wrapped_untrusted_text: str, sent_at: str,
+                repair_feedback: list[dict[str, str]] | None = None) -> list[ExtractedCandidate]:
+        """`repair_feedback` is code-generated error codes only; it reaches the model as a system-prompt
+        note, never inside (or appended to) the untrusted mail block."""
         from secretary.pipeline import collect as collect_mod
 
         clean_text = _strip_untrusted_and_headers(wrapped_untrusted_text)
         extract_fn = collect_mod.extract_from_text
         using_stub = extract_fn is not _REAL_EXTRACT_FROM_TEXT
         source = f"{self.row['kind']}:{self.row['name']}"
+        llm = RepairNoteLLM(self.llm, format_repair_note(repair_feedback or []))
 
         items, dropped = extract_fn(
-            self.llm,
+            llm,
             text=clean_text,
             source=source,
             received=self.received,
@@ -117,35 +167,22 @@ class PipelineExtractorPort:
             tz=self.settings.tz,
             chunk_tokens=self.settings.chunk_tokens,
         )
-        self.dropped = dropped
-        self.items_by_key.clear()
+        if repair_feedback:
+            # Repair pass: the graph keeps the valid first-pass items, so keep their ItemRow metadata too.
+            self.dropped += dropped
+        else:
+            self.dropped = dropped
+            self.items_by_key.clear()
 
         candidates: list[ExtractedCandidate] = []
         for item in items:
-            due_iso = item.due_at.astimezone(self.settings.tz).isoformat() if item.due_at else None
-            time_known = bool(item.time_known and item.due_at is not None)
-            title = item.title.strip()
-            if len(title) < 2:
-                title = (title + " item").strip()
-            title = title[:180]
-
             quote = item.evidence_quote.strip()
             if using_stub and (len(quote) < 4 or quote not in clean_text):
                 quote = _fallback_verbatim_quote(clean_text)
-            if len(quote) < 4:
-                continue
-            quote = quote[:500]
 
-            cand = ExtractedCandidate(
-                type=item.type,  # type: ignore[arg-type]
-                title=title,
-                course=item.course,
-                due_at=due_iso,
-                time_known=time_known,
-                weight=item.weight,
-                evidence_quote=quote,
-                suspicious=bool(item.suspicious),
-            )
+            cand = row_to_candidate(item, self.settings.tz, quote=quote)
+            if cand is None:
+                continue
             key = (cand.type, cand.title.lower().strip(), _iso_day(cand.due_at))
             self.items_by_key[key] = item
             candidates.append(cand)
@@ -298,10 +335,11 @@ class PipelineCommitPort:
 
 @dataclass
 class SqliteAuditPort:
-    """Writes privacy-safe `AgentGraph` transition events to SQLite `audit`."""
+    """Writes privacy-safe `AgentGraph` transition events to SQLite `audit` and `audit_chain`."""
 
     conn: sqlite3.Connection
     now: datetime
+    model_id: str = ""
 
     def write_audit(self, actor: str, event: str, detail: str) -> None:
         try:
@@ -311,6 +349,28 @@ class SqliteAuditPort:
         except Exception:
             parsed = {"detail": str(detail)}
         repo.audit(self.conn, actor, event, parsed, now=self.now)
+
+    def write_chain_entry(
+        self,
+        *,
+        run_id: str,
+        node_name: str,
+        tier: str,
+        latency_ms: int,
+        status: str,
+        error_type: str | None = None,
+    ) -> str:
+        return repo.append_audit_chain(
+            self.conn,
+            run_id=run_id,
+            node_name=node_name,
+            tier=tier,
+            model_id=self.model_id,
+            latency_ms=latency_ms,
+            status=status,
+            error_type=error_type,
+            now=self.now,
+        )
 
 
 @dataclass

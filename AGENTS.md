@@ -75,15 +75,17 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard
 │   ├── config.py           # Pydantic Settings (.env loader)
-│   ├── domain.py           # Plain data types (ItemRow, Opportunity)
-│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
-│   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
+│   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
+│   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
+│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py
+│   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail
+│   ├── dashboard/          # Localhost-only (127.0.0.1) FastAPI trace/quarantine viewer
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
-│   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
-│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist
-│   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL)
+│   ├── pipeline/           # collect, extract, filter, scout, live_scout, _scout_parser, check, plan, actions, portfolio
+│   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist
+│   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL)
 ├── eval/
 │   ├── personas.py         # 5 simulated personas with answer keys
 │   ├── runner.py           # Measures every metric; writes report.md
@@ -97,30 +99,22 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
 `setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). Mail sorting runs in
 `ingest` before extraction (`collect.mail_skip_decision`): fixed guards (course pages, course codes,
-possible injections, muted senders), then the 9B triage decides with keep/skip words as prompt hints;
+possible injections, muted senders), then `qwen4-35b-a3b-compact` triage decides with keep/skip words as prompt hints;
 the keyword rules are only the `LLM_TRIAGE=false` fallback. Skipped mail keeps
 `raw_item.filtered_reason` and is judged again when the lists change. Skip lists hide items at display time; items with a course code always show.
 
-**Merged from the 9B kit (20 Nov, each piece reviewed and fixed):** `store/schema.py` MIGRATIONS
-(applied by `db.connect`); `llm/factory.make_llm` records every real call in `run_log`; whole-word
-keep/skip matching; `textutil.chunk_by_tokens` (extract splits long mail by `LLM_CONTEXT_TOKENS`);
-`pipeline/opportunities.py` (cards + fit score, `/interested`); `pipeline/deadlines.py` (strict
-moved-deadline detection, own `moved_alerted_at`); `bot/buttons.py` (persistent Done / Calendar /
-Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mail_skip_decision`
-(keep words win); `SessionExpired` and rate-limited sign-in DMs; `pipeline/triage.py` (9B judges every
-mail past the fixed guards, untrusted-wrapped, fails open); `pipeline/briefing.py` (digest summary from SQLite facts,
-rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
-the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
-**Built by Gemini 21 Nov from `docs/prompts/gemini_features_123.md`, reviewed and fixed:**
-`eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`, rates None
-not 1.0); `pipeline/live_scout.py` + `/scout` (check_url, IP-pinned fetch with SNI, manual
-redirects that may not leave the approved host, 200 KB, `scout_url` T2 action with
-`bot/action_buttons.py`; deadline kept only if `date_on_page`); `pipeline/weekly_review.py` +
-`/weekly` (Sun 20:00, once per ISO week). `repo.decide_action` only changes a pending action.
+**Merged & upgraded features:** `store/schema.py` MIGRATIONS + `item_revision` + `audit_chain` + `item_fts` (FTS5);
+`llm/factory.make_llm` records every real call in `run_log`; `textutil.normalize_for_grounding` + `verify_quote_tokens`
+and `textutil.chunk_by_tokens`; `pipeline/opportunities.py` (cards + fit score + deterministic `Eligibility` checks);
+`pipeline/deadlines.py` (strict moved-deadline detection, source authority hierarchy `LMS > Coordinator > Dept > Org`,
+HK public holiday working-day resolution); `pipeline/plan.py` (`.ics` timetable import, 72h crunch clusters,
+non-overlapping study blocks); `bot/buttons.py` (persistent Done / Calendar / Snooze / Not relevant + Fix Date modal / Mark Optional);
+`safety/untrusted.py` (CSS hidden-DOM stripper, RTL/homoglyph/Base64/split detection, pre-LLM quarantine, per-call canary);
+`collectors/attachments.py` (local PDF/DOCX/ICS), `moodle.py`, and `registry.py` (8 HK UGC universities);
+`eval/redteam_300.py` (300 `[Simulated]` cases across 15 categories); `secretary doctor` and localhost-only `secretary dashboard`.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.
 
-**Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
-would skip 3 of them (counts only, no answer key yet). The Gmail
-collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
-`.env`, filled in by Bosco, never by the agent); until both are set, mail is skipped.
+**Gmail setup note:** The Gmail collector reads over read-only IMAP with an app password
+(`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in `.env`, filled in by Bosco, never by the agent); until
+both are set, live mail collection is skipped.

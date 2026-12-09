@@ -10,6 +10,7 @@ from pathlib import Path
 from eval.label_real_ui import (
     build_gold_record,
     clean_email_preview,
+    format_due_fields,
     format_due_iso,
     load_edit_non_noise_items,
     load_todo_items,
@@ -59,6 +60,8 @@ def test_format_due_iso():
     assert format_due_iso("2026-12-15", "") == ("2026-12-15", False)
     assert format_due_iso("2026-12-15", "23:59") == ("2026-12-15T23:59:00+08:00", True)
     assert format_due_iso("", "12:00") == ("", False)
+    assert format_due_fields("2026-12-15", "23:59", time_known=False) == ("2026-12-15", None, False)
+    assert format_due_fields("2026-12-15", "23:59", time_known=True) == ("2026-12-15T23:59:00+08:00", "23:59", True)
 
 
 def test_load_todo_and_http_label_flow(tmp_path: Path):
@@ -83,7 +86,23 @@ def test_load_todo_and_http_label_flow(tmp_path: Path):
             "title": "Quiz 2",
             "course": "COMP1011",
             "due_at": "2026-12-15T23:59:00+08:00",
+            "due_time": "23:59",
             "time_known": True,
+        }
+    ]
+
+    untimed_rec = build_gold_record(
+        todo[0],
+        "academic_critical",
+        [{"date": "2026-12-16", "time": "23:59", "time_known": False, "course": "COMP1011", "title": "All-Day Form"}],
+    )
+    assert untimed_rec["gold_deadlines"] == [
+        {
+            "title": "All-Day Form",
+            "course": "COMP1011",
+            "due_at": "2026-12-16",
+            "due_time": None,
+            "time_known": False,
         }
     ]
 

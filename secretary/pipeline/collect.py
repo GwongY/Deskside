@@ -24,6 +24,7 @@ from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect
 from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.config import Settings
+from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.deadlines import record_move_if_any
 from secretary.pipeline.extract import extract_from_text
@@ -101,6 +102,31 @@ def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime, use_m
     return len(back)
 
 
+def quarantine_failed_attack(conn: sqlite3.Connection, row: sqlite3.Row, state: AgentState, *,
+                             now: datetime) -> bool:
+    """A flagged message must never vanish because extraction failed.
+
+    If the keyword detector (or the graph's own attack signal) flags the message but the run
+    dead-lettered, store one suspicious notice built from the message itself (no model output
+    involved) and mark the mail handled, so it is neither lost nor retried into the next run.
+    Returns True when a notice was stored.
+    """
+    title, body = row["title"], row["body_text"]
+    flagged = bool(state.triage and state.triage.suspicious) or detect_injection(title + "\n" + body)
+    if not flagged:
+        return False
+    first_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")[:80] or title[:80]
+    repo.insert_item(conn, row["id"], ItemRow(
+        type="announcement", title=f"Suspicious message: {title[:80] or 'Untitled'}",
+        evidence_quote=first_line, due_at=None, time_known=False, confidence=0.9, suspicious=True,
+    ), now=now, commit=False)
+    repo.mark_extracted(conn, row["id"], now=now, commit=False)
+    repo.audit(conn, "collector", "quarantined_after_error",
+               {"raw_item_id": row["id"], "stage": getattr(state.dead_letter_stage, "value", state.dead_letter_stage), "error": state.dead_letter_error_type},
+               now=now)
+    return True
+
+
 def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: list[FetchedPage],
            *, now: datetime) -> dict:
     if repo.is_paused(conn):
@@ -126,84 +152,92 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
     profile = repo.get_profile(conn)
-    audit_port = SqliteAuditPort(conn=conn, now=now)
+    audit_port = SqliteAuditPort(conn=conn, now=now, model_id=settings.llm_model)
     dead_letter_port = SqliteDeadLetterPort(conn=conn, now=now)
     lms_lookup_port = SqliteLmsLookupPort(conn=conn, tz=settings.tz)
     allowlist_port = AllowlistAdapter()
 
-    for row in repo.pending_raw_items(conn):
-        received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
-        sender = row["name"].split(":", 1)[-1] if ":" in row["name"] else row["name"]
-        try:
-            source_kind = SourceKind(row["kind"])
-        except ValueError:
-            source_kind = SourceKind.WEB
+    dead_lettered_ids: set[int] = set()
+    while True:
+        batch = [r for r in repo.pending_raw_items(conn, limit=50) if r["id"] not in dead_lettered_ids]
+        if not batch:
+            break
+        for row in batch:
+            received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
+            sender = row["name"].split(":", 1)[-1] if ":" in row["name"] else row["name"]
+            try:
+                source_kind = SourceKind(row["kind"])
+            except ValueError:
+                source_kind = SourceKind.WEB
 
-        raw_combined = f"{row['title']}\n{row['body_text']}"
-        detected_courses = sorted({m.group(0).upper() for m in COURSE_CODE_RE.finditer(raw_combined)})
+            raw_combined = f"{row['title']}\n{row['body_text']}"
+            detected_courses = sorted({m.group(0).upper() for m in COURSE_CODE_RE.finditer(raw_combined)})
 
-        doc = RawDocument(
-            raw_item_id=row["id"],
-            source_kind=source_kind,
-            external_id=row["external_id"],
-            content_hash=row["hash"],
-            sent_at=received.astimezone(settings.tz).isoformat(),
-            sender=sender[:256],
-            spf_dkim_pass=source_kind in (SourceKind.CANVAS, SourceKind.BLACKBOARD, SourceKind.ICS),
-            title=row["title"][:512],
-            body_text=row["body_text"],
-        )
-        initial_state = AgentState(
-            run_id=f"ingest-{row['id']}-{uuid4().hex[:8]}",
-            enrolled_courses=detected_courses,
-            owner_keep_words=list(interests.keep),
-            owner_skip_words=list(interests.skip),
-            doc=doc,
-        )
+            doc = RawDocument(
+                raw_item_id=row["id"],
+                source_kind=source_kind,
+                external_id=row["external_id"],
+                content_hash=row["hash"],
+                sent_at=received.astimezone(settings.tz).isoformat(),
+                sender=sender[:256],
+                spf_dkim_pass=source_kind in (SourceKind.CANVAS, SourceKind.BLACKBOARD, SourceKind.ICS),
+                title=row["title"][:512],
+                body_text=row["body_text"],
+            )
+            initial_state = AgentState(
+                run_id=f"ingest-{row['id']}-{uuid4().hex[:8]}",
+                enrolled_courses=detected_courses,
+                owner_keep_words=list(interests.keep),
+                owner_skip_words=list(interests.skip),
+                doc=doc,
+            )
 
-        personalization_port = PipelinePersonalizationPort(
-            conn=conn,
-            llm=llm,
-            settings=settings,
-            row=row,
-            interests=interests,
-            muted=muted,
-            profile=profile,
-            now=now,
-        )
-        extractor_port = PipelineExtractorPort(
-            llm=llm,
-            settings=settings,
-            row=row,
-            received=received,
-            now=now,
-        )
-        commit_port = PipelineCommitPort(
-            conn=conn,
-            settings=settings,
-            now=now,
-            personalization=personalization_port,
-            extractor=extractor_port,
-            stats=stats,
-        )
-        deps = AgentDependencies(
-            personalization=personalization_port,
-            extractor=extractor_port,
-            lms_lookup=lms_lookup_port,
-            allowlist=allowlist_port,
-            commit_port=commit_port,
-            audit=audit_port,
-            dead_letter=dead_letter_port,
-            is_paused=lambda: repo.is_paused(conn),
-        )
-        graph = build_campus_agent_graph(deps)
-        try:
-            final_state = graph.run(initial_state)
-        except GraphPausedError:
-            return {"paused": 1}
+            personalization_port = PipelinePersonalizationPort(
+                conn=conn,
+                llm=llm,
+                settings=settings,
+                row=row,
+                interests=interests,
+                muted=muted,
+                profile=profile,
+                now=now,
+            )
+            extractor_port = PipelineExtractorPort(
+                llm=llm,
+                settings=settings,
+                row=row,
+                received=received,
+                now=now,
+            )
+            commit_port = PipelineCommitPort(
+                conn=conn,
+                settings=settings,
+                now=now,
+                personalization=personalization_port,
+                extractor=extractor_port,
+                stats=stats,
+            )
+            deps = AgentDependencies(
+                personalization=personalization_port,
+                extractor=extractor_port,
+                lms_lookup=lms_lookup_port,
+                allowlist=allowlist_port,
+                commit_port=commit_port,
+                audit=audit_port,
+                dead_letter=dead_letter_port,
+                is_paused=lambda: repo.is_paused(conn),
+            )
+            graph = build_campus_agent_graph(deps)
+            try:
+                final_state = graph.run(initial_state)
+            except GraphPausedError:
+                return {"paused": 1}
 
-        if final_state.stage == AgentStage.DEAD_LETTER:
-            stats["errors"] += 1
+            if final_state.stage == AgentStage.DEAD_LETTER:
+                stats["errors"] += 1
+                dead_lettered_ids.add(row["id"])
+                if quarantine_failed_attack(conn, row, final_state, now=now):
+                    stats["quarantined"] = stats.get("quarantined", 0) + 1
 
     stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
     repo.audit(conn, "collector", "ingest", stats, now=now)

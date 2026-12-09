@@ -22,6 +22,7 @@ from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 from typing import Callable, Protocol
 
+from secretary.collectors.attachments import extract_attachments_from_email
 from secretary.collectors.base import FetchedPage
 from secretary.textutil import estimate_tokens, longest_prefix_within
 
@@ -87,13 +88,26 @@ def parse_email_bytes(raw: bytes, *, uid: str, now: datetime) -> FetchedPage:
         except (TypeError, ValueError):
             received = now
 
+    body = _body_text(msg)
+    attachments = extract_attachments_from_email(msg)
+    if attachments:
+        sections: list[str] = []
+        for att in attachments:
+            if att.text:
+                sections.append(f"[Attachment: {att.filename}]\n{att.text}")
+            if att.hidden_text_detected and att.hidden_fragments:
+                hidden_blob = " ".join(att.hidden_fragments)[:500]
+                sections.append(f"[Attachment Hidden Text: {att.filename}]\n{hidden_blob}")
+        if sections:
+            body = (body + "\n\n" + "\n\n".join(sections)).strip()
+
     key = str(msg.get("Message-ID") or "").strip() or f"uid:{uid}"
     return FetchedPage(
         kind="outlook",
         source_name=f"outlook:{sender}",
         external_id="email_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16],
         title=subject,
-        body_text=fit_to_budget(_body_text(msg)),
+        body_text=fit_to_budget(body),
         url=None,
         received=received,
     )

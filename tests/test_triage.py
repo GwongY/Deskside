@@ -127,3 +127,16 @@ def test_prompt_wraps_mail_as_untrusted_and_reads_only_a_preview():
 def test_should_triage():
     assert should_triage("Newsletter", "nothing here")
     assert not should_triage("Quiz", "ABCT2326 quiz on Friday")
+
+
+def test_system_prompt_rejects_optional_dated_events_but_keeps_coursework() -> None:
+    from secretary.pipeline.triage import SYSTEM
+
+    low = SYSTEM.lower()
+    assert "date or time alone is not a reason to keep" in low
+    for word in ("newsletter", "edm", "seminar", "talk"):
+        assert word in low
+    for action in ("submit", "register", "compulsory", "pay", "reply"):
+        assert action in low
+    assert "assignments" in low and "exams" in low
+    assert "{owner}" in SYSTEM  # still formatted per owner

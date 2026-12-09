@@ -177,3 +177,18 @@ def test_does_not_retry_a_bad_request():
     with pytest.raises(httpx.HTTPStatusError):
         call(_client(_flaky(failures)))
     assert failures == []  # only one attempt was made
+
+
+def test_falls_back_to_json_object_when_schema_grammar_is_unsupported():
+    seen_formats = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen_formats.append(body["response_format"]["type"])
+        if len(seen_formats) == 1:
+            return httpx.Response(400, text="unsupported response_format json_schema feature")
+        return chat_response('{"answer": "fallback", "n": 2}')
+
+    res = call(_client(handler))
+    assert res == Echo(answer="fallback", n=2)
+    assert seen_formats == ["json_schema", "json_object"]

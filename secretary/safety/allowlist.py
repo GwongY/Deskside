@@ -1,8 +1,40 @@
-"""URL domain allowlist for collectors and opportunity scout."""
+"""URL domain allowlist and SSRF IP-block rules for collectors and opportunity scout."""
 from __future__ import annotations
 
+import ipaddress
 from urllib.parse import urlparse
-import fnmatch
+
+_IPV4_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_IPV6_ULA = ipaddress.ip_network("fc00::/7")
+_IPV6_LINK_LOCAL = ipaddress.ip_network("fe80::/10")
+_IPV6_MULTICAST = ipaddress.ip_network("ff00::/8")
+
+
+def is_blocked_ip(ip_str: str) -> bool:
+    """Block private, loopback, link-local, multicast, reserved, unspecified, and CGNAT IPs (IPv4 & IPv6)."""
+    try:
+        ip = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    ):
+        return True
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _IPV4_CGNAT:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and (
+        ip in _IPV6_ULA or ip in _IPV6_LINK_LOCAL or ip in _IPV6_MULTICAST
+    ):
+        return True
+    return False
 
 ALLOWED_PATTERNS = (
     # PolyU domains

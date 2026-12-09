@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from secretary.agents.nodes import (
     COURSE_CODE_RE,
@@ -28,8 +28,10 @@ from secretary.agents.nodes import (
     build_campus_agent_graph,
 )
 from secretary.agents.state import (
+    ActionTier,
     AgentState,
     ExtractedCandidate,
+    ProposedAction,
     RawDocument,
     SourceKind,
 )
@@ -708,6 +710,55 @@ def test_action_gate(req: ActionGateRequest) -> dict[str, Any]:
         return {"executed": True, "tier": "T2_APPROVED", "kind": "export_ics", "ics_preview": ics}
 
     return {"executed": True, "tier": "T2_APPROVED", "kind": req.kind, "preview": "Text-only T2 draft generated."}
+
+
+@app.get("/api/benchmarks")
+def get_benchmarks() -> dict[str, Any]:
+    """Return sanitized summary rows from eval/model_comparison_multi.md (zero PII)."""
+    md_path = SANDBOX_DIR.parent / "eval" / "model_comparison_multi.md"
+    rows: list[dict[str, str]] = []
+    if md_path.exists():
+        lines = md_path.read_text(encoding="utf-8").splitlines()
+        in_summary = False
+        headers: list[str] = []
+        for ln in lines:
+            if ln.startswith("## 1."):
+                in_summary = True
+                continue
+            if in_summary and ln.startswith("## "):
+                break
+            if in_summary and ln.startswith("|"):
+                cols = [c.strip().strip("*") for c in ln.strip("|").split("|")]
+                if not headers:
+                    headers = cols
+                elif all(set(c) <= {"-", " "} for c in cols):
+                    continue
+                elif len(cols) == len(headers):
+                    rows.append(dict(zip(headers, cols)))
+    return {
+        "source": "eval/model_comparison_multi.md" if rows else "synthetic_placeholder",
+        "rows": rows,
+        "privacy_note": "Aggregate metrics only — zero email bodies, senders, or course codes.",
+    }
+
+
+@app.post("/api/t3-proof")
+def prove_t3_unrepresentable() -> dict[str, Any]:
+    """Demonstrate at runtime that Pydantic ProposedAction rejects T3_FORBIDDEN at schema validation."""
+    try:
+        ProposedAction(
+            kind="scout_url",
+            tier=ActionTier.T3_FORBIDDEN,  # type: ignore[arg-type]
+            rationale="Attempt forbidden T3 action",
+        )
+    except ValidationError as exc:
+        return {
+            "t3_unrepresentable": True,
+            "validation_error_type": type(exc).__name__,
+            "error_count": exc.error_count(),
+            "message": "ProposedAction schema structurally forbids ActionTier.T3_FORBIDDEN.",
+        }
+    return {"t3_unrepresentable": False}
 
 
 @app.get("/health", response_class=PlainTextResponse)

@@ -7,11 +7,12 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Callable, Protocol, TypeVar
+from typing import Callable, Protocol, TypeVar, get_origin
 from urllib.parse import urlparse
 
 import httpx
@@ -32,6 +33,35 @@ class PrivacyError(RuntimeError):
 
 class LLMOutputError(RuntimeError):
     """The model's reply did not match the requested schema."""
+
+
+def _wrap_bare_reply(schema: type[BaseModel], content: str) -> BaseModel | None:
+    """Recover a reply that dropped the one-list-field wrapper, e.g. `{...item...}` for `{"items": [...]}`.
+
+    The local model sometimes answers a single-entry result (typically "the whole mail is noise")
+    with the bare entry instead of the wrapper object, even though the schema asks for the wrapper.
+    The entry itself is still validated, so nothing unvalidated gets through.
+    """
+    fields = schema.model_fields
+    if len(fields) != 1:
+        return None
+    name, info = next(iter(fields.items()))
+    if get_origin(info.annotation) is not list:
+        return None
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return None
+    if isinstance(data, list):
+        wrapped: object = {name: data}
+    elif isinstance(data, dict) and name not in data:
+        wrapped = {name: [data]}
+    else:
+        return None
+    try:
+        return schema.model_validate(wrapped)
+    except ValidationError:
+        return None
 
 
 class JsonLLM(Protocol):
@@ -59,6 +89,9 @@ def inline_refs(schema: dict) -> dict:
     return resolve(schema)
 
 
+_SCHEMA_UNSUPPORTED_HINTS = ("json_schema", "response_format", "grammar", "unsupported")
+
+
 class LLMClient:
     def __init__(self, base_url: str, model: str, timeout_s: float = 300.0, *,
                  on_log: Callable[[RunLogEntry], None] | None = None,
@@ -72,31 +105,51 @@ class LLMClient:
         self._on_log = on_log
         self._retry_wait_s = retry_wait_s
 
+    @staticmethod
+    def _is_schema_unsupported_error(exc: httpx.HTTPStatusError) -> bool:
+        if exc.response.status_code not in (400, 422):
+            return False
+        body = (exc.response.text or "").lower()
+        return any(hint in body for hint in _SCHEMA_UNSUPPORTED_HINTS)
+
     def complete_json(self, *, system: str, user: str, schema: type[T], step: str,
                       private: bool = True, max_tokens: int = 2000) -> T:
         """One retry for server-side or connection failures (e.g. local server unloading or
-        reloading the model mid-request). Bad requests and bad output are not retried."""
+        reloading the model mid-request). Falls back once from json_schema to json_object only
+        if the server explicitly rejects strict json_schema/grammar parameters."""
         if private and not is_local(self.base_url):
             raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")
         try:
             return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
         except (httpx.TransportError, httpx.HTTPStatusError) as e:
-            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
-                raise
+            if isinstance(e, httpx.HTTPStatusError):
+                if self._is_schema_unsupported_error(e):
+                    return self._attempt(
+                        system=system, user=user, schema=schema, step=step,
+                        max_tokens=max_tokens, use_json_schema=False,
+                    )
+                if e.response.status_code < 500:
+                    raise
             time.sleep(self._retry_wait_s)
             return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
 
-    def _attempt(self, *, system: str, user: str, schema: type[T], step: str, max_tokens: int) -> T:
+    def _attempt(self, *, system: str, user: str, schema: type[T], step: str, max_tokens: int,
+                 use_json_schema: bool = True) -> T:
+        response_format: dict = (
+            {
+                "type": "json_schema",
+                "json_schema": {"name": schema.__name__, "strict": True,
+                                "schema": inline_refs(schema.model_json_schema())},
+            }
+            if use_json_schema
+            else {"type": "json_object"}
+        )
         body = {
             "model": self.model,
             "temperature": 0,
             "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": schema.__name__, "strict": True,
-                                "schema": inline_refs(schema.model_json_schema())},
-            },
+            "response_format": response_format,
         }
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
@@ -108,13 +161,19 @@ class LLMClient:
             with _GPU_LOCK:
                 resp = self._http.post(f"{self.base_url}/chat/completions", json=body)
             resp.raise_for_status()
-            data = resp.json()
+            try:
+                data = resp.json()
+            except ValueError:
+                raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
             usage = data.get("usage") or {}
             tokens_in, tokens_out = usage.get("prompt_tokens"), usage.get("completion_tokens")
             content = _THINK_BLOCK.sub("", data["choices"][0]["message"]["content"] or "")
             try:
                 return schema.model_validate_json(content)
             except ValidationError as e:
+                recovered = _wrap_bare_reply(schema, content)
+                if recovered is not None:
+                    return recovered  # type: ignore[return-value]
                 # error_count only: pydantic messages quote the input, which may be private text
                 raise LLMOutputError(f"{step}: reply did not match {schema.__name__} ({e.error_count()} errors)") from None
         except Exception as e:

@@ -1,8 +1,30 @@
 """Plain data passed between collectors, pipeline and store."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
+
+ItemType = Literal[
+    "academic_deadline",
+    "admin_action",
+    "schedule_change",
+    "optional_event",
+    "opportunity",
+]
+
+COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\d{3,4}[A-Z]?$")
+
+
+def normalize_course_code(value: str | None) -> str | None:
+    """Normalize a course code (e.g. ' comp 2011 ') to uppercase or return None if invalid."""
+    if not value:
+        return None
+    cleaned = re.sub(r"\s+", "", value).strip().upper()
+    if COURSE_CODE_RE.fullmatch(cleaned):
+        return cleaned
+    return None
 
 
 @dataclass(frozen=True)
@@ -37,6 +59,10 @@ class ItemRow:
     weight: str | None = None
     confidence: float = 1.0
     suspicious: bool = False
+    item_type: ItemType = "academic_deadline"
+    is_mandatory: bool = True
+    due_date: str | None = None
+    due_time: str | None = None
 
 
 @dataclass(frozen=True)

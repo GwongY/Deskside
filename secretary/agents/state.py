@@ -112,6 +112,9 @@ class ExtractedCandidate(BaseModel):
     span_end: int = Field(default=-1, ge=-1)
     suspicious: bool = False
     candidate_urls: list[str] = Field(default_factory=list)
+    item_type: str | None = None
+    is_mandatory: bool = True
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _check_time_known(self) -> ExtractedCandidate:
@@ -190,6 +193,10 @@ class AgentState(BaseModel):
     dead_letter_stage: AgentStage | None = None
     committed: bool = False
     transitions: list[TransitionRecord] = Field(default_factory=list)
+    repair_attempts: int = Field(default=0, ge=0)
+    repair_feedback: list[dict[str, str]] = Field(default_factory=list)
+    verification_dropped: int = Field(default=0, ge=0)
+    auto_quarantined: bool = False
 
     def audit_snapshot(self) -> dict[str, Any]:
         """Privacy-safe summary suitable for SQLite `audit` table or telemetry."""
@@ -204,6 +211,8 @@ class AgentState(BaseModel):
             "verified_n": len(self.verified_items),
             "suspicious_n": sum(1 for v in self.verified_items if v.candidate.suspicious),
             "proposed_actions_n": len(self.proposed_actions),
+            "repair_attempts": self.repair_attempts,
+            "verification_dropped": self.verification_dropped,
             "filtered_reason": self.filtered_reason,
             "dead_letter_error_type": self.dead_letter_error_type,
             "committed": self.committed,

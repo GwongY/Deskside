@@ -17,7 +17,7 @@ from discord.ext import tasks
 
 from secretary.bot import commands
 from secretary.bot.action_buttons import ActionButton, action_view
-from secretary.bot.buttons import ItemButton, item_view
+from secretary.bot.buttons import FixDateModal, ItemButton, item_view
 from secretary.bot.messages import fit_message
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
@@ -49,6 +49,9 @@ COMMAND_NAMES = (
     "interests",
     "skipped",
     "interested",
+    "search",
+    "audit",
+    "export",
 )
 NOT_AUTHORISED = "Not authorised."
 
@@ -62,6 +65,7 @@ class SecretaryBot(discord.Client):
         self.settings = settings
         self.llm = llm
         self._now = now_fn or (lambda: dt.datetime.now(settings.tz))
+        self._sleep = asyncio.sleep
         self.tree = app_commands.CommandTree(self)
         self._register_commands()
 
@@ -190,9 +194,29 @@ class SecretaryBot(discord.Client):
                 await interaction.followup.send(fit_message(text), view=view, ephemeral=True)
 
         @self.tree.command(name="plan", description="Show workload plan, clashes, and suggested prep blocks")
-        @app_commands.describe(days="Days into the future to analyze (default 14)")
+        @app_commands.describe(days="Days into the future to analyze (default 14)",
+                               timetable="Optional .ics class timetable attachment")
         @deco
-        async def plan(interaction: discord.Interaction, days: int = 14):
+        async def plan(interaction: discord.Interaction, days: int = 14,
+                       timetable: discord.Attachment | None = None):
+            if timetable is not None:
+                if not commands.is_owner(interaction.user.id, s):
+                    await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                    return
+                await interaction.response.defer(ephemeral=True)
+                ics_bytes = await timetable.read()
+                now = self._now()
+
+                def work_plan() -> str:
+                    conn = connect(s.db_path)
+                    try:
+                        return commands.cmd_plan(conn, s, now=now, days=days, timetable_ics=ics_bytes)
+                    finally:
+                        conn.close()
+
+                text = fit_message(await asyncio.to_thread(work_plan))
+                await interaction.followup.send(text, ephemeral=True)
+                return
             await run(interaction, lambda c, now: commands.cmd_plan(c, s, now=now, days=days))
 
         @self.tree.command(name="profile", description="View or update student profile")
@@ -249,19 +273,89 @@ class SecretaryBot(discord.Client):
         async def draft(interaction: discord.Interaction, item_id: int):
             await run(interaction, lambda c, now: commands.cmd_draft(c, item_id, now=now, tz=s.tz))
 
+        @self.tree.command(name="search", description="Full-text search stored items (SQLite FTS5)")
+        @app_commands.describe(query="Keywords or course code to search")
+        @deco
+        async def search(interaction: discord.Interaction, query: str):
+            await run(interaction, lambda c, now: commands.cmd_search(c, query, tz=s.tz))
+
+        @self.tree.command(name="audit", description="Show verbatim quote, graph trace, and hash-chain status")
+        @app_commands.describe(item_id="The item # to audit")
+        @deco
+        async def audit(interaction: discord.Interaction, item_id: int):
+            await run(interaction, lambda c, now: commands.cmd_audit(c, item_id, tz=s.tz))
+
+        @self.tree.command(name="export", description="Export 14-day deadlines + study blocks as an .ics file")
+        @app_commands.describe(days="Days ahead to export (default 14)")
+        @deco
+        async def export(interaction: discord.Interaction, days: int = 14):
+            if not commands.is_owner(interaction.user.id, s):
+                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            now = self._now()
+
+            def work() -> tuple[str, str | None, bytes | None]:
+                conn = connect(s.db_path)
+                try:
+                    return commands.cmd_export(conn, s, now=now, days=days)
+                finally:
+                    conn.close()
+
+            text, filename, data = await asyncio.to_thread(work)
+            if data is not None:
+                await interaction.followup.send(
+                    text, file=discord.File(io.BytesIO(data), filename=filename), ephemeral=True
+                )
+            else:
+                await interaction.followup.send(text, ephemeral=True)
+
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
         user = await self.fetch_user(self.settings.discord_owner_id)
-        if view is None:
-            await user.send(fit_message(text))
-        else:
-            await user.send(fit_message(text), view=view)
+        payload = fit_message(text)
+        for attempt in range(3):
+            try:
+                if view is None:
+                    await user.send(payload)
+                else:
+                    await user.send(payload, view=view)
+                return
+            except discord.HTTPException as exc:
+                if getattr(exc, "status", None) != 429 or attempt >= 2:
+                    raise
+                wait_s = min(float(getattr(exc, "retry_after", 0.5) or 0.5), 10.0) * (attempt + 1)
+                await self._sleep(wait_s)
+
+    async def handle_fix_date_modal(
+        self, interaction: discord.Interaction, item_id: int, date_str: str, time_str: str
+    ) -> None:
+        if not commands.is_owner(interaction.user.id, self.settings):
+            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        now = self._now()
+
+        def work() -> str:
+            conn = connect(self.settings.db_path)
+            try:
+                return commands.cmd_fix_date(
+                    conn, item_id, date_str=date_str, time_str=time_str, now=now, tz=self.settings.tz
+                )
+            finally:
+                conn.close()
+
+        text = await asyncio.to_thread(work)
+        await interaction.followup.send(fit_message(text), ephemeral=True)
 
     async def handle_item_button(self, interaction: discord.Interaction, act: str, item_id: int) -> None:
-        """Done / Calendar / Snooze / Not relevant taps. Owner-only, like every command."""
+        """Done / Calendar / Snooze / Not relevant / Fix Date / Mark Optional taps. Owner-only."""
         if not commands.is_owner(interaction.user.id, self.settings):
             log.warning("Rejected button from non-owner user id %s", interaction.user.id)
             await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            return
+        if act == "fix":
+            await interaction.response.send_modal(FixDateModal(item_id))
             return
         await interaction.response.defer(ephemeral=True)
         now = self._now()
@@ -273,6 +367,8 @@ class SecretaryBot(discord.Client):
                     return commands.cmd_add_to_calendar(conn, item_id, now=now)
                 if act == "zz":
                     return commands.cmd_snooze(conn, item_id, now=now, tz=self.settings.tz), None, None
+                if act == "opt":
+                    return commands.cmd_mark_optional(conn, item_id, now=now), None, None
                 fn = commands.cmd_done if act == "done" else commands.cmd_not_relevant
                 return fn(conn, item_id, now=now), None, None
             finally:

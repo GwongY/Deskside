@@ -5,6 +5,8 @@ import ipaddress
 import re
 import socket
 import sqlite3
+import subprocess
+import sys
 from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Callable
@@ -18,7 +20,7 @@ from secretary.domain import Opportunity
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.opportunities import score_fit
 from secretary.prefs import load_interests
-from secretary.safety.allowlist import is_allowed_url
+from secretary.safety.allowlist import is_allowed_url, is_blocked_ip
 from secretary.safety.untrusted import UNTRUSTED_RULES, detect_injection, wrap_untrusted
 from secretary.store import repo
 
@@ -26,7 +28,9 @@ MAX_REDIRECTS = 3
 MAX_BYTES = 200_000
 MAX_TEXT_CHARS = 8000
 FETCH_TIMEOUT_S = 10.0
+PARSER_TIMEOUT_S = 5.0
 ALLOWED_PORTS = {None, 80, 443}
+ALLOWED_CONTENT_TYPES = frozenset({"text/html", "application/pdf", "text/plain"})
 BLOCKED_SUFFIXES = (".local", ".internal", ".lan")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
@@ -54,15 +58,7 @@ SCOUT_SYSTEM_PROMPT = (
 
 
 def _is_forbidden_ip(ip_str: str) -> bool:
-    ip = ipaddress.ip_address(ip_str)
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
+    return is_blocked_ip(ip_str)
 
 
 def check_url(url: str) -> tuple[str, str, int]:
@@ -147,6 +143,32 @@ def html_to_text(raw: str, *, max_chars: int = MAX_TEXT_CHARS) -> str:
     return text[:max_chars]
 
 
+def parse_untrusted_content_isolated(
+    raw_bytes: bytes,
+    content_type: str,
+    *,
+    timeout_s: float = PARSER_TIMEOUT_S,
+    max_chars: int = MAX_TEXT_CHARS,
+) -> str:
+    """Parse HTML/PDF/plain bytes in a bounded-timeout subprocess so malformed payloads cannot hang or crash the bot."""
+    ctype = (content_type or "").split(";", 1)[0].strip().lower()
+    if ctype not in ALLOWED_CONTENT_TYPES:
+        raise ValueError(f"unsupported content-type: {ctype or 'unknown'}")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "secretary.pipeline._scout_parser", ctype, str(max_chars)],
+            input=raw_bytes[:MAX_BYTES],
+            capture_output=True,
+            timeout=timeout_s,
+            check=True,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("untrusted content parser timed out") from exc
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("untrusted content parser failed") from exc
+    return proc.stdout.decode("utf-8", errors="replace")[:max_chars]
+
+
 def fetch_page(
     url: str,
     *,
@@ -171,6 +193,8 @@ def fetch_page(
             if host != first_host and not is_allowed_url(current):
                 raise BlockedURL("redirect to another site that was not approved")
             ip_str = resolver(host, port)
+            if is_blocked_ip(ip_str):
+                raise BlockedURL("resolved to non-public IP")
             pinned = _ip_pinned_url(current, ip_str, scheme, port)
             default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
             host_header = host if default_port else f"{host}:{port}"
@@ -193,7 +217,7 @@ def fetch_page(
 
                 resp.raise_for_status()
                 ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-                if ctype not in ("text/html", "text/plain"):
+                if ctype not in ALLOWED_CONTENT_TYPES:
                     raise ValueError(f"unsupported content-type: {ctype or 'unknown'}")
 
                 buf = bytearray()
@@ -204,9 +228,7 @@ def fetch_page(
                     buf.extend(chunk[:remaining])
                     if len(buf) >= MAX_BYTES:
                         break
-                encoding = resp.encoding or "utf-8"
-                body = bytes(buf).decode(encoding, errors="replace")
-                return html_to_text(body) if ctype == "text/html" else body[:MAX_TEXT_CHARS]
+                return parse_untrusted_content_isolated(bytes(buf), ctype, max_chars=MAX_TEXT_CHARS)
     raise ValueError("too many redirects")
 
 

@@ -1,0 +1,86 @@
+"""Phase 3 static privacy-invariant CI gate: AST import scan + .gitignore protection."""
+from __future__ import annotations
+
+import ast
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SECRETARY_DIR = ROOT / "secretary"
+
+FORBIDDEN_CLOUD_SDKS = frozenset({"openai", "anthropic", "google", "requests"})
+NETWORK_ALLOWLIST_PREFIXES = (
+    "llm/client.py",
+    "collectors/",
+    "bot/",
+    "pipeline/live_scout.py",
+)
+URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
+    "safety/allowlist.py",
+    "textutil.py",
+)
+
+
+def _rel_posix(path: Path) -> str:
+    return path.relative_to(SECRETARY_DIR).as_posix()
+
+
+def _is_under(rel: str, prefixes: tuple[str, ...]) -> bool:
+    return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in prefixes)
+
+
+def test_no_cloud_llm_or_rogue_network_imports_in_secretary():
+    violations: list[str] = []
+    for py_file in sorted(SECRETARY_DIR.rglob("*.py")):
+        rel = _rel_posix(py_file)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.name
+                    top = name.split(".")[0]
+                    if top in FORBIDDEN_CLOUD_SDKS:
+                        violations.append(f"{rel}:{node.lineno}: forbidden import '{name}'")
+                    elif top == "httpx" and not _is_under(rel, NETWORK_ALLOWLIST_PREFIXES):
+                        violations.append(f"{rel}:{node.lineno}: httpx outside allowlist")
+                    elif name == "urllib.parse":
+                        if not _is_under(rel, URL_PARSE_ALLOWLIST):
+                            violations.append(f"{rel}:{node.lineno}: urllib.parse outside allowlist")
+                    elif top in ("urllib", "http") and not _is_under(rel, NETWORK_ALLOWLIST_PREFIXES):
+                        violations.append(f"{rel}:{node.lineno}: {name} outside allowlist")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mod = node.module
+                top = mod.split(".")[0]
+                if top in FORBIDDEN_CLOUD_SDKS:
+                    violations.append(f"{rel}:{node.lineno}: forbidden from-import '{mod}'")
+                elif top == "httpx" and not _is_under(rel, NETWORK_ALLOWLIST_PREFIXES):
+                    violations.append(f"{rel}:{node.lineno}: httpx outside allowlist")
+                elif mod == "urllib.parse":
+                    if not _is_under(rel, URL_PARSE_ALLOWLIST):
+                        violations.append(f"{rel}:{node.lineno}: urllib.parse outside allowlist")
+                elif top in ("urllib", "http") and not _is_under(rel, NETWORK_ALLOWLIST_PREFIXES):
+                    violations.append(f"{rel}:{node.lineno}: {mod} outside allowlist")
+
+    assert violations == [], "Privacy/network AST violations:\n" + "\n".join(violations)
+
+
+def test_gitignore_protects_all_private_and_real_data_paths():
+    gi = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    required_paths = [
+        ".env",
+        "data/secretary.db",
+        "eval/real_gold.jsonl",
+        "eval/real_log.csv",
+        "data/model_comparison_multi.json",
+        "recon/sample.html",
+    ]
+    for path in required_paths:
+        res = subprocess.run(
+            ["git", "check-ignore", "-q", path],
+            cwd=ROOT,
+            check=False,
+        )
+        assert res.returncode == 0, f"{path} is NOT ignored by .gitignore"
+
+    for token in (".env", "data/", "eval/real_gold.jsonl", "eval/real_log.csv", "recon/"):
+        assert token in gi

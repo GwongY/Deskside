@@ -1,0 +1,47 @@
+# Local fallback (RTX 4070 Ti SUPER 16 GB): 4-bit QLoRA SFT if SCNet APAC-1 stays blocked >48h.
+model_name_or_path: Qwen/Qwen3.5-9B
+trust_remote_code: true
+
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 32
+lora_alpha: 64
+lora_dropout: 0.05
+lora_target: all
+use_rslora: true
+quantization_bit: 4
+quantization_method: bitsandbytes
+freeze_vision_tower: true
+freeze_multi_modal_projector: true
+
+dataset_dir: training/data_scnet
+dataset: campus_sft_train
+eval_dataset: campus_sft_eval
+template: qwen3_5
+enable_thinking: false
+cutoff_len: 4096
+packing: false
+overwrite_cache: true
+preprocessing_num_workers: 4
+
+output_dir: training/outputs/campus-slm-9b-sft-qlora-local
+logging_steps: 10
+save_steps: 250
+eval_steps: 250
+eval_strategy: steps
+plot_loss: true
+overwrite_output_dir: true
+report_to: tensorboard
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32
+per_device_eval_batch_size: 1
+learning_rate: 1.5e-4
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+bf16: true
+gradient_checkpointing: true
+flash_attn: auto
+ddp_timeout: 180000000

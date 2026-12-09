@@ -105,6 +105,27 @@ class AgentGraph:
         if self._audit is not None:
             self._audit.write_audit(actor, event, json.dumps(payload, sort_keys=True))
 
+    def _emit_chain(
+        self,
+        *,
+        run_id: str,
+        node_name: str,
+        tier: str,
+        latency_ms: int,
+        status: str,
+        error_type: str | None = None,
+    ) -> None:
+        writer = getattr(self._audit, "write_chain_entry", None)
+        if callable(writer):
+            writer(
+                run_id=run_id,
+                node_name=node_name,
+                tier=tier,
+                latency_ms=latency_ms,
+                status=status,
+                error_type=error_type,
+            )
+
     def _verify_tier_postconditions(
         self, spec: NodeSpec, before: AgentState, after: AgentState
     ) -> None:
@@ -163,6 +184,13 @@ class AgentGraph:
                 self._verify_tier_postconditions(spec, state, next_state)
 
                 step_num = state.step_count + 1
+                self._emit_chain(
+                    run_id=state.run_id,
+                    node_name=spec.name,
+                    tier=spec.max_tier.value,
+                    latency_ms=duration_ms,
+                    status="ok",
+                )
                 rec = TransitionRecord(
                     step=step_num,
                     from_stage=current_stage,
@@ -183,6 +211,14 @@ class AgentGraph:
             except spec.retry.retryable_exceptions as exc:
                 duration_ms = int((time.perf_counter() - t0) * 1000)
                 last_error_type = type(exc).__name__
+                self._emit_chain(
+                    run_id=state.run_id,
+                    node_name=spec.name,
+                    tier=spec.max_tier.value,
+                    latency_ms=duration_ms,
+                    status="retry",
+                    error_type=last_error_type,
+                )
                 self._emit_audit(
                     spec.name,
                     "node_retry",
@@ -257,6 +293,14 @@ class AgentGraph:
                 error_type=error_type,
                 run_id=state.run_id,
             )
+        self._emit_chain(
+            run_id=state.run_id,
+            node_name=node_name,
+            tier="T0",
+            latency_ms=duration_ms,
+            status="dead_letter",
+            error_type=error_type,
+        )
         self._emit_audit(
             node_name,
             "dead_letter",

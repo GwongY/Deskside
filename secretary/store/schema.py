@@ -120,6 +120,52 @@ CREATE TABLE IF NOT EXISTS audit (
   event  TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS item_revision (
+  id               INTEGER PRIMARY KEY,
+  item_id          INTEGER NOT NULL REFERENCES item(id),
+  prev_due_date    TEXT,
+  prev_due_time    TEXT,
+  new_due_date     TEXT,
+  new_due_time     TEXT,
+  source_authority INTEGER NOT NULL,
+  evidence_quote   TEXT NOT NULL DEFAULT '',
+  created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_item_revision_item ON item_revision(item_id);
+
+CREATE TABLE IF NOT EXISTS audit_chain (
+  id         INTEGER PRIMARY KEY,
+  prev_hash  TEXT NOT NULL,
+  entry_hash TEXT NOT NULL,
+  run_id     TEXT NOT NULL,
+  node_name  TEXT NOT NULL,
+  tier       TEXT NOT NULL,
+  model_id   TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  status     TEXT NOT NULL,
+  error_type TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_audit_chain_run ON audit_chain(run_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
+  title, course, evidence_quote, content='item', content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS item_fts_ai AFTER INSERT ON item BEGIN
+  INSERT INTO item_fts(rowid, title, course, evidence_quote)
+  VALUES (new.id, new.title, COALESCE(new.course, ''), new.evidence_quote);
+END;
+CREATE TRIGGER IF NOT EXISTS item_fts_ad AFTER DELETE ON item BEGIN
+  INSERT INTO item_fts(item_fts, rowid, title, course, evidence_quote)
+  VALUES ('delete', old.id, old.title, COALESCE(old.course, ''), old.evidence_quote);
+END;
+CREATE TRIGGER IF NOT EXISTS item_fts_au AFTER UPDATE ON item BEGIN
+  INSERT INTO item_fts(item_fts, rowid, title, course, evidence_quote)
+  VALUES ('delete', old.id, old.title, COALESCE(old.course, ''), old.evidence_quote);
+  INSERT INTO item_fts(rowid, title, course, evidence_quote)
+  VALUES (new.id, new.title, COALESCE(new.course, ''), new.evidence_quote);
+END;
 """
 
 # Columns added after the first real database was created: (table, column, column definition).

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -219,11 +220,23 @@ def urgent_unalerted(conn: sqlite3.Connection, *, now: datetime, within: timedel
     ).fetchall()
 
 
+def raw_item_source(conn: sqlite3.Connection, raw_item_id: int) -> sqlite3.Row | None:
+    """Return source (kind, name) for a raw_item_id."""
+    return conn.execute(
+        """SELECT s.kind AS kind, s.name AS name
+           FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE r.id = ?""",
+        (raw_item_id,),
+    ).fetchone()
+
+
 def deadline_candidates(conn: sqlite3.Connection, *, raw_item_id: int, exclude_item_id: int) -> list[sqlite3.Row]:
     """Deadlines a new item could replace: active ones anywhere, plus ones just superseded by
     this page's own update (same source and external id), newest first."""
     return conn.execute(
-        """SELECT i.* FROM item i
+        """SELECT i.*, s.kind AS source_kind, s.name AS source_name FROM item i
+           JOIN raw_item r ON r.id = i.raw_item_id
+           JOIN source s ON s.id = r.source_id
            WHERE i.type = 'deadline' AND i.due_at IS NOT NULL AND i.id != ? AND i.suspicious = 0
              AND i.raw_item_id != ?  -- items from the same message are siblings, never a move
              AND (i.status = 'active'
@@ -233,6 +246,46 @@ def deadline_candidates(conn: sqlite3.Connection, *, raw_item_id: int, exclude_i
                         WHERE n.id = ? AND o.id != n.id)))
            ORDER BY i.id DESC""",
         (exclude_item_id, raw_item_id, raw_item_id),
+    ).fetchall()
+
+
+def insert_item_revision(
+    conn: sqlite3.Connection,
+    *,
+    item_id: int,
+    prev_due_date: str | None,
+    prev_due_time: str | None,
+    new_due_date: str | None,
+    new_due_time: str | None,
+    source_authority: int,
+    evidence_quote: str,
+    now: datetime,
+    commit: bool = False,
+) -> int:
+    cur = conn.execute(
+        """INSERT INTO item_revision(item_id, prev_due_date, prev_due_time, new_due_date, new_due_time,
+                                     source_authority, evidence_quote, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            item_id,
+            prev_due_date,
+            prev_due_time,
+            new_due_date,
+            new_due_time,
+            source_authority,
+            evidence_quote[:500],
+            utc_iso(now),
+        ),
+    )
+    if commit:
+        conn.commit()
+    return cur.lastrowid
+
+
+def list_item_revisions(conn: sqlite3.Connection, item_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM item_revision WHERE item_id = ? ORDER BY id",
+        (item_id,),
     ).fetchall()
 
 
@@ -345,13 +398,189 @@ def set_paused(conn: sqlite3.Connection, paused: bool) -> None:
 
 # ---------- logs ----------
 
-def audit(conn: sqlite3.Connection, actor: str, event: str, detail: dict, *, now: datetime) -> None:
+def audit(conn: sqlite3.Connection, actor: str, event: str, detail: dict, *, now: datetime,
+          commit: bool = True) -> None:
     """Record an action or decision. Never put email bodies or secrets in detail."""
     conn.execute(
         "INSERT INTO audit(ts, actor, event, detail) VALUES (?, ?, ?, ?)",
         (utc_iso(now), actor, event, json.dumps(detail, ensure_ascii=False, sort_keys=True)),
     )
+    if commit:
+        conn.commit()
+
+
+GENESIS_HASH = "0" * 64
+
+
+def compute_audit_entry_hash(
+    prev_hash: str,
+    *,
+    run_id: str,
+    node_name: str,
+    tier: str,
+    model_id: str,
+    latency_ms: int,
+    status: str,
+    error_type: str | None,
+    created_at: str,
+) -> str:
+    payload = json.dumps(
+        {
+            "run_id": run_id,
+            "node_name": node_name,
+            "tier": tier,
+            "model_id": model_id,
+            "latency_ms": int(latency_ms),
+            "status": status,
+            "error_type": error_type,
+            "created_at": created_at,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(f"{prev_hash}|{payload}".encode("utf-8")).hexdigest()
+
+
+def append_audit_chain(
+    conn: sqlite3.Connection,
+    *,
+    run_id: str,
+    node_name: str,
+    tier: str,
+    model_id: str = "",
+    latency_ms: int = 0,
+    status: str = "ok",
+    error_type: str | None = None,
+    now: datetime,
+) -> str:
+    """Append a privacy-safe tamper-evident row to `audit_chain` and return its entry_hash."""
+    row = conn.execute("SELECT entry_hash FROM audit_chain ORDER BY id DESC LIMIT 1").fetchone()
+    prev_hash = str(row["entry_hash"]) if row else GENESIS_HASH
+    created_at = utc_iso(now)
+    entry_hash = compute_audit_entry_hash(
+        prev_hash,
+        run_id=run_id,
+        node_name=node_name,
+        tier=tier,
+        model_id=model_id,
+        latency_ms=latency_ms,
+        status=status,
+        error_type=error_type,
+        created_at=created_at,
+    )
+    conn.execute(
+        """INSERT INTO audit_chain(prev_hash, entry_hash, run_id, node_name, tier, model_id,
+                                   latency_ms, status, error_type, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            prev_hash,
+            entry_hash,
+            run_id,
+            node_name,
+            tier,
+            model_id,
+            int(latency_ms),
+            status,
+            error_type,
+            created_at,
+        ),
+    )
     conn.commit()
+    return entry_hash
+
+
+def verify_audit_chain(conn: sqlite3.Connection) -> tuple[bool, int]:
+    """Verify the entire `audit_chain` hash sequence. Returns (ok, checked_count)."""
+    rows = conn.execute("SELECT * FROM audit_chain ORDER BY id ASC").fetchall()
+    expected_prev = GENESIS_HASH
+    for r in rows:
+        if r["prev_hash"] != expected_prev:
+            return False, int(r["id"])
+        expected_hash = compute_audit_entry_hash(
+            r["prev_hash"],
+            run_id=r["run_id"],
+            node_name=r["node_name"],
+            tier=r["tier"],
+            model_id=r["model_id"],
+            latency_ms=int(r["latency_ms"]),
+            status=r["status"],
+            error_type=r["error_type"],
+            created_at=r["created_at"],
+        )
+        if r["entry_hash"] != expected_hash:
+            return False, int(r["id"])
+        expected_prev = r["entry_hash"]
+    return True, len(rows)
+
+
+def search_items_fts(conn: sqlite3.Connection, query: str, *, limit: int = 15) -> list[sqlite3.Row]:
+    """Full-text search across item title, course, and evidence_quote via SQLite FTS5."""
+    tokens = re.findall(r"[A-Za-z0-9_一-鿿]+", query or "")
+    if not tokens:
+        return []
+    fts_expr = " AND ".join(f"{t}*" for t in tokens[:8])
+    return conn.execute(
+        """SELECT i.*, bm25(item_fts) AS rank
+           FROM item_fts
+           JOIN item i ON i.id = item_fts.rowid
+           WHERE item_fts MATCH ? AND i.status != 'superseded'
+           ORDER BY rank, i.id DESC
+           LIMIT ?""",
+        (fts_expr, limit),
+    ).fetchall()
+
+
+def update_item_due(
+    conn: sqlite3.Connection,
+    item_id: int,
+    *,
+    due_at: datetime,
+    time_known: bool,
+    now: datetime,
+) -> bool:
+    """Owner manual date/time fix from Discord modal."""
+    cur = conn.execute(
+        "UPDATE item SET due_at = ?, time_known = ?, due_changed_at = ? WHERE id = ? AND status = 'active'",
+        (utc_iso(due_at), int(time_known), utc_iso(now), item_id),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def mark_item_optional(conn: sqlite3.Connection, item_id: int) -> bool:
+    """Mark a deadline/event as optional ('event') so it no longer triggers mandatory deadline alerts."""
+    cur = conn.execute(
+        "UPDATE item SET type = 'event' WHERE id = ? AND status = 'active'",
+        (item_id,),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def recent_audit_chain(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM audit_chain ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+
+
+def recent_dead_letters(conn: sqlite3.Connection, *, limit: int = 30) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT id, ts, actor, event, detail FROM audit
+           WHERE event = 'dead_letter'
+           ORDER BY id DESC LIMIT ?""",
+        (limit,),
+    ).fetchall()
+
+
+def retry_dead_letter(conn: sqlite3.Connection, raw_item_id: int) -> bool:
+    """Re-queue a raw_item so the next collect retries it."""
+    cur = conn.execute(
+        "UPDATE raw_item SET extracted_at = NULL, filtered_reason = NULL WHERE id = ?",
+        (raw_item_id,),
+    )
+    conn.commit()
+    return cur.rowcount == 1
 
 
 def log_run(conn: sqlite3.Connection, entry: RunLogEntry) -> None:

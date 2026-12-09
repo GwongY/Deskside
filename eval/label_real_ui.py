@@ -70,17 +70,25 @@ def load_todo_items(db_path: Path, out_path: Path, limit: int) -> tuple[list[dic
     return todo, len(seen)
 
 
-def format_due_iso(date_str: str, time_str: str) -> tuple[str, bool]:
-    """Format HTML date + optional time inputs into HKT ISO-8601 and time_known."""
+def format_due_fields(
+    date_str: str, time_str: str, time_known: bool | None = None
+) -> tuple[str, str | None, bool]:
+    """Format HTML date + optional time into (due_at, due_time, time_known), forcing due_time=None when untimed."""
     d = date_str.strip()
     t = time_str.strip()
     if not d:
-        return "", False
-    if t:
-        if len(t) == 5:
-            t = f"{t}:00"
-        return f"{d}T{t}+08:00", True
-    return d, False
+        return "", None, False
+    if time_known is False or not t:
+        return d, None, False
+    hhmm = t[:5]
+    iso_t = f"{t}:00" if len(t) == 5 else t
+    return f"{d}T{iso_t}+08:00", hhmm, True
+
+
+def format_due_iso(date_str: str, time_str: str) -> tuple[str, bool]:
+    """Format HTML date + optional time inputs into HKT ISO-8601 and time_known."""
+    due_at, _due_time, known = format_due_fields(date_str, time_str)
+    return due_at, known
 
 
 def load_edit_non_noise_items(out_path: Path, limit: int) -> tuple[list[dict[str, Any]], int]:
@@ -159,7 +167,10 @@ def build_gold_record(item: dict[str, Any], decision: str, deadlines: list[dict[
     clean_decision = decision if decision in valid_decisions else "keep"
     clean_deadlines: list[dict[str, Any]] = []
     for dl in deadlines:
-        due_at, time_known = format_due_iso(str(dl.get("date", "")), str(dl.get("time", "")))
+        explicit_tk = dl.get("time_known") if "time_known" in dl else None
+        due_at, due_time, time_known = format_due_fields(
+            str(dl.get("date", "")), str(dl.get("time", "")), time_known=explicit_tk
+        )
         if not due_at:
             continue
         course = (str(dl.get("course") or "")).strip() or None
@@ -169,6 +180,7 @@ def build_gold_record(item: dict[str, Any], decision: str, deadlines: list[dict[
                 "title": d_title,
                 "course": course,
                 "due_at": due_at,
+                "due_time": due_time,
                 "time_known": time_known,
             }
         )

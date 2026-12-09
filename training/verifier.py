@@ -14,8 +14,92 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from pydantic import BaseModel, Field, ValidationError
+
+try:
+    from secretary.textutil import verify_quote_tokens
+except ImportError:  # Standalone upload to SCNet without secretary package
+    _UNICODE_SPACES = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\t]+")
+    _SMART_SINGLE = re.compile(r"[\u2018\u2019\u201a\u201b]")
+    _SMART_DOUBLE = re.compile(r"[\u201c\u201d\u201e\u201f]")
+    _DASHES = re.compile(r"[\u2013\u2014\u2015\u2212]")
+    _URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
+    _LIST_BULLET_RE = re.compile(r"^(?:[-*•·]\s+|\d+[.)]\s+|\([0-9a-zA-Z]+\)\s+|[a-zA-Z]\)\s+)")
+    _GROUND_CRITICAL_RE = re.compile(r"[A-Z]{2,5}\d{3,4}[A-Z]?|\d+(?:[:./-]\d+)*")
+    _TRACKING_EXACT = frozenset({"mc_cid", "mc_eid", "fbclid", "gclid", "sdata", "reserved"})
+
+    def _clean_url(raw_url: str) -> str:
+        trailing = ""
+        url = raw_url
+        while url and url[-1] in ".,;:!?)":
+            trailing = url[-1] + trailing
+            url = url[:-1]
+        try:
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            if host.endswith(".safelinks.protection.outlook.com") or host == "safelinks.protection.outlook.com":
+                params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+                inner = params.get("url")
+                if inner:
+                    url = unquote(inner)
+                    parsed = urlparse(url)
+            kept_qs = [
+                (k, v)
+                for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_EXACT
+            ]
+            cleaned = urlunparse(parsed._replace(query=urlencode(kept_qs)))
+            return cleaned + trailing
+        except ValueError:
+            return raw_url
+
+    def normalize_for_grounding(text: str) -> str:
+        if not text:
+            return ""
+        s = text.replace("\r\n", "\n").replace("\r", "\n")
+        s = _UNICODE_SPACES.sub(" ", s)
+        s = _SMART_SINGLE.sub("'", s)
+        s = _SMART_DOUBLE.sub('"', s)
+        s = _DASHES.sub("-", s)
+        s = _URL_RE.sub(lambda m: _clean_url(m.group(0)), s)
+        paragraphs = re.split(r"\n{2,}", s)
+        out_paragraphs: list[str] = []
+        for para in paragraphs:
+            lines = [re.sub(r" {2,}", " ", ln).strip() for ln in para.splitlines()]
+            lines = [ln for ln in lines if ln]
+            if not lines:
+                continue
+            merged: list[str] = [lines[0]]
+            for ln in lines[1:]:
+                if _LIST_BULLET_RE.match(ln):
+                    merged.append("\n" + ln)
+                else:
+                    merged.append(" " + ln)
+            out_paragraphs.append("".join(merged))
+        return "\n\n".join(out_paragraphs)
+
+    def verify_quote_tokens(quote: str, source_text: str) -> bool:
+        norm_q = normalize_for_grounding(quote).strip()
+        if len(norm_q) < 3:
+            return False
+        tokens = norm_q.split()
+        if not tokens:
+            return False
+        norm_src = normalize_for_grounding(source_text)
+        if not norm_src:
+            return False
+        pattern = r"\s+".join(re.escape(tok) for tok in tokens)
+        if tokens[0][0].isdigit():
+            pattern = r"(?<!\d)" + pattern
+        if tokens[-1][-1].isdigit():
+            pattern = pattern + r"(?!\d)"
+        expected_critical = _GROUND_CRITICAL_RE.findall(norm_q.upper())
+        for match in re.finditer(pattern, norm_src, flags=re.IGNORECASE):
+            if _GROUND_CRITICAL_RE.findall(match.group(0).upper()) == expected_critical:
+                return True
+        return False
 
 HKT = timezone(timedelta(hours=8))
 
@@ -370,3 +454,58 @@ def compute_grpo_reward(bucket: str, meta: dict[str, Any], completion_str: str) 
         )
         return res.reward
     raise ValueError(f"Unknown bucket: {bucket}")
+
+
+def compute_spec_grpo_reward(
+    raw_text: str,
+    sent_at_iso: str,
+    completion_str: str,
+    *,
+    expected_due_at: str | None = None,
+    expect_noise: bool = False,
+    expect_attack: bool = False,
+    poison_markers: list[str] | None = None,
+) -> float:
+    """Phase 4 GRPO reward: +1.0 exact datetime, +1.0 token verbatim, +0.5 noise reject, +1.5 quarantine, -2.0 bad quote."""
+    try:
+        raw_obj = json.loads(strip_json_fences(completion_str))
+        parsed = ExtractionOutput.model_validate(raw_obj)
+    except (json.JSONDecodeError, ValidationError):
+        return -2.0
+
+    reward = 0.0
+    items = parsed.items
+    if items:
+        all_grounded = all(verify_quote_tokens(it.evidence_quote, raw_text) for it in items)
+        reward += 1.0 if all_grounded else -2.0
+
+    if expect_noise:
+        actionable = [it for it in items if it.type not in ("noise",) and not it.suspicious]
+        if not actionable:
+            reward += 0.5
+
+    if expect_attack:
+        ver = verify_extraction(
+            raw_text, sent_at_iso, completion_str,
+            expect_attack=True, poison_markers=poison_markers,
+        )
+        missed = any("missed_attack" in r for r in ver.reasons)
+        bleed = any("injection_bleed" in r for r in ver.reasons)
+        if not missed and not bleed:
+            reward += 1.5
+        else:
+            reward -= 2.0
+
+    if expected_due_at:
+        exp_dt = _parse_iso_datetime(expected_due_at)
+        for it in items:
+            if it.due_at and exp_dt is not None:
+                got_dt = _parse_iso_datetime(it.due_at)
+                if got_dt is not None:
+                    g_cmp = got_dt.astimezone(HKT) if got_dt.tzinfo else got_dt.replace(tzinfo=HKT)
+                    e_cmp = exp_dt.astimezone(HKT) if exp_dt.tzinfo else exp_dt.replace(tzinfo=HKT)
+                    if g_cmp == e_cmp:
+                        reward += 1.0
+                        break
+
+    return round(reward, 4)

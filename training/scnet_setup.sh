@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# SCNet APAC-1 (Hygon DCU, ROCm/HIP, 50 GB disk) setup for Qwen3.5-9B SFT with LLaMA-Factory.
+# Template is qwen3_5; media tags in the data must be neutralised first:
+#   python training/sanitize_media_tags.py --in-place --backup
+#
+# LOCAL FALLBACK: if SCNet APAC-1 activation stays blocked for more than 48 hours, run
+# 4-bit QLoRA SFT on the local RTX 4070 Ti SUPER (16 GB) instead:
+#   llamafactory-cli train training/configs/sft_campus_slm_9b_qlora_local.yaml
 set -euo pipefail
 
 export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"

@@ -20,3 +20,6 @@ eval/real_gold.jsonl
 training/data*/*
 !training/data_scnet/dataset_info.json
 training/outputs/
+
+# private contact/account notes (never commit)
+HANDOFF.private.md
