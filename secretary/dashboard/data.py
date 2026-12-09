@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ACTIVE_WINDOW_S = 10.0
 DOCTOR_TTL_S = 10.0
 DEV_TTL_S = 30.0
+GPU_TTL_S = 5.0  # nvidia-smi is a separate process; do not start it on every telemetry tick
 
 T3_LOCK = {"locked": True, "label": "T3 OUTBOUND / PAYMENTS", "state": "UNIMPLEMENTED"}
 
@@ -51,6 +52,7 @@ def _systems(rep: dict[str, Any]) -> dict[str, Any]:
     return {"linked": sum(checks.values()), "total": len(checks), "checks": checks}
 
 
+
 class Collector:
     """Builds telemetry frames and panels; owns the small caches (doctor, chain verify, dev scan)."""
 
@@ -67,6 +69,7 @@ class Collector:
         self._doctor_cache: tuple[float, dict] | None = None
         self._chain_cache: tuple[tuple[str, int], bool] | None = None
         self._dev_cache: tuple[float, dict] | None = None
+        self._gpu_cache: tuple[float, dict[str, Any] | None] | None = None
 
     # -- plumbing ------------------------------------------------------------------
     def conn(self) -> sqlite3.Connection:
@@ -89,6 +92,16 @@ class Collector:
         return rep
 
     def _gpu(self) -> dict[str, Any] | None:
+        with self._lock:
+            cached = self._gpu_cache
+        if cached is not None and time.monotonic() - cached[0] < GPU_TTL_S:
+            return cached[1]
+        value = self._read_gpu()
+        with self._lock:
+            self._gpu_cache = (time.monotonic(), value)
+        return value
+
+    def _read_gpu(self) -> dict[str, Any] | None:
         try:
             if self._gpu_fn is not None:
                 g = self._gpu_fn()

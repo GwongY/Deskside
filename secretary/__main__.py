@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from secretary.procutil import NO_WINDOW
 from secretary.bot.discord_bot import run_bot
 from secretary.bot.commands import cmd_digest
 from secretary.config import Settings
@@ -55,6 +56,7 @@ def _query_gpu_vram() -> dict[str, Any]:
             ["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
             text=True,
             timeout=2.5,
+            **NO_WINDOW,  # no console flash when the backend runs as pythonw (desktop app)
         ).strip()
         first = out.splitlines()[0].split(",")
         return {

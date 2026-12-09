@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel
 
+from secretary.procutil import NO_WINDOW
 from secretary.domain import Opportunity
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.opportunities import score_fit
@@ -161,6 +162,7 @@ def parse_untrusted_content_isolated(
             capture_output=True,
             timeout=timeout_s,
             check=True,
+            **NO_WINDOW,
         )
     except subprocess.TimeoutExpired as exc:
         raise ValueError("untrusted content parser timed out") from exc

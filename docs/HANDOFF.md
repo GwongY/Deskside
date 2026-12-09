@@ -20,10 +20,10 @@
 - the Tauri desktop shell and its CI workflow.
 
 **Verified on 10 Dec:**
-- **Offline suite:** `578 passed, 3 deselected` (`574 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
+- **Offline suite:** `581 passed, 3 deselected` (`577 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
 - **Docker image:** builds and runs: health ok, compliance 5/5, red-team 340/340 caught, rate limit returns 429.
 - **Chat panel:** tested in the browser against the simulated sandbox: deadlines, Cantonese, a T3 refusal, compliance, and two calendar approvals with download.
-- **Desktop app:** compiles on Windows and starts its backend on `127.0.0.1:8765`.
+- **Desktop app:** compiles on Windows and starts its backend on `127.0.0.1:8765` with no console windows (checked by watching every visible window for 30 s while telemetry ran).
 
 **Numbers:**
 - The `[Simulated]` red-team is 340 cases across 17 categories at detect 100% / ASR 0%.
@@ -57,7 +57,7 @@
 ### U3. Product gaps
 - **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
 - **Desktop app:**
-  - Quit from the tray (which must also stop the `pythonw` backend) has not been checked by hand.
+  - Quit from the tray: after the window was closed on 10 Dec its backend was gone, but the Quit menu item itself has not been clicked in a controlled test.
   - No single-instance guard: two copies would run two backends on one database.
   - The CI workflow has never run.
   - macOS has not been built.

@@ -124,6 +124,7 @@ non-overlapping study blocks); `bot/buttons.py` (persistent Done / Calendar / Sn
 masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
 (`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
+**Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
 **Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
 `service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
 `safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
