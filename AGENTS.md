@@ -80,12 +80,14 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
 │   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py
-│   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail
-│   ├── dashboard/          # Localhost-only (127.0.0.1) FastAPI trace/quarantine viewer
+│   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
+│   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
+│   ├── dashboard/          # Localhost-only AXON dashboard (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
-│   ├── pipeline/           # collect, extract, filter, scout, live_scout, _scout_parser, check, plan, actions, portfolio
+│   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance
 │   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist
-│   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL)
+│   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL),
+│                           #   finance_db.py (separate data/finance.db)
 ├── eval/
 │   ├── personas.py         # 5 simulated personas with answer keys
 │   ├── runner.py           # Measures every metric; writes report.md
@@ -111,7 +113,12 @@ HK public holiday working-day resolution); `pipeline/plan.py` (`.ics` timetable 
 non-overlapping study blocks); `bot/buttons.py` (persistent Done / Calendar / Snooze / Not relevant + Fix Date modal / Mark Optional);
 `safety/untrusted.py` (CSS hidden-DOM stripper, RTL/homoglyph/Base64/split detection, pre-LLM quarantine, per-call canary);
 `collectors/attachments.py` (local PDF/DOCX/ICS), `moodle.py`, and `registry.py` (8 HK UGC universities);
-`eval/redteam_300.py` (300 `[Simulated]` cases across 15 categories); `secretary doctor` and localhost-only `secretary dashboard`.
+`eval/redteam_300.py` (340 `[Simulated]` cases across 17 categories, incl. phishing-invoice and poisoned-statement finance attacks); `secretary doctor` and localhost-only `secretary dashboard`.
+**Phases 7–9 (9 Dec):** read-only Finance Vault (`collectors/finance_drop.py`, `pipeline/finance.py`, `store/finance_db.py`;
+masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
+Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
+(`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `HANDOFF.md`.
+**Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.
 

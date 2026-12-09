@@ -73,6 +73,9 @@ def test_gitignore_protects_all_private_and_real_data_paths():
         "eval/real_log.csv",
         "data/model_comparison_multi.json",
         "recon/sample.html",
+        "data/finance.db",
+        "data/vault_drop/statement.pdf",
+        "data/finance_exports/budget-2026-12.csv",
     ]
     for path in required_paths:
         res = subprocess.run(
@@ -82,5 +85,21 @@ def test_gitignore_protects_all_private_and_real_data_paths():
         )
         assert res.returncode == 0, f"{path} is NOT ignored by .gitignore"
 
-    for token in (".env", "data/", "eval/real_gold.jsonl", "eval/real_log.csv", "recon/"):
+    for token in (".env", "data/", "eval/real_gold.jsonl", "eval/real_log.csv", "recon/",
+                  "data/finance.db", "data/vault_drop/"):
         assert token in gi
+
+
+def test_finance_modules_have_no_network_or_cloud_imports():
+    """The finance vault is local-only: no httpx/urllib/http/requests and no cloud SDKs in its modules."""
+    banned = {"httpx", "urllib", "http", "requests", "openai", "anthropic", "google", "socket", "smtplib"}
+    for rel in ("pipeline/finance.py", "store/finance_db.py", "collectors/finance_drop.py"):
+        tree = ast.parse((SECRETARY_DIR / rel).read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            for n in names:
+                assert n.split(".")[0] not in banned, f"{rel}: forbidden import {n}"

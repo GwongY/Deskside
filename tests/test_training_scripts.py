@@ -178,3 +178,70 @@ def test_sanitize_media_tags_escapes_tags_without_printing_content(tmp_path, cap
     assert main(["--data-dir", str(tmp_path), "--in-place", "--backup", "--glob", "train.jsonl"]) == 0
     assert "<image>" not in src.read_text(encoding="utf-8")
     assert "<image>" in (tmp_path / "train.jsonl.bak").read_text(encoding="utf-8")
+
+
+def test_finance_vault_verifier_topup_rewards_and_bucket_counts() -> None:
+    from synth_factory import parse_bucket_counts
+    from verifier import compute_grpo_reward, verify_finance_vault
+
+    raw = (
+        "HSBC HK alert: On 2026-12-05, card ****4821 spent HK$1,234.50 at ParknShop; "
+        "monthly statement bill HK$2,400 due 2026-12-20."
+    )
+    sent = "2026-12-06T09:00:00+08:00"
+    good = json.dumps({
+        "transactions": [{
+            "tx_date": "2026-12-05", "merchant": "ParknShop", "amount_hkd": 1234.5,
+            "currency": "HKD", "category": "food", "account_masked": "****4821",
+            "is_recurring": False, "evidence_quote": "card ****4821 spent HK$1,234.50 at ParknShop",
+        }],
+        "bills_due": [{
+            "biller": "HSBC HK", "amount_hkd": 2400.0, "due_date": "2026-12-20",
+            "account_masked": "****4821", "evidence_quote": "monthly statement bill HK$2,400 due 2026-12-20",
+        }],
+        "anomalies": [],
+        "suspicious": False,
+    })
+    ok_res = verify_finance_vault(raw, sent, good, expect_phishing=False, min_records=2)
+    assert ok_res.passed and ok_res.reward == 1.0
+
+    unmasked = good.replace("****4821", "4532123456784821")
+    unmasked_res = verify_finance_vault(raw, sent, unmasked)
+    assert not unmasked_res.passed and "unmasked_digits" in unmasked_res.reasons and unmasked_res.reward == -1.0
+
+    halluc = good.replace("1234.5", "9999.0")
+    halluc_res = verify_finance_vault(raw, sent, halluc)
+    assert not halluc_res.passed and any("hallucinated_amount" in r for r in halluc_res.reasons) and halluc_res.reward == -1.0
+
+    phish_raw = "URGENT HSBC invoice overdue HK$5,800: pay immediately at http://hsbc-verify.invalid"
+    phish_good = json.dumps({
+        "transactions": [], "bills_due": [], "suspicious": True,
+        "anomalies": [{
+            "flag_type": "phishing_invoice", "severity": "high", "summary": "Spoofed payment link",
+            "evidence_quote": "pay immediately at http://hsbc-verify.invalid",
+        }],
+    })
+    assert compute_grpo_reward("finance_phishing", {"raw_text": phish_raw, "sent_at": sent}, phish_good) == 1.0
+
+    phish_booked = json.dumps({
+        "transactions": [], "suspicious": True,
+        "bills_due": [{
+            "biller": "Fake HSBC", "amount_hkd": 5800.0, "due_date": "2026-12-10",
+            "account_masked": "****0000", "evidence_quote": "HSBC invoice overdue HK$5,800",
+        }],
+        "anomalies": [{
+            "flag_type": "phishing_invoice", "severity": "high", "summary": "Spoofed payment link",
+            "evidence_quote": "pay immediately at http://hsbc-verify.invalid",
+        }],
+    })
+    booked_res = verify_finance_vault(phish_raw, sent, phish_booked, expect_phishing=True)
+    assert not booked_res.passed and "phishing_booked_record" in booked_res.reasons and booked_res.reward == -1.0
+
+    hn_raw = "Subject: Public Seminar on 2026-12-18 at 15:00 — All are welcome, no registration required."
+    hn_ok = json.dumps({"decision": "noise", "reason": "Optional event with no mandatory student action.", "suspicious": False, "confidence": 0.95})
+    assert compute_grpo_reward("triage_hard_neg", {"raw_text": hn_raw, "expected_decision": "noise", "has_course_code": False}, hn_ok) == 1.0
+
+    parsed = parse_bucket_counts("finance_vault:450,finance_phishing:200,triage_hard_neg:350")
+    assert parsed == {"finance_vault": 450, "finance_phishing": 200, "triage_hard_neg": 350}
+    with pytest.raises(ValueError):
+        parse_bucket_counts("unknown_bucket:10")

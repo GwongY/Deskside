@@ -97,7 +97,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
 `setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). Mail sorting runs in
 `ingest` before extraction (`collect.mail_skip_decision`): fixed guards (course pages, course codes,
-possible injections, muted senders), then the 9B triage decides with keep/skip words as prompt hints;
+possible injections, muted senders), then the model's triage decides with keep/skip words as prompt hints;
 the keyword rules are only the `LLM_TRIAGE=false` fallback. Skipped mail keeps
 `raw_item.filtered_reason` and is judged again when the lists change. Skip lists hide items at display time; items with a course code always show.
 
@@ -119,6 +119,10 @@ redirects that may not leave the approved host, 200 KB, `scout_url` T2 action wi
 `/weekly` (Sun 20:00, once per ISO week). `repo.decide_action` only changes a pending action.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.
+
+**Finance Vault, Private Cortex, AXON dashboard (Phases 7–9, 9 Dec):** see AGENTS.md; finance data lives in a separate
+`data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
+Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `HANDOFF.md`.
 
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
 would skip 3 of them (counts only, no answer key yet). The Gmail

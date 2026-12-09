@@ -19,7 +19,7 @@ import imaplib
 import re
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import parsedate_to_datetime
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable, Protocol
 
 from secretary.collectors.attachments import extract_attachments_from_email
@@ -31,6 +31,46 @@ TOKEN_BUDGET = 6000  # safety cap; extract.py chunks long mail to fit the model'
 TRUNCATED_MARK = "\n[... rest of a very long message not read ...]"
 
 _LIST_LINE = re.compile(r'\((?P<flags>[^)]*)\) "(?P<delim>[^"]*)" (?P<name>.+)')
+
+
+# --- finance routing: bank / card / FPS / e-wallet mail belongs to the finance vault, not the campus pipeline
+FINANCE_SENDER_DOMAINS = (
+    "hsbc.com.hk", "hsbc.com", "hangseng.com", "bochk.com", "sc.com", "standardchartered.com",
+    "citibank.com.hk", "citi.com", "payme.hsbc", "payme.hk", "octopus.com.hk", "alipayhk.com",
+    "wechatpay.com.hk", "hkicl.com.hk",
+)
+_CAMPUS_SENDER_DOMAINS = ("polyu.edu.hk", "connect.polyu.hk")
+_FINANCE_SUBJECT_RE = re.compile(
+    r"(e-?statement|transaction alert|card alert|credit card|debit card|\bFPS\b|faster payment|payme|"
+    r"(?:overdue|final notice|unpaid|outstanding)[^\n]{0,40}(?:invoice|bill|fee|tuition|payment)|\binvoice\b|"
+    r"octopus|alipay\s?hk|wechat\s?pay|bank statement|bill (?:due|reminder)|payment (?:received|due))",
+    re.IGNORECASE)
+
+
+def is_finance_email(sender: str, subject: str) -> bool:
+    """Heuristic: sender domain of a known HK bank/e-wallet, or a finance subject from a non-campus sender."""
+    domain = parseaddr(sender)[1].rsplit("@", 1)[-1].lower()
+    if any(domain == d or domain.endswith("." + d) for d in FINANCE_SENDER_DOMAINS):
+        return True
+    if any(domain == d or domain.endswith("." + d) for d in _CAMPUS_SENDER_DOMAINS):
+        return False
+    return bool(_FINANCE_SUBJECT_RE.search(subject))
+
+
+def _default_finance_sink(page: "FetchedPage") -> None:
+    """Hand a finance mail to the local finance vault (data/finance.db). Errors never break collection."""
+    try:
+        from secretary.pipeline import finance
+        from secretary.store import finance_db
+        conn = finance_db.connect()
+        try:
+            finance.handle_finance_email(
+                conn, sender=page.source_name.split(":", 1)[-1], subject=page.title, body=page.body_text,
+                external_id=page.external_id, today=page.received.date())
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - finance side must never break campus mail collection
+        pass
 
 
 class ImapLike(Protocol):
@@ -131,8 +171,12 @@ def _all_mail_folder(imap: ImapLike) -> str:
 
 def collect_gmail_messages(*, address: str, app_password: str, query: str, max_results: int,
                            now: datetime,
-                           imap_factory: Callable[[str], ImapLike] | None = None) -> list[FetchedPage]:
-    """Newest max_results messages matching the Gmail search `query`, newest first."""
+                           imap_factory: Callable[[str], ImapLike] | None = None,
+                           finance_sink: Callable[[FetchedPage], None] | None = None) -> list[FetchedPage]:
+    """Newest max_results messages matching the Gmail search `query`, newest first.
+
+    Bank/card/FPS/e-wallet mail (see is_finance_email) is handed to `finance_sink` (default: the local
+    finance vault) and is NOT returned, so it never reaches the campus pipeline or its LLM prompts."""
     if not query.isascii():
         raise ValueError("GMAIL_QUERY must be plain ASCII")
     imap = (imap_factory or imaplib.IMAP4_SSL)(IMAP_HOST)
@@ -151,7 +195,11 @@ def collect_gmail_messages(*, address: str, app_password: str, query: str, max_r
             raw = next((p[1] for p in parts or [] if isinstance(p, tuple) and len(p) > 1), None)
             if typ != "OK" or not raw:
                 continue
-            pages.append(parse_email_bytes(raw, uid=uid.decode("ascii", "replace"), now=now))
+            page = parse_email_bytes(raw, uid=uid.decode("ascii", "replace"), now=now)
+            if is_finance_email(page.source_name.split(":", 1)[-1], page.title):
+                (finance_sink or _default_finance_sink)(page)
+                continue
+            pages.append(page)
         return pages
     finally:
         try:

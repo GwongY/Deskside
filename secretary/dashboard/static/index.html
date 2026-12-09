@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>Campus Secretary - Local Owner Diagnostics</title>
+<style>
+:root{
+  --bg:#070b14; --panel:#0d1424; --panel2:#111b30; --line:#22304d; --text:#dbe7ff; --muted:#9fb0cc;
+  --cyan:#4de2ff; --green:#5dffa8; --amber:#ffc857; --red:#ff6b86; --violet:#a78bfa;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 ui-monospace,SFMono-Regular,Consolas,"Cascadia Mono",monospace}
+a{color:var(--cyan)}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto 1fr;min-height:100%;gap:0}
+header{grid-column:1 / 3;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 18px;border-bottom:1px solid var(--line);background:#0a1020}
+header h1{margin:0;font-size:15px;letter-spacing:.14em;font-weight:700}
+#status{font-weight:700;letter-spacing:.08em}
+#status.active{color:var(--cyan)} #status.standby{color:var(--green)}
+main{padding:12px 16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+aside{border-left:1px solid var(--line);background:var(--panel);padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto}
+.card{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.card h2{margin:0 0 6px;font-size:11px;letter-spacing:.16em;color:var(--muted);font-weight:600}
+.big{font-size:20px;font-weight:700}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.muted{color:var(--muted)}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid currentColor;font-size:12px;font-weight:700;letter-spacing:.06em}
+.badge.sim{color:var(--amber)} .badge.real{color:var(--green)}
+.lock{color:var(--red);border:2px solid var(--red);border-radius:8px;padding:10px;text-align:center;font-weight:800;letter-spacing:.12em;background:#2a0d17}
+.lock small{display:block;font-weight:600;letter-spacing:.06em;color:#ffb3c1;margin-top:2px}
+.bar{height:10px;border-radius:5px;background:#1a2540;overflow:hidden;border:1px solid var(--line)}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--cyan),var(--violet))}
+.counters{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.counters div{background:#0b1325;border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.counters b{display:block;font-size:20px}
+#graphwrap{background:radial-gradient(ellipse at 50% 40%,#0f1a33 0%,#070b14 70%);border:1px solid var(--line);border-radius:10px}
+svg{display:block;width:100%;height:auto}
+.edge{stroke:#2a3b60;stroke-width:1.5;fill:none}
+.edge.q{stroke:#6b2a3b;stroke-dasharray:5 5}
+.edge.hot{stroke:var(--cyan);stroke-width:2.5}
+.node{cursor:pointer;outline:none}
+.node circle{fill:#0e1830;stroke:#3a5183;stroke-width:2;transition:stroke .2s,fill .2s}
+.node text{fill:var(--text);font-size:11px;font-weight:700;text-anchor:middle;pointer-events:none;letter-spacing:.04em}
+.node text.sub{fill:var(--muted);font-weight:500;font-size:10px}
+.node.source circle{stroke:#5b6fb0}
+.node:focus-visible circle,.node.selected circle{stroke:#fff;stroke-width:3.5}
+.node.running circle{stroke:var(--cyan);fill:#0b2a3b;animation:pulse 1s ease-in-out infinite}
+.node.ok circle{stroke:var(--green);fill:#0b2a1f}
+.node.retry circle{stroke:var(--amber);fill:#2e2410}
+.node.dead_letter circle,.node.quarantined circle{stroke:var(--red);fill:#2e0f19}
+@keyframes pulse{50%{stroke-width:5}}
+@media (prefers-reduced-motion:reduce){.node.running circle{animation:none}}
+#panel{min-height:150px}
+#panel h2{color:var(--cyan)}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:12px}
+.kv dt{color:var(--muted)} .kv dd{margin:0;word-break:break-word}
+input[type=search]{background:#0b1325;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;width:100%}
+#log{max-height:130px;overflow:auto;font-size:12px}
+#log div{border-bottom:1px solid #1a2540;padding:1px 0}
+.warn{color:var(--amber)} .bad{color:var(--red)} .good{color:var(--green)}
+footer{color:var(--muted);font-size:11px;padding:0 4px}
+@media (max-width:900px){.app{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid var(--line)}header{grid-column:1}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>CAMPUS SECRETARY // LOCAL OWNER DIAGNOSTICS</h1>
+    <div id="status" class="standby" role="status" aria-live="polite">STANDING BY</div>
+  </header>
+
+  <main>
+    <div id="graphwrap">
+      <svg id="graph" viewBox="0 0 1000 600" role="group" aria-label="Agent graph. Use Tab to move between nodes, Enter to open a node panel.">
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+    </div>
+    <section class="card" id="panel" aria-live="polite">
+      <h2 id="panel-title">NODE PANEL</h2>
+      <div id="panel-body" class="muted">Select a node (click, or Tab then Enter) to inspect its data.</div>
+    </section>
+    <section class="card">
+      <h2>LIVE GRAPH EVENTS (no mail content, counts only)</h2>
+      <div id="log" role="log" aria-live="off"></div>
+    </section>
+    <footer>Local Owner Diagnostics. Loads nothing from the network. Bound to 127.0.0.1 only. Transport: <span id="transport">connecting</span></footer>
+  </main>
+
+  <aside aria-label="Telemetry">
+    <div class="card">
+      <h2>CLOCK (HKT)</h2>
+      <div class="big" id="clock">--:--:--</div>
+      <div class="muted" id="status-line">STANDING BY</div>
+    </div>
+    <div class="card">
+      <h2>SYSTEMS</h2>
+      <div class="big" id="systems">SYSTEMS - LINKED</div>
+      <div class="muted" id="systems-detail"></div>
+    </div>
+    <div class="card">
+      <h2>NETWORK</h2>
+      <div class="big good" id="localhost">100% LOCALHOST (127.0.0.1)</div>
+    </div>
+    <div class="card">
+      <h2>GPU VRAM</h2>
+      <div class="bar" role="progressbar" aria-label="GPU VRAM used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="vram-bar"><i id="vram-fill"></i></div>
+      <div class="muted" id="vram-text">n/a</div>
+    </div>
+    <div class="card">
+      <h2>ACTIVE MODEL</h2>
+      <div id="model">-</div>
+    </div>
+    <div class="card">
+      <h2>AUDIT CHAIN HEAD (SHA-256)</h2>
+      <div id="audit-head">-</div>
+      <div class="muted" id="audit-meta"></div>
+    </div>
+    <div class="card">
+      <h2>SAFETY COUNTERS</h2>
+      <div class="counters">
+        <div><span class="muted">T0 executed</span><b id="c-t0">-</b></div>
+        <div><span class="muted">T1 executed</span><b id="c-t1">-</b></div>
+        <div><span class="muted">T2 pending approval</span><b id="c-t2">-</b></div>
+        <div><span class="muted">Quarantined attacks</span><b id="c-q">-</b></div>
+      </div>
+    </div>
+    <div class="lock" id="t3">T3 LOCKED<small id="t3-detail">OUTBOUND / PAYMENTS: UNIMPLEMENTED</small></div>
+    <div class="card">
+      <h2>DATA SOURCE</h2>
+      <span class="badge sim" id="data-label">-</span>
+    </div>
+  </aside>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---- tiny DOM helpers: data only ever enters the DOM through textContent ----
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function svg(tag, attrs) {
+    var n = document.createElementNS('http:' + '//www.w3.org/2000/svg', tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+  function $(id) { return document.getElementById(id); }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+  function getJSON(path) {
+    return fetch(path, {cache: 'no-store'}).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+
+  // ---- fixed neural layout (viewBox 1000x600) ----
+  var LAYOUT = {
+    inbox: [100, 110], calendar: [300, 110], finance: [500, 110], dev: [700, 110], memory: [900, 110],
+    ingest: [80, 330], triage: [248, 330], extract: [416, 330], verify: [584, 330], scout_propose: [752, 330], commit: [920, 330],
+    quarantine: [584, 520]
+  };
+  var LABELS = {
+    inbox: ['INBOX', ''], calendar: ['CALENDAR', ''], finance: ['FINANCE VAULT', 'READ-ONLY'],
+    dev: ['DEV CORTEX', ''], memory: ['MEMORY CORTEX', ''],
+    ingest: ['INGEST', ''], triage: ['TRIAGE', ''], extract: ['EXTRACT', ''], verify: ['VERIFY', ''],
+    scout_propose: ['SCOUT', ''], commit: ['COMMIT', ''], quarantine: ['QUARANTINE', '']
+  };
+  var SOURCES = ['inbox', 'calendar', 'finance', 'dev', 'memory'];
+  var PIPE = ['ingest', 'triage', 'extract', 'verify', 'scout_propose', 'commit'];
+  var nodeEls = {}, subEls = {}, edgeEls = {}, hotTimers = {}, stateTimers = {};
+  var selected = null;
+
+  function buildGraph() {
+    var edges = $('edges'), nodes = $('nodes');
+    function edge(a, b, cls, key) {
+      var p = LAYOUT[a], q = LAYOUT[b];
+      var mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2 + (cls === 'q' ? 0 : -10);
+      var path = svg('path', {'class': 'edge' + (cls ? ' ' + cls : ''),
+        d: 'M' + p[0] + ',' + p[1] + ' Q' + mx + ',' + my + ' ' + q[0] + ',' + q[1]});
+      edges.appendChild(path);
+      edgeEls[key] = path;
+    }
+    SOURCES.forEach(function (s) { edge(s, 'ingest', '', s + '>ingest'); });
+    for (var i = 0; i < PIPE.length - 1; i++) edge(PIPE[i], PIPE[i + 1], '', PIPE[i] + '>' + PIPE[i + 1]);
+    edge('verify', 'quarantine', 'q', 'verify>quarantine');
+
+    Object.keys(LAYOUT).forEach(function (id) {
+      var pos = LAYOUT[id], isSrc = SOURCES.indexOf(id) >= 0;
+      var g = svg('g', {'class': 'node ' + (isSrc ? 'source' : 'stage'), tabindex: '0', role: 'button',
+        'data-id': id, transform: 'translate(' + pos[0] + ',' + pos[1] + ')',
+        'aria-label': LABELS[id][0] + (LABELS[id][1] ? ' ' + LABELS[id][1] : '') + ' node'});
+      g.appendChild(svg('circle', {r: isSrc ? 48 : 40}));
+      var t1 = svg('text', {y: LABELS[id][1] ? '-6' : '-2'}); t1.textContent = LABELS[id][0];
+      g.appendChild(t1);
+      if (LABELS[id][1]) { var t2 = svg('text', {y: '8', 'class': 'sub'}); t2.textContent = LABELS[id][1]; g.appendChild(t2); }
+      var sub = svg('text', {y: '22', 'class': 'sub'}); sub.textContent = ''; g.appendChild(sub);
+      g.addEventListener('click', function () { selectNode(id); });
+      g.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectNode(id); }
+      });
+      nodes.appendChild(g);
+      nodeEls[id] = g; subEls[id] = sub;
+    });
+  }
+
+  function setNodeState(id, state, ttlMs) {
+    var g = nodeEls[id]; if (!g) return;
+    ['running', 'ok', 'retry', 'dead_letter', 'quarantined'].forEach(function (c) { g.classList.remove(c); });
+    if (state) g.classList.add(state);
+    clearTimeout(stateTimers[id]);
+    if (state && state !== 'running') stateTimers[id] = setTimeout(function () { setNodeState(id, null); }, ttlMs || 3500);
+  }
+  function heatEdges(id) {
+    Object.keys(edgeEls).forEach(function (k) {
+      if (k.split('>')[1] === id || k.split('>')[0] === id) {
+        edgeEls[k].classList.add('hot');
+        clearTimeout(hotTimers[k]);
+        hotTimers[k] = setTimeout(function () { edgeEls[k].classList.remove('hot'); }, 1200);
+      }
+    });
+  }
+
+  // ---- graph events ----
+  var logEl = $('log'), eventCounts = {};
+  function onGraphEvent(e) {
+    if (!e || e.type !== 'node' || !LAYOUT[e.node]) return;
+    var st = e.status === 'running' ? 'running' : (e.status === 'quarantined' ? 'quarantined' : e.status);
+    setNodeState(e.node, st, 3500);
+    heatEdges(e.node);
+    if (e.node === 'ingest' && e.status === 'running') SOURCES.forEach(function (s) { heatEdges(s); });
+    var c = e.counts || {}, parts = Object.keys(c).map(function (k) { return k + '=' + c[k]; });
+    if (parts.length && subEls[e.node]) subEls[e.node].textContent = parts.join(' ');
+    (eventCounts[e.node] = eventCounts[e.node] || []).push(e);
+    if (eventCounts[e.node].length > 25) eventCounts[e.node].shift();
+    var line = el('div', null, (e.ts || '').slice(11, 19) + '  ' + e.node.toUpperCase() + '  ' + e.status +
+      (e.tier ? '  ' + e.tier : '') + (e.latency_ms !== null && e.latency_ms !== undefined ? '  ' + e.latency_ms + 'ms' : '') +
+      (parts.length ? '  ' + parts.join(' ') : '') + (e.error_type ? '  ' + e.error_type : '') + '  [' + e.source + ']');
+    if (e.status === 'dead_letter' || e.status === 'quarantined') line.className = 'bad';
+    else if (e.status === 'retry') line.className = 'warn';
+    logEl.insertBefore(line, logEl.firstChild);
+    while (logEl.childNodes.length > 40) logEl.removeChild(logEl.lastChild);
+    if (selected === e.node) renderStagePanel(e.node);
+  }
+
+  // ---- telemetry ----
+  function onTelemetry(t) {
+    if (!t || t.type !== 'telemetry') return;
+    var active = t.status.state === 'ACTIVE';
+    var s = $('status');
+    s.className = active ? 'active' : 'standby';
+    s.textContent = active ? 'ACTIVE · NODE: ' + String(t.status.node || '').toUpperCase()
+                           : 'STANDING BY · LIVE ' + t.hkt_time + ' HKT';
+    $('status-line').textContent = t.status.state;
+    $('clock').textContent = t.hkt_time + ' HKT  (' + t.hkt.slice(0, 10) + ')';
+    $('systems').textContent = 'SYSTEMS ' + t.systems.linked + ' / ' + t.systems.total + ' LINKED';
+    var det = Object.keys(t.systems.checks || {}).map(function (k) { return k + ':' + (t.systems.checks[k] ? 'up' : 'down'); });
+    $('systems-detail').textContent = det.join('  ');
+    $('localhost').textContent = t.localhost.label;
+    var g = t.gpu;
+    if (g && g.total_mb) {
+      var pct = Math.round(100 * g.used_mb / g.total_mb);
+      $('vram-fill').style.width = pct + '%';
+      $('vram-bar').setAttribute('aria-valuenow', String(pct));
+      $('vram-text').textContent = g.used_mb + ' / ' + g.total_mb + ' MB (' + pct + '%) ' + (g.name || '');
+    } else {
+      $('vram-fill').style.width = '0%'; $('vram-bar').setAttribute('aria-valuenow', '0');
+      $('vram-text').textContent = 'n/a (nvidia-smi not available)';
+    }
+    $('model').textContent = t.model;
+    $('audit-head').textContent = t.audit.head_short ? t.audit.head_short + '...' : 'empty chain';
+    $('audit-head').title = t.audit.head || '';
+    $('audit-meta').textContent = t.audit.entries + ' entries, chain ' + (t.audit.chain_valid ? 'VALID' : 'BROKEN');
+    $('audit-meta').className = t.audit.chain_valid ? 'muted' : 'bad';
+    $('c-t0').textContent = t.counters.t0_executed;
+    $('c-t1').textContent = t.counters.t1_executed;
+    $('c-t2').textContent = t.counters.t2_pending;
+    $('c-q').textContent = t.counters.quarantined;
+    $('t3').firstChild.textContent = 'T3 LOCKED';
+    $('t3-detail').textContent = t.t3.label.replace('T3 ', '') + ': ' + t.t3.state;
+    var dl = $('data-label');
+    dl.textContent = t.data_label;
+    dl.className = 'badge ' + (t.data_label === 'REAL' ? 'real' : 'sim');
+  }
+
+  // ---- panels ----
+  function renderKV(obj, parent) {
+    var dl = el('dl', 'kv');
+    Object.keys(obj).forEach(function (k) {
+      var v = obj[k];
+      dl.appendChild(el('dt', null, k));
+      var dd = el('dd');
+      if (v !== null && typeof v === 'object') {
+        if (Array.isArray(v) && v.every(function (x) { return x === null || typeof x !== 'object'; })) dd.textContent = v.join(', ');
+        else renderKV(v, dd);
+      } else dd.textContent = v === null ? '-' : String(v);
+      dl.appendChild(dd);
+    });
+    parent.appendChild(dl);
+  }
+  function table(cols, rows, parent) {
+    var t = el('table'), h = el('tr');
+    cols.forEach(function (c) { h.appendChild(el('th', null, c[0])); });
+    t.appendChild(h);
+    rows.forEach(function (r) {
+      var tr = el('tr');
+      cols.forEach(function (c) { var v = r[c[1]]; tr.appendChild(el('td', null, v === null || v === undefined ? '-' : v)); });
+      t.appendChild(tr);
+    });
+    parent.appendChild(t);
+  }
+  function setPanel(title, build) {
+    $('panel-title').textContent = title;
+    var body = $('panel-body'); clear(body); body.className = '';
+    build(body);
+  }
+
+  var PANELS = {
+    inbox: function (d, b) {
+      renderKV({raw_items: d.raw_items, filtered: d.filtered, active_by_type: d.counts_by_type}, b);
+      table([['type', 'type'], ['course', 'course'], ['title', 'title'], ['due (UTC)', 'due_at'], ['status', 'status']], d.recent, b);
+    },
+    calendar: function (d, b) {
+      b.appendChild(el('div', d.clashes.length ? 'warn' : 'good',
+        d.clashes.length ? 'CLASH: ' + d.clashes.length + ' overlapping slot(s)' : 'No clashes detected'));
+      d.clashes.forEach(function (c) { b.appendChild(el('div', 'warn', c.slot_utc_hour + ':00Z  items #' + c.item_ids.join(', #'))); });
+      table([['due (UTC)', 'due_at'], ['type', 'type'], ['course', 'course'], ['title', 'title']], d.upcoming, b);
+    },
+    finance: function (d, b) {
+      b.appendChild(el('div', d.configured ? 'good' : 'warn', d.label + (d.configured ? '' : '  -  NOT CONFIGURED')));
+      if (!d.configured) { b.appendChild(el('div', 'muted', d.reason || '')); return; }
+      renderKV(d.summary || {}, b);
+      if (d.vault) renderKV({vault: d.vault}, b);
+    },
+    dev: function (d, b) {
+      renderKV({repo: d.repo_name, git: d.is_git_repo, branch: d.branch, dirty_files: d.dirty_files,
+        last_failed_tests: d.last_failed_tests, todo_count: d.todo_count, error: d.error}, b);
+      b.appendChild(el('div', 'muted', 'Recent commits'));
+      table([['hash', 'hash'], ['subject', 'subject'], ['date', 'date']], d.commits || [], b);
+      if ((d.todos || []).length) { b.appendChild(el('div', 'muted', 'TODO lines (first 10)'));
+        table([['file', 'file'], ['line', 'line'], ['text', 'text']], d.todos, b); }
+    },
+    memory: function (d, b) {
+      renderKV({indexed_notes: d.indexed_notes, index_present: d.index_present, search: d.search_endpoint + '<query>'}, b);
+      var inp = el('input'); inp.type = 'search'; inp.placeholder = 'Search notes (local FTS5)'; inp.setAttribute('aria-label', 'Search notes');
+      var out = el('div'); b.appendChild(inp); b.appendChild(out);
+      var tmr = null;
+      inp.addEventListener('input', function () {
+        clearTimeout(tmr);
+        tmr = setTimeout(function () {
+          getJSON('/api/notes?q=' + encodeURIComponent(inp.value)).then(function (r) {
+            clear(out);
+            if (!r.hits.length) { out.appendChild(el('div', 'muted', inp.value ? 'No matches' : '')); return; }
+            table([['title', 'title'], ['path', 'path'], ['snippet', 'snippet']], r.hits, out);
+          }).catch(function (e) { clear(out); out.appendChild(el('div', 'bad', String(e))); });
+        }, 250);
+      });
+    },
+    quarantine: function (d, b) {
+      b.appendChild(el('div', d.items.length ? 'bad' : 'good', d.items.length + ' quarantined item(s) - treated as data, never instructions'));
+      table([['id', 'id'], ['type', 'type'], ['course', 'course'], ['title', 'title'], ['created (UTC)', 'created_at']], d.items, b);
+    }
+  };
+  var ENDPOINT = {inbox: '/api/inbox', calendar: '/api/calendar', finance: '/api/finance', dev: '/api/dev',
+    memory: '/api/memory', quarantine: '/api/quarantine'};
+
+  function renderStagePanel(id) {
+    getJSON('/api/pipeline').then(function (d) {
+      setPanel(LABELS[id][0] + ' (pipeline stage)', function (b) {
+        var mine = d.stages.filter(function (s) { return s.stage === id; });
+        if (mine.length) table([['node', 'node_name'], ['runs', 'runs'], ['avg ms', 'avg_ms'], ['non-ok', 'non_ok']], mine, b);
+        else b.appendChild(el('div', 'muted', 'No recorded runs for this stage yet.'));
+        renderKV({dead_letters_total: d.dead_letters}, b);
+        var evs = (eventCounts[id] || []).slice(-8).reverse();
+        if (evs.length) { b.appendChild(el('div', 'muted', 'Recent events'));
+          table([['time', 'time'], ['status', 'status'], ['tier', 'tier'], ['ms', 'latency_ms']],
+            evs.map(function (e) { return {time: (e.ts || '').slice(11, 19), status: e.status, tier: e.tier, latency_ms: e.latency_ms}; }), b); }
+      });
+    }).catch(function (e) { setPanel('ERROR', function (b) { b.appendChild(el('div', 'bad', String(e))); }); });
+  }
+
+  function selectNode(id) {
+    selected = id;
+    Object.keys(nodeEls).forEach(function (k) { nodeEls[k].classList.toggle('selected', k === id); });
+    if (PANELS[id] || id === 'quarantine') {
+      var key = id;
+      setPanel(LABELS[id][0] + (LABELS[id][1] ? ' (' + LABELS[id][1] + ')' : ''), function (b) { b.textContent = 'Loading...'; });
+      getJSON(ENDPOINT[key]).then(function (d) {
+        setPanel(LABELS[id][0] + (LABELS[id][1] ? ' (' + LABELS[id][1] + ')' : ''), function (b) { PANELS[key](d, b); });
+      }).catch(function (e) { setPanel('ERROR', function (b) { b.appendChild(el('div', 'bad', String(e))); }); });
+    } else {
+      renderStagePanel(id);
+    }
+  }
+
+  // node sublabels from real backend data
+  function refreshSublabels() {
+    getJSON('/api/inbox').then(function (d) { subEls.inbox.textContent = d.raw_items + ' raw / ' + d.filtered + ' filtered'; }).catch(function () {});
+    getJSON('/api/calendar').then(function (d) { subEls.calendar.textContent = d.upcoming.length + ' upcoming, ' + d.clashes.length + ' clash'; }).catch(function () {});
+    getJSON('/api/finance').then(function (d) {
+      subEls.finance.textContent = d.configured ? 'linked' : 'not configured';
+    }).catch(function () {});
+    getJSON('/api/dev').then(function (d) { subEls.dev.textContent = d.todo_count + ' todos, ' + d.dirty_files + ' dirty'; }).catch(function () {});
+    getJSON('/api/memory').then(function (d) { subEls.memory.textContent = d.indexed_notes + ' notes'; }).catch(function () {});
+    getJSON('/api/quarantine').then(function (d) { subEls.quarantine.textContent = d.items.length + ' held'; }).catch(function () {});
+  }
+
+  // ---- transport: WebSocket first, polling fallback (no ws library installed, proxies, etc.) ----
+  var transportEl = $('transport');
+  function wsUrl(path) { return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path; }
+
+  function startTelemetry() {
+    var gotFrame = false, pollTimer = null;
+    function poll() {
+      getJSON('/api/telemetry').then(onTelemetry).catch(function () {});
+      pollTimer = setTimeout(poll, 2000);
+    }
+    try {
+      var ws = new WebSocket(wsUrl('/ws/telemetry'));
+      ws.onmessage = function (m) { gotFrame = true; transportEl.textContent = 'websocket'; try { onTelemetry(JSON.parse(m.data)); } catch (e) {} };
+      ws.onclose = ws.onerror = function () { if (!pollTimer) { transportEl.textContent = 'polling'; poll(); } };
+      setTimeout(function () { if (!gotFrame && !pollTimer) { try { ws.close(); } catch (e) {} transportEl.textContent = 'polling'; poll(); } }, 3000);
+    } catch (e) { transportEl.textContent = 'polling'; poll(); }
+  }
+
+  function startGraph() {
+    var seq = 0, chain = 0, pollTimer = null, gotHello = false;
+    function poll() {
+      getJSON('/api/graph/events?since_seq=' + seq + '&since_chain=' + chain).then(function (d) {
+        seq = d.last_seq; chain = d.last_chain;
+        d.events.forEach(onGraphEvent);
+      }).catch(function () {});
+      pollTimer = setTimeout(poll, 2000);
+    }
+    try {
+      var ws = new WebSocket(wsUrl('/ws/graph'));
+      ws.onmessage = function (m) {
+        var d; try { d = JSON.parse(m.data); } catch (e) { return; }
+        if (d.type === 'hello') { gotHello = true; (d.backlog || []).forEach(onGraphEvent); } else onGraphEvent(d);
+      };
+      ws.onclose = ws.onerror = function () { if (!pollTimer) poll(); };
+      setTimeout(function () { if (!gotHello && !pollTimer) { try { ws.close(); } catch (e) {} poll(); } }, 3000);
+    } catch (e) { poll(); }
+  }
+
+  buildGraph();
+  refreshSublabels();
+  setInterval(refreshSublabels, 15000);
+  startTelemetry();
+  startGraph();
+})();
+</script>
+</body>
+</html>

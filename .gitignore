@@ -23,3 +23,9 @@ training/outputs/
 
 # private contact/account notes (never commit)
 HANDOFF.private.md
+
+# finance vault (Phase 7): masked but still sensitive; never commit
+data/finance.db
+data/finance.db-*
+data/vault_drop/
+data/finance_exports/

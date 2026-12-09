@@ -7,6 +7,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+try:  # optional live-dashboard hook: a cheap no-op unless a dashboard process enabled the bus
+    from secretary.dashboard.events import publish_node_event as _publish_node_event
+except Exception:  # pragma: no cover - dashboard package is optional
+    def _publish_node_event(**_fields) -> None:
+        return None
+
 from .state import (
     TERMINAL_STAGES,
     ActionTier,
@@ -126,6 +132,19 @@ class AgentGraph:
                 error_type=error_type,
             )
 
+    @staticmethod
+    def _emit_event(spec_stage: str, state: AgentState, status: str, *, tier: str | None = None,
+                    latency_ms: int | None = None, error_type: str | None = None,
+                    after: AgentState | None = None) -> None:
+        """Privacy-safe live event: stage, status, tier, timing and integer counts only."""
+        src = after or state
+        _publish_node_event(
+            node=spec_stage, status=status, tier=tier, latency_ms=latency_ms, run_id=state.run_id,
+            error_type=error_type,
+            counts={"candidates": len(src.candidates), "verified": len(src.verified_items),
+                    "proposed": len(src.proposed_actions)},
+        )
+
     def _verify_tier_postconditions(
         self, spec: NodeSpec, before: AgentState, after: AgentState
     ) -> None:
@@ -173,6 +192,7 @@ class AgentGraph:
         for attempt in range(1, attempts + 1):
             snapshot = state.model_copy(deep=True)
             t0 = time.perf_counter()
+            self._emit_event(current_stage.value, state, "running", tier=spec.max_tier.value)
             try:
                 next_state, next_stage = spec.handler(snapshot)
                 duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -184,6 +204,14 @@ class AgentGraph:
                 self._verify_tier_postconditions(spec, state, next_state)
 
                 step_num = state.step_count + 1
+                self._emit_event(current_stage.value, state, "ok", tier=spec.max_tier.value,
+                                 latency_ms=duration_ms, after=next_state)
+                quarantined = sum(
+                    1 for v in next_state.verified_items if v.status.value == "quarantined_suspicious"
+                ) + (1 if next_state.auto_quarantined else 0)
+                if quarantined:
+                    _publish_node_event(node="quarantine", status="quarantined", run_id=state.run_id,
+                                        tier=spec.max_tier.value, counts={"quarantined": quarantined})
                 self._emit_chain(
                     run_id=state.run_id,
                     node_name=spec.name,
@@ -211,6 +239,8 @@ class AgentGraph:
             except spec.retry.retryable_exceptions as exc:
                 duration_ms = int((time.perf_counter() - t0) * 1000)
                 last_error_type = type(exc).__name__
+                self._emit_event(current_stage.value, state, "retry", tier=spec.max_tier.value,
+                                 latency_ms=duration_ms, error_type=last_error_type)
                 self._emit_chain(
                     run_id=state.run_id,
                     node_name=spec.name,
@@ -293,6 +323,8 @@ class AgentGraph:
                 error_type=error_type,
                 run_id=state.run_id,
             )
+        self._emit_event(state.stage.value, state, "dead_letter", tier="T0",
+                         latency_ms=duration_ms, error_type=error_type)
         self._emit_chain(
             run_id=state.run_id,
             node_name=node_name,

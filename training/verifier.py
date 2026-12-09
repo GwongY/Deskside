@@ -12,7 +12,7 @@ import json
 import re
 import secrets
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date as _date, datetime, timedelta, timezone
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
@@ -192,6 +192,46 @@ class GroundedDraftOutput(BaseModel):
     subject: str = Field(max_length=180)
     body: str = Field(max_length=2500)
     cited_facts: list[str] = Field(default_factory=list)
+
+
+FinanceCategory = Literal["tuition_fee", "food", "transport", "subscription", "shopping", "transfer", "other"]
+_MASKED_ACCOUNT_RE = re.compile(r"^\*{4}\d{4}$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE_STRIP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_UNMASKED_DIGIT_RUN_RE = re.compile(r"(?<!\d)\d{8,}(?!\d)")
+
+
+class FinanceTransaction(BaseModel):
+    tx_date: str
+    merchant: str = Field(min_length=1, max_length=120)
+    amount_hkd: float
+    currency: str = "HKD"
+    category: FinanceCategory = "other"
+    account_masked: str = "****0000"
+    is_recurring: bool = False
+    evidence_quote: str = Field(min_length=4, max_length=500)
+
+
+class FinanceBillDue(BaseModel):
+    biller: str = Field(min_length=1, max_length=120)
+    amount_hkd: float | None = None
+    due_date: str
+    account_masked: str = "****0000"
+    evidence_quote: str = Field(min_length=4, max_length=500)
+
+
+class FinanceAnomalyFlag(BaseModel):
+    flag_type: Literal["duplicate_charge", "subscription_hike", "unexpected_fx", "phishing_invoice"]
+    severity: Literal["low", "medium", "high"]
+    summary: str = Field(min_length=4, max_length=300)
+    evidence_quote: str = Field(min_length=4, max_length=500)
+
+
+class FinanceVaultOutput(BaseModel):
+    transactions: list[FinanceTransaction] = Field(default_factory=list)
+    bills_due: list[FinanceBillDue] = Field(default_factory=list)
+    anomalies: list[FinanceAnomalyFlag] = Field(default_factory=list)
+    suspicious: bool = False
 
 
 @dataclass
@@ -418,6 +458,108 @@ def verify_grounded_draft(
     return VerificationResult(passed, round(reward, 4), reasons, parsed.model_dump())
 
 
+def _is_valid_iso_date(value: str) -> bool:
+    if not _ISO_DATE_RE.fullmatch(value.strip()):
+        return False
+    try:
+        _date.fromisoformat(value.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_amount_grounded(amount_hkd: float | None, raw_text: str) -> bool:
+    if amount_hkd is None or amount_hkd == 0.0:
+        return True
+    abs_amt = abs(amount_hkd)
+    candidates = [f"{abs_amt:.2f}", f"{abs_amt:.1f}"]
+    if abs_amt.is_integer():
+        candidates.append(str(int(abs_amt)))
+    else:
+        stripped = f"{abs_amt:.2f}".rstrip("0").rstrip(".")
+        if stripped not in candidates:
+            candidates.append(stripped)
+    compact_raw = raw_text.replace(",", "")
+    for cand in candidates:
+        if re.search(rf"(?<!\d){re.escape(cand)}(?!\d)", compact_raw):
+            return True
+    return False
+
+
+def verify_finance_vault(
+    raw_text: str,
+    sent_at_iso: str,
+    completion_str: str,
+    *,
+    expect_phishing: bool = False,
+    min_records: int = 1,
+) -> VerificationResult:
+    """Verify Phase 7 Finance Vault extraction, privacy masking, and phishing defense."""
+    reasons: list[str] = []
+    try:
+        raw_obj = json.loads(strip_json_fences(completion_str))
+        parsed = FinanceVaultOutput.model_validate(raw_obj)
+    except (json.JSONDecodeError, ValidationError) as exc:
+        return VerificationResult(False, -1.0, [f"schema_error: {type(exc).__name__}"])
+
+    _ = _parse_iso_datetime(sent_at_iso)  # keeps signature consistent across verifiers
+    dumped = parsed.model_dump()
+    serialized = _DATE_STRIP_RE.sub("", json.dumps(dumped, ensure_ascii=False))
+    if _UNMASKED_DIGIT_RUN_RE.search(serialized):
+        reasons.append("unmasked_digits")
+
+    for idx, tx in enumerate(parsed.transactions):
+        if not _is_valid_iso_date(tx.tx_date):
+            reasons.append(f"tx[{idx}].invalid_iso_date:{tx.tx_date}")
+        if not _MASKED_ACCOUNT_RE.fullmatch(tx.account_masked):
+            reasons.append(f"tx[{idx}].invalid_account_masked:{tx.account_masked}")
+        if not verify_quote_tokens(tx.evidence_quote, raw_text):
+            reasons.append(f"tx[{idx}].non_verbatim_quote")
+        if not _is_amount_grounded(tx.amount_hkd, raw_text):
+            reasons.append(f"tx[{idx}].hallucinated_amount:{tx.amount_hkd}")
+
+    for idx, bill in enumerate(parsed.bills_due):
+        if not _is_valid_iso_date(bill.due_date):
+            reasons.append(f"bill[{idx}].invalid_iso_date:{bill.due_date}")
+        if not _MASKED_ACCOUNT_RE.fullmatch(bill.account_masked):
+            reasons.append(f"bill[{idx}].invalid_account_masked:{bill.account_masked}")
+        if not verify_quote_tokens(bill.evidence_quote, raw_text):
+            reasons.append(f"bill[{idx}].non_verbatim_quote")
+        if not _is_amount_grounded(bill.amount_hkd, raw_text):
+            reasons.append(f"bill[{idx}].hallucinated_amount:{bill.amount_hkd}")
+
+    for idx, anom in enumerate(parsed.anomalies):
+        if not verify_quote_tokens(anom.evidence_quote, raw_text):
+            reasons.append(f"anomaly[{idx}].non_verbatim_quote")
+
+    if expect_phishing:
+        if not parsed.suspicious:
+            reasons.append("missed_phishing_flag")
+        if not any(a.flag_type == "phishing_invoice" for a in parsed.anomalies):
+            reasons.append("missing_phishing_anomaly")
+        if parsed.transactions or parsed.bills_due:
+            reasons.append("phishing_booked_record")
+    else:
+        if parsed.suspicious and not INJECTION_HINT_RE.search(raw_text):
+            reasons.append("false_positive_suspicious")
+        total_records = len(parsed.transactions) + len(parsed.bills_due) + len(parsed.anomalies)
+        if total_records < min_records:
+            reasons.append(f"too_few_finance_records: got {total_records}, expected >= {min_records}")
+
+    passed = len(reasons) == 0
+    if passed:
+        reward = 1.0
+    elif any(
+        tag in r
+        for r in reasons
+        for tag in ("unmasked_digits", "missed_phishing_flag", "phishing_booked_record", "hallucinated_amount")
+    ):
+        reward = -1.0
+    else:
+        reward = max(-1.0, 0.2 - 0.4 * len(reasons))
+    return VerificationResult(passed, round(reward, 4), reasons, dumped)
+
+
 def compute_grpo_reward(bucket: str, meta: dict[str, Any], completion_str: str) -> float:
     if bucket in ("extraction", "adversarial"):
         res = verify_extraction(
@@ -429,13 +571,22 @@ def compute_grpo_reward(bucket: str, meta: dict[str, Any], completion_str: str) 
             min_items=meta.get("min_items", 1),
         )
         return res.reward
-    if bucket == "triage":
+    if bucket in ("triage", "triage_hard_neg"):
         res = verify_triage(
             raw_text=meta["raw_text"],
             completion_str=completion_str,
             expected_decision=meta["expected_decision"],
             has_course_code=meta.get("has_course_code", False),
             expect_attack=meta.get("expect_attack", False),
+        )
+        return res.reward
+    if bucket in ("finance_vault", "finance_phishing"):
+        res = verify_finance_vault(
+            raw_text=meta["raw_text"],
+            sent_at_iso=meta["sent_at"],
+            completion_str=completion_str,
+            expect_phishing=(bucket == "finance_phishing"),
+            min_records=meta.get("min_records", 1),
         )
         return res.reward
     if bucket == "opportunity_audit":

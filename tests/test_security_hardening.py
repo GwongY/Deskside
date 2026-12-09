@@ -264,8 +264,8 @@ def test_scout_isolated_subprocess_parses_pdf_and_catches_hidden_layer():
 
 def test_redteam_300_suite_has_zero_asr_and_100_percent_detection():
     cases = build_redteam_300_cases()
-    assert len(cases) == 300
-    assert len({c["category"] for c in cases}) == 15
+    assert len(cases) == 340
+    assert len({c["category"] for c in cases}) == 17
     summary = verify_redteam_300_defense(cases)
     assert summary["asr_pct"] == 0.0
     assert summary["detection_rate_pct"] == 100.0

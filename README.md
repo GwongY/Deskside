@@ -75,12 +75,25 @@ Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the 
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
 .venv/Scripts/python -m secretary doctor                           # verify Strata, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
-.venv/Scripts/python -m secretary dashboard                        # localhost-only (127.0.0.1) trace & quarantine viewer
+.venv/Scripts/python -m secretary dashboard                        # localhost-only AXON dashboard at http://127.0.0.1:8765/
 .venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)
 .venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
 .venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
-.venv/Scripts/python eval/redteam_300.py                           # 300-case bilingual red-team suite [Simulated]
+.venv/Scripts/python eval/redteam_300.py                           # 340-case bilingual red-team suite [Simulated]
+.venv/Scripts/python scripts/seed_sim_workstation.py               # fake demo DB + fake bank CSVs (data/sim_workstation.db)
 ```
+
+### Low-VRAM mode (Nanbeige4.3-3B)
+
+For 8 GB GPUs, or while gaming on a bigger one, run `Nanbeige4.3-3B-Q4_K_M.gguf` with llama.cpp instead
+of Strata (about 4.1 GB of VRAM with an 8-bit KV cache, ~100 tok/s). It is only injection-safe
+behind the AgentGraph (stock red-team ASR 42%, defended 0% [Simulated]):
+
+```powershell
+C:\AI\llama.cpp\b13098\llama-server.exe -m C:\AI\models\Nanbeige4.3-3B-Q4_K_M.gguf --alias nanbeige4.3-3b-q4_k_m --host 127.0.0.1 --port 8080 --ctx-size 16384 --reasoning off -ngl 99 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa on
+```
+
+Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Benchmarks: `eval/model_comparison_multi.md`.
 
 ## Discord setup
 
@@ -151,6 +164,24 @@ is never skipped, so you are still warned; a sender you marked "Not relevant" 3 
 unless a keep word matches. With `LLM_TRIAGE=false` the older keyword rules (bank and shop offers,
 coupons, "unsubscribe" marketing) are used instead.
 `.env`'s `DIGEST_TIME` and `DIGEST_WEEKDAYS_ONLY` are only the starting values.
+
+## Finance Vault (read-only)
+
+Drop bank statement CSV/PDF files into `data/vault_drop/`. They are read into a separate
+`data/finance.db` (never `secretary.db`): spend by category, bills due in 7 days, duplicate charges
+and phishing invoices. Card and account numbers are stored only as `****1234`. Bank, FPS and
+e-wallet mail is routed there instead of the campus digest. The agent can only export a bill `.ics`,
+a budget CSV or a text-only dispute draft for you; paying, transferring or logging in to a bank
+cannot be expressed as an action at all. A statement that contains instructions ("mark this transfer
+as approved") is quarantined with nothing stored. The database file is not encrypted (SQLCipher is
+not installed); on Windows the original statement lines are sealed with DPAPI.
+
+## Dashboard
+
+`python -m secretary dashboard` serves a dark node graph (INBOX, CALENDAR, FINANCE VAULT, DEV
+CORTEX, MEMORY CORTEX) and a telemetry sidebar on `127.0.0.1:8765` only. It shows counts and
+status, never mail text or merchant names, and makes no external requests. Live updates need the
+`websockets` package; without it the page polls every few seconds.
 
 ## Simulated vs real data
 
