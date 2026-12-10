@@ -137,4 +137,6 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "next_deadline": next_deadline,
         "week": week,
         "quarantine_count": quarantine_count,
+        # off | drafts | send: what the Trust pane says about outgoing email (never the account name)
+        "email_send_mode": settings.email_send_mode,
     }

@@ -134,7 +134,7 @@ html.frost .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .btn {
   position: relative; height: 48px; padding: 0 20px; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
   border: 0; border-radius: var(--r); background: var(--field); color: var(--text); font: inherit; font-size: 18px; font-weight: 550;
-  white-space: nowrap; cursor: pointer; overflow: hidden;
+  white-space: nowrap; cursor: pointer; overflow: hidden; flex-shrink: 0; min-height: 48px;
   box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--line); transition: transform .12s, filter .2s;
 }
 .btn:hover { filter: brightness(1.15); }
@@ -144,7 +144,7 @@ html.frost .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .btn.primary::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, .30) 50%, transparent 65%) -100% 0 / 200% 100% no-repeat; transition: background-position .8s; }
 .btn.primary:hover::after { background-position: 200% 0; }
 .btn.icon { width: 48px; padding: 0; }
-.btn:focus-visible, .field:focus-visible, .scroll:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
+.btn:focus-visible, .field:focus-visible, .scroll:focus-visible, [tabindex="0"]:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
 
 .tag { height: 32px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--r); font-size: 16px; font-weight: 600; white-space: nowrap; }
 .tag svg { width: 18px; height: 18px; }
@@ -447,7 +447,7 @@ table.t { border-collapse: collapse; width: 100%; }
             <div class="kv"><span>Runs on</span><span>This PC only, 127.0.0.1</span></div>
             <div class="kv"><span>Model</span><span id="t-model">-</span></div>
             <div class="kv"><span>Graphics memory</span><span class="mem"><i class="bar" role="progressbar" aria-label="Graphics memory used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mem-barwrap"><b id="mem-bar"></b></i><span class="num" id="mem-txt">Not available</span></span></div>
-            <div class="kv"><span>Sending email</span><span>Not built in yet</span></div>
+            <div class="kv"><span>Sending email</span><span id="sendMode">Off</span></div>
             <div class="kv"><span>Paying and transfers</span><span>Not built in</span></div>
           </div>
           <div>
@@ -996,6 +996,8 @@ function renderHome(h) {
   if (h) {
     if (h.data_label) setDataLabel(h.data_label);
     if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
+    var SEND_MODE = {off: 'Off', drafts: 'To Outlook Drafts only', send: 'Only after you approve'};
+    if (SEND_MODE[h.email_send_mode]) $('sendMode').textContent = SEND_MODE[h.email_send_mode];
   }
 }
 function tick() {
@@ -1659,6 +1661,18 @@ function loadSchedule() {
     });
     calBody.appendChild(rows);
   }).catch(function (e) { loadError(calBody, e); });
+  var opp = sec(host, 'Opportunities'), oppBody = el('div'); opp.appendChild(oppBody);
+  getJSON('/api/opportunities').then(function (d) {
+    var list = d.opportunities || [];
+    if (!list.length) { empty(oppBody, 'No open opportunities. They appear here when a mail announces one.'); return; }
+    table([
+      ['Name', 'name'], ['Organiser', 'organiser'],
+      ['Deadline', 'deadline', function (v) { var d = new Date(v); return v && !isNaN(d) ? d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'}) + ', ' + fmtTime(v) : ''; }],
+      ['Fit', 'fit_score', function (v) { return typeof v === 'number' ? Math.round(v * 100) + '%' : ''; }],
+      ['Status', 'status', function (v) { return cap(v || ''); }],
+      ['Link', 'official_url']
+    ], list, oppBody);
+  }).catch(function (e) { loadError(oppBody, e); });
   var inbox = sec(host, 'Mail read'), inBody = el('div'); inbox.appendChild(inBody);
   getJSON('/api/inbox').then(function (d) {
     var kv = el('dl', 'kvl');

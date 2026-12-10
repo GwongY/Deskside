@@ -51,7 +51,7 @@ def bus():
 
 
 def _client(db, bus, *, label="simulated", client=("127.0.0.1", 50000)):
-    settings = Settings(db_path=db, data_label=label)
+    settings = Settings(_env_file=None, db_path=db, data_label=label)
     app = create_dashboard_app(db, settings=settings, bus=bus, doctor_fn=_doctor, gpu_fn=lambda: None,
                                dev_repo=ROOT, telemetry_interval=0.05, now_fn=lambda: datetime.now(HKT))
     return TestClient(app, base_url=LOCAL, client=client)
@@ -67,9 +67,20 @@ def _quarantined(db) -> int:
 
 # ---------------------------------------------------------------- /api/home
 
+def test_opportunities_are_read_only_rows(seeded, bus):
+    c = _client(seeded, bus)
+    body = c.get("/api/opportunities").json()
+    assert isinstance(body["opportunities"], list)
+    for o in body["opportunities"]:
+        assert set(o) == {"id", "name", "organiser", "deadline", "fit_score", "status", "official_url"}
+        assert o["status"] not in ("dropped", "result")
+    assert c.post("/api/opportunities").status_code == 405
+
 def test_home_shape_and_ordering(seeded, bus):
     body = _client(seeded, bus).get("/api/home").json()
-    assert set(body) == {"now", "data_label", "briefing", "next_deadline", "week", "quarantine_count"}
+    assert set(body) == {"now", "data_label", "briefing", "next_deadline", "week", "quarantine_count",
+                         "email_send_mode"}
+    assert body["email_send_mode"] in ("off", "drafts", "send")
     assert body["data_label"] == "simulated"
     assert body["now"].endswith("+08:00")
 

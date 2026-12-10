@@ -160,6 +160,20 @@ def test_rule_of_two_is_computed_not_hardcoded(tmp_path: Path):
     conn.close()
 
 
+def test_rule_of_two_knows_the_finance_text_draft(tmp_path: Path):
+    """create_draft (finance/ProposedAction, text only, never sent) is a known T2 kind; others are not."""
+    db = tmp_path / "s.db"
+    conn = connect(db)
+    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "f.db")
+    check = lambda: next(c for c in build_compliance_report(conn, settings, now=NOW)["checks"]  # noqa: E731
+                         if c["id"] == "RULE-OF-TWO")
+    repo.create_action(conn, kind="create_draft", payload={"domain": "finance"}, proposed_at=NOW)
+    assert check()["passed"] is True
+    repo.create_action(conn, kind="pay_bill", payload={}, proposed_at=NOW)
+    assert check()["passed"] is False
+    conn.close()
+
+
 def test_wipe_overwrites_whole_file_and_sqlite_sidecars(tmp_path: Path):
     db = tmp_path / "big.db"
     db.write_bytes(b"x" * (5 * 1024 * 1024))

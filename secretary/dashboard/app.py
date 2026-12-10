@@ -230,6 +230,21 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/opportunities")
+    def api_opportunities() -> dict[str, Any]:
+        """Open opportunity cards, read-only (same fields as the chat's opportunities card)."""
+        conn = connect(db_path)
+        try:
+            opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+            return {"opportunities": [
+                {"id": o.id, "name": o.name, "organiser": o.organiser,
+                 "deadline": o.deadline.isoformat() if o.deadline else None,
+                 "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url}
+                for o in opps[:30]
+            ]}
+        finally:
+            conn.close()
+
     # ---------------- student workspace & compliance ----------------
     @app.get("/api/compliance")
     def api_compliance() -> dict[str, Any]:

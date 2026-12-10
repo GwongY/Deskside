@@ -21,7 +21,8 @@ from secretary.safety.tiers import can_execute_tier
 from secretary.store import finance_db, repo
 
 # Every action kind the agent can record. T2: staged on this PC, owner-approved, nothing sent.
-KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email"})
+# create_draft: the finance pipeline's text-only bank query (agents/state.ProposedAction), never sent.
+KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft"})
 # T2S: one email through the owner's Outlook, each with its own signed approval.
 KNOWN_T2S_ACTION_KINDS = frozenset({"send_email"})
 RETENTION_PLACEHOLDER = "[REDACTED_BY_RETENTION_TTL]"
