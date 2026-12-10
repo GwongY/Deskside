@@ -19,8 +19,15 @@
 - the hosted judge sandbox;
 - the Tauri desktop shell and its CI workflow.
 
+**Built on 10 Dec, not yet committed:** the redesigned workspace page (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`):
+- WebGL water background with a shader frost under the panels, a Home briefing, and an Ask/Trust switch.
+- A live pipeline graph and a "Test injection attack" button (simulated data only).
+- Backend: `GET /api/home` (`dashboard/home.py`) and `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, which runs a hidden-text mail through the real graph). The attack is caught at Ingest, and the mail stays in the simulated DB.
+- `GET /fonts/NotoSansHK.woff2`: a 3.96 MB Big5 subset; rebuild it with `scripts/subset_font.py`, which needs the `fonts` extra.
+
 **Verified on 10 Dec:**
-- **Offline suite:** `581 passed, 3 deselected` (`577 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
+- **Offline suite:** `593 passed, 3 deselected` after the redesign (before it: `581 passed`; `577 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
+- **Redesigned page:** screenshot checks at 1440, 1024, 880 and 375 px, light and dark, with 0 console errors. The page has not yet been checked in the Tauri window (GPU use in Task Manager), with the keyboard alone, or with reduce-motion on.
 - **Docker image:** builds and runs: health ok, compliance 5/5, red-team 340/340 caught, rate limit returns 429.
 - **Chat panel:** tested in the browser against the simulated sandbox: deadlines, Cantonese, a T3 refusal, compliance, and two calendar approvals with download.
 - **Desktop app:** compiles on Windows and starts its backend on `127.0.0.1:8765` with no console windows (checked by watching every visible window for 30 s while telemetry ran).
@@ -67,6 +74,9 @@
 - **Finance Vault:**
   - PDF statements are cut at 12,000 characters.
   - The key is device-bound: losing it means re-importing from `data/vault_drop/`.
+- **Sending email via Outlook (T2S)** is on the unmerged local branch `claude/email-send-ab0197`. When it is merged, change the Trust row "Sending email: Not built in yet" to "Only after you approve" in `index.html` and `tests/test_dashboard.py`. The page's T2S email card has not been tested against that backend.
+- **Compliance RULE-OF-TWO fails on `data/sim_workstation.db`:** the seed records a `create_draft` action kind that `_rule_of_two_check` does not know. Rename the kind in the seed, or add it to the known list.
+- **Schedule has no Opportunities section:** there is no `/api/opportunities` endpoint.
 - **Low-VRAM mode is benchmark-only.** To run the product on Nanbeige, start `llama-server` with the args in `eval/models.json` and set `LLM_MODEL=nanbeige4.3-3b-q4_k_m`. There is no launcher or `doctor` check.
 
 ### U4. Optional: Campus-SLM-9B fine-tune (skip if it threatens U1/U2)

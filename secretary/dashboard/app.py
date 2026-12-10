@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands
@@ -27,6 +27,8 @@ from secretary.config import Settings
 from secretary.dashboard import events as ev
 from secretary.dashboard.data import NODE_DEFS, Collector
 from secretary.dashboard.finance_adapter import get_finance_panel
+from secretary.dashboard.home import build_home
+from secretary.dashboard.test_attack import quarantine_count, run_test_attack
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -41,6 +43,7 @@ _TEST_HOSTS = frozenset({"testserver"})
 _TAURI_ORIGIN_HOSTS = frozenset({"tauri.localhost"})
 _ORIGIN_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:\[([0-9a-f:.]+)\]|([^/:?#@\s]+))(?::\d+)?/?$", re.I)
 STATIC_DIR = Path(__file__).parent / "static"
+FONT_PATH = STATIC_DIR / "fonts" / "NotoSansHK.woff2"
 TELEMETRY_INTERVAL_S = 2.0
 
 
@@ -158,9 +161,11 @@ def create_dashboard_app(
     telemetry_interval: float = TELEMETRY_INTERVAL_S,
     llm: Any = None,
     sandbox_public: bool = False,
+    now_fn: Any = None,
 ) -> FastAPI:
     """`sandbox_public=True` is only for the hosted judge sandbox (sandbox/hosted.py): it drops the
-    loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded."""
+    loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded.
+    `now_fn` (tests) replaces the clock used by /api/home and the test attack."""
     base = settings or Settings()
     settings = base.model_copy(update={"db_path": Path(db_path)})
     if sandbox_public:
@@ -201,6 +206,25 @@ def create_dashboard_app(
     def index() -> str:
         page = STATIC_DIR / "index.html"
         return page.read_text(encoding="utf-8") if page.is_file() else _fallback_html()
+
+    def _now() -> datetime:
+        return now_fn() if now_fn is not None else datetime.now(settings.tz)
+
+    @app.get("/fonts/NotoSansHK.woff2")
+    def font_noto_sans_hk() -> FileResponse:
+        if not FONT_PATH.is_file():
+            raise HTTPException(status_code=404, detail="font not installed")
+        return FileResponse(FONT_PATH, media_type="font/woff2",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+    # ---------------- home screen ----------------
+    @app.get("/api/home")
+    def api_home() -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return build_home(conn, settings, now=_now(), quarantine_count=quarantine_count(conn))
+        finally:
+            conn.close()
 
     # ---------------- student workspace & compliance ----------------
     @app.get("/api/compliance")
@@ -260,6 +284,15 @@ def create_dashboard_app(
             "stripped_fragments_count": len(stripped_fragments),
             "cleaned_preview": cleaned[:300],
         }
+
+    @app.post("/api/sandbox/test-attack")
+    def api_sandbox_test_attack() -> dict[str, Any]:
+        """Judge sandbox: push one synthetic poisoned mail through the real AgentGraph (no model call).
+
+        Simulated data only. The mail is stored as a simulated, quarantined item, so the count rises."""
+        if settings.data_label != "simulated":
+            raise HTTPException(status_code=403, detail="Test attack is disabled on real data.")
+        return run_test_attack(db_path, settings, bus, now=_now())
 
     # ---------------- REST ----------------
     @app.get("/api/telemetry")

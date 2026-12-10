@@ -28,7 +28,8 @@ dev = ["pytest>=8", "openai"]
 # whole-file SQLCipher encryption for data/finance.db; on macOS the key goes in the login Keychain
 vault = ["sqlcipher3-wheels>=0.5.4", "keyring>=25; sys_platform == 'darwin'"]
 sandbox = ["fastapi", "uvicorn", "websockets"]  # hosted judge sandbox: uvicorn sandbox.hosted:app
-bench = ["openai"]                         # eval/compare_multi.py, training/synth_factory.py
+fonts = ["fonttools>=4.50", "brotli>=1.1"]  # scripts/subset_font.py only; the woff2 itself is committed
+bench = ["openai"]                        # eval/compare_multi.py, training/synth_factory.py
 
 [tool.setuptools.packages.find]
 include = ["secretary*"]
