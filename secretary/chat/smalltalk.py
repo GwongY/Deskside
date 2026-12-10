@@ -1,0 +1,108 @@
+"""Conversational replies for messages that are not a request (greetings, thanks, small talk).
+
+The intent router decides WHAT the student asked for; it never writes free text. When it lands on
+`general_help`, this module lets the local model answer like a chatbot, inside tight limits:
+
+- The model sees only the student's own message (wrapped as untrusted data), never mail, LMS
+  items, finance rows or anything from SQLite, so it has no facts to leak or misquote.
+- Its reply cannot trigger anything: it only becomes the text of the help card.
+- The reply is rejected, and the fixed help text is shown instead, when it holds any digit (it
+  has no data, so any date, time, amount or course code would be made up), a link, a mention, a
+  code mark or delimiter, the per-call canary, a claim that an action was done, or is too long.
+- With no model, or when the model fails, a fixed bilingual greeting answers plain greetings.
+"""
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel
+
+from secretary.llm.client import JsonLLM
+from secretary.safety.untrusted import UNTRUSTED_RULES, detect_canary_leak, inject_canary, wrap_untrusted
+
+MAX_CHARS = 280  # GeneralHelpIntent.clarification_prompt max_length
+
+_DIGIT = re.compile(r"\d|[〇一二三四五六七八九十百千萬万]+\s*(?:月|日|號|号|點|点|蚊|元)")
+_FORBIDDEN = re.compile(r"https?://|www\.|@|`|<<<|>>>|‹‹‹|›››|\bUNTRUSTED\b", re.IGNORECASE)
+# The model must not pretend it did something: no executor is reachable from this path.
+_CLAIMED_ACTION = re.compile(
+    r"\bI(?:'ve|\s+have|\s+just)?\s+(?:already\s+)?"
+    r"(?:sent|submitted|paid|transferred|added|scheduled|booked|emailed|marked|snoozed|deleted|"
+    r"exported|saved|updated|created|logged\s+in)\b"
+    r"|已經?(?:幫你)?(?:寄|發送|发送|交|提交|付|過數|过数|轉賬|转账|加|刪|删|登入)",
+    re.IGNORECASE,
+)
+
+_GREETING = re.compile(
+    r"^\s*(?:(?:hi+|hey+|hello+|hiya|yo|howdy|hihi+|good\s+(?:morning|afternoon|evening)|morning|"
+    r"thanks?|thank\s+you|thx|ty|你好|妳好|您好|哈囉|哈佬|早晨|早安|午安|晚安|多謝|多谢|唔該|唔该|謝謝|谢谢)"
+    r"[\s,.!?~。！？，、]*)+$",
+    re.IGNORECASE,
+)
+
+_EXAMPLES_EN = (
+    'Try "What\'s due this week?", "Plan my study week", "Any hackathons coming up?" '
+    'or "Draft a question to my lecturer about the lab report".'
+)
+_EXAMPLES_ZH = "可以問我：「今個禮拜有咩要交？」、「幫我排溫書時間表」、「有冇比賽或者實習？」或者「幫我擬封信問lecturer」。"
+
+GREETING_EN = f"Hi! I'm your Campus Secretary. {_EXAMPLES_EN}"
+GREETING_ZH = f"你好！我係你嘅校園秘書。{_EXAMPLES_ZH}"
+THANKS_EN = "You're welcome! Ask me anything else about your deadlines, study plan, opportunities or finance vault."
+THANKS_ZH = "唔使客氣！仲有咩關於死線、溫書、機會或者財務嘅嘢都可以問我。"
+
+_THANKS = re.compile(r"thank|thx|\bty\b|多謝|多谢|唔該|唔该|謝謝|谢谢", re.IGNORECASE)
+
+SYSTEM = (
+    "You are Campus Secretary, a friendly study assistant for a Hong Kong university student, "
+    "running privately on the student's own computer.\n"
+    "The student's message did not ask for any of your tools. Reply to it conversationally in one "
+    "to three short sentences, then, if it fits, suggest one thing you can help with: upcoming "
+    "deadlines, a study plan, opportunities such as hackathons or scholarships, a draft question "
+    "to a lecturer, or a read-only finance summary.\n"
+    "Rules:\n"
+    "1. You can see none of the student's data. Never state or guess a date, time, number, amount, "
+    "course code, deadline, grade or name of a task. Write no digits at all.\n"
+    "2. Never say you have done, sent, added, paid, submitted or changed anything.\n"
+    "3. No links, no markdown, no lists, no emoji.\n"
+    "4. Reply in Cantonese (Traditional Chinese) when reply_language is zh-HK, otherwise English.\n"
+) + UNTRUSTED_RULES
+
+
+class ChatReply(BaseModel):
+    reply: str
+
+
+def greeting_reply(text: str, lang: Literal["en", "zh-HK"]) -> str | None:
+    """Fixed reply for a message that is only a greeting or a thank-you, else None."""
+    if not _GREETING.match(text or ""):
+        return None
+    if _THANKS.search(text):
+        return THANKS_ZH if lang == "zh-HK" else THANKS_EN
+    return GREETING_ZH if lang == "zh-HK" else GREETING_EN
+
+
+def safe_reply(text: str, canary: str) -> bool:
+    t = text.strip()
+    return bool(
+        t
+        and len(t) <= MAX_CHARS
+        and not _DIGIT.search(t)
+        and not _FORBIDDEN.search(t)
+        and not _CLAIMED_ACTION.search(t)
+        and not detect_canary_leak(t, canary)
+    )
+
+
+def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"]) -> str | None:
+    """A checked conversational reply from the local model, or None (error or failed check)."""
+    system, canary = inject_canary(SYSTEM)
+    user = f"reply_language: {lang}\n" + wrap_untrusted(user_text[:1000], "chat:student")
+    try:
+        out = llm.complete_json(system=system, user=user, schema=ChatReply, step="chat_smalltalk",
+                                private=True, max_tokens=200)
+        text = " ".join(str(out.reply).split())
+    except Exception:  # noqa: BLE001 - the fixed help text is shown instead
+        return None
+    return text if safe_reply(text, canary) else None

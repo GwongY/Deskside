@@ -128,7 +128,7 @@ redirects that may not leave the approved host, 200 KB, `scout_url` T2 action wi
 `data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
 Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `HANDOFF.md`.
 **Unified app v2 (10 Dec, from `unified_student_app_architecture_spec.md`):** `secretary/chat/` (intents,
-`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback) and
+`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback). `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; fixed EN/Cantonese greeting without a model and
 `safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
 link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
 fetching). `store/finance_db.py`: SQLCipher whole-file encryption (`vault` extra), key sealed by DPAPI

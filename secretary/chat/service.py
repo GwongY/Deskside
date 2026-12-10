@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult
+from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.intents import (
     ComplianceReportIntent,
     ExportCalendarIntent,
@@ -195,6 +196,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
             only_urgent_48h=_has(low, "48h", "48 hours", "urgent", "急")), 0.9)
     if _has(low, "search", "find", "look up", "搵", "搜尋"):
         return env(SearchMemoryIntent(query=text[:200]), 0.8)
+    if greet := greeting_reply(text, lang):
+        return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=greet), 0.9)
     return env(GeneralHelpIntent(reply_language=lang), 0.6)
 
 
@@ -298,9 +301,19 @@ class UnifiedChatService:
                 step="chat_intent_route", private=True, max_tokens=400)
             if detect_canary_leak(flat.model_dump_json(), canary):
                 return _heuristic_route(user_text)
-            return flat.to_envelope(user_text)
+            envelope = flat.to_envelope(user_text)
         except Exception:  # model down, bad JSON, out-of-range field, PrivacyError: keyword router
             return _heuristic_route(user_text)
+        if isinstance(envelope.parsed, GeneralHelpIntent):
+            # Not a request: answer like a chatbot (checked text only, no data, no actions).
+            lang = "zh-HK" if lang == "zh-HK" else envelope.reply_language
+            reply = await asyncio.to_thread(chat_reply, self.llm, user_text, lang)
+            reply = reply or greeting_reply(user_text, lang)
+            if reply:
+                envelope = IntentEnvelope(
+                    parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
+                    reply_language=lang, confidence=envelope.confidence)
+        return envelope
 
     # -- T2 target binding (called by the AG-UI router before signing) --
 
