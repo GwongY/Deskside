@@ -92,6 +92,15 @@ CREATE TABLE IF NOT EXISTS action (
   result       TEXT
 );
 
+-- Email recipients the owner saved himself (his own typed command). Addresses found in mail,
+-- LMS pages or PDFs are never written here.
+CREATE TABLE IF NOT EXISTS contact (
+  address   TEXT PRIMARY KEY,             -- lower-case email address
+  name      TEXT NOT NULL,
+  added_at  TEXT NOT NULL,
+  source    TEXT NOT NULL DEFAULT 'owner_typed' CHECK (source = 'owner_typed')
+);
+
 CREATE TABLE IF NOT EXISTS portfolio_entry (
   id             INTEGER PRIMARY KEY,
   opportunity_id INTEGER NOT NULL REFERENCES opportunity(id),

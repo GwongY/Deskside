@@ -1,9 +1,9 @@
-# Handoff — Campus Secretary Agent
+﻿# Handoff â€” Campus Secretary Agent
 
 **Current state as of 2026-12-10 (HKT).** This file is rewritten after each batch of work, not appended to: it holds the current state and the open work only. For what exists and how it works, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
 
 **Entrant:** Bosco Leung (solo entry `OC-SS-1022`, Year 1 PolyU student).
-**Deadline:** Cyberport HK AI Agents Challenge 2026/27 (Student Stream), **Sun 3 Jan 2027, 23:59 HKT**. Submit to `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`. HKSTP Techathon+ (11 Jan 2027) needs a 2–6 person team, so it is out unless a team forms.
+**Deadline:** Cyberport HK AI Agents Challenge 2026/27 (Student Stream), **Sun 3 Jan 2027, 23:59 HKT**. Submit to `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`. HKSTP Techathon+ (11 Jan 2027) needs a 2â€“6 person team, so it is out unless a team forms.
 
 ---
 
@@ -19,15 +19,13 @@
 - the hosted judge sandbox;
 - the Tauri desktop shell and its CI workflow.
 
-**Built on 10 Dec, not yet committed:** the redesigned workspace page (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`):
-- WebGL water background with a shader frost under the panels, a Home briefing, and an Ask/Trust switch.
-- A live pipeline graph and a "Test injection attack" button (simulated data only).
-- Backend: `GET /api/home` (`dashboard/home.py`) and `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, which runs a hidden-text mail through the real graph). The attack is caught at Ingest, and the mail stays in the simulated DB.
-- `GET /fonts/NotoSansHK.woff2`: a 3.96 MB Big5 subset; rebuild it with `scripts/subset_font.py`, which needs the `fonts` extra.
+**Built on 10 Dec:**
+- **Redesigned workspace page** (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`): WebGL water with shader frost, Home briefing, Ask/Trust switch, live pipeline graph, "Test injection attack" (simulated data only). Backend: `GET /api/home` (`dashboard/home.py`), `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, runs a hidden-text mail through the real graph; caught at Ingest; the mail stays in the simulated DB), `GET /fonts/NotoSansHK.woff2` (3.96 MB Big5 subset; rebuild with `scripts/subset_font.py`, `fonts` extra).
+- **Email sending through classic Outlook, tier T2S** (owner decision 10 Dec: send instead of copy-paste; paying, transferring, submitting and logging in stay impossible). Chat `send_email` intent and `save contact ... as ...`; signed card over From/To/Cc/subject/body; recipients only from the owner's own message or saved contacts; daily limit; Drafts fallback; the Rule-of-Two compliance check verifies every send. Off by default (`EMAIL_SEND_MODE=off`); how to turn it on: `README.md`, "Sending email through Outlook".
 
 **Verified on 10 Dec:**
-- **Offline suite:** `593 passed, 3 deselected` after the redesign (before it: `581 passed`; `577 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
-- **Redesigned page:** screenshot checks at 1440, 1024, 880 and 375 px, light and dark, with 0 console errors. The page has not yet been checked in the Tauri window (GPU use in Task Manager), with the keyboard alone, or with reduce-motion on.
+- **Offline suite:** `619 passed, 3 deselected` after the merge (26 email tests use a fake Outlook only).
+- **Redesigned page:** screenshot checks at 1440, 1024, 880 and 375 px, light and dark, with 0 console errors.
 - **Docker image:** builds and runs: health ok, compliance 5/5, red-team 340/340 caught, rate limit returns 429.
 - **Chat panel:** tested in the browser against the simulated sandbox: deadlines, Cantonese, a T3 refusal, compliance, and two calendar approvals with download.
 - **Desktop app:** compiles on Windows and starts its backend on `127.0.0.1:8765` with no console windows (checked by watching every visible window for 30 s while telemetry ran).
@@ -35,11 +33,11 @@
 **Numbers:**
 - The `[Simulated]` red-team is 340 cases across 17 categories at detect 100% / ASR 0%.
 - `eval/report.md` is 8/8 PASS.
-- Benchmarks are in `eval/model_comparison_multi.md`, but they predate the 9–10 Dec fixes (see U1).
+- Benchmarks are in `eval/model_comparison_multi.md`, but they predate the 9â€“10 Dec fixes (see U1).
 
 **Models:**
 - Default is `qwen4-35b-a3b-compact` in Strata.
-- Low-VRAM mode is Nanbeige4.3-3B Q4_K_M on llama.cpp b13098, safe only behind the AgentGraph (stock ASR 42% → 0% defended).
+- Low-VRAM mode is Nanbeige4.3-3B Q4_K_M on llama.cpp b13098, safe only behind the AgentGraph (stock ASR 42% â†’ 0% defended).
 - Hardware: RTX 4070 Ti SUPER 16 GB; models in `C:\AI\models`; llama.cpp in `C:\AI\llama.cpp\b13098`.
 
 ---
@@ -47,7 +45,7 @@
 ## Open work (priority order)
 
 ### U1. Make the numbers defensible (before the deck)
-- **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4–8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50.
+- **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4â€“8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40â€“50.
 - **Re-run the benchmark.** Run `eval\compare_multi.py --no-prompt` for Qwen4 and Nanbeige (stop Strata for the Nanbeige run; both use port 8080). The current rows predate the LLM-client fix and the deterministic relative-date fix, so the `relative_date` errors should drop. Confirm that, and check whether `optional_event_fp` and missed application deadlines remain.
 - **Re-run the live tests.** `.venv\Scripts\python -m pytest -m live` was last run before the 9 Dec fixes.
 
@@ -55,13 +53,24 @@
 - **Demo:** 3 minutes, on simulated data only.
   - Seed with `.venv\Scripts\python scripts\seed_sim_workstation.py`.
   - Run `$env:DATA_LABEL="simulated"; $env:DB_PATH="data/sim_workstation.db"; .venv\Scripts\python -m secretary dashboard`.
-  - Show the chat (a question, a T3 refusal, an approval card) and the graph.
+  - Show the chat (a question, a T3 refusal, an approval card, an email send card in `drafts` mode) and the graph.
   - Alternatively, use the hosted sandbox once deployed (U3).
-- **Deck:** ≤15 slides as PDF/PPTX, plus a copy of the student ID. Quote only regenerated `[Real]` / `[Simulated]` numbers (U1).
+- **Deck:** â‰¤15 slides as PDF/PPTX, plus a copy of the student ID. Quote only regenerated `[Real]` / `[Simulated]` numbers (U1).
 - **Disclosure:** finalise `docs/submission/RESOURCE_DISCLOSURE.md`; re-check its numbers after U1.
 - **Email:** Bosco sends it himself.
 
 ### U3. Product gaps
+- **Email sending (T2S) has never touched a real Outlook.** All tests use a fake client. Before
+  relying on it: `pip install -e ".[outlook]"`, set `EMAIL_SEND_MODE=drafts` and
+  `OUTLOOK_SEND_ACCOUNT`, send one test to yourself and check it lands in Outlook Drafts with the
+  right From account (the `SendUsingAccount` COM call is the least certain part); then try `send`.
+  Needs classic Outlook, not new Outlook.
+- **Send card UI:** the redesigned card (From/To/Subject/body, Send email / Cancel, "Sent 16:58
+  from Outlook" result; the redesign brief said Gmail, but sending is via Outlook) belongs to the UI redesign. The AG-UI card already carries `tier: "T2S"`
+  and `email: {from, to, cc, subject, body}`; the result carries `sent`, `sent_at`, `account`,
+  `message`. The current `static/index.html` still shows the generic "(T2)" approval card (the
+  full email is in its text) and a static "OUTBOUND / PAYMENTS" placeholder under T3 LOCKED.
+- **Sending from Discord** is not built: `/draft` stays a text draft.
 - **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
 - **Desktop app:**
   - Quit from the tray: after the window was closed on 10 Dec its backend was gone, but the Quit menu item itself has not been clicked in a controlled test.
@@ -83,7 +92,7 @@
 - **Dataset done** (100% synthetic): `training/data_scnet/` holds 5,085 SFT, 5,352 GRPO prompts and 267 holdout records. Estimated MaaS spend is about USD 55.
 - **Blocker:** SCNet `APAC-1` GPU notebook activation fails ("Failed to apply for region activation"). The consultant was emailed on 9 Dec; contact details are in git-ignored `docs/HANDOFF.private.md`.
 - **Fallback:** local 4-bit QLoRA (`training/configs/sft_campus_slm_9b_qlora_local.yaml`), only if Bosco OKs the time.
-- **Pipeline:** `scnet_setup.sh` → SFT → merge → GRPO (`train_grpo_scnet.py`) → `export_gguf.sh` → `eval/models.json` → benchmark. Shut down the SCNet notebook right after export.
+- **Pipeline:** `scnet_setup.sh` â†’ SFT â†’ merge â†’ GRPO (`train_grpo_scnet.py`) â†’ `export_gguf.sh` â†’ `eval/models.json` â†’ benchmark. Shut down the SCNet notebook right after export.
 - **Why optional:** Qwen4 and Nanbeige score the same; the shared errors point at the pipeline and the small gold set, not the model.
 
 ### U5. Housekeeping
@@ -100,7 +109,8 @@
   - `GMAIL_*` credentials are filled in by Bosco only.
 - **Eval integrity:** never edit `eval/report.md` or `eval/model_comparison_multi.md` by hand; regenerate them. Label every number `[Real]` or `[Simulated]`.
 - **Safety:**
-  - T3 actions (send, pay, transfer, submit, log in) stay schema-impossible, and finance is read-only.
+  - T3 actions (pay, transfer, submit, log in, delete) stay schema-impossible, and finance is read-only.
+  - Email is sent only through T2S: one signed approval per message, recipients from the owner only, never automatic, never from Discord or the AgentGraph.
   - The hosted sandbox only ever runs simulated data.
 
 ## Standard commands (PowerShell)

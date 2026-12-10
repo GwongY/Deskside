@@ -177,7 +177,7 @@ def _assert_telemetry(t):
     assert t["audit"]["head_short"] == t["audit"]["head"][:12]
     c = t["counters"]
     assert c["t2_pending"] == 2 and c["quarantined"] == 1 and c["t0_executed"] > 0 and c["t1_executed"] > 0
-    assert t["t3"] == {"locked": True, "label": "T3 OUTBOUND / PAYMENTS", "state": "UNIMPLEMENTED"}
+    assert t["t3"] == {"locked": True, "label": "T3 PAYMENTS / PORTALS", "state": "UNIMPLEMENTED"}
     assert t["data_label"] == "SIMULATED"
     assert t["localhost"]["bind"] == "127.0.0.1"
 

@@ -21,7 +21,7 @@ DOCTOR_TTL_S = 10.0
 DEV_TTL_S = 30.0
 GPU_TTL_S = 5.0  # nvidia-smi is a separate process; do not start it on every telemetry tick
 
-T3_LOCK = {"locked": True, "label": "T3 OUTBOUND / PAYMENTS", "state": "UNIMPLEMENTED"}
+T3_LOCK = {"locked": True, "label": "T3 PAYMENTS / PORTALS", "state": "UNIMPLEMENTED"}
 
 NODE_DEFS: list[dict[str, Any]] = [
     {"id": "inbox", "label": "INBOX", "kind": "source"},

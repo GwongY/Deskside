@@ -834,6 +834,33 @@ def get_action(conn: sqlite3.Connection, action_id: int) -> dict | None:
     }
 
 
+def count_sends_since(conn: sqlite3.Connection, since: datetime) -> int:
+    """Approved send_email actions (sent or saved to Drafts) executed at or after `since`."""
+    return int(conn.execute(
+        "SELECT COUNT(*) FROM action WHERE kind = 'send_email' AND decision = 'approved' AND executed_at >= ?",
+        (utc_iso(since),)).fetchone()[0])
+
+
+# ---------- contacts (owner-saved email recipients) ----------
+
+def save_contact(conn: sqlite3.Connection, address: str, name: str, *, now: datetime) -> None:
+    conn.execute(
+        """INSERT INTO contact(address, name, added_at, source) VALUES (?, ?, ?, 'owner_typed')
+           ON CONFLICT(address) DO UPDATE SET name = excluded.name""",
+        (address.strip().lower(), name.strip(), utc_iso(now)),
+    )
+    audit(conn, "owner", "contact_saved", {"address": address.strip().lower(), "name": name.strip()}, now=now)
+
+
+def list_contacts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT address, name, added_at FROM contact ORDER BY name").fetchall()
+
+
+def get_contact(conn: sqlite3.Connection, address: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT address, name, added_at FROM contact WHERE address = ?",
+                        (address.strip().lower(),)).fetchone()
+
+
 def list_actions(conn: sqlite3.Connection, decision: str | None = None) -> list[dict]:
     sql = "SELECT * FROM action"
     params = ()

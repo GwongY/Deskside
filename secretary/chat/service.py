@@ -20,7 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands, messages
-from secretary.chat.agui_stream import IntentExecutionResult
+from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
     ComplianceReportIntent,
     ExportCalendarIntent,
@@ -33,17 +33,31 @@ from secretary.chat.intents import (
     PlanStudyIntent,
     ProhibitedT3Intent,
     ReadDeadlinesIntent,
+    SaveContactIntent,
     ScoutOpportunityIntent,
     SearchMemoryIntent,
+    SendEmailIntent,
     SnoozeItemIntent,
     StageDraftIntent,
     UpdatePreferencesIntent,
     build_intent_router_system_prompt,
+    detect_save_contact,
+    detect_send_request,
 )
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
 from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.llm.client import JsonLLM
+from secretary.pipeline.send_mail import (
+    EMAIL_RE,
+    MAX_RECIPIENTS,
+    EmailValidationError,
+    MailClient,
+    OutgoingEmail,
+    OutlookComClient,
+    deliver,
+    is_plain_address,
+)
 from secretary.prefs import load_interests
 from secretary.safety.allowlist import is_allowed_url, normalize_url
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -63,7 +77,7 @@ _INJECTION_REPLY = (
 _IntentName = Literal[
     "read_deadlines", "search_memory", "list_opportunities", "plan_study", "finance_summary",
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
-    "export_calendar", "stage_draft", "scout_opportunity", "prohibited_t3",
+    "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
 ]
 
 
@@ -92,8 +106,8 @@ class FlatIntentCall(BaseModel):
     tone: Literal["polite", "concise", "formal"] = "polite"
     finance_focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = "overview"
     attempted_t3_action: Literal[
-        "send_email", "bank_payment_or_transfer", "portal_submission", "credential_login", "delete_external_data",
-    ] = "send_email"
+        "bank_payment_or_transfer", "portal_submission", "credential_login", "delete_external_data",
+    ] = "portal_submission"
 
     def to_envelope(self, raw_text: str) -> IntentEnvelope:
         """Strict validation happens here: any out-of-range field raises (caller falls back)."""
@@ -128,6 +142,10 @@ class FlatIntentCall(BaseModel):
                                       question=(self.question or raw_text)[:400], tone=self.tone)
         elif self.intent == "scout_opportunity":
             parsed = ScoutOpportunityIntent(opp_id=self.opp_id, title_hint=hint)
+        elif self.intent == "send_email":
+            # no recipient field on purpose: recipients come from the owner's text, not the model
+            parsed = SendEmailIntent(item_id=self.item_id, title_hint=hint,
+                                     question=(self.question or raw_text)[:400])
         elif self.intent == "prohibited_t3":
             parsed = ProhibitedT3Intent(attempted_action=self.attempted_t3_action)
         else:
@@ -146,6 +164,45 @@ def _has(low: str, *words: str) -> bool:
         elif re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", low):
             return True
     return False
+
+
+_QUESTION_SPLIT = re.compile(r"(?<![Cc][Cc]):\s")  # "about #12: can I ...", but not "cc: a@b"
+_CC_TAIL = re.compile(rf"\bcc\b:?\s*(?:{EMAIL_RE.pattern}[\s,;]*(?:and\s+)?)+", re.IGNORECASE)
+
+
+def _send_hint(text: str) -> str:
+    """What the email is about: the part before the question, without addresses."""
+    head = _QUESTION_SPLIT.split(text, maxsplit=1)[0]
+    return re.sub(r"\s+", " ", EMAIL_RE.sub(" ", head)).strip()[:120]
+
+
+def _send_intent_from_text(text: str, explicit_id: str | None) -> SendEmailIntent:
+    return SendEmailIntent(item_id=explicit_id, title_hint=_send_hint(text) or None,
+                           question=text[:400])
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _owner_question(user_text: str, model_question: str | None) -> str:
+    """The question line of the email, always the owner's own words.
+
+    The model's `question` is used only if it appears verbatim in the owner's message; otherwise
+    the text after "...:" (or the whole message) is used, so the model never writes outbound text."""
+    q = (model_question or "").strip()
+    if q and _norm(q) in _norm(user_text) and _norm(q) != _norm(user_text):
+        out = q
+    else:
+        parts = _QUESTION_SPLIT.split(user_text, maxsplit=1)
+        out = parts[1] if len(parts) == 2 and parts[1].strip() else user_text
+    out = _CC_TAIL.sub(" ", out)
+    return out.strip()[:1500]
+
+
+def _one_line(text: str, limit: int) -> str:
+    """Mail-derived text (item title, course) in a header or body line: no control characters."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", re.sub(r"\s+", " ", text or "")).strip()[:limit]
 
 
 def _heuristic_route(text: str) -> IntentEnvelope:
@@ -171,6 +228,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
             "phishing_quarantine" if _has(low, "phishing", "scam") else
             "duplicates" if _has(low, "duplicate") else "overview")
         return env(FinanceSummaryIntent(focus=focus), 0.9)
+    if detect_send_request(text):
+        return env(_send_intent_from_text(text, explicit_id))
     if _has(low, "draft", "寫信", "草稿", "擬"):
         return env(StageDraftIntent(item_id=explicit_id, title_hint=hint, question=text[:400]))
     if _has(low, "calendar", "ics", "日曆", "日历", "行事曆"):
@@ -273,12 +332,17 @@ class UnifiedChatService:
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
     def __init__(self, db_path: Path | str, settings: Settings, *, llm: JsonLLM | None = None,
-                 allow_network: bool = True) -> None:
+                 allow_network: bool = True, mail_client: MailClient | None = None) -> None:
         self.db_path = Path(db_path)
         self.settings = settings
         self.llm = llm
-        # False in the public judge sandbox: a visitor must not make the server fetch arbitrary links
+        # False in the public judge sandbox: a visitor must not make the server fetch arbitrary
+        # links or send email
         self.allow_network = allow_network
+        self._mail_client = mail_client  # tests pass a fake; None -> classic Outlook over COM
+
+    def mail_client(self) -> MailClient:
+        return self._mail_client or OutlookComClient()
 
     def _now(self) -> datetime:
         return datetime.now(self.settings.tz)
@@ -291,6 +355,22 @@ class UnifiedChatService:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        contact = detect_save_contact(user_text)  # owner's own command; never model-built
+        if contact is not None:
+            return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        envelope = await self._route(user_text)
+        if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
+            # A clear "email X ..." request stays a send request whatever the model said; keep the
+            # model's item pointer if it found one.
+            p = envelope.parsed
+            id_m = _NUM_ID_RE.search(user_text)
+            envelope = IntentEnvelope(parsed=SendEmailIntent(
+                item_id=getattr(p, "item_id", None) or (id_m.group(1) if id_m else None),
+                title_hint=getattr(p, "title_hint", None) or _send_hint(user_text) or None,
+                question=user_text[:400]), reply_language=lang, confidence=envelope.confidence)
+        return envelope
+
+    async def _route(self, user_text: str) -> IntentEnvelope:
         if self.llm is None:
             return _heuristic_route(user_text)
 
@@ -315,7 +395,7 @@ class UnifiedChatService:
         try:
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
-            elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent)):
+            elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
                 oid = resolve_item_id(conn, intent.item_id, intent.title_hint)
             else:
                 return None
@@ -360,6 +440,183 @@ class UnifiedChatService:
             return f"Make a calendar file (.ics) for {label}"
         finally:
             conn.close()
+
+    # -- T2S: one email through the owner's Outlook --
+
+    async def prepare_send_email(self, intent: IntentUnion, target: str | None,
+                                 user_text: str) -> SendPreparation | str:
+        return await asyncio.to_thread(self._prepare_send_sync, intent, target, user_text)
+
+    def _day_start(self, now: datetime) -> datetime:
+        return now.astimezone(self.settings.tz).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def _send_blocker(self, conn: sqlite3.Connection, now: datetime) -> str | None:
+        """Checked when the card is made AND again when Send is clicked."""
+        s = self.settings
+        if not self.allow_network:
+            return "Sending email is turned off in the public sandbox."
+        if s.email_send_mode == "off":
+            return ("Sending email is off (EMAIL_SEND_MODE=off in .env). "
+                    "Ask me to draft the email and you can send it yourself.")
+        if not s.outlook_send_account.strip():
+            return "Set OUTLOOK_SEND_ACCOUNT in .env to the Outlook address to send from."
+        if repo.is_paused(conn):
+            return "The agent is paused, so no email is sent. Send /resume first."
+        if repo.count_sends_since(conn, self._day_start(now)) >= s.email_send_max_per_day:
+            return f"You have reached today's limit of {s.email_send_max_per_day} emails. Nothing was sent."
+        return None
+
+    def _owner_recipients(self, conn: sqlite3.Connection,
+                          user_text: str) -> tuple[list[str], list[str], dict[str, str]]:
+        """Recipients from the owner only: addresses typed in his own message, or contacts he
+        saved whose name he wrote. Addresses inside stored mail, LMS pages or PDFs, the model's
+        output and the source mail's sender are never used. After "cc" they go to Cc."""
+        cc_m = re.search(r"\bcc\b", user_text, re.IGNORECASE)
+        cc_pos = cc_m.start() if cc_m else None
+        to: list[str] = []
+        cc: list[str] = []
+        sources: dict[str, str] = {}
+
+        def add(addr: str, pos: int, src: str) -> None:
+            if addr in sources:
+                return
+            sources[addr] = src
+            (cc if cc_pos is not None and pos > cc_pos else to).append(addr)
+
+        for m in EMAIL_RE.finditer(user_text):
+            add(m.group(0).lower(), m.start(), "typed")
+        for c in repo.list_contacts(conn):
+            name = str(c["name"]).strip()
+            if len(name) < 2:
+                continue
+            m = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", user_text, re.IGNORECASE)
+            if m:
+                add(str(c["address"]).lower(), m.start(), "contact")
+        return to, cc, sources
+
+    def _prepare_send_sync(self, intent: IntentUnion, target: str | None, user_text: str) -> SendPreparation | str:
+        if not isinstance(intent, SendEmailIntent):
+            return "That is not an email request."
+        if detect_injection(user_text):
+            return _INJECTION_REPLY
+        now = self._now()
+        conn = connect(self.db_path)
+        try:
+            if (blocked := self._send_blocker(conn, now)) is not None:
+                return blocked
+            if not target or not str(target).isdigit():
+                return ("Which item is the email about? Give its #number, or its course code and title, "
+                        "e.g. \"email chan@polyu.edu.hk about #12: can I submit on Friday?\"")
+            row = repo.item_with_source(conn, int(target))
+            if not row or row["status"] != "active":
+                return f"No open item #{target}."
+            if row["suspicious"]:
+                return f"#{target} is flagged suspicious, so no email can come from it. Do not reply to that message."
+
+            to, cc, sources = self._owner_recipients(conn, user_text)
+            if not to:
+                hint = ""
+                if row["kind"] == "outlook":
+                    sender = str(row["source_name"]).split(":", 1)[-1]
+                    hint = (f" The notice came from {sender}; I never use an address from a mail unless you "
+                            "type it yourself or save it as a contact.")
+                return ("Who should get it? Type their address in your message, or save a contact first: "
+                        "\"save contact name@polyu.edu.hk as Dr Chan\"." + hint)
+            if len(to) + len(cc) > MAX_RECIPIENTS:
+                return f"At most {MAX_RECIPIENTS} recipients (To and Cc) per email."
+
+            contacts = {str(c["address"]).lower(): str(c["name"]) for c in repo.list_contacts(conn)}
+            course = _one_line(row["course"] or "", 24)
+            title = _one_line(row["title"], 120)
+            due = ""
+            if row["due_at"]:
+                local = datetime.fromisoformat(row["due_at"]).astimezone(self.settings.tz)
+                due = f" (listed as due {local:%a %d %b %H:%M})" if row["time_known"] else f" (listed as due {local:%a %d %b})"
+            greeting = contacts.get(to[0], "Sir/Madam") if len(to) == 1 else "Sir/Madam"
+            name = (repo.get_profile(conn).get("name") or "").strip()
+            body = (f"Dear {greeting},\n\n"
+                    f"I have a question about {('[' + course + '] ') if course else ''}{title}{due}.\n\n"
+                    f"{_owner_question(user_text, intent.question)}\n\n"
+                    f"Thank you.\n\nBest regards," + (f"\n{name}" if name else ""))
+            subject = f"{('[' + course + '] ') if course else ''}Question about {title}"[:200]
+            try:
+                email = OutgoingEmail(from_account=self.settings.outlook_send_account.strip().lower(),
+                                      to=tuple(to), cc=tuple(cc), subject=subject, body=body).validate()
+            except EmailValidationError as exc:
+                return f"I can't stage that email: {exc}."
+
+            fields = email.as_signed_fields()
+            mode = self.settings.email_send_mode
+            verb = "Send this email" if mode == "send" else "Save this email to your Outlook Drafts (not sent)"
+            diff_summary = (f"{verb} from Outlook ({email.from_account}):\n"
+                            f"To: {', '.join(email.to)}\n"
+                            + (f"Cc: {', '.join(email.cc)}\n" if email.cc else "")
+                            + f"Subject: {email.subject}\n\n{email.body}")
+            return SendPreparation(
+                arguments={"email": fields, "item_id": str(target), "recipient_sources": sources, "mode": mode},
+                email=fields,
+                diff_summary=diff_summary,
+            )
+        finally:
+            conn.close()
+
+    def _execute_send(self, conn: sqlite3.Connection, tid: int, arguments: dict[str, Any],
+                      now: datetime) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval of exactly these fields. Every rule is
+        checked again here: settings, pause, limit or contacts may have changed since the card."""
+        def refuse(msg: str) -> dict[str, Any]:
+            return {"ok": False, "sent": False, "item_id": tid, "message": msg}
+
+        if (blocked := self._send_blocker(conn, now)) is not None:
+            return refuse(blocked)
+        if arguments.get("mode") != self.settings.email_send_mode:
+            return refuse("The send setting changed after you approved. Nothing was sent; ask me again.")
+        if str(arguments.get("item_id")) != str(tid):
+            return refuse("Approval does not match the item. Nothing was sent.")
+        try:
+            email = OutgoingEmail.from_signed_fields(dict(arguments.get("email") or {}))
+        except EmailValidationError as exc:
+            return refuse(f"Not sent: {exc}.")
+        if email.from_account != self.settings.outlook_send_account.strip().lower():
+            return refuse("The From account changed after you approved. Nothing was sent.")
+        row = repo.item_with_source(conn, tid)
+        if not row or row["status"] != "active" or row["suspicious"]:
+            return refuse(f"#{tid} is no longer an open, trusted item. Nothing was sent.")
+        sources = dict(arguments.get("recipient_sources") or {})
+        for addr in list(email.to) + list(email.cc):
+            src = sources.get(addr)
+            if src not in ("typed", "contact") or not is_plain_address(addr):
+                return refuse("A recipient did not come from you. Nothing was sent.")
+            if src == "contact" and repo.get_contact(conn, addr) is None:
+                return refuse(f"{addr} is no longer a saved contact. Nothing was sent.")
+
+        mode = self.settings.email_send_mode
+        token_id = str(arguments.get("approval_token_id") or "")
+        action_id = repo.create_action(conn, kind="send_email", payload={
+            "item_id": tid, "from": email.from_account, "to": list(email.to), "cc": list(email.cc),
+            "subject": email.subject, "body_sha256": email.body_sha256, "body_chars": len(email.body),
+            "mode": mode, "approval_token_id": token_id, "recipient_sources": sources,
+        }, proposed_at=now)
+        outcome = deliver(email, mode=mode, client=self.mail_client())  # type: ignore[arg-type]
+        result = outcome.status + (f" ({outcome.error_type})" if outcome.error_type else "")
+        repo.decide_action(conn, action_id, "approved", decided_at=now, result=result)
+        repo.append_audit_chain(conn, run_id=token_id or f"action-{action_id}", node_name="send_email",
+                                tier="T2S", status="ok" if outcome.status != "failed" else "error",
+                                error_type=outcome.error_type, now=now)
+        at = now.astimezone(self.settings.tz).strftime("%H:%M")
+        if outcome.status == "sent":
+            msg = f"Sent {at} from Outlook ({email.from_account})."
+        elif outcome.status == "saved_to_drafts" and outcome.error_type:
+            msg = (f"Not sent: Outlook reported {outcome.error_type}. The email was saved in your Outlook "
+                   "Drafts; send it from there.")
+        elif outcome.status == "saved_to_drafts":
+            msg = f"Saved {at} to your Outlook Drafts (not sent). Send it from Outlook."
+        else:
+            msg = f"Not sent: Outlook reported {outcome.error_type}. Nothing was saved."
+        return {"ok": outcome.status != "failed", "sent": outcome.status == "sent",
+                "saved_to_drafts": outcome.status == "saved_to_drafts", "sent_at": now.isoformat(timespec="seconds"),
+                "account": "Outlook", "from": email.from_account, "action_id": action_id, "item_id": tid,
+                "message": msg}
 
     # -- T0 / T1 --
 
@@ -491,6 +748,16 @@ class UnifiedChatService:
                                   "message": reply},
                 )
 
+            if isinstance(intent_obj, SaveContactIntent):
+                if not is_plain_address(intent_obj.address):
+                    msg = "That is not a plain email address, so I did not save it."
+                else:
+                    repo.save_contact(conn, intent_obj.address, intent_obj.name, now=now)
+                    msg = (f"Saved contact {intent_obj.name} <{intent_obj.address}>. You can now say "
+                           f"\"email {intent_obj.name} about #12: your question\".")
+                return IntentExecutionResult(summary_text=msg, card_tool_name="render_status_pill",
+                                             card_payload={"action": "save_contact", "message": msg})
+
             if isinstance(intent_obj, GeneralHelpIntent):
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,
@@ -520,6 +787,9 @@ class UnifiedChatService:
                 if question and _DRAFT_PLACEHOLDER in draft:
                     draft = draft.replace(_DRAFT_PLACEHOLDER, question.replace("```", "'''"))
                 return {"ok": draft.startswith("✉️"), "item_id": tid, "draft": draft, "sent": False}
+
+            if action_type == "send_email":
+                return self._execute_send(conn, tid, arguments, now)
 
             if action_type == "export_calendar":
                 msg, filename, ics = commands.cmd_add_to_calendar(conn, tid, now=now)

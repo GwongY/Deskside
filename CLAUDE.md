@@ -52,6 +52,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 1. **Local-First Privacy Guard:**
    - Real student emails and browser cookies MUST NEVER leave the user's PC or be sent to cloud LLM APIs.
+     The one outbound path is an email the owner approves (T2S below); it quotes no text from stored mail.
    - All text extraction is routed to a local model via Strata (`http://127.0.0.1:8080/v1`). If non-localhost URL is provided, the agent rejects it.
 
 2. **Untrusted Data Isolation & Injection Defense:**
@@ -59,11 +60,18 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - Input is wrapped in random-tagged delimiters, `<<<UNTRUSTED-{hex} source=...>>>` … `<<<END-UNTRUSTED-{hex}>>>` (`secretary/safety/untrusted.py`).
    - Outputs must conform to strict Pydantic schemas (`ExtractedItem`, `Opportunity`). Freeform text attempting prompt overrides or system prompt extraction must be flagged `suspicious=True`.
 
-3. **Permission Tiers (T0 to T3):**
+3. **Permission Tiers (T0, T1, T2, T2S, T3):**
    - **T0 (Read/Parse):** Automatic ingestion of mail/LMS and local database write.
    - **T1 (Internal Storage):** Storing normalized items in SQLite.
    - **T2 (Staged Actions requiring Human Approval):** Exporting `.ics` calendar events, drafting email query text. Never sent automatically.
-   - **T3 (Irreversible External Actions):** Sending emails, submitting portals. Strictly prohibited / out of scope.
+   - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
+     classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
+     single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the
+     owner's own chat message or contacts he saved (`contact` table), never from mail/LMS/PDF text or model output;
+     no suspicious source item; `EMAIL_SEND_MAX_PER_DAY`; stricter 428 re-confirm; recorded in `action` +
+     `audit_chain`. Only `chat/service.py` may import the sender; Discord `/draft` stays text-only.
+   - **T3 (Irreversible External Actions):** Paying, transferring money, submitting portals, logging in, deleting.
+     Strictly prohibited: no executor exists.
 
 4. **Testing Hygiene:**
    - Tests must run completely offline without relying on Strata or Discord connectivity unless explicitly marked `@pytest.mark.live`.
