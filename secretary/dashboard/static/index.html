@@ -19,6 +19,7 @@ html[data-theme="dark"] {
   --field: rgba(255, 255, 255, .06);
   --text: #EEF2FA;
   --text2: #A9B4C8;
+  --hint: #7B869D;   /* placeholder: dimmer than --text2, still 4.5:1 on the field */
   --line: rgba(255, 255, 255, .08);
   --action: #2563EB;
   --action-text: #8DB6FF;
@@ -32,8 +33,6 @@ html[data-theme="dark"] {
   --ok-bg: rgba(52, 211, 153, .13);
   --rim-hi: rgba(255, 255, 255, .34);
   --rim-lo: rgba(141, 182, 255, .20);
-  --rim-hot: rgba(170, 205, 255, .80);
-  --spec: rgba(120, 165, 255, .10);
   --lens-tint: rgba(255, 255, 255, .07);
   --flow: rgba(141, 182, 255, .95);
   --sheet: rgba(9, 15, 31, .94);
@@ -48,6 +47,7 @@ html[data-theme="light"] {
   --field: rgba(255, 255, 255, .80);
   --text: #0F172A;
   --text2: #475569;
+  --hint: #687587;
   --line: rgba(15, 23, 42, .09);
   --action: #2563EB;
   --action-text: #1D4ED8;
@@ -61,8 +61,6 @@ html[data-theme="light"] {
   --ok-bg: rgba(4, 120, 87, .10);
   --rim-hi: #FFFFFF;
   --rim-lo: rgba(37, 99, 235, .22);
-  --rim-hot: rgba(37, 99, 235, .50);
-  --spec: rgba(255, 255, 255, .60);
   --lens-tint: rgba(255, 255, 255, .45);
   --flow: rgba(37, 99, 235, .85);
   --sheet: rgba(250, 252, 255, .95);
@@ -111,7 +109,7 @@ html.water-off #water { display: none; }
 .dot { display: none; width: 8px; height: 8px; margin-left: 8px; border-radius: 50%; background: var(--notice); box-shadow: 0 0 0 4px var(--notice-bg); vertical-align: middle; }
 html.pending #tab-ask[aria-selected="false"] .dot { display: inline-block; }
 
-/* Glass: blur of the moving water (drawn by the shader under each panel when WebGL runs), a rim that catches light, a specular spot that follows the pointer */
+/* Glass: blur of the moving water (drawn by the shader under each panel when WebGL runs), a rim that catches light, no pointer glow */
 .glass {
   position: relative; isolation: isolate; border-radius: var(--r); background: var(--glass);
   -webkit-backdrop-filter: blur(26px) saturate(170%); backdrop-filter: blur(26px) saturate(170%);
@@ -121,13 +119,8 @@ html.frost .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .glass.strong { background: var(--glass-strong); }
 .glass::before {
   content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; padding: 1px; pointer-events: none;
-  background: radial-gradient(360px circle at var(--mx, -999px) var(--my, -999px), var(--rim-hot), transparent 70%),
-              linear-gradient(135deg, var(--rim-hi), transparent 36%, transparent 64%, var(--rim-lo));
+  background: linear-gradient(135deg, var(--rim-hi), transparent 36%, transparent 64%, var(--rim-lo));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
-}
-.glass::after {
-  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
-  background: radial-gradient(560px circle at var(--mx, -999px) var(--my, -999px), var(--spec), transparent 65%);
 }
 
 /* Buttons: one shape, 48 px */
@@ -241,7 +234,7 @@ h2 { font-size: 20px; font-weight: 600; }
 .resolved .tag { max-width: 100%; white-space: normal; height: auto; min-height: 32px; padding-top: 4px; padding-bottom: 4px; }
 .composer { padding: 12px 20px 20px; display: flex; gap: 10px; }
 .field { flex: 1; min-width: 0; height: 48px; padding: 0 18px; border: 0; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; }
-.field::placeholder { color: var(--text2); }
+.field::placeholder { color: var(--hint); }
 
 /* Trust pane */
 .trust-body { padding: 18px 26px 4px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; scrollbar-width: none; }
@@ -297,8 +290,9 @@ html.flatview #switch, html.graphmode #switch { visibility: hidden; }
 .events li.alarm { color: var(--danger); }
 
 /* Schedule, Vault, Settings: one wide panel of divided rows */
-.page { height: 100%; padding: 30px 40px 36px; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.page > h1 { font-size: 32px; font-weight: 650; letter-spacing: -.01em; }
+.page { height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.page-in { flex: 1; min-height: 0; padding: 30px 40px 36px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; border-radius: inherit; }
+.page-in > h1 { font-size: 32px; font-weight: 650; letter-spacing: -.01em; }
 .sec { margin-top: 30px; }
 .sec:first-of-type { margin-top: 22px; }
 .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; }
@@ -327,7 +321,7 @@ table.t { border-collapse: collapse; width: 100%; }
   .cols { grid-template-columns: minmax(0, 1.2fr) minmax(400px, 1fr); }
   .today { padding: 26px 30px 20px; }
   .next h1 { font-size: 38px; }
-  .page { padding: 26px 30px 30px; }
+  .page-in { padding: 26px 30px 30px; }
   .graph-view { grid-template-columns: minmax(0, 1fr) 320px; }
 }
 @media (max-width: 1000px) {
@@ -353,7 +347,8 @@ table.t { border-collapse: collapse; width: 100%; }
   .brief { font-size: 22px; }
   .row { grid-template-columns: 70px minmax(0, 1fr) auto; }
   .row .meta { display: none; }
-  .page { padding: 22px 18px 28px; overflow: visible; }
+  .page { overflow: visible; }
+  .page-in { padding: 22px 18px 28px; overflow: visible; }
   #nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; justify-content: space-around; gap: 0; padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); background: var(--glass-strong); -webkit-backdrop-filter: blur(20px) saturate(170%); backdrop-filter: blur(20px) saturate(170%); box-shadow: inset 0 1px 0 var(--sheen); }
   #nav button { flex: 1; padding: 0 4px; }
   #nav .lens { display: none; }
@@ -364,8 +359,11 @@ table.t { border-collapse: collapse; width: 100%; }
   html.sheet-open .side { transform: none; }
   .sheet-head { display: flex; justify-content: flex-end; height: 64px; padding: 8px 10px 0; position: relative; z-index: 2; }
   .pane { top: 64px; }
-  #switch { display: none; }
-  html.sheet-open #switch { display: flex; position: fixed; z-index: 60; left: 12px; top: calc(18vh + 8px); }
+  /* Ask/Trust rides on the sheet: same start offset (108% of the 82vh sheet), same curve, same timing */
+  #switch { display: flex; position: fixed; z-index: 60; left: 12px; top: calc(18vh + 8px);
+    transform: translateY(calc(82vh * 1.08)); visibility: hidden;
+    transition: transform .3s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .3s; }
+  html.sheet-open #switch { transform: none; visibility: visible; transition: transform .3s cubic-bezier(.2, .8, .2, 1), visibility 0s; }
   html.sheet-open.graphmode #switch, html.sheet-open.flatview #switch { display: none; }
   #switch button { width: 96px; }
   .chat-log { padding: 8px 18px 12px; }
@@ -502,24 +500,30 @@ table.t { border-collapse: collapse; width: 100%; }
   <!-- Schedule -->
   <main class="view" id="v-schedule" hidden>
     <section class="page glass" aria-label="Schedule">
-      <h1 tabindex="-1">Schedule</h1>
-      <div id="p-schedule"></div>
+      <div class="page-in">
+        <h1 tabindex="-1">Schedule</h1>
+        <div id="p-schedule"></div>
+      </div>
     </section>
   </main>
 
   <!-- Vault -->
   <main class="view" id="v-vault" hidden>
     <section class="page glass" aria-label="Vault">
-      <h1 tabindex="-1">Vault</h1>
-      <div id="p-vault"></div>
+      <div class="page-in">
+        <h1 tabindex="-1">Vault</h1>
+        <div id="p-vault"></div>
+      </div>
     </section>
   </main>
 
   <!-- Settings -->
   <main class="view" id="v-settings" hidden>
     <section class="page glass" aria-label="Settings">
-      <h1 tabindex="-1">Settings</h1>
-      <div id="p-settings"></div>
+      <div class="page-in">
+        <h1 tabindex="-1">Settings</h1>
+        <div id="p-settings"></div>
+      </div>
     </section>
   </main>
 </div>
@@ -753,7 +757,7 @@ var Water = (function () {
     if (!enabled || reduce) { looping = false; return; }
     if (!document.hidden && now - lastDraw >= gap) {
       var dt = now - lastDraw; lastDraw = now;
-      if (dt < 250) {
+      if (dt < 250 && document.hasFocus()) {
         var limit = mode === 60 ? 22 : 46;
         if (dt > limit) { if (!slowSince) slowSince = now; if (now - slowSince > 2000) {
           slowSince = 0;
@@ -767,7 +771,19 @@ var Water = (function () {
   function start() { if (!looping && enabled && !reduce) { looping = true; requestAnimationFrame(loop); } }
   addEventListener('resize', function () { resize(); if (enabled && (reduce || !looping)) frame(performance.now()); });
   api.ok = true;
-  api.redraw = function () { if (enabled && (reduce || !looping)) requestAnimationFrame(function () { frame(performance.now()); }); };
+  // When the loop is not running (still frame, reduce-motion) the frost would stay where the panels were:
+  // redraw whenever a panel moves or changes size (data loaded, view switched, page scrolled).
+  var ro = new ResizeObserver(function () { api.redraw(); });
+  function watchPanels() { document.querySelectorAll('.glass').forEach(function (g) { ro.observe(g); }); }
+  watchPanels(); new MutationObserver(watchPanels).observe(document.body, {childList: true, subtree: true});
+  addEventListener('scroll', function () { api.redraw(); }, true);
+  addEventListener('hashchange', function () { api.redraw(); });
+  var redrawQueued = false;
+  api.redraw = function () {
+    if (!enabled || (looping && !reduce) || redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(function () { redrawQueued = false; frame(performance.now()); });
+  };
   api.ripple = function (x, y, s) { if (!reduce && enabled) api.rips.push({x: x, y: y, s: s, t: performance.now()}); };
   api.alarmAt = function (x, y) { api.alarm = [x, y, performance.now(), 1]; if (reduce) api.redraw(); };
   api.setTheme = function (t) { light = t === 'light'; api.redraw(); };
@@ -838,12 +854,9 @@ function segKeys(seg, buttons, current, go) {
   });
 }
 
-/* ---------------------------------------------------------------- pointer light + water ripples */
+/* ---------------------------------------------------------------- water ripples under the pointer */
 var lastRip = 0, lx = -999, ly = -999;
 addEventListener('pointermove', function (e) {
-  $$('.glass').forEach(function (g) {
-    var r = g.getBoundingClientRect(); g.style.setProperty('--mx', (e.clientX - r.left) + 'px'); g.style.setProperty('--my', (e.clientY - r.top) + 'px');
-  });
   var now = performance.now();
   if (now - lastRip > 140 && Math.hypot(e.clientX - lx, e.clientY - ly) > 60) {
     lastRip = now; lx = e.clientX; ly = e.clientY; Water.ripple(e.clientX / innerWidth, 1 - e.clientY / innerHeight, .55);
@@ -1645,7 +1658,9 @@ function loadSchedule() {
   getJSON('/api/calendar').then(function (d) {
     if (d.clashes && d.clashes.length) {
       d.clashes.forEach(function (c) {
-        var t = el('span', 'tag notice', 'Clash: items #' + c.item_ids.join(', #') + ' overlap at ' + c.slot_utc_hour + ':00 UTC');
+        var at = new Date(String(c.slot_utc_hour).replace(/(T\d\d)$/, '$1:00') + 'Z');
+        var when = isNaN(at) ? String(c.slot_utc_hour) : at.toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short', day: 'numeric', month: 'short'}) + ', ' + fmtTime(at.toISOString());
+        var t = el('span', 'tag notice', 'Clash: items #' + c.item_ids.join(', #') + ' overlap on ' + when);
         var w = el('div'); w.style.margin = '6px 0'; w.appendChild(t); calBody.appendChild(w);
       });
     } else calBody.appendChild(el('div', 'muted', 'No clashes detected.'));
