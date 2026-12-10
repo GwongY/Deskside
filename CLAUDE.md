@@ -52,6 +52,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 1. **Local-First Privacy Guard:**
    - Real student emails and browser cookies MUST NEVER leave the user's PC or be sent to cloud LLM APIs.
+     The one outbound path is an email the owner approves (T2S below); it quotes no text from stored mail.
    - All text extraction is routed to a local model via Strata (`http://127.0.0.1:8080/v1`). If non-localhost URL is provided, the agent rejects it.
 
 2. **Untrusted Data Isolation & Injection Defense:**
@@ -59,11 +60,18 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - Input is wrapped in random-tagged delimiters, `<<<UNTRUSTED-{hex} source=...>>>` … `<<<END-UNTRUSTED-{hex}>>>` (`secretary/safety/untrusted.py`).
    - Outputs must conform to strict Pydantic schemas (`ExtractedItem`, `Opportunity`). Freeform text attempting prompt overrides or system prompt extraction must be flagged `suspicious=True`.
 
-3. **Permission Tiers (T0 to T3):**
+3. **Permission Tiers (T0, T1, T2, T2S, T3):**
    - **T0 (Read/Parse):** Automatic ingestion of mail/LMS and local database write.
    - **T1 (Internal Storage):** Storing normalized items in SQLite.
    - **T2 (Staged Actions requiring Human Approval):** Exporting `.ics` calendar events, drafting email query text. Never sent automatically.
-   - **T3 (Irreversible External Actions):** Sending emails, submitting portals. Strictly prohibited / out of scope.
+   - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
+     classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
+     single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the
+     owner's own chat message or contacts he saved (`contact` table), never from mail/LMS/PDF text or model output;
+     no suspicious source item; `EMAIL_SEND_MAX_PER_DAY`; stricter 428 re-confirm; recorded in `action` +
+     `audit_chain`. Only `chat/service.py` may import the sender; Discord `/draft` stays text-only.
+   - **T3 (Irreversible External Actions):** Paying, transferring money, submitting portals, logging in, deleting.
+     Strictly prohibited: no executor exists.
 
 4. **Testing Hygiene:**
    - Tests must run completely offline without relying on Strata or Discord connectivity unless explicitly marked `@pytest.mark.live`.
@@ -82,7 +90,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
-│   ├── chat/               # unified chat: intents, service, agui_stream (POST /ag-ui)
+│   ├── chat/               # unified chat: intents, service, agui_stream (POST /api/ag-ui)
 │   ├── compliance.py       # PDPO/PCPD/TC260 self-check, decommission_wipe
 │   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist, approval_token
 │   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL), finance_db.py
@@ -95,7 +103,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 ├── desktop/                # Tauri v2 desktop shell
 ├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
 ├── scripts/                # generate_fixtures.py, seed_sim_workstation.py
-└── docs/                   # SPEC.md, ARCHITECTURE.md, submission/
+└── docs/                   # HANDOFF.md (open work), SPEC.md, ARCHITECTURE.md, UNIFIED_APP_SPEC.md, submission/
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
@@ -115,7 +123,7 @@ Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mai
 mail past the fixed guards, untrusted-wrapped, fails open); `pipeline/briefing.py` (digest summary from SQLite facts,
 rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
 the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
-**Built by Gemini 21 Nov from `docs/prompts/gemini_features_123.md`, reviewed and fixed:**
+**Built by Gemini 21 Nov, reviewed and fixed:**
 `eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`, rates None
 not 1.0); `pipeline/live_scout.py` + `/scout` (check_url, IP-pinned fetch with SNI, manual
 redirects that may not leave the approved host, 200 KB, `scout_url` T2 action with
@@ -126,9 +134,11 @@ redirects that may not leave the approved host, 200 KB, `scout_url` T2 action wi
 
 **Finance Vault, Private Cortex, AXON dashboard (Phases 7–9, 9 Dec):** see AGENTS.md; finance data lives in a separate
 `data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
-Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `HANDOFF.md`.
-**Unified app v2 (10 Dec, from `unified_student_app_architecture_spec.md`):** `secretary/chat/` (intents,
-`service.py`, AG-UI SSE router `POST /ag-ui`; model intent routing with a keyword fallback). `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; fixed EN/Cantonese greeting without a model and
+Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `docs/HANDOFF.md`.
+**Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
+**Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
+**Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
+`service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
 `safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
 link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
 fetching). `store/finance_db.py`: SQLCipher whole-file encryption (`vault` extra), key sealed by DPAPI
@@ -138,7 +148,7 @@ AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` c
 `pipeline/deadlines.resolve_relative_date` (EN/TC/Cantonese). `sandbox/hosted.py`
 (`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
 `Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
-The dashboard page has no chat panel yet (API only).
+The dashboard page (`static/index.html`, vanilla JS, spec `docs/design/ui-redesign/DESIGN_PLAN.md`) has Home/Schedule/Vault/Settings views, an Ask (chat) / Trust switch and a live graph over a WebGL water background. Untrusted data goes through `textContent` only, and the chat has T2 Approve/Cancel cards, `.ics` download and draft copy. Animations come only from real `/ws/graph` / telemetry events, never fake traffic. It reads `GET /api/home` (`dashboard/home.py`, a grounded briefing with no model) and calls `POST /api/sandbox/test-attack` (simulated data only; the real graph names the stage that caught the attack). The bundled font is `GET /fonts/NotoSansHK.woff2`.
 
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
 would skip 3 of them (counts only, no answer key yet). The Gmail

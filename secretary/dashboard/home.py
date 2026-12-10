@@ -1,0 +1,142 @@
+"""Data for the dashboard home screen (`GET /api/home`): this week, the next deadline, a short briefing.
+
+No model is involved. The week list uses the same query and visibility rules as the Discord digest
+(`repo.items_due_between` + `messages.visible`), and the briefing sentence is built from those rows.
+Every digit in it comes from an item title, and `briefing.grounded` double-checks that.
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime, timedelta
+from typing import Any
+
+from secretary.bot.messages import visible
+from secretary.config import Settings
+from secretary.pipeline import briefing
+from secretary.prefs import load_interests
+from secretary.store import repo
+
+WEEK_DAYS = 7
+DEADLINE_LOOKAHEAD_DAYS = 365
+_CLASS_WORDS = re.compile(r"\b(lecture|lab|laboratory|tutorial|class|seminar|practical|workshop|clinic|studio)\b",
+                          re.IGNORECASE)
+_NUMBER_WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+_UNSAFE_TITLE = re.compile(r"[<>@`\r\n]|https?://|www\.", re.IGNORECASE)
+
+
+def _kind(row: sqlite3.Row) -> str:
+    if row["type"] == "deadline":
+        return "deadline"
+    return "class" if _CLASS_WORDS.search(row["title"] or "") else "event"
+
+
+def _local(iso: str, settings: Settings) -> datetime:
+    return datetime.fromisoformat(iso).astimezone(settings.tz)
+
+
+def _day_part(dt: datetime) -> str:
+    h = dt.hour
+    return "morning" if h < 12 else "afternoon" if h < 17 else "evening" if h < 21 else "night"
+
+
+def _when(dt: datetime, now: datetime, *, with_part: bool) -> str:
+    days = (dt.date() - now.date()).days
+    day = "today" if days == 0 else "tomorrow" if days == 1 else f"on {dt:%A}"
+    return f"{day} {_day_part(dt)}" if with_part else day
+
+
+def _count_word(n: int) -> str:
+    return _NUMBER_WORDS[n] if n < len(_NUMBER_WORDS) else str(n)
+
+
+def _title_for_sentence(title: str) -> str:
+    t = re.sub(r"\s+", " ", title or "").strip()
+    t = re.sub(r"\s+due$", "", t, flags=re.IGNORECASE)
+    return "" if _UNSAFE_TITLE.search(t) else t[:60]
+
+
+def build_briefing(rows: list[sqlite3.Row], next_deadline: sqlite3.Row | None, *, now: datetime,
+                   settings: Settings) -> str | None:
+    """A deterministic one or two sentence summary, or None when there is nothing to say."""
+    sentences: list[str] = []
+    facts: list[str] = []  # everything a digit in the text may come from
+
+    sessions = [r for r in rows if _kind(r) != "deadline"]
+    if sessions:
+        first_day = _local(sessions[0]["due_at"], settings).date()
+        same_day = [r for r in sessions if _local(r["due_at"], settings).date() == first_day]
+        local = [_local(r["due_at"], settings) for r in same_day]
+        n = len(same_day)
+        noun = "class" if all(_kind(r) == "class" for r in same_day) else "event"
+        noun = noun if n == 1 else ("classes" if noun == "class" else "events")
+        parts = {_day_part(d) for d, r in zip(local, same_day) if r["time_known"]}
+        part_text = next(iter(parts)) if len(parts) == 1 else ""
+        days = (first_day - now.date()).days
+        day = "today" if days == 0 else "tomorrow" if days == 1 else f"on {local[0]:%A}"
+        words = f"{_count_word(n).capitalize()} {noun} {day}" + (f" {part_text}" if part_text else "")
+        sentences.append(words + ".")
+        facts.append(str(n))
+
+    deadline_sentence = ""
+    title = ""
+    if next_deadline is not None:
+        when = _when(_local(next_deadline["due_at"], settings), now, with_part=bool(next_deadline["time_known"]))
+        title = _title_for_sentence(next_deadline["title"])
+        deadline_sentence = f"{title} is due {when}." if title else f"Your next deadline is due {when}."
+        sentences.append(deadline_sentence)
+        facts.append(title)
+
+    moved = [r for r in rows if "previous_due_at" in r.keys() and r["previous_due_at"]]
+    if moved:
+        sentences.append(f"{_count_word(len(moved)).capitalize()} item{'s' if len(moved) != 1 else ''} moved this week.")
+        facts.append(str(len(moved)))
+
+    if not sentences:
+        return None
+    text = " ".join(sentences)
+    if briefing.grounded(text, facts):
+        return text
+    # a title carried something the check refuses: say it without the title instead
+    if deadline_sentence and title:
+        when = _when(_local(next_deadline["due_at"], settings), now, with_part=False)
+        sentences[sentences.index(deadline_sentence)] = f"Your next deadline is due {when}."
+        text = " ".join(sentences)
+        return text if briefing.grounded(text, [f for f in facts if f != title]) else None
+    return None
+
+
+def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
+               quarantine_count: int) -> dict[str, Any]:
+    interests = load_interests(conn)
+    rows = visible(repo.items_due_between(conn, now, now + timedelta(days=WEEK_DAYS)), interests)
+    upcoming = visible(repo.items_due_between(conn, now, now + timedelta(days=DEADLINE_LOOKAHEAD_DAYS)), interests)
+    deadline_row = next((r for r in upcoming if r["type"] == "deadline"), None)
+
+    next_deadline = None
+    if deadline_row is not None:
+        source = repo.item_with_source(conn, deadline_row["id"])
+        quote = (deadline_row["evidence_quote"] or "").strip()
+        next_deadline = {
+            "item_id": deadline_row["id"],
+            "title": deadline_row["title"],
+            "course": deadline_row["course"],
+            "due_at": _local(deadline_row["due_at"], settings).isoformat(),
+            "quote": quote or None,
+            "source": source["source_name"] if source else None,
+        }
+    week = [{
+        "item_id": r["id"], "title": r["title"], "kind": _kind(r),
+        "start": _local(r["due_at"], settings).isoformat(),
+        "moved_from": _local(r["previous_due_at"], settings).isoformat() if r["previous_due_at"] else None,
+    } for r in rows]
+    return {
+        "now": now.astimezone(settings.tz).isoformat(timespec="seconds"),
+        "data_label": settings.data_label,
+        "briefing": build_briefing(rows, deadline_row, now=now.astimezone(settings.tz), settings=settings),
+        "next_deadline": next_deadline,
+        "week": week,
+        "quarantine_count": quarantine_count,
+        # off | drafts | send: what the Trust pane says about outgoing email (never the account name)
+        "email_send_mode": settings.email_send_mode,
+    }

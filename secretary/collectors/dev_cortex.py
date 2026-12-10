@@ -17,6 +17,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from secretary.procutil import NO_WINDOW
+
 GIT_TIMEOUT_S = 10
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TODOS = 200
@@ -55,6 +57,7 @@ def _git(repo: Path, *args: str) -> str:
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=GIT_TIMEOUT_S, check=False,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+        **NO_WINDOW,
     )
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"git {args[0]} failed")

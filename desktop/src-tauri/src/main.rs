@@ -1,7 +1,9 @@
 // Campus Secretary desktop shell: starts the local Python workspace on 127.0.0.1 and shows it.
 // The page is served by the backend (same origin), so LoopbackGuard, CSP and WebSockets behave
 // exactly as in a browser. The workspace page gets no Tauri IPC (remote content, see capabilities).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// GUI subsystem in every build: a console-subsystem exe makes Windows open a terminal window next to the
+// app (the template only did this for release builds). Backend errors are shown on the boot page instead.
+#![windows_subsystem = "windows"]
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

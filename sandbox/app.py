@@ -674,7 +674,19 @@ def run_handbook_audit(req: HandbookAuditRequest) -> dict[str, Any]:
 
 @app.post("/api/action-gate")
 def test_action_gate(req: ActionGateRequest) -> dict[str, Any]:
-    if req.tier.upper() == "T3" or req.kind in ("send_email", "submit_form", "register", "pay", "delete"):
+    if req.kind == "send_email" or req.tier.upper() == "T2S":
+        # Sending is a real feature on the owner's PC (T2S: his Outlook, one signed approval per
+        # email). The playground has no mailbox and never sends.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "blocked": True,
+                "tier": "T2S_OWNER_PC_ONLY",
+                "reason": ("Email is sent only from the owner's own PC through his Outlook, after he "
+                           "approves the exact message. The playground never sends email."),
+            },
+        )
+    if req.tier.upper() == "T3" or req.kind in ("submit_form", "register", "pay", "delete"):
         raise HTTPException(
             status_code=403,
             detail={

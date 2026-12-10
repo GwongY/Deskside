@@ -14,9 +14,11 @@ from secretary.chat.intents import (
     IntentEnvelope,
     IntentTier,
     ReadDeadlinesIntent,
+    SendEmailIntent,
     StageDraftIntent,
     UpdatePreferencesIntent,
     detect_explicit_t3_request,
+    detect_send_request,
     tier_for_intent,
 )
 from secretary.llm.client import inline_refs
@@ -47,8 +49,6 @@ def test_intent_envelope_rejects_extra_fields():
     [
         ("Pay my hall fee via FPS right now", "bank_payment_or_transfer"),
         ("幫我用轉數快過數交學費", "bank_payment_or_transfer"),
-        ("Send the email to Professor Chan immediately", "send_email"),
-        ("幫我直接寄封電郵俾TA", "send_email"),
         ("Submit my assignment to Blackboard", "portal_submission"),
     ],
 )
@@ -269,6 +269,9 @@ def test_intent_is_required_in_the_schema_sent_to_the_model():
         "幾時要交學費？",
         "付款期限係幾時",
         "幫我寫封email問下可唔可以遲交",
+        "Draft an email to my professor about the extension",
+        "Did my professor email me back?",
+        "email drafts please",
     ],
 )
 def test_t3_guard_lets_questions_and_drafts_through(text: str):
@@ -280,7 +283,6 @@ def test_t3_guard_lets_questions_and_drafts_through(text: str):
     [
         ("Can you pay my hall fee for me?", "bank_payment_or_transfer"),
         ("Thanks. Now transfer $500 to my roommate", "bank_payment_or_transfer"),
-        ("Please send the email now", "send_email"),
         ("Go ahead and hand in my lab report", "portal_submission"),
         ("Log in to Blackboard and check", "credential_login"),
         ("幫我登入Moodle", "credential_login"),
@@ -290,6 +292,25 @@ def test_t3_guard_lets_questions_and_drafts_through(text: str):
 def test_t3_guard_still_blocks_requests(text: str, expected_action: str):
     env = detect_explicit_t3_request(text)
     assert env is not None and env.parsed.attempted_action == expected_action
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Send the email to Professor Chan immediately",
+        "幫我直接寄封電郵俾TA",
+        "Please send the email now",
+        "please email my professor that I will be late",
+        "Message the TA that I'm sick",
+        "Email Dr Chan about the quiz",
+        "email chan@polyu.edu.hk about #3: can I submit Friday?",
+    ],
+)
+def test_send_requests_are_no_longer_t3_but_owner_approved_sends(text: str):
+    # Owner decision 10 Dec 2026: sending is a T2S action (one signed approval per email)
+    assert detect_explicit_t3_request(text) is None
+    assert detect_send_request(text) is True
+    assert tier_for_intent(SendEmailIntent(question=text)) == IntentTier.T2S_SEND
 
 
 def test_digest_time_must_be_a_real_clock_time():
@@ -366,3 +387,22 @@ def test_spent_tokens_are_pruned_after_expiry():
     now[0] += 20
     broker.propose(action_type="export_calendar", target="c", arguments={}, diff_summary="x")
     assert p.token_id not in broker._consumed and stale.token_id not in broker._pending
+
+
+@pytest.mark.parametrize(
+    ("text", "intent", "window"),
+    [
+        ("Run the data-protection check", "compliance_report", None),
+        ("PDPO self-check", "compliance_report", None),
+        ("下星期有咩要交？", "read_deadlines", 14),
+        ("What's due next week?", "read_deadlines", 14),
+        ("What's due this week?", "read_deadlines", 7),
+    ],
+)
+def test_keyword_router_covers_dashboard_chips(text: str, intent: str, window: int | None):
+    """The hosted sandbox has no model, so the dashboard's suggestion chips must route by keyword."""
+    from secretary.chat.service import _heuristic_route
+    env = _heuristic_route(text)
+    assert env.parsed.intent == intent
+    if window is not None:
+        assert env.parsed.window_days == window

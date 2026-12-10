@@ -39,6 +39,8 @@ Keys in `.env` (see `.env.example` for defaults):
 | `FIXTURE_PAGES_DIR` | folder of simulated pages (leave empty for real use) |
 | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` | Gmail that PolyU Outlook forwards to; the app password is **secret**. Empty = mail skipped |
 | `GMAIL_QUERY`, `GMAIL_MAX_MESSAGES` | which mail to read (Gmail search syntax) and how many per run |
+| `EMAIL_SEND_MODE` | `off` (default: text drafts only), `drafts` (approved mail goes to Outlook Drafts) or `send` |
+| `OUTLOOK_SEND_ACCOUNT`, `EMAIL_SEND_MAX_PER_DAY` | the classic-Outlook account to send from (your PolyU address) and the daily limit (5) |
 
 ## Gmail setup (PolyU Outlook is forwarded to Gmail)
 
@@ -140,7 +142,8 @@ site, and a deadline is kept only if that date is written on the page.
 deadlines that passed in the last 7 days without being marked done, and the next 7 days.
 
 `/draft item_id` writes a short question email about an item (to the sender, with the notice's
-own words quoted) for you to copy into Outlook. It is text only and is never sent by the agent.
+own words quoted) for you to copy into Outlook. It is text only; Discord never sends mail. To have
+the app send it, use the chat in the desktop app (see "Sending email through Outlook").
 
 When the model is running, the digest opens with a 2-3 sentence summary (🧠). It is written
 only from the items in the digest and is dropped if it names any number that is not in them.
@@ -186,7 +189,7 @@ sealed with DPAPI.
 **The key is device-bound.** If it is lost (new PC, reset Keychain), delete `finance.db` and
 re-import the statements from `data/vault_drop/`. The finance panel shows this note.
 
-## Workspace (dashboard + chat)
+## Workspace (chat + dashboard)
 
 `python -m secretary dashboard` serves a dark node graph (INBOX, CALENDAR, FINANCE VAULT, DEV
 CORTEX, MEMORY CORTEX) and a telemetry sidebar on `127.0.0.1:8765` only, and prints the URL on
@@ -194,15 +197,47 @@ start. It shows counts and status, never mail text or merchant names, and makes 
 requests. Requests whose `Host` is not loopback are refused. Live updates use WebSockets; without
 them the page polls every few seconds.
 
-The same server has a chat API in English, Traditional Chinese and Cantonese (`POST /ag-ui`, an
-AG-UI event stream). The local model picks an intent ("what's due this week?", "mark 12 done",
-"check the link for opportunity 3"); if Strata is down, a keyword router is used instead. Anything
-that acts outside the PC (a calendar export, a link check) is a T2 action: the chat returns a
-signed, single-use approval token and nothing happens until you confirm it
-(`POST /approvals/confirm`). The token covers the exact arguments, so for a link check the
-normalised link is part of the signature and is checked again just before the fetch: if the
-opportunity's link changed after you approved, nothing is opened. The page itself has no chat
-panel yet.
+The chat box at the top of the page answers in English, Traditional Chinese and Cantonese
+("what's due this week?", 下星期有咩要交？, "mark 12 done", "add the ABCT2326 lab report to my
+calendar"). The local model picks the intent; if Strata is down, a keyword router is used instead.
+Requests to pay, transfer, submit or log in are refused before the model sees them, with a safe
+alternative (for example a calendar reminder). Requests to email someone become a send card (below).
+
+Anything that leaves the PC (a calendar file, an email draft, a link check, an email) is a T2 or
+T2S action and shows an approval card: nothing happens until you click Approve. If you approve three cards in a row,
+each within 1.5 s of it appearing, the next one asks for a second, deliberate click. Behind the card
+the chat returns a signed, single-use token over
+the exact arguments; for a link check the normalised link is part of the signature and is checked
+again just before the fetch, so if the opportunity's link changed after you approved, nothing is
+opened. Mail text is shown as plain text, never as HTML. The API is `POST /api/ag-ui` (an AG-UI
+event stream) and `POST /api/approvals/confirm`.
+
+### Sending email through Outlook
+
+The chat can send a question email about an item from your own Outlook. It is off until you turn
+it on, and every email is shown in full and sent only when you click **Send email**.
+
+1. Install the Outlook bridge once: `.venv\Scripts\python -m pip install -e ".[outlook]"` (pywin32).
+2. Use **classic Outlook** with your PolyU account signed in (new Outlook cannot be driven by other
+   apps; switch back with the toggle at the top right of Outlook).
+3. In `.env`: `EMAIL_SEND_MODE=send` (or `drafts` to start with Drafts only) and
+   `OUTLOOK_SEND_ACCOUNT=your-id@connect.polyu.hk`. Restart the app.
+
+Then write, for example, `email tutor.wong@polyu.edu.hk about #12: can I submit on Friday?`, or save
+a contact once (`save contact chan.tm@polyu.edu.hk as Dr Chan`) and write `email Dr Chan about #12: ...`.
+The card shows From, To, Cc, subject and the whole body; that exact text is signed and is what Outlook
+sends. If sending fails, the email is saved in your Outlook Drafts instead.
+
+The rules (tier T2S):
+- Recipients come only from your own message or contacts you saved. An address inside an email, an
+  LMS page, a PDF or the model's reply is never used, not even the sender of the notice.
+- The body is a fixed template plus your own words; the model never writes it, and no text from the
+  original mail is quoted. At most 3 recipients (To and Cc), no Bcc, no attachments.
+- No email from an item flagged suspicious, none while paused, at most `EMAIL_SEND_MAX_PER_DAY` a day.
+  These are checked when the card is made and again when you click Send.
+- A click within 3 s of the card appearing, or within 30 s of another approval, asks for a second click.
+- Each email is recorded in the `action` table (recipients, subject, a SHA-256 of the body) and the
+  hash-chained audit log. Nothing is ever sent automatically, and the public sandbox never sends.
 
 Relative dates in mail ("next Friday", 下星期五, 聽日) are resolved against the mail's sent date,
 and only for deadlines, events and opportunities; a mail that names two different days is left

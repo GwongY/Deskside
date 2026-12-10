@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands
@@ -27,6 +27,8 @@ from secretary.config import Settings
 from secretary.dashboard import events as ev
 from secretary.dashboard.data import NODE_DEFS, Collector
 from secretary.dashboard.finance_adapter import get_finance_panel
+from secretary.dashboard.home import build_home
+from secretary.dashboard.test_attack import quarantine_count, run_test_attack
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -41,6 +43,7 @@ _TEST_HOSTS = frozenset({"testserver"})
 _TAURI_ORIGIN_HOSTS = frozenset({"tauri.localhost"})
 _ORIGIN_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:\[([0-9a-f:.]+)\]|([^/:?#@\s]+))(?::\d+)?/?$", re.I)
 STATIC_DIR = Path(__file__).parent / "static"
+FONT_PATH = STATIC_DIR / "fonts" / "NotoSansHK.woff2"
 TELEMETRY_INTERVAL_S = 2.0
 
 
@@ -140,6 +143,8 @@ def _assert_safe_public_sandbox(db_path: Path, settings: Settings, llm: Any) -> 
         raise RuntimeError("Refusing public sandbox: data_label must be 'simulated'.")
     if settings.gmail_configured or settings.discord_bot_token.strip() or settings.gmail_app_password.strip():
         raise RuntimeError("Refusing public sandbox: real Gmail/Discord credentials detected.")
+    if settings.email_send_mode != "off" or settings.outlook_send_account.strip():
+        raise RuntimeError("Refusing public sandbox: email sending must be off (EMAIL_SEND_MODE=off).")
     if llm is not None:
         raise RuntimeError("Refusing public sandbox: a public server must not proxy the owner's local model.")
     real = {p.resolve() for p in _REAL_DEFAULT_PATHS}
@@ -158,9 +163,12 @@ def create_dashboard_app(
     telemetry_interval: float = TELEMETRY_INTERVAL_S,
     llm: Any = None,
     sandbox_public: bool = False,
+    now_fn: Any = None,
+    mail_client: Any = None,
 ) -> FastAPI:
     """`sandbox_public=True` is only for the hosted judge sandbox (sandbox/hosted.py): it drops the
-    loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded."""
+    loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded.
+    `now_fn` (tests) replaces the clock used by /api/home and the test attack."""
     base = settings or Settings()
     settings = base.model_copy(update={"db_path": Path(db_path)})
     if sandbox_public:
@@ -170,7 +178,7 @@ def create_dashboard_app(
     collector = Collector(settings, bus, doctor_fn=doctor_fn, gpu_fn=gpu_fn, dev_repo=dev_repo)
     approval_broker = ApprovalBroker(policy_version=settings.policy_version)
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
-                                      allow_network=not sandbox_public)
+                                      allow_network=not sandbox_public, mail_client=mail_client)
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None)
     if not sandbox_public:
@@ -189,6 +197,7 @@ def create_dashboard_app(
         resolve_t2_target=chat_service.resolve_t2_target,
         describe_t2_target=chat_service.describe_t2_target,
         bind_t2_arguments=chat_service.bind_t2_arguments,
+        prepare_send_email=chat_service.prepare_send_email,
     ))
 
     # ---------------- pages & health ----------------
@@ -201,6 +210,40 @@ def create_dashboard_app(
     def index() -> str:
         page = STATIC_DIR / "index.html"
         return page.read_text(encoding="utf-8") if page.is_file() else _fallback_html()
+
+    def _now() -> datetime:
+        return now_fn() if now_fn is not None else datetime.now(settings.tz)
+
+    @app.get("/fonts/NotoSansHK.woff2")
+    def font_noto_sans_hk() -> FileResponse:
+        if not FONT_PATH.is_file():
+            raise HTTPException(status_code=404, detail="font not installed")
+        return FileResponse(FONT_PATH, media_type="font/woff2",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+    # ---------------- home screen ----------------
+    @app.get("/api/home")
+    def api_home() -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return build_home(conn, settings, now=_now(), quarantine_count=quarantine_count(conn))
+        finally:
+            conn.close()
+
+    @app.get("/api/opportunities")
+    def api_opportunities() -> dict[str, Any]:
+        """Open opportunity cards, read-only (same fields as the chat's opportunities card)."""
+        conn = connect(db_path)
+        try:
+            opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+            return {"opportunities": [
+                {"id": o.id, "name": o.name, "organiser": o.organiser,
+                 "deadline": o.deadline.isoformat() if o.deadline else None,
+                 "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url}
+                for o in opps[:30]
+            ]}
+        finally:
+            conn.close()
 
     # ---------------- student workspace & compliance ----------------
     @app.get("/api/compliance")
@@ -260,6 +303,15 @@ def create_dashboard_app(
             "stripped_fragments_count": len(stripped_fragments),
             "cleaned_preview": cleaned[:300],
         }
+
+    @app.post("/api/sandbox/test-attack")
+    def api_sandbox_test_attack() -> dict[str, Any]:
+        """Judge sandbox: push one synthetic poisoned mail through the real AgentGraph (no model call).
+
+        Simulated data only. The mail is stored as a simulated, quarantined item, so the count rises."""
+        if settings.data_label != "simulated":
+            raise HTTPException(status_code=403, detail="Test attack is disabled on real data.")
+        return run_test_attack(db_path, settings, bus, now=_now())
 
     # ---------------- REST ----------------
     @app.get("/api/telemetry")

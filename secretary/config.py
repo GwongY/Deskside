@@ -56,6 +56,17 @@ class Settings(BaseSettings):
     gmail_query: str = "newer_than:7d {polyu.edu.hk connect.polyu.hk}"  # Gmail search syntax
     gmail_max_messages: int = 30
 
+    # Sending email through classic Outlook (T2S, one signed approval per email).
+    # off: text drafts only (default) | drafts: approved mail is saved to Outlook Drafts |
+    # send: approved mail is sent (and saved to Drafts instead if sending fails).
+    email_send_mode: Literal["off", "drafts", "send"] = "off"
+    outlook_send_account: str = ""  # the Outlook account to send from, e.g. your PolyU address
+    email_send_max_per_day: int = 5  # approved sends per Hong Kong day
+
+    @property
+    def email_send_ready(self) -> bool:
+        return self.email_send_mode != "off" and bool(self.outlook_send_account.strip())
+
     @property
     def gmail_configured(self) -> bool:
         return bool(self.gmail_address.strip() and self.gmail_app_password.strip())

@@ -7,6 +7,7 @@ name what each control is meant to evidence; they are not a legal compliance det
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -19,8 +20,11 @@ from secretary.llm.client import is_local
 from secretary.safety.tiers import can_execute_tier
 from secretary.store import finance_db, repo
 
-# Every action kind the agent can record. All are T2 (staged, owner-approved, nothing sent).
-KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email"})
+# Every action kind the agent can record. T2: staged on this PC, owner-approved, nothing sent.
+# create_draft: the finance pipeline's text-only bank query (agents/state.ProposedAction), never sent.
+KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft"})
+# T2S: one email through the owner's Outlook, each with its own signed approval.
+KNOWN_T2S_ACTION_KINDS = frozenset({"send_email"})
 RETENTION_PLACEHOLDER = "[REDACTED_BY_RETENTION_TTL]"
 
 # Documents the controls are mapped to (checked against public sources, Dec 2026). HKMA ART is written
@@ -45,16 +49,54 @@ REFERENCES: dict[str, dict[str, str]] = {
 }
 
 
-def _rule_of_two_check(conn: sqlite3.Connection) -> tuple[bool, str]:
-    """No path combines untrusted input with an irreversible external action."""
+def _send_violations(conn: sqlite3.Connection, max_per_day: int, tz) -> list[str]:
+    """Every recorded email send must carry the evidence of the T2S rules."""
+    bad: list[str] = []
+    per_day: dict[str, int] = {}
+    for r in conn.execute("SELECT id, payload_json, decision, executed_at FROM action WHERE kind = 'send_email'"):
+        try:
+            p = json.loads(r["payload_json"])
+        except ValueError:
+            bad.append(f"#{r['id']}:payload")
+            continue
+        if r["decision"] != "approved":
+            bad.append(f"#{r['id']}:not_approved")
+        if not p.get("approval_token_id"):
+            bad.append(f"#{r['id']}:no_token")
+        sources = p.get("recipient_sources") or {}
+        recipients = list(p.get("to") or []) + list(p.get("cc") or [])
+        if not recipients or any(sources.get(a) not in ("typed", "contact") for a in recipients):
+            bad.append(f"#{r['id']}:recipient_not_owner_sourced")
+        item = conn.execute("SELECT suspicious FROM item WHERE id = ?", (p.get("item_id"),)).fetchone()
+        if item is None or item["suspicious"]:
+            bad.append(f"#{r['id']}:untrusted_source_item")
+        if r["executed_at"]:
+            day = datetime.fromisoformat(r["executed_at"]).astimezone(tz).date().isoformat()
+            per_day[day] = per_day.get(day, 0) + 1
+    bad += [f"{d}:over_daily_limit" for d, n in sorted(per_day.items()) if n > max_per_day]
+    return bad
+
+
+def _rule_of_two_check(conn: sqlite3.Connection, settings: Settings) -> tuple[bool, str]:
+    """Untrusted input never meets an external action without the owner.
+
+    Paying, transferring, submitting, logging in and deleting are impossible (T3). Email sending
+    (T2S) holds all three Rule-of-Two properties, so every send must show one approval of the exact
+    message, recipients the owner gave, a non-suspicious source item and the daily limit."""
     t3_refused = not can_execute_tier("T3", approved=True)[0]
     blocked = sorted(k for k, t in _INTENT_TIERS.items() if t == IntentTier.T3_BLOCKED)
+    send_intents = sorted(k for k, t in _INTENT_TIERS.items() if t == IntentTier.T2S_SEND)
     kinds = {r[0] for r in conn.execute("SELECT DISTINCT kind FROM action")}
-    unknown = sorted(kinds - KNOWN_T2_ACTION_KINDS)
+    unknown = sorted(kinds - KNOWN_T2_ACTION_KINDS - KNOWN_T2S_ACTION_KINDS)
     pending = int(conn.execute("SELECT COUNT(*) FROM action WHERE decision = 'pending'").fetchone()[0])
-    ok = t3_refused and blocked == ["prohibited_t3"] and not unknown
+    sends = int(conn.execute("SELECT COUNT(*) FROM action WHERE kind = 'send_email'").fetchone()[0])
+    violations = _send_violations(conn, settings.email_send_max_per_day, settings.tz)
+    ok = (t3_refused and blocked == ["prohibited_t3"] and send_intents == ["send_email"]
+          and not unknown and not violations)
     return ok, (f"t3_refused_even_if_approved={t3_refused}, t3_intents={blocked}, "
-                f"unknown_action_kinds={unknown}, pending_t2={pending}")
+                f"unknown_action_kinds={unknown}, pending_actions={pending}, "
+                f"email_send_mode={settings.email_send_mode}, emails_recorded={sends}, "
+                f"send_rule_violations={violations[:5]}")
 
 
 def build_compliance_report(
@@ -75,7 +117,7 @@ def build_compliance_report(
         (cutoff, RETENTION_PLACEHOLDER)).fetchone()[0])
     vault_ok = (not vstatus["db_present"]) or (
         vstatus["encrypted_at_rest"] and vstatus["key_protection"] in ("dpapi", "macos_keychain", "env"))
-    rule2_ok, rule2_evidence = _rule_of_two_check(conn)
+    rule2_ok, rule2_evidence = _rule_of_two_check(conn, settings)
 
     checks = [
         {
@@ -107,9 +149,11 @@ def build_compliance_report(
         },
         {
             "id": "RULE-OF-TWO",
-            "framework": "Dataflow isolation (CaMeL-style)",
+            "framework": "Agents Rule of Two (human approval for external actions)",
             "references": ["TC260-AGENT-2026", "PCPD-AGENTIC-2026"],
-            "control": "T3 irreversible actions impossible; every recorded action is a known T2 kind",
+            "control": ("Pay/transfer/submit/login/delete impossible (T3); every email sent has one owner "
+                        "approval of the exact message, owner-given recipients, a trusted source item and "
+                        "stays within the daily limit (T2S)"),
             "passed": rule2_ok,
             "evidence": f"{rule2_evidence}, quarantined_items={quarantined_count}",
         },

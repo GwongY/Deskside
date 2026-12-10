@@ -76,7 +76,7 @@ def test_dashboard_refuses_non_loopback_and_serves_traces_and_retry(tmp_path):
 
     client = TestClient(create_dashboard_app(db_path))
     assert client.get("/health").json()["bind"] == "127.0.0.1"
-    assert "Local Owner Diagnostics" in client.get("/").text
+    assert "<title>Campus Secretary</title>" in client.get("/").text
     traces = client.get("/api/traces").json()
     assert traces["chain_valid"] is True and traces["total_entries"] == 1
     assert len(client.get("/api/quarantine").json()["items"]) == 1

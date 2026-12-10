@@ -177,7 +177,7 @@ def _assert_telemetry(t):
     assert t["audit"]["head_short"] == t["audit"]["head"][:12]
     c = t["counters"]
     assert c["t2_pending"] == 2 and c["quarantined"] == 1 and c["t0_executed"] > 0 and c["t1_executed"] > 0
-    assert t["t3"] == {"locked": True, "label": "T3 OUTBOUND / PAYMENTS", "state": "UNIMPLEMENTED"}
+    assert t["t3"] == {"locked": True, "label": "T3 PAYMENTS / PORTALS", "state": "UNIMPLEMENTED"}
     assert t["data_label"] == "SIMULATED"
     assert t["localhost"]["bind"] == "127.0.0.1"
 
@@ -344,14 +344,52 @@ def test_index_has_no_external_resources_and_escapes_data(client):
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert not re.search(r"""(?:src|href|action)\s*=\s*["']\s*(?:https?:)?//""", html, re.I)
     assert not re.search(r"https?://", html)  # no network URL of any kind
-    assert "innerHTML" not in html and "document.write" not in html and "eval(" not in html
+    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+        assert banned not in html, banned
     assert "<link" not in html.lower()
     assert re.search(r"<script(?![^>]*\bsrc=)", html)
+    csp = re.search(r'Content-Security-Policy" content="([^"]+)"', html).group(1)
+    assert csp.startswith("default-src 'none'") and "font-src 'self'" in csp
+    assert "img-src 'self' data:" in csp and "form-action 'none'" in csp and "base-uri 'none'" in csp
+    assert "connect-src 'self' ws://127.0.0.1:* ws://localhost:*" in csp
     served = client.get("/").text
-    assert served == html and "Local Owner Diagnostics" in served
-    for label in ("INBOX", "CALENDAR", "FINANCE VAULT", "DEV CORTEX", "MEMORY CORTEX", "QUARANTINE", "T3 LOCKED",
-                  "STANDING BY", "100% LOCALHOST (127.0.0.1)", "tabindex"):
-        assert label in html
+    assert served == html and "<title>Campus Secretary</title>" in served
+    assert "Local Owner Diagnostics" not in html
+    for label in ("Campus Secretary", "On this PC", "Sending email", "Only after you approve", "To Outlook Drafts only", "Paying and transfers",
+                  "Not built in", "Test injection attack", "Expand live graph", "This PC only, 127.0.0.1",
+                  "Quarantined", "Waiting for you", "Ask in English, 中文 or 廣東話", "Moving background", "tabindex"):
+        assert label in html, label
+    for gone in ("T3 LOCKED", "STANDING BY", "100% LOCALHOST", "DEV CORTEX", "MEMORY CORTEX"):
+        assert gone not in html, gone
+    assert "/fonts/NotoSansHK.woff2" in html
+
+
+def test_index_follows_the_design_rules():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css = html.split("<style>", 1)[1].split("</style>", 1)[0]
+    sizes = [int(n) for n in re.findall(r"font-size:\s*(\d+)px", css)]
+    assert sizes and min(sizes) >= 16  # 16 px is the floor for any text
+    assert "italic" not in css and "uppercase" not in css and "letter-spacing:.1" not in css
+    for value in re.findall(r"border-radius:\s*([^;}]+)", css):  # one radius: 14px, or a round mark
+        assert all(tok in {"var(--r)", "inherit", "50%", "0"} for tok in value.split()), value
+    assert "--r: 14px" in css
+    assert "prefers-reduced-motion" in css and "prefers-color-scheme" in html and "focus-visible" in css
+    assert "max-width: 879px" in css and "max-width: 1100px" in css
+    for hash_route in ("home", "schedule", "vault", "settings", "graph"):
+        assert f'data-view="{hash_route}"' in html or hash_route == "graph"
+    assert "WebGL" in html or "webgl2" in html
+
+
+def test_home_and_sandbox_endpoints_are_wired_in_the_page():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for path in ("/api/home", "/api/sandbox/test-attack", "/api/ag-ui", "/api/approvals/confirm", "/ws/telemetry",
+                 "/ws/graph", "/api/graph/events", "/api/telemetry"):
+        assert path in html, path
+    for token_field in ("token_id", "signature", "action_type", "target", "arguments", "diff_acknowledged"):
+        assert token_field in html
+    for wording in ("I checked it", "Nothing was done", "Not sent. Paste it into Outlook yourself.", "Copy draft",
+                    "Send this email from Outlook", "T2S", "Caught at"):
+        assert wording in html, wording
 
 
 # ---------------------------------------------------------------- seed script

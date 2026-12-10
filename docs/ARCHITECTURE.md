@@ -17,18 +17,27 @@ flowchart TD
 
     CLOUD["Cloud LLM APIs (OpenAI / Anthropic / Gemini)"] -. "BLOCKED (PrivacyError + AST CI Gate)" .-x PC
     DB -->|"Owner-Only Alerts / T2 .ics / Draft Text"| DISC["Discord Bot (Owner ID Gate)"]
+    PC -->|"T2S: one owner-approved email (signed card, COM)"| OL["Classic Outlook (owner's PolyU account)"]
 ```
 
 ---
 
-## 2. Four-Tier Permission Ladder (T0–T3)
+## 2. Permission Ladder (T0, T1, T2, T2S, T3)
 
 ```mermaid
 flowchart LR
     T0["T0: Read & Parse (Auto)"] --> T1["T1: Local SQLite Write & Discord Alert (Auto)"]
-    T1 --> T2["T2: Staged External Action (.ics / /draft / /scout — Owner Tap Required)"]
-    T2 -. "ProposedAction Schema Rejects T3" .-> T3["T3: Send Email / Submit Portal / Delete (Unimplemented & Forbidden)"]
+    T1 --> T2["T2: Staged Action (.ics / draft text / link check, Owner Tap Required)"]
+    T2 --> T2S["T2S: One Email via Owner's Outlook (signed exact message, owner-given recipients, daily limit)"]
+    T2S -. "No executor; ProposedAction schema rejects T3" .-> T3["T3: Pay / Transfer / Submit Portal / Log In / Delete (Forbidden)"]
 ```
+
+T2S exists since 10 Dec 2026 (owner decision). With sending, the agent holds all three
+Rule-of-Two properties (untrusted input, private data, external communication), so each email
+needs the owner's approval of the exact message, and untrusted text can never choose a recipient:
+recipients come only from the owner's own chat message or contacts he saved. The autonomous
+AgentGraph cannot propose a send (its `ProposedAction` schema has no such kind); only the chat
+executor imports `pipeline/send_mail.py`.
 
 ---
 
@@ -58,22 +67,30 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
     participant U as Student (workspace / desktop)
-    participant R as AG-UI router (POST /ag-ui)
+    participant R as AG-UI router (POST /api/ag-ui)
     participant M as Local LLM / keyword fallback
     participant S as UnifiedChatService
     participant B as Approval broker (HMAC)
     U->>R: message (EN / TC / Cantonese)
     R->>M: classify into a strict intent schema
-    M-->>R: intent (T0/T1 read, T2 staged, never T3)
+    M-->>R: intent (T0/T1 read, T2 staged, T2S email, never T3)
     alt T0/T1
         R->>S: run now, stream the answer card
     else T2 (calendar export, draft, link check)
         R->>S: resolve one exact target id, bind arguments (scout: normalised bound_url)
         R->>B: propose -> signed single-use token over the exact arguments
         B-->>U: approval card
-        U->>B: POST /approvals/confirm (token)
+        U->>B: POST /api/approvals/confirm (token)
         B->>S: execute only if signature, expiry and single use hold
         S->>S: scout: re-check bound_url == current link, else refuse
+    else T2S (send_email)
+        R->>S: prepare: item id, recipients from the owner's raw message / saved contacts only,
+        Note over S: template body + owner's own words; refuse if off, paused, suspicious item, over limit
+        R->>B: propose -> token over {from, to, cc, subject, body, recipient_sources, mode}
+        B-->>U: card with the exact From/To/Cc/Subject/body
+        U->>B: confirm (428 if < 3 s after the card or < 30 s after another approval)
+        B->>S: execute the server's signed copy; all rules checked again
+        S->>S: Outlook COM Send (or Drafts); action + audit_chain (tier T2S)
     end
 ```
 
