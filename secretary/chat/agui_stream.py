@@ -58,6 +58,23 @@ DescribeT2TargetFn = Callable[[IntentUnion, str], Awaitable[str]]
 # runs only if they still hold when the owner clicks Approve.
 BindT2ArgumentsFn = Callable[[IntentUnion, str], Awaitable[dict[str, Any]]]
 
+
+@dataclass(frozen=True)
+class SendPreparation:
+    """A T2S email ready for the owner's approval card.
+
+    `arguments` is what the approval token signs (it contains `email`, the exact From, To, Cc,
+    subject and body); `email` is the same dict, shown on the card unchanged."""
+
+    arguments: dict[str, Any]
+    email: dict[str, Any]
+    diff_summary: str
+
+
+# (intent, resolved item id or None, the owner's raw message) -> a card, or a reply explaining
+# why no email can be staged (sending off, no owner-given recipient, daily limit, ...).
+PrepareSendEmailFn = Callable[[IntentUnion, str | None, str], Awaitable["SendPreparation | str"]]
+
 MAX_USER_TEXT_CHARS = 2000
 _CLARIFY_TARGET = (
     "Which item do you mean? Give me the course code or the exact title, and I'll stage it for your approval."
@@ -132,6 +149,7 @@ def create_agui_router(
     resolve_t2_target: ResolveT2TargetFn | None = None,
     describe_t2_target: DescribeT2TargetFn | None = None,
     bind_t2_arguments: BindT2ArgumentsFn | None = None,
+    prepare_send_email: PrepareSendEmailFn | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["ag-ui"])
     resolve_target = resolve_t2_target or _default_t2_target
@@ -225,6 +243,42 @@ def create_agui_router(
                             "I staged this action for your approval. Review the card and click Approve to continue."
                         )
 
+                # Branch B2: T2S, one email through the owner's Outlook (signed approval card)
+                elif tier == IntentTier.T2S_SEND:
+                    if prepare_send_email is None:
+                        reply_text = "Sending email is not set up in this app. Ask me to draft it instead."
+                    else:
+                        target = await resolve_target(envelope.parsed)
+                        prep = await prepare_send_email(envelope.parsed, target, user_text)
+                        if isinstance(prep, str):
+                            reply_text = prep  # fail closed: explain, sign nothing
+                        else:
+                            if not target:
+                                raise ValueError("send preparation without a resolved item")
+                            proposal = approval_broker.propose(
+                                action_type="send_email",
+                                target=target,
+                                arguments=prep.arguments,
+                                diff_summary=prep.diff_summary,
+                            )
+                            cards.append((
+                                "render_t2_approval_card",
+                                {
+                                    "tier": "T2S",
+                                    "token_id": proposal.token_id,
+                                    "signature": proposal.signature,
+                                    "action_type": proposal.action_type,
+                                    "target": proposal.target,
+                                    "arguments": proposal.arguments,
+                                    "email": prep.email,
+                                    "diff_summary": proposal.diff_summary,
+                                    "expires_at": proposal.expires_at,
+                                    "require_diff_ack": proposal.require_diff_ack,
+                                },
+                            ))
+                            reply_text = ("Here is the email. Nothing is sent until you check it and "
+                                          "click Send email.")
+
                 # Branch C: T0 / T1 Safe Execution
                 else:
                     yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="execute_service"))
@@ -303,7 +357,10 @@ def create_agui_router(
         except ApprovalError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-        outcome = await execute_approved_t2(proposal.action_type, proposal.target, proposal.arguments)
+        arguments = dict(proposal.arguments)  # the server's signed copy, never the client's
+        if proposal.action_type == "send_email":
+            arguments["approval_token_id"] = proposal.token_id  # recorded with the send
+        outcome = await execute_approved_t2(proposal.action_type, proposal.target, arguments)
         return {"status": "approved", "action_type": proposal.action_type, "result": outcome}
 
     return router

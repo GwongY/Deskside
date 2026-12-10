@@ -54,12 +54,18 @@ class ApprovalBroker:
     ttl_seconds: float = 300.0
     fast_click_threshold_s: float = 1.5
     fast_click_streak_limit: int = 3
+    # Sends (T2S) get stricter re-confirm rules: a click sooner than `send_min_review_s` after the
+    # card appeared, or within `send_cooldown_s` of any other approval, needs a deliberate 2nd click.
+    strict_action_types: frozenset[str] = frozenset({"send_email"})
+    send_min_review_s: float = 3.0
+    send_cooldown_s: float = 30.0
     clock: Callable[[], float] = time.time
 
     _pending: dict[str, ApprovalProposal] = field(default_factory=dict, init=False, repr=False)
     # token_id -> expires_at; kept only until expiry (after that the token is unknown anyway)
     _consumed: dict[str, float] = field(default_factory=dict, init=False, repr=False)
     _recent_latencies: deque[float] = field(default_factory=lambda: deque(maxlen=10), init=False, repr=False)
+    _last_consumed_at: float | None = field(default=None, init=False, repr=False)
 
     @staticmethod
     def _canonical_payload(
@@ -178,7 +184,15 @@ class ApprovalBroker:
             raise AutomationBiasGuardError(
                 "Rapid T2 approval streak detected (<1.5s). Please review the action diff and confirm explicitly."
             )
+        if proposal.action_type in self.strict_action_types and not diff_acknowledged:
+            if latency < self.send_min_review_s:
+                raise AutomationBiasGuardError(
+                    "This email was approved seconds after it appeared. Read it, then confirm again.")
+            if self._last_consumed_at is not None and now - self._last_consumed_at < self.send_cooldown_s:
+                raise AutomationBiasGuardError(
+                    "You approved another action seconds ago. Read this email, then confirm again.")
 
         self._pending.pop(token_id, None)
         self._consumed[token_id] = proposal.expires_at
+        self._last_consumed_at = now
         return proposal

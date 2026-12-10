@@ -29,6 +29,8 @@ dev = ["pytest>=8", "openai"]
 vault = ["sqlcipher3-wheels>=0.5.4", "keyring>=25; sys_platform == 'darwin'"]
 sandbox = ["fastapi", "uvicorn", "websockets"]  # hosted judge sandbox: uvicorn sandbox.hosted:app
 bench = ["openai"]                         # eval/compare_multi.py, training/synth_factory.py
+# sending owner-approved email through classic Outlook (EMAIL_SEND_MODE=drafts|send)
+outlook = ["pywin32>=306; sys_platform == 'win32'"]
 
 [tool.setuptools.packages.find]
 include = ["secretary*"]

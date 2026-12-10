@@ -140,6 +140,8 @@ def _assert_safe_public_sandbox(db_path: Path, settings: Settings, llm: Any) -> 
         raise RuntimeError("Refusing public sandbox: data_label must be 'simulated'.")
     if settings.gmail_configured or settings.discord_bot_token.strip() or settings.gmail_app_password.strip():
         raise RuntimeError("Refusing public sandbox: real Gmail/Discord credentials detected.")
+    if settings.email_send_mode != "off" or settings.outlook_send_account.strip():
+        raise RuntimeError("Refusing public sandbox: email sending must be off (EMAIL_SEND_MODE=off).")
     if llm is not None:
         raise RuntimeError("Refusing public sandbox: a public server must not proxy the owner's local model.")
     real = {p.resolve() for p in _REAL_DEFAULT_PATHS}
@@ -158,6 +160,7 @@ def create_dashboard_app(
     telemetry_interval: float = TELEMETRY_INTERVAL_S,
     llm: Any = None,
     sandbox_public: bool = False,
+    mail_client: Any = None,
 ) -> FastAPI:
     """`sandbox_public=True` is only for the hosted judge sandbox (sandbox/hosted.py): it drops the
     loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded."""
@@ -170,7 +173,7 @@ def create_dashboard_app(
     collector = Collector(settings, bus, doctor_fn=doctor_fn, gpu_fn=gpu_fn, dev_repo=dev_repo)
     approval_broker = ApprovalBroker(policy_version=settings.policy_version)
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
-                                      allow_network=not sandbox_public)
+                                      allow_network=not sandbox_public, mail_client=mail_client)
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None)
     if not sandbox_public:
@@ -189,6 +192,7 @@ def create_dashboard_app(
         resolve_t2_target=chat_service.resolve_t2_target,
         describe_t2_target=chat_service.describe_t2_target,
         bind_t2_arguments=chat_service.bind_t2_arguments,
+        prepare_send_email=chat_service.prepare_send_email,
     ))
 
     # ---------------- pages & health ----------------
