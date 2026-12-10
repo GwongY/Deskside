@@ -19,8 +19,16 @@
 - the hosted judge sandbox;
 - the Tauri desktop shell and its CI workflow.
 
+**Built on branch `claude/email-send-ab0197` (10 Dec, not yet merged):** email sending through
+classic Outlook, tier T2S (owner decision 10 Dec: send instead of copy-paste; paying,
+transferring, submitting and logging in stay impossible). Chat `send_email` intent and
+`save contact ... as ...`; signed card over From/To/Cc/subject/body; recipients only from the
+owner's own message or saved contacts; daily limit; Drafts fallback; Rule-of-Two compliance check
+now verifies every send. Off by default (`EMAIL_SEND_MODE=off`). How to turn it on: `README.md`,
+"Sending email through Outlook".
+
 **Verified on 10 Dec:**
-- **Offline suite:** `581 passed, 3 deselected` (`577 passed, 4 skipped` with `FINANCE_DB_ENCRYPT=0`).
+- **Offline suite:** `607 passed, 3 deselected` on the email-send branch (26 new tests in `tests/test_email_send.py`, fake Outlook only).
 - **Docker image:** builds and runs: health ok, compliance 5/5, red-team 340/340 caught, rate limit returns 429.
 - **Chat panel:** tested in the browser against the simulated sandbox: deadlines, Cantonese, a T3 refusal, compliance, and two calendar approvals with download.
 - **Desktop app:** compiles on Windows and starts its backend on `127.0.0.1:8765` with no console windows (checked by watching every visible window for 30 s while telemetry ran).
@@ -48,13 +56,24 @@
 - **Demo:** 3 minutes, on simulated data only.
   - Seed with `.venv\Scripts\python scripts\seed_sim_workstation.py`.
   - Run `$env:DATA_LABEL="simulated"; $env:DB_PATH="data/sim_workstation.db"; .venv\Scripts\python -m secretary dashboard`.
-  - Show the chat (a question, a T3 refusal, an approval card) and the graph.
+  - Show the chat (a question, a T3 refusal, an approval card, an email send card in `drafts` mode) and the graph.
   - Alternatively, use the hosted sandbox once deployed (U3).
 - **Deck:** ≤15 slides as PDF/PPTX, plus a copy of the student ID. Quote only regenerated `[Real]` / `[Simulated]` numbers (U1).
 - **Disclosure:** finalise `docs/submission/RESOURCE_DISCLOSURE.md`; re-check its numbers after U1.
 - **Email:** Bosco sends it himself.
 
 ### U3. Product gaps
+- **Email sending (T2S) has never touched a real Outlook.** All tests use a fake client. Before
+  relying on it: `pip install -e ".[outlook]"`, set `EMAIL_SEND_MODE=drafts` and
+  `OUTLOOK_SEND_ACCOUNT`, send one test to yourself and check it lands in Outlook Drafts with the
+  right From account (the `SendUsingAccount` COM call is the least certain part); then try `send`.
+  Needs classic Outlook, not new Outlook.
+- **Send card UI:** the redesigned card (From/To/Subject/body, Send email / Cancel, "Sent 16:58
+  from Outlook" result; the redesign brief said Gmail, but sending is via Outlook) belongs to the UI redesign. The AG-UI card already carries `tier: "T2S"`
+  and `email: {from, to, cc, subject, body}`; the result carries `sent`, `sent_at`, `account`,
+  `message`. The current `static/index.html` still shows the generic "(T2)" approval card (the
+  full email is in its text) and a static "OUTBOUND / PAYMENTS" placeholder under T3 LOCKED.
+- **Sending from Discord** is not built: `/draft` stays a text draft.
 - **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
 - **Desktop app:**
   - Quit from the tray: after the window was closed on 10 Dec its backend was gone, but the Quit menu item itself has not been clicked in a controlled test.
@@ -90,7 +109,8 @@
   - `GMAIL_*` credentials are filled in by Bosco only.
 - **Eval integrity:** never edit `eval/report.md` or `eval/model_comparison_multi.md` by hand; regenerate them. Label every number `[Real]` or `[Simulated]`.
 - **Safety:**
-  - T3 actions (send, pay, transfer, submit, log in) stay schema-impossible, and finance is read-only.
+  - T3 actions (pay, transfer, submit, log in, delete) stay schema-impossible, and finance is read-only.
+  - Email is sent only through T2S: one signed approval per message, recipients from the owner only, never automatic, never from Discord or the AgentGraph.
   - The hosted sandbox only ever runs simulated data.
 
 ## Standard commands (PowerShell)

@@ -40,7 +40,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 ## 3. Originality, AI Coding Tools & Division of Work
 
 ### 3.1 Role of Applicant
-* **Sole Author & Architect:** Bosco Leung designed the entire system architecture, data models, permission tiers (T0–T3), verbatim evidence quote validation algorithm, and prompt injection defense mechanism.
+* **Sole Author & Architect:** Bosco Leung designed the entire system architecture, data models, permission tiers (T0–T3, plus T2S owner-approved email sending), verbatim evidence quote validation algorithm, and prompt injection defense mechanism.
 * **Domain Problem Definition:** Formulated specifically to resolve the acute academic scheduling pain points of Hong Kong university students juggling clinical placements, labs, and hackathons.
 
 ### 3.2 AI Coding Assistance

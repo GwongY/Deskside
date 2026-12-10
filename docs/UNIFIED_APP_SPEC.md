@@ -119,23 +119,30 @@ class ComplianceAuditIntent(BaseModel):
     intent: Literal["compliance_audit"]
     action: Literal["scorecard", "verify_chain", "inspect_data"]
 
+class SendEmailIntent(BaseModel):  # T2S, added 10 Dec 2026; no recipient field (read from the owner's text)
+    intent: Literal["send_email"]
+    item_id: str | None
+    title_hint: str | None
+    question: str
+
 class ProhibitedT3Intent(BaseModel):
     intent: Literal["prohibited_t3"]
-    attempted_action: Literal["send_email", "pay_bill", "transfer_funds", "submit_portal"]
+    attempted_action: Literal["bank_payment_or_transfer", "portal_submission", "credential_login", "delete_external_data"]
     safe_t2_alternative: str
 
 IntentUnion = Union[
     QueryDeadlinesIntent, SearchItemsIntent, UpdateItemStateIntent,
     UpdatePreferencesIntent, StageDraftEmailIntent, StageCalendarExportIntent,
     ScoutOpportunityIntent, AnalyzeFinanceIntent, GeneratePlanIntent,
-    ComplianceAuditIntent, ProhibitedT3Intent,
+    ComplianceAuditIntent, SendEmailIntent, ProhibitedT3Intent,
 ]
 ```
 
 ### 3.2 Safety Invariants for Natural Language
 1. **Dual-Channel Q&A Isolation:** When answering questions over stored emails, PDFs, or `Private Cortex` notes, retrieved passages are re-wrapped in fresh `<<<UNTRUSTED-{hex}>>>` delimiters before synthesis. Any number or date in the response is verified against `verify_quote_tokens`.
 2. **Click-to-Commit T2 Interrupts:** Any T2 intent (`stage_draft_email`, `stage_calendar_export`, `scout_opportunity` for non-PolyU links) emits an AG-UI `TOOL_CALL_APPROVAL_REQUIRED` event and pauses execution until the user physically clicks **Approve** on the rendered card.
-3. **Deterministic T3 Refusal:** `ProhibitedT3Intent` renders a red-bordered **T3 Block Card** explaining why the action is schema-impossible and offering a one-click T2 fallback (e.g., export `.ics` reminder or copy draft text).
+3. **T2S Send Card:** `send_email` shows From, To, Cc, subject and the full body exactly as signed, with **Send email** / **Cancel**, and returns `{sent, sent_at, account: "Outlook", message: "Sent 16:58 from Outlook (...)"}`. Rules: `README.md`, "Sending email through Outlook".
+4. **Deterministic T3 Refusal:** `ProhibitedT3Intent` renders a red-bordered **T3 Block Card** explaining why the action is schema-impossible and offering a one-click T2 fallback (e.g., export `.ics` reminder or copy draft text).
 
 ---
 
@@ -172,7 +179,7 @@ IntentUnion = Union[
 * **Independent Audit Verifier (`secretary audit verify`):** Verifies hash-chain continuity across `audit_chain` and exports a tamper-evident forensic bundle.
 
 ### 5.2 Hong Kong PCPD (Aug 2026) + TC260 + HKMA ART Compliance Engine
-* **Live Compliance Scorecard (`secretary compliance-report`):** Maps every collector, model, permission tier, and store to the PCPD's 9 PDPO recommendations and the "Rule of Two" (proving no node combines untrusted input, private data, and external side effects).
+* **Live Compliance Scorecard (`secretary compliance-report`):** Maps every collector, model, permission tier, and store to the PCPD's 9 PDPO recommendations and the "Rule of Two" (no node combines untrusted input, private data and external side effects, except the T2S email send, where every send must show one owner approval of the exact message, owner-given recipients and a trusted source item).
 * **Retention TTLs & Clean Exit (`secretary decommission --wipe`):** Configurable per-source TTLs (e.g., auto-purge raw mail bodies after 30 days) and a one-click shredder that wipes SQLite/SQLCipher DBs, FTS5 indexes, and DPAPI blobs, outputting a signed deletion receipt.
 * **DPP 6 Inspection, Correction & Erasure Panel:** Lets users inspect verbatim source quotes, correct fields (logged to `item_revision`), or hard-delete all records from a sender/account.
 * **Automation-Bias Telemetry:** Measures T2 approval latency; if a user approves repeatedly in `< 1.5s`, displays an explicit argument-diff confirmation modal.
