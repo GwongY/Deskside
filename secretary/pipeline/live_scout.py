@@ -21,7 +21,8 @@ from secretary.domain import Opportunity
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.opportunities import score_fit
 from secretary.prefs import load_interests
-from secretary.safety.allowlist import is_allowed_url, is_blocked_ip
+from secretary.safety import egress, outbound
+from secretary.safety.allowlist import is_allowed_url, is_blocked_ip, normalize_url
 from secretary.safety.untrusted import UNTRUSTED_RULES, detect_injection, wrap_untrusted
 from secretary.store import repo
 
@@ -39,6 +40,10 @@ _ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
 
 class BlockedURL(ValueError):
     """Raised when a URL fails scheme, credential, port, host, or public-IP checks."""
+
+
+class OutboundBlocked(ValueError):
+    """The outbound guard held the link back: it holds a personal detail, a decoy or a canary."""
 
 
 class ScoutResult(BaseModel):
@@ -197,6 +202,7 @@ def fetch_page(
             ip_str = resolver(host, port)
             if is_blocked_ip(ip_str):
                 raise BlockedURL("resolved to non-public IP")
+            egress.expect_host(host, minutes=2, ips=(ip_str,))  # the owner approved this host: the ledger calls it `scout`
             pinned = _ip_pinned_url(current, ip_str, scheme, port)
             default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
             host_header = host if default_port else f"{host}:{port}"
@@ -290,6 +296,7 @@ def run_scout(
     now: datetime,
     tz: ZoneInfo,
     fetcher: Callable[[str], str] = fetch_page,
+    settings=None,
 ) -> Opportunity:
     """Fetch, extract, clash-check, and persist scouted opportunity details."""
     opp = repo.get_opportunity(conn, opp_id)
@@ -299,6 +306,23 @@ def run_scout(
         raise ValueError("Opportunity has no URL")
 
     _scheme, host, _port = check_url(opp.official_url)
+    # outbound guard on the exact (normalised) link that will be fetched: the site sees this URL
+    vault = None
+    if settings is not None:
+        try:
+            if settings.finance_db_path.exists():
+                from secretary.store import finance_db
+                vault = finance_db.connect(settings.finance_db_path)
+        except Exception:  # noqa: BLE001 - an unreadable vault must not skip the other checks
+            vault = None
+    try:
+        verdict = outbound.check_outbound(conn, vault, normalize_url(opp.official_url), channel="scout_url")
+    finally:
+        if vault is not None:
+            vault.close()
+    if not verdict.ok:
+        outbound.record_block(conn, "scout_url", verdict, now=now)
+        raise OutboundBlocked(outbound.HELD_BACK_SCOUT)
     raw_page = fetcher(opp.official_url)
     text = html_to_text(raw_page) if "<" in raw_page and ">" in raw_page else raw_page[:MAX_TEXT_CHARS]
 

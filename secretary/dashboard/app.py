@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary.bot import commands
+from secretary.bot import commands, messages
 from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
@@ -34,11 +34,11 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, timeline
+from secretary import mydata, privacy_report, timeline
 from secretary.pipeline import deadlines, form_fill, mail_warn, study_flow
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
-from secretary.safety import personal_detail
+from secretary.safety import egress, personal_detail
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -176,6 +176,11 @@ class ConfirmPayload(BaseModel):
     confirm: bool = False
 
 
+class DiscordDetailPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: Literal["full", "minimal"]
+
+
 class MyDataDeletePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope: Literal["item", "source", "contact", "personal_detail", "notes_index"]
@@ -267,11 +272,23 @@ def create_dashboard_app(
         task = None
         if settings.notes_dir is not None and not sandbox_public:
             task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
+
+        async def ledger_flush_loop() -> None:  # network ledger: write the counts every 5 minutes
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await asyncio.to_thread(egress.flush_if_due, db_path)
+                except Exception:  # noqa: BLE001 - a ledger problem must not stop the dashboard
+                    pass
+
+        flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         try:
             yield
         finally:
             if task is not None and not task.done():
                 task.cancel()
+            if flusher is not None:
+                flusher.cancel()
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
@@ -595,6 +612,49 @@ def create_dashboard_app(
             conn.close()
             if vault is not None:
                 vault.close()
+
+    # ---------------- Privacy report and Discord detail (docs/PRIVACY_PROOF_SPEC.md A3, A4) ----------------
+    def _no_privacy_in_sandbox() -> None:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="The privacy report is off in the public sandbox.")
+
+    @app.get("/api/privacy-report")
+    def api_privacy_report(days: int = Query(7, ge=1, le=90)) -> dict[str, Any]:
+        """The privacy report without the self-test (that is a POST: it takes a while and runs code)."""
+        _no_privacy_in_sandbox()
+        conn = connect(db_path)
+        try:
+            egress.flush(conn, _now())  # this process's own counts first
+            return privacy_report.build_privacy_report(conn, settings, now=_now(), run_selftest=False, days=days)
+        finally:
+            conn.close()
+
+    @app.post("/api/privacy-report/selftest", dependencies=[Depends(guard_mutation)])
+    def api_privacy_selftest(body: ConfirmPayload) -> dict[str, Any]:
+        """Run the offline self-test on a TEMPORARY copy of simulated data (never your real database)."""
+        _no_privacy_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first: the self-test runs on simulated data.")
+        return privacy_report.run_selftest(settings, now=_now())
+
+    @app.get("/api/discord-detail")
+    def api_discord_detail() -> dict[str, Any]:
+        _no_privacy_in_sandbox()
+        conn = connect(db_path)
+        try:
+            return {"level": messages.detail_level(conn, settings), "configured": bool(settings.discord_bot_token)}
+        finally:
+            conn.close()
+
+    @app.post("/api/discord-detail", dependencies=[Depends(guard_mutation)])
+    def api_discord_detail_set(body: DiscordDetailPayload) -> dict[str, Any]:
+        _no_privacy_in_sandbox()
+        conn = connect(db_path)
+        try:
+            text = commands.cmd_discord_detail(conn, body.level, now=_now())
+            return {"ok": True, "level": body.level, "message": text}
+        finally:
+            conn.close()
 
     @app.post("/api/my-data/export", dependencies=[Depends(guard_mutation)])
     def api_my_data_export(body: ConfirmPayload) -> Response:

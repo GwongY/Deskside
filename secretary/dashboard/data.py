@@ -172,7 +172,9 @@ class Collector:
         try:
             by_type = {r["type"]: r["n"] for r in conn.execute(
                 "SELECT type, COUNT(*) AS n FROM item WHERE status = 'active' AND suspicious = 0 GROUP BY type")}
-            raw_total = conn.execute("SELECT COUNT(*) FROM raw_item").fetchone()[0]
+            raw_total = conn.execute(
+                "SELECT COUNT(*) FROM raw_item WHERE source_id NOT IN (SELECT id FROM source WHERE kind = 'decoy')"
+            ).fetchone()[0]
             raw_filtered = conn.execute(
                 "SELECT COUNT(*) FROM raw_item WHERE filtered_reason IS NOT NULL").fetchone()[0]
             rows = conn.execute(

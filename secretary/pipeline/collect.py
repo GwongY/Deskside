@@ -305,6 +305,11 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
                 chrome_closed = isinstance(e, CDPConnectionError)
                 repo.audit(conn, "collector", "cdp_error", {"error": type(e).__name__}, now=now)
 
+        try:  # the hidden decoy message (privacy canary); never raises into the run
+            from secretary.safety import outbound
+            outbound.plant_decoy_message(conn, now=now)
+        except Exception as e:  # noqa: BLE001
+            repo.audit(conn, "collector", "decoy_error", {"error": type(e).__name__}, now=now)
         stats = ingest(conn, llm, settings, pages, now=now)
         if settings.notes_dir is not None:  # read-only index of the owner's notes folder; never raises
             from secretary.collectors.notes_cortex import sync_notes
@@ -312,6 +317,11 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
         if live and not settings.fixture_pages_dir:
             stats["needs_login"] = needs_login  # the bot turns these into "please sign in" DMs
             stats["chrome_closed"] = chrome_closed
+        try:  # network ledger: write this run's counts (no-op when the ledger is not installed)
+            from secretary.safety import egress
+            egress.flush(conn, now)
+        except Exception:  # noqa: BLE001
+            pass
         return stats
     finally:
         conn.close()

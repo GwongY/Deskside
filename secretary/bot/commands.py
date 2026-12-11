@@ -20,6 +20,7 @@ from secretary.pipeline.opportunities import (
     rank_opportunities_with_eligibility,
     rescore_all,
 )
+from secretary.safety import outbound
 from secretary.safety.allowlist import is_allowed_url
 from secretary.store import repo
 
@@ -120,8 +121,10 @@ def cmd_scout(
             return "Could not read that page (NoModelConfigured).", None
         try:
             updated = live_scout.run_scout(
-                conn, llm, opp_id, now=now, tz=settings.tz, fetcher=fetcher
+                conn, llm, opp_id, now=now, tz=settings.tz, fetcher=fetcher, settings=settings
             )
+        except live_scout.OutboundBlocked:
+            return outbound.HELD_BACK_SCOUT, None
         except Exception as e:  # noqa: BLE001
             return f"Could not read that page ({type(e).__name__}).", None
         return messages.build_opp_card(updated), None
@@ -171,8 +174,10 @@ def cmd_handle_action(
     try:
         opp_id = int(action["payload"]["opp_id"])
         updated = live_scout.run_scout(
-            conn, llm, opp_id, now=now, tz=settings.tz, fetcher=fetcher
+            conn, llm, opp_id, now=now, tz=settings.tz, fetcher=fetcher, settings=settings
         )
+    except live_scout.OutboundBlocked:
+        return outbound.HELD_BACK_SCOUT
     except Exception as e:  # noqa: BLE001
         return f"Could not read that page ({type(e).__name__})."
     return messages.build_opp_card(updated)
@@ -278,6 +283,23 @@ def cmd_draft(conn: sqlite3.Connection, item_id: int, *, now: datetime, tz: Zone
     repo.decide_action(conn, action_id, "approved", decided_at=now, result="draft shown to owner, not sent")
     return (f"✉️ Draft for #{item_id}. **Not sent.** Check it, add your question and send it yourself "
             f"from Outlook.\n```text\n{draft}\n```")
+
+
+DISCORD_DETAIL_TEXT = {
+    "minimal": ("Discord is now on minimal: messages carry counts only and never a title, sender or quote. "
+                "Open the desktop app to see the details."),
+    "full": "Discord is back on full detail: messages show titles and dates, like before.",
+}
+
+
+def cmd_discord_detail(conn: sqlite3.Connection, level: str, *, now: datetime) -> str:
+    """Set how much Discord may say (owner's own words in chat, or the dashboard Settings switch)."""
+    if level not in messages.DETAIL_LEVELS:
+        raise ValueError("level must be full or minimal")
+    before = repo.get_setting(conn, messages.DETAIL_SETTING)
+    repo.set_setting(conn, messages.DETAIL_SETTING, level)
+    repo.audit(conn, "owner", "discord_detail", {"level": level, "was": before}, now=now)
+    return DISCORD_DETAIL_TEXT[level]
 
 
 def cmd_pause(conn: sqlite3.Connection, *, now: datetime) -> str:

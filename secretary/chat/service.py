@@ -43,6 +43,7 @@ from secretary.chat.intents import (
     MarkDoneIntent,
     MarkInterestedIntent,
     PauseAgentIntent,
+    SetDiscordDetailIntent,
     PlanStudyIntent,
     ProfileEdit,
     ProhibitedT3Intent,
@@ -69,6 +70,7 @@ from secretary.chat.intents import (
     build_intent_router_system_prompt,
     detect_ask_notes,
     detect_check_message_request,
+    detect_discord_detail,
     detect_forget_request,
     detect_personal_detail_statement,
     detect_resolve_conflict,
@@ -99,7 +101,7 @@ from secretary.pipeline import mail_warn
 from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
-from secretary.safety import personal_detail, phishing
+from secretary.safety import outbound, personal_detail, phishing
 from secretary.safety.allowlist import is_allowed_url, normalize_url
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -665,6 +667,9 @@ class UnifiedChatService:
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        discord_detail = detect_discord_detail(user_text)  # "discord minimal": the owner's own words
+        if discord_detail is not None:
+            return IntentEnvelope(parsed=discord_detail, reply_language=lang, confidence=1.0)
         detail = detect_personal_detail_statement(user_text)  # "my HKID is ...": saved by code, never routed
         if detail is not None:
             return IntentEnvelope(parsed=detail, reply_language=lang, confidence=1.0)
@@ -848,7 +853,7 @@ class UnifiedChatService:
             tokens = _hint_tokens(hint, None)
             hits = [c for c in contacts if tokens and all(t in f"{c['name']} {c['address']}".lower() for t in tokens)]
             return self._plan_for_target(conn, f"contact:{hits[0]['address']}") if len(hits) == 1 else None
-        sources = conn.execute("SELECT id, name FROM source ORDER BY id").fetchall()
+        sources = conn.execute("SELECT id, name FROM source WHERE kind != 'decoy' ORDER BY id").fetchall()
         if "@" in hint:
             needle = hint.strip().strip("<>").lower()
             hits = [r for r in sources if needle in r["name"].lower()]
@@ -1006,6 +1011,23 @@ class UnifiedChatService:
                 add(str(c["address"]).lower(), m.start(), "contact")
         return to, cc, sources
 
+    def _email_verdict(self, conn: sqlite3.Connection, email: OutgoingEmail, now: datetime) -> outbound.OutboundVerdict:
+        """The outbound guard over the exact From/To/Cc/subject/body. A decoy or canary blocks; one of the
+        owner's own details is only a warning on the card (docs/PRIVACY_PROOF_SPEC.md A2)."""
+        text = "\n".join([email.from_account, *email.to, *email.cc, email.subject, email.body])
+        vault = self.open_vault()
+        try:
+            return outbound.check_outbound(conn, vault, text, channel="email")
+        finally:
+            if vault is not None:
+                vault.close()
+
+    @staticmethod
+    def _email_held_back(conn: sqlite3.Connection, verdict: outbound.OutboundVerdict, now: datetime) -> str:
+        outbound.record_block(conn, "email", verdict, now=now)
+        return ("I held this email back: it contains text that must never leave this PC "
+                "(a planted privacy canary or a prompt marker). Nothing was staged or sent.")
+
     def _prepare_send_sync(self, intent: IntentUnion, target: str | None, user_text: str) -> SendPreparation | str:
         if not isinstance(intent, SendEmailIntent):
             return "That is not an email request."
@@ -1057,6 +1079,11 @@ class UnifiedChatService:
             except EmailValidationError as exc:
                 return f"I can't stage that email: {exc}."
 
+            verdict = self._email_verdict(conn, email, now)
+            if not verdict.ok:
+                return self._email_held_back(conn, verdict, now)
+            warnings = tuple(f"This email contains: {h}. Check that you mean to send it." for h in verdict.hits)
+
             fields = email.as_signed_fields()
             mode = self.settings.email_send_mode
             verb = "Send this email" if mode == "send" else "Save this email to your Outlook Drafts (not sent)"
@@ -1064,10 +1091,13 @@ class UnifiedChatService:
                             f"To: {', '.join(email.to)}\n"
                             + (f"Cc: {', '.join(email.cc)}\n" if email.cc else "")
                             + f"Subject: {email.subject}\n\n{email.body}")
+            if warnings:
+                diff_summary += "\n\n" + "\n".join(f"⚠ {w}" for w in warnings)
             return SendPreparation(
                 arguments={"email": fields, "item_id": str(target), "recipient_sources": sources, "mode": mode},
                 email=fields,
                 diff_summary=diff_summary,
+                warnings=warnings,
             )
         finally:
             conn.close()
@@ -1091,6 +1121,10 @@ class UnifiedChatService:
             return refuse(f"Not sent: {exc}.")
         if email.from_account != self.settings.outlook_send_account.strip().lower():
             return refuse("The From account changed after you approved. Nothing was sent.")
+        verdict = self._email_verdict(conn, email, now)  # checked again at Send, not only on the card
+        if not verdict.ok:
+            outbound.record_block(conn, "email", verdict, now=now)
+            return refuse("Not sent: the email holds text that must never leave this PC. Nothing was sent.")
         row = repo.item_with_source(conn, tid)
         if not row or row["status"] != "active" or row["suspicious"]:
             return refuse(f"#{tid} is no longer an open, trusted item. Nothing was sent.")
@@ -1325,6 +1359,9 @@ class UnifiedChatService:
                 msg = (commands.cmd_pause(conn, now=now) if intent_obj.paused
                        else commands.cmd_resume(conn, now=now))
                 return self._text_result(msg, "pause" if intent_obj.paused else "resume")
+
+            if isinstance(intent_obj, SetDiscordDetailIntent):
+                return self._text_result(commands.cmd_discord_detail(conn, intent_obj.level, now=now), "discord_detail")
 
             if isinstance(intent_obj, AgentStatusIntent):
                 return self._text_result(commands.cmd_status(conn, self.settings), "status")

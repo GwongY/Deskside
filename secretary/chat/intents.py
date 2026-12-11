@@ -224,6 +224,14 @@ class UpdateProfileIntent(_StrictBase):
     more: list[ProfileEdit] = Field(default_factory=list, max_length=2)
 
 
+class SetDiscordDetailIntent(_StrictBase):
+    """'discord minimal' / 'Discord 只講數字': how much the Discord bot may say (setting `discord_detail`).
+    Built only by `detect_discord_detail` from the owner's own words, never by the model."""
+
+    intent: Literal["set_discord_detail"] = "set_discord_detail"
+    level: Literal["full", "minimal"]
+
+
 class PauseAgentIntent(_StrictBase):
     """/pause and /resume: stop or restart the collectors and alerts."""
 
@@ -380,6 +388,7 @@ IntentUnion = Annotated[
     | SnoozeItemIntent
     | UpdatePreferencesIntent
     | PauseAgentIntent
+    | SetDiscordDetailIntent
     | UpdateProfileIntent
     | MarkInterestedIntent
     | AgentStatusIntent
@@ -428,6 +437,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "snooze_item": IntentTier.T1_STATE,
     "update_preferences": IntentTier.T1_STATE,
     "pause_agent": IntentTier.T1_STATE,
+    "set_discord_detail": IntentTier.T1_STATE,
     "update_profile": IntentTier.T1_STATE,
     "mark_interested": IntentTier.T1_STATE,
     "agent_status": IntentTier.T0_READ,
@@ -590,6 +600,30 @@ def detect_save_contact(user_text: str) -> SaveContactIntent | None:
         return SaveContactIntent(address=address, name=name)
     except Exception:
         return None
+
+
+_DISCORD_WORD = re.compile(r"discord", re.I)
+_DISCORD_MIN = re.compile(
+    r"\b(?:minimal|minimum|counts?\s+only|numbers?\s+only|only\s+(?:the\s+)?(?:counts?|numbers?)|just\s+(?:the\s+)?"
+    r"(?:counts?|numbers?)|no\s+details?|less|private)\b|只講數字|只講數|淨係數字|淨係講數字|唔好講(?:詳情|細節)|簡短", re.I)
+_DISCORD_FULL = re.compile(
+    r"\b(?:full|everything|all\s+details?|details?|normal|default|verbose)\b|講晒|講曬|詳細|詳情|完整", re.I)
+_DISCORD_NEG = re.compile(r"\b(?:not|don'?t|no\s+longer|stop)\s+(?:minimal|counts?\s+only)\b", re.I)
+
+
+def detect_discord_detail(user_text: str) -> SetDiscordDetailIntent | None:
+    """'discord minimal' / 'Discord 只講數字' / 'discord full': the Discord detail level, read without the model."""
+    t = (user_text or "").strip()
+    if not t or len(t) > 120 or not _DISCORD_WORD.search(t) or t.endswith(("?", "？")):
+        return None
+    if _DISCORD_NEG.search(t):
+        return SetDiscordDetailIntent(level="full")
+    minimal, full = bool(_DISCORD_MIN.search(t)), bool(_DISCORD_FULL.search(t))
+    if minimal and not full:
+        return SetDiscordDetailIntent(level="minimal")
+    if full and not minimal:
+        return SetDiscordDetailIntent(level="full")
+    return None
 
 
 _CHOICE_EN = re.compile(r"\b(?:use|keep|go\s+with|take|trust|stick\s+(?:with|to)|prefer|choose|pick)\b", re.I)

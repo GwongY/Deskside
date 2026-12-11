@@ -42,7 +42,7 @@ def mark_source_run(conn: sqlite3.Connection, source_id: int, *, status: str, wh
 
 
 def list_sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM source ORDER BY name").fetchall()
+    return conn.execute("SELECT * FROM source WHERE kind != 'decoy' ORDER BY name").fetchall()
 
 
 # ---------- raw items ----------

@@ -69,6 +69,7 @@ class SendPreparation:
     arguments: dict[str, Any]
     email: dict[str, Any]
     diff_summary: str
+    warnings: tuple[str, ...] = ()  # outbound-guard notes shown on the card (e.g. it holds one of your own details)
 
 
 # (intent, resolved item id or None, the owner's raw message) -> a card, or a reply explaining
@@ -271,6 +272,7 @@ def create_agui_router(
                                     "target": proposal.target,
                                     "arguments": proposal.arguments,
                                     "email": prep.email,
+                                    "warnings": list(prep.warnings),
                                     "diff_summary": proposal.diff_summary,
                                     "expires_at": proposal.expires_at,
                                     "require_diff_ack": proposal.require_diff_ack,
