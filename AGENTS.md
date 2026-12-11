@@ -87,16 +87,22 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
 │   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
-│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py
+│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py,
+│   │                       #   natural.py (owner DMs / @mentions -> UnifiedChatService, defanged replies)
 │   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
 │   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
-│   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui)
+│   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui),
+│   │                       #   profile_edit (allowlisted profile fields from the owner's own words)
 │   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
 │   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
-│   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance
+│   ├── mydata.py           # My data: inventory, export, delete, wipe (guarded mutation endpoints)
+│   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
+│   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance,
+│   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers)
 │   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist,
-│   │                       #   approval_token (signed single-use T2 approvals)
+│   │                       #   approval_token (signed single-use T2 approvals), personal_detail (masked vault values),
+│   │                       #   phishing (deterministic message warnings)
 │   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL),
 │                           #   finance_db.py (separate data/finance.db)
 ├── eval/
@@ -148,6 +154,11 @@ AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` c
 (`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
 `Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
 The dashboard page (`static/index.html`, vanilla JS, spec `docs/design/ui-redesign/DESIGN_PLAN.md`) has Home/Schedule/Vault/Settings views, an Ask (chat) / Trust switch and a live graph over a WebGL water background. Untrusted data goes through `textContent` only, and the chat has T2 Approve/Cancel cards, `.ics` download and draft copy. Animations come only from real `/ws/graph` / telemetry events, never fake traffic. It reads `GET /api/home` (`dashboard/home.py`, a grounded briefing with no model) and calls `POST /api/sandbox/test-attack` (simulated data only; the real graph names the stage that caught the attack). The bundled font is `GET /fonts/NotoSansHK.woff2`.
+**Study plan (11 Dec, `docs/STUDY_PLAN_SPEC.md`):** `pipeline/study_plan.py` is a pure, deterministic scheduler (no model picks a time); `study_flow.py` stores plans in `study_plan` / `study_block`, keeps calendar UIDs across re-plans and exports only after a T2 approval signed over `inputs_hash`; effort, study settings and check-off come from the owner's own words (`chat/study_commands.py`).
+**Plain words, no "/" (11 Dec, `docs/NATURAL_LANGUAGE_SPEC.md`):** chat covers routine days/window, pause, status, digest, opp, profile (edits only for allowlisted fields whose value is in the owner's own text, `chat/profile_edit.py`), skipped, audit. Owner DMs / @mentions to the bot go through the same `UnifiedChatService` (`bot/natural.py`): T2 behind Approve/Cancel, T2S redirected to the desktop app, replies `defang`ed (no masked links or pings from mail titles), no `message_content` intent.
+**Form fill (11 Dec, `docs/FORM_FILL_SPEC.md`):** `POST /api/forms` + `pipeline/form_fill.py`: fillable PDF -> T2 card -> new `_FILLED.pdf` (never stored); the model sees field labels only, values come from `profile` and the vault table `personal_detail` (finance.db, masked everywhere, `safety/personal_detail.py`); "my HKID is ..." is saved before routing and a bare ID never reaches the model; dashboard only, never through Discord; Chinese values left for the owner.
+**Trust upgrades (11 Dec, `docs/TRUST_UPGRADES_SPEC.md`):** U1 `repo.item_provenance` + `deadlines.find_conflicts` (never auto-resolved); U2 `mydata.py` + `timeline.py`, mutation endpoints behind `guard_mutation` (Origin, `X-Secretary-Request: 1`, JSON); U3 `safety/phishing.py` (deterministic, links never fetched; look-alike sender alone is medium unless PolyU or another high sign) + `pipeline/mail_warn.py`; U4 passage-level notes index (`note_chunk`, trigram FTS5, md/txt/pdf, folder read-only) + `pipeline/notes_answer.py` (answers must cite retrieved passages; no Discord by default, `NOTES_IN_DISCORD`).
+**Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
 **Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.

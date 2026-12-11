@@ -23,7 +23,18 @@
 - **Redesigned workspace page** (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`): WebGL water with shader frost, Home briefing, Ask/Trust switch, live pipeline graph, "Test injection attack" (simulated data only). Backend: `GET /api/home` (`dashboard/home.py`), `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, runs a hidden-text mail through the real graph; caught at Ingest; the mail stays in the simulated DB), `GET /fonts/NotoSansHK.woff2` (3.96 MB Big5 subset; rebuild with `scripts/subset_font.py`, `fonts` extra).
 - **Email sending through classic Outlook, tier T2S** (owner decision 10 Dec: send instead of copy-paste; paying, transferring, submitting and logging in stay impossible). Chat `send_email` intent and `save contact ... as ...`; signed card over From/To/Cc/subject/body; recipients only from the owner's own message or saved contacts; daily limit; Drafts fallback; the Rule-of-Two compliance check verifies every send. Off by default (`EMAIL_SEND_MODE=off`); how to turn it on: `README.md`, "Sending email through Outlook".
 
-**Built on 11 Dec (merged from PR #2, spec `docs/STUDY_PLAN_SPEC.md`; offline suite 754 passed, 5 skipped):**
+**Built on 11 Dec (PRs #3, #4; specs `docs/NATURAL_LANGUAGE_SPEC.md`, `docs/FORM_FILL_SPEC.md`, `docs/TRUST_UPGRADES_SPEC.md`; offline suite now 1091 passed, 6 skipped):**
+- **Plain-words chat and Discord DMs:** chat covers routine days/window, pause/resume, status, digest/weekly, opportunity details, `interested`, profile, portfolio, skipped and audit. Owner DMs and @mentions to the bot go through `UnifiedChatService` (`bot/natural.py`): T0/T1 run, T2 needs Approve on a signed single-use card, T2S email is redirected to the desktop app, T3 is refused. Replies are `defang`ed (no masked links or pings from mail titles). No `message_content` intent.
+- **Profile edits by chat** (`chat/profile_edit.py`): only allowlisted fields, and only when the value is in the owner's own text.
+- **PDF form fill** (`POST /api/forms`, `pipeline/form_fill.py`): a fillable PDF becomes a T2 card with masked values; Approve returns a new `_FILLED.pdf`, which is never stored. The model sees field labels only; values come from `profile` and the vault table `personal_detail` (`finance.db`, masked everywhere, `safety/personal_detail.py`). "my HKID is ..." is saved before routing, and a bare ID never reaches the model. Secret fields, checkboxes, signatures, prefilled and other-person fields are left for the owner. Dashboard only, never Discord.
+- **U1, sources and conflicts:** `repo.item_provenance` and `deadlines.find_conflicts`. Home, Schedule, `/audit` and the digest show where a date came from; sources that disagree are flagged and never auto-resolved (the owner keeps one).
+- **U2, My data and "What I did":** `mydata.py` (inventory, export, delete, wipe behind the typed word DELETE) and `timeline.py` (`/api/timeline`, each line marked Agent or You). Chat "forget everything from X" is a T2 card signed over the exact ids.
+- **U3, message warnings:** `safety/phishing.py` (deterministic, no model, links never fetched) and `pipeline/mail_warn.py`. High warnings mark the mail's items suspicious; Discord DMs (max 5 a day, hosts defanged); the dashboard has "Message warnings" with an audited "This is fine".
+- **U4, notes passages:** passage index (`note_chunk`, trigram FTS5; md/txt/pdf; notes folder read-only) and `pipeline/notes_answer.py` (an answer must cite retrieved passages, else the passages are shown). `NOTES_IN_DISCORD` defaults to false.
+- **Fix (PR #4):** "database is locked" when two threads open a fresh database. `db.connect` retries the WAL pragma for about 5 s; the notes sync lock is per database.
+- **Not tested outside the offline suite:** none of this has run on Windows, in a browser, against live Discord, against live Strata or on real mail.
+
+**Built on 11 Dec (merged from PR #2, spec `docs/STUDY_PLAN_SPEC.md`; offline suite 754 passed, 5 skipped at that point):**
 - **Study plan:**
   - `pipeline/study_plan.py` is a pure, deterministic scheduler: earliest deadline first, works back from each deadline, spreads the work, keeps to the daily cap, and reports shortfalls.
   - `pipeline/study_flow.py` stores plans and keeps calendar UIDs stable across re-plans. Changed blocks get `SEQUENCE+1`; removed ones are sent as `STATUS:CANCELLED`.
@@ -63,6 +74,13 @@
 ---
 
 ## Open work (priority order)
+
+### Test on Windows first (new on 11 Dec, nothing below has been run outside the offline suite)
+- **Discord DM:** plain-words commands, the Approve/Cancel card, the T2S redirect to the desktop app, @mentions, and that no message-content intent is needed.
+- **A real fillable PolyU form:** check label detection and how the filled PDF renders. Chinese values are left blank until tested on a real PDF.
+- **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages): click through them in a browser and in the Tauri window. The Origin guard and `tauri.localhost` are untested.
+- **A week of real mail:** look for phishing false alarms (PolyU IT notices are the likely source).
+- **`NOTES_DIR` on a real notes folder:** indexing, passage links, PDF page numbers.
 
 ### U1. Make the numbers defensible (before the deck)
 - **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4–8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50.
@@ -106,8 +124,15 @@
   - The CI workflow has never run.
   - macOS has not been built.
   - Installers are unsigned (documented in `desktop/README.md`).
+- **Known limits of the 11 Dec work:**
+  - The cross-site guard (`guard_mutation`: Origin, `X-Secretary-Request: 1`, JSON body) covers only the new My-data endpoints. Older ones such as `/api/personal-details`, `/api/forms` and `/api/timetable` lack the explicit guard; the browser's CORS preflight is their only protection.
+  - A look-alike sender alone gives a medium warning, unless it imitates PolyU or comes with another high sign.
+  - The "hides instructions aimed at an AI" warning appears on IT notices that say "MFA code" or "PowerShell".
+  - 2-character Chinese words alone cannot match in notes search (trigram index).
+  - Chinese values are left blank in form fill.
+  - Notes questions in Discord get "open the desktop app" unless `NOTES_IN_DISCORD=true`, which shows file and location only.
 - **Chat:** without the model, routing is by keyword. In the sandbox it handles the suggestion chips, deadlines, opportunities, finance, compliance, calendar and draft requests; free-form phrasing outside those keywords falls back to a help reply.
-- **Private Cortex:** `DEV_REPO_PATH` / `NOTES_DIR` settings exist, but there are no `doctor` checks, its tables are not in `store/schema.py` MIGRATIONS, and its text is not yet wrapped in untrusted delimiters before reaching the LLM.
+- **Private Cortex:** `DEV_REPO_PATH` / `NOTES_DIR` settings exist. Note passages are indexed (U4); see the 11 Dec entries above for what is still untested.
 - **Finance Vault:**
   - PDF statements are cut at 12,000 characters.
   - The key is device-bound: losing it means re-importing from `data/vault_drop/`.

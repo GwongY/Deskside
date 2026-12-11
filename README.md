@@ -41,6 +41,8 @@ Keys in `.env` (see `.env.example` for defaults):
 | `GMAIL_QUERY`, `GMAIL_MAX_MESSAGES` | which mail to read (Gmail search syntax) and how many per run |
 | `EMAIL_SEND_MODE` | `off` (default: text drafts only), `drafts` (approved mail goes to Outlook Drafts) or `send` |
 | `OUTLOOK_SEND_ACCOUNT`, `EMAIL_SEND_MAX_PER_DAY` | the classic-Outlook account to send from (your PolyU address) and the daily limit (5) |
+| `NOTES_DIR` | folder of your own `.md`, `.txt` and `.pdf` notes to search. The agent only reads it. Empty = notes search off |
+| `NOTES_IN_DISCORD` | `false` (default): a notes question in Discord gets "open the desktop app". `true`: Discord shows the file name and location only, never a snippet or an answer |
 
 ## Gmail setup (PolyU Outlook is forwarded to Gmail)
 
@@ -172,6 +174,70 @@ is never skipped, so you are still warned; a sender you marked "Not relevant" 3 
 unless a keep word matches. With `LLM_TRIAGE=false` the older keyword rules (bank and shop offers,
 coupons, "unsubscribe" marketing) are used instead.
 `.env`'s `DIGEST_TIME` and `DIGEST_WEEKDAYS_ONLY` are only the starting values.
+
+## Talking to the bot in plain words
+
+DM the bot, or @mention it in your server (it answers in the DM), and write what you want in English
+or Cantonese: "what's due this week?", "only remind me on weekdays", "pause alerts", "what's my
+status?", "my GPA is 3.4". It uses the same chat as the desktop app. Reads and your own settings run
+at once. Anything that creates a file or changes data shows an Approve / Cancel card. Profile edits
+only work for the allowed fields, and only when the value is in your own message.
+
+The agent will never send an email from Discord (it points you to the desktop app), will not accept
+an ID number there, and will not do anything that pays, transfers, submits or logs in. Replies show
+mail titles with links and mentions made harmless.
+
+## Filling a PDF form and personal details
+
+In the desktop app or dashboard chat, upload a fillable PDF. The agent matches the form's field
+labels to your details and shows a card with the values masked. After you approve, you get a new
+`<name>_FILLED.pdf`; the original is unchanged and the filled copy is not kept. The model sees only
+the field labels, never your values.
+
+Personal details (HKID, passport, date of birth, phone, address, bank account) are stored in the
+encrypted finance database and shown masked. Enter them in Settings or write "my HKID is ..." in the
+dashboard chat. The agent leaves password, PIN, OTP and card fields, checkboxes, signatures and
+Chinese values for you, and lists them. It never submits the form, and never takes a form or an ID
+number through Discord.
+
+## Where a deadline came from, and conflicts
+
+Each deadline on Home and Schedule shows its source ("from: Blackboard, 3 Dec"). Click it to see the
+quote and earlier dates. If two sources give different dates for the same task, the item gets a
+"sources disagree" badge showing both. The agent tells you which date it uses and why, but never
+picks for you: press "Use this date" or say "use the email date". Ask "why is the lab due Friday?"
+for the same detail in chat.
+
+## My data and What I did
+
+**My data** (dashboard) lists what is stored per source, how long it is kept, and your profile,
+contacts and masked personal details. You can fix an item's title or course, delete one item, one
+sender (which also mutes it), or one contact, export everything as a JSON file, or wipe everything
+by typing `DELETE`. Saying "forget everything from X" in chat shows an Approve card listing what will
+go. The export is available in the app only, never in Discord.
+
+**What I did** is a timeline, newest first, with each line marked Agent or You ("what did you do
+today?"). It holds counts and ids, not mail text.
+
+## Message warnings
+
+Every mail is checked on this PC by fixed rules (no model, no network): hidden instructions aimed at
+an AI, a sender or link that imitates PolyU, a bank or a courier, link text that points elsewhere,
+requests for a password, OTP or card details, urgency threats, and risky attachments. Reasons are
+shown in plain words. A high warning marks the mail's items suspicious and sends you one Discord DM
+(at most 5 a day, link hosts not clickable). "This is fine" on the dashboard clears it for that mail.
+A look-alike sender alone is only a medium warning, unless it imitates PolyU or comes with another
+high sign. The agent never opens a link or attachment, replies, unsubscribes or deletes mail. "No
+warning" is not a guarantee. Some IT notices that mention an "MFA code" or "PowerShell" can trigger
+the hidden-instructions warning.
+
+## Searching your notes
+
+Set `NOTES_DIR` to a folder of `.md`, `.txt` and `.pdf` files, then ask "what do my notes say about
+...?" in the app. You get the matching passages with file and line or page. With the model running,
+the answer must cite those passages, or you just see the passages. The folder is read-only. Chinese
+words of only 2 characters cannot be searched on their own. By default Discord answers "open the
+desktop app" (see `NOTES_IN_DISCORD`).
 
 ## Study plan
 
