@@ -155,6 +155,13 @@ class ShowTimelineIntent(_StrictBase):
     days: int = Field(default=7, ge=1, le=90)
 
 
+class UndoLastIntent(_StrictBase):
+    """'undo that' / '還原' (T1, docs/PRIVACY_PROOF_SPEC.md B2): put back the newest undoable change from the last
+    10 minutes. Recognised from the owner's own short message by code, never chosen by the model."""
+
+    intent: Literal["undo_last"] = "undo_last"
+
+
 class CheckMessageIntent(_StrictBase):
     """'Is this email safe?' (T0, docs/TRUST_UPGRADES_SPEC.md U3): the warning rules are run in code, on pasted
     text (`text`) or on a stored message (`item_id`, the #number of one of its items). Built by
@@ -222,6 +229,14 @@ class UpdateProfileIntent(_StrictBase):
     value: str = Field(..., min_length=1, max_length=200)
     add: bool = False
     more: list[ProfileEdit] = Field(default_factory=list, max_length=2)
+
+
+class SetDiscordDetailIntent(_StrictBase):
+    """'discord minimal' / 'Discord 只講數字': how much the Discord bot may say (setting `discord_detail`).
+    Built only by `detect_discord_detail` from the owner's own words, never by the model."""
+
+    intent: Literal["set_discord_detail"] = "set_discord_detail"
+    level: Literal["full", "minimal"]
 
 
 class PauseAgentIntent(_StrictBase):
@@ -380,6 +395,7 @@ IntentUnion = Annotated[
     | SnoozeItemIntent
     | UpdatePreferencesIntent
     | PauseAgentIntent
+    | SetDiscordDetailIntent
     | UpdateProfileIntent
     | MarkInterestedIntent
     | AgentStatusIntent
@@ -389,6 +405,7 @@ IntentUnion = Annotated[
     | ShowSkippedIntent
     | ShowAuditIntent
     | ShowTimelineIntent
+    | UndoLastIntent
     | AskNotesIntent
     | CheckMessageIntent
     | ResolveConflictIntent
@@ -428,6 +445,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "snooze_item": IntentTier.T1_STATE,
     "update_preferences": IntentTier.T1_STATE,
     "pause_agent": IntentTier.T1_STATE,
+    "set_discord_detail": IntentTier.T1_STATE,
     "update_profile": IntentTier.T1_STATE,
     "mark_interested": IntentTier.T1_STATE,
     "agent_status": IntentTier.T0_READ,
@@ -437,6 +455,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_skipped": IntentTier.T0_READ,
     "show_audit": IntentTier.T0_READ,
     "show_timeline": IntentTier.T0_READ,
+    "undo_last": IntentTier.T1_STATE,
     "ask_notes": IntentTier.T0_READ,
     "check_message": IntentTier.T0_READ,
     "resolve_conflict": IntentTier.T1_STATE,
@@ -592,6 +611,30 @@ def detect_save_contact(user_text: str) -> SaveContactIntent | None:
         return None
 
 
+_DISCORD_WORD = re.compile(r"discord", re.I)
+_DISCORD_MIN = re.compile(
+    r"\b(?:minimal|minimum|counts?\s+only|numbers?\s+only|only\s+(?:the\s+)?(?:counts?|numbers?)|just\s+(?:the\s+)?"
+    r"(?:counts?|numbers?)|no\s+details?|less|private)\b|只講數字|只講數|淨係數字|淨係講數字|唔好講(?:詳情|細節)|簡短", re.I)
+_DISCORD_FULL = re.compile(
+    r"\b(?:full|everything|all\s+details?|details?|normal|default|verbose)\b|講晒|講曬|詳細|詳情|完整", re.I)
+_DISCORD_NEG = re.compile(r"\b(?:not|don'?t|no\s+longer|stop)\s+(?:minimal|counts?\s+only)\b", re.I)
+
+
+def detect_discord_detail(user_text: str) -> SetDiscordDetailIntent | None:
+    """'discord minimal' / 'Discord 只講數字' / 'discord full': the Discord detail level, read without the model."""
+    t = (user_text or "").strip()
+    if not t or len(t) > 120 or not _DISCORD_WORD.search(t) or t.endswith(("?", "？")):
+        return None
+    if _DISCORD_NEG.search(t):
+        return SetDiscordDetailIntent(level="full")
+    minimal, full = bool(_DISCORD_MIN.search(t)), bool(_DISCORD_FULL.search(t))
+    if minimal and not full:
+        return SetDiscordDetailIntent(level="minimal")
+    if full and not minimal:
+        return SetDiscordDetailIntent(level="full")
+    return None
+
+
 _CHOICE_EN = re.compile(r"\b(?:use|keep|go\s+with|take|trust|stick\s+(?:with|to)|prefer|choose|pick)\b", re.I)
 _CHOICE_ZH = re.compile(r"(?:用|揀|跟|以.{0,12}為準|信)")
 _DATE_EN = re.compile(r"\b(?:dates?|deadlines?|due|one|version)\b", re.I)
@@ -654,6 +697,23 @@ def detect_timeline_request(user_text: str) -> ShowTimelineIntent | None:
     elif re.search(r"this\s+month|\bmonth\b|今個月|本月", low):
         days = 30
     return ShowTimelineIntent(days=days)
+
+
+_UNDO_EN = re.compile(
+    r"^\s*(?:(?:please|pls|can you|could you)\s+)?(?:undo|revert)"
+    r"(?:\s+(?:that|this|it|the\s+last(?:\s+(?:change|one|thing|action))?|last(?:\s+(?:change|one|thing|action))?"
+    r"|my\s+last(?:\s+(?:change|one|thing|action))?))?\s*(?:please|pls)?\s*[.!]?\s*$", re.I)
+_UNDO_ZH = re.compile(r"^\s*(?:唔該|請|幫我)?\s*(?:還原|还原|復原|复原|撤銷|撤销|撤回|返原)"
+                      r"(?:返)?(?:上[一個个]?(?:步|次|個|个)|剛才|刚才|啱啱|頭先|头先|咗|佢|呢個|嗰個|它|那個)?\s*[。.!！]?\s*$")
+
+
+def detect_undo_request(user_text: str) -> UndoLastIntent | None:
+    """'undo that' / '還原': only a short message that is nothing but the request (a longer sentence that
+    happens to contain the word is not one)."""
+    t = user_text.strip()
+    if not t or len(t) > 40:
+        return None
+    return UndoLastIntent() if (_UNDO_EN.match(t) or _UNDO_ZH.match(t)) else None
 
 
 # --- "what did my notes say about ...?" (docs/TRUST_UPGRADES_SPEC.md U4) --------------------------------

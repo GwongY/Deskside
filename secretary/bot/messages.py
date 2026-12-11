@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from secretary.domain import Opportunity
-from secretary.pipeline import deadlines
+from secretary.pipeline import deadlines, uncertainty
 from secretary.prefs import Interests, Routine, interest_verdict, load_interests
 from secretary.safety import phishing
 from secretary.store import repo
@@ -86,18 +86,25 @@ def visible(rows: list[sqlite3.Row], interests: Interests) -> list[sqlite3.Row]:
     return [r for r in rows if shown(r)]
 
 
+CHECK_FOOTER = "Lines marked (check) are guesses: say 'why' to see the source."
+
+
 def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: int = 7) -> str:
     rows = visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn))
     header = f"**Next {days} days**"
     if not rows:
         return f"{header}\nNothing due. 🎉"
-    lines, current_day = [header], None
+    lines, current_day, marked = [header], None, False
     for row in rows:
         day = _local(row["due_at"], tz).strftime("%a %d %b")
         if day != current_day:
             lines.append(f"**{day}**")
             current_day = day
-        lines.append(_line(row, tz, now, with_day=False))
+        unsure = uncertainty.assess(conn, int(row["id"]), tz=tz).level == "check"
+        lines.append(_line(row, tz, now, with_day=False) + (" (check)" if unsure else ""))
+        marked = marked or unsure
+    if marked:
+        lines.append(CHECK_FOOTER)
     return fit_message("\n".join(lines))
 
 
@@ -481,3 +488,85 @@ def build_portfolio_view(entries: list[dict]) -> str:
         lines.append(f"• **{esc(e['opportunity_name'])}** — Role: {esc(e['role'])} (status: {esc(e['outcome'])})")
     lines.append("\nExport full markdown portfolio to file using `/portfolio export`.")
     return fit_message("\n".join(lines))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Discord detail level (docs/PRIVACY_PROOF_SPEC.md A3)
+#
+# Discord is a cloud service: what the bot sends is stored on Discord's servers. In "minimal" mode the
+# proactive DMs and the replies that would show mail-derived text carry COUNTS ONLY. Every count comes
+# from SQLite; no title, sender, quote or course name is ever read into these builders.
+# ---------------------------------------------------------------------------------------------------
+
+DETAIL_SETTING = "discord_detail"
+DETAIL_LEVELS = ("full", "minimal")
+OPEN_APP = "Open the desktop app to see them."
+
+
+def detail_level(conn: sqlite3.Connection, settings) -> str:
+    """'full' or 'minimal'. The owner's stored choice wins over the env value; anything else means 'full'."""
+    stored = repo.get_setting(conn, DETAIL_SETTING)
+    if stored in DETAIL_LEVELS:
+        return stored
+    configured = getattr(settings, "discord_detail", "full")
+    return configured if configured in DETAIL_LEVELS else "full"
+
+
+def _count(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def minimal_counts(conn: sqlite3.Connection, *, now: datetime, hours: int = 48) -> dict[str, int]:
+    rows = visible(repo.items_due_between(conn, now, now + timedelta(hours=hours)), load_interests(conn))
+    return {
+        "deadlines": sum(1 for r in rows if r["type"] == "deadline"),
+        "events": sum(1 for r in rows if r["type"] != "deadline"),
+        "opportunities": len(repo.list_opportunities(conn, "new")),
+        "warnings": len(repo.unalerted_high_mail_warnings(conn, since=now - timedelta(days=3))),
+        "moved": len(repo.unalerted_moves(conn)),
+    }
+
+
+def build_minimal_summary(conn: sqlite3.Connection, *, now: datetime) -> str:
+    """'3 deadlines in the next 48 hours, 1 new opportunity, 1 message warning. Open the desktop app to see them.'"""
+    c = minimal_counts(conn, now=now)
+    parts = [f"{_count(c['deadlines'], 'deadline')} in the next 48 hours"]
+    if c["opportunities"]:
+        parts.append(_count(c["opportunities"], "new opportunity", "new opportunities"))
+    if c["warnings"]:
+        parts.append(_count(c["warnings"], "message warning"))
+    if c["moved"]:
+        parts.append(_count(c["moved"], "moved deadline"))
+    return ", ".join(parts) + ". " + OPEN_APP
+
+
+def build_minimal_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
+    return f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}\n{build_minimal_summary(conn, now=now)}"
+
+
+def build_minimal_weekly(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
+    rows = visible(repo.items_due_between(conn, now, now + timedelta(days=7)), load_interests(conn))
+    n = sum(1 for r in rows if r["type"] == "deadline")
+    return (f"**Weekly review** — {now.astimezone(tz):%a %d %b %Y}\n"
+            f"{_count(n, 'deadline')} in the next 7 days. {OPEN_APP}")
+
+
+def build_minimal_alert(kind: str, count: int) -> str:
+    """One proactive alert, counts only. kind: urgent | moved | phish."""
+    if kind == "urgent":
+        return f"⚠️ {_count(count, 'deadline')} due in the next 48 hours. {OPEN_APP}"
+    if kind == "moved":
+        return f"🔄 {_count(count, 'deadline')} moved. {OPEN_APP}"
+    if kind == "phish":
+        return f"🛡 {_count(count, 'message warning')}. {OPEN_APP}"
+    return f"{_count(count, 'update')}. {OPEN_APP}"
+
+
+def build_minimal_status(conn: sqlite3.Connection) -> str:
+    """Status without source names (they hold sender addresses): state and counts only."""
+    sources = repo.list_sources(conn)
+    return "\n".join([
+        "**Status**",
+        "State: ⏸ paused" if repo.is_paused(conn) else "State: ▶️ running",
+        f"Sources: {len(sources)}.",
+    ])

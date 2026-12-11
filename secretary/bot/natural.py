@@ -23,6 +23,7 @@ from typing import Any
 import discord
 
 from secretary.bot import commands, messages
+from secretary.bot import send as out
 from secretary.bot.buttons import item_view
 from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.chat.intents import (
@@ -34,6 +35,7 @@ from secretary.chat.intents import (
 )
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
+from secretary.safety.outbound_preview import preview_text
 from secretary.safety.personal_detail import contains_hkid_pattern, detect_personal_details
 from secretary.safety.approval_token import (
     ApprovalBroker,
@@ -63,10 +65,19 @@ _TEXT = {
     "ids": ("Please don't type ID numbers in Discord; it is a cloud service. Add them in the desktop app's Settings.",
             "請唔好喺 Discord 輸入身份證等號碼，因為 Discord 係雲端服務。請喺桌面版嘅「設定」入面加。"),
     "notes": ("Open the desktop app to search your notes.", "請打開桌面版搜尋你嘅筆記。"),
+    "minimal": ("Discord is on minimal detail, so I won't show items here. Open the desktop app to review and approve this.",
+                "Discord 而家係精簡模式，唔會喺度顯示項目。請打開桌面版查看同批准。"),
     "form": ("Forms with personal details are filled in the desktop app's Ask chat, so they never leave your PC.",
              "有個人資料嘅表格要喺桌面版 Ask 對話入面填，咁啲資料就唔會離開你部電腦。"),
 }
 
+
+# cards whose body lists mail-derived titles; minimal detail keeps only the code-written summary line
+_MAIL_CARDS = {"render_deadlines_card", "render_search_card", "render_opportunities_card", "render_plan_card"}
+
+# status-pill replies that quote mail-derived text (titles, senders, quotes)
+_MAIL_ACTIONS = {"digest_daily", "digest_weekly", "opportunity", "interested", "skipped", "audit", "timeline", "done",
+                 "snooze", "set_effort", "study_block", "profile", "portfolio", "check_message", "resolve_conflict", "status"}
 
 _MASKED_LINK = re.compile(r"\]\s*\(")
 
@@ -175,7 +186,7 @@ class ApprovalView(discord.ui.View):
         if commands.is_owner(interaction.user.id, self.handler.settings):
             return True
         log.warning("Rejected approval tap from non-owner user id %s", interaction.user.id)
-        await interaction.response.send_message("Not authorised.", ephemeral=True)
+        await out.reply(self.handler.settings, interaction, "Not authorised.", fixed=True, ephemeral=True)
         return False
 
     def _disable(self) -> None:
@@ -194,11 +205,11 @@ class ApprovalView(discord.ui.View):
         self.cancelled = True
         self._disable()
         await interaction.response.edit_message(view=self)
-        await interaction.followup.send(say("cancelled", self.lang))
+        await out.followup(self.handler.settings, interaction, say("cancelled", self.lang), fixed=True)
 
     async def on_approve(self, interaction: discord.Interaction) -> None:
         if self.cancelled:
-            await interaction.response.send_message(say("closed", self.lang), ephemeral=True)
+            await out.reply(self.handler.settings, interaction, say("closed", self.lang), fixed=True, ephemeral=True)
             return
         p = self.proposal
         try:
@@ -207,12 +218,12 @@ class ApprovalView(discord.ui.View):
                 arguments=p.arguments, diff_acknowledged=self.ack_next)
         except AutomationBiasGuardError as exc:
             self.ack_next = True  # the next tap is the deliberate second one
-            await interaction.response.send_message(f"{exc} Tap Approve again to confirm.", ephemeral=True)
+            await out.reply(self.handler.settings, interaction, f"{exc} Tap Approve again to confirm.", ephemeral=True)
             return
         except ApprovalError as exc:
             self._disable()
             await interaction.response.edit_message(view=self)
-            await interaction.followup.send(f"Not done: {exc}", allowed_mentions=NO_MENTIONS)
+            await out.followup(self.handler.settings, interaction, f"Not done: {exc}", allowed_mentions=NO_MENTIONS)
             return
         self._disable()
         await interaction.response.edit_message(view=self)
@@ -223,14 +234,15 @@ class ApprovalView(discord.ui.View):
             outcome = await self.handler.chat.execute_approved_t2(verified.action_type, verified.target, arguments)
         except Exception as exc:  # noqa: BLE001 - type only: messages may hold private text
             log.error("approved action failed: %s", type(exc).__name__)
-            await interaction.followup.send(say("error", self.lang))
+            await out.followup(self.handler.settings, interaction, say("error", self.lang), fixed=True)
             return
         reply = outcome_reply(outcome)
         if reply.file is not None:
-            await interaction.followup.send(reply.text, file=discord.File(io.BytesIO(reply.file[0]), filename=reply.file[1]),
-                                            allowed_mentions=NO_MENTIONS)
+            await out.followup(self.handler.settings, interaction, reply.text,
+                               file=discord.File(io.BytesIO(reply.file[0]), filename=reply.file[1]),
+                               allowed_mentions=NO_MENTIONS)
         else:
-            await interaction.followup.send(reply.text, allowed_mentions=NO_MENTIONS)
+            await out.followup(self.handler.settings, interaction, reply.text, allowed_mentions=NO_MENTIONS)
 
 
 def outcome_reply(outcome: dict[str, Any]) -> Reply:
@@ -254,6 +266,26 @@ class NaturalChat:
         self.chat = chat
         self.broker = ApprovalBroker(policy_version=settings.policy_version)
 
+    def _minimal(self) -> bool:
+        from secretary.store.db import connect
+
+        conn = connect(self.settings.db_path)
+        try:
+            return messages.detail_level(conn, self.settings) == "minimal"
+        finally:
+            conn.close()
+
+    def _minimal_counts(self, status: bool = False) -> str:
+        from secretary.store.db import connect
+
+        conn = connect(self.settings.db_path)
+        try:
+            if status:
+                return messages.build_minimal_status(conn)
+            return messages.build_minimal_summary(conn, now=datetime.now(self.settings.tz))
+        finally:
+            conn.close()
+
     async def respond(self, user_text: str) -> Reply:
         reply = await self._respond(user_text)
         reply.text = defang(reply.text)
@@ -266,7 +298,7 @@ class NaturalChat:
             return Reply(say("ids", lang))
         envelope = detect_explicit_t3_request(user_text)
         if envelope is None:
-            envelope = await self.chat.parse_intent(user_text)
+            envelope = await self.chat.parse_intent(user_text, via="discord_dm")
         parsed, lang = envelope.parsed, envelope.reply_language
         tier = tier_for_intent(parsed)
         log.info("natural-language intent: %s", parsed.intent)
@@ -280,6 +312,8 @@ class NaturalChat:
             return Reply(say("email", lang))  # never sent from Discord
 
         if tier == IntentTier.T2_APPROVAL:
+            if await asyncio.to_thread(self._minimal):  # a card names items from mail: review it in the app
+                return Reply(say("minimal", lang))
             target = await self.chat.resolve_t2_target(parsed)
             if not target:
                 return Reply(say("clarify", lang))
@@ -288,7 +322,9 @@ class NaturalChat:
             diff = await self.chat.describe_t2_target(parsed, target)
             proposal = self.broker.propose(action_type=parsed.intent, target=target,
                                            arguments=intent_dict, diff_summary=diff)
-            return Reply(f"{say('staged', lang)}\n\n{messages.fit_message(proposal.diff_summary, 1500)}",
+            prev = await self.chat.preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+            return Reply(f"{say('staged', lang)}\n\n{messages.fit_message(proposal.diff_summary, 1500)}"
+                         f"\n\n{preview_text(prev)}",
                          view=ApprovalView(self, proposal, lang))
 
         if isinstance(parsed, AskNotesIntent):
@@ -300,5 +336,13 @@ class NaturalChat:
             return Reply(messages.fit_message(text))
 
         result = await self.chat.execute_safe_intent(parsed)
+        pill_action = str(result.card_payload.get("action") or "") if isinstance(result.card_payload, dict) else ""
+        mail_reply = (result.card_tool_name in _MAIL_CARDS
+                      or (result.card_tool_name == "render_status_pill" and pill_action in _MAIL_ACTIONS))
+        if mail_reply and await asyncio.to_thread(self._minimal):
+            # minimal detail: the summary line is built from counts; the list of titles stays in the app
+            if result.card_tool_name == "render_status_pill":  # the text itself holds titles: counts instead
+                return Reply(await asyncio.to_thread(self._minimal_counts, pill_action == "status"))
+            return Reply(messages.fit_message(result.summary_text + " " + messages.OPEN_APP))
         text, ids = render_result(result, self.settings)
         return Reply(messages.fit_message(text), view=item_view(ids))

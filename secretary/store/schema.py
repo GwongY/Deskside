@@ -235,6 +235,20 @@ CREATE TABLE IF NOT EXISTS mail_warning (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_warning ON mail_warning(raw_item_id, code);
 
+-- The owner's own words that caused a change (docs/PRIVACY_PROOF_SPEC.md B1). Never mail text. Purged after 30 days.
+CREATE TABLE IF NOT EXISTS request_log (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL,
+  via TEXT NOT NULL CHECK (via IN ('chat','discord_dm','discord_command','dashboard','button')),
+  text TEXT NOT NULL,
+  intent TEXT);
+
+-- One undoable owner change (B2): before_json is put back only if the row still equals after_json.
+CREATE TABLE IF NOT EXISTS undo_entry (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL, audit_id INTEGER,
+  before_json TEXT NOT NULL,
+  after_json TEXT NOT NULL,
+  undone_at TEXT);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
 );
@@ -289,6 +303,16 @@ CREATE TRIGGER IF NOT EXISTS note_chunk_ad AFTER DELETE ON note_chunk BEGIN
 END;
 """
 SCHEMA = SCHEMA + NOTE_CHUNK_DDL
+
+# Network ledger (secretary/safety/egress.py): one aggregated row per hour, process, category, host, port.
+EGRESS_DDL = """
+CREATE TABLE IF NOT EXISTS egress_event (
+  id INTEGER PRIMARY KEY, hour TEXT NOT NULL,      -- UTC hour bucket, e.g. 2026-12-11T09
+  process TEXT NOT NULL, category TEXT NOT NULL, host TEXT NOT NULL, port INTEGER,
+  attempts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(hour, process, category, host, port, blocked));
+"""
+SCHEMA = SCHEMA + EGRESS_DDL
 
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.

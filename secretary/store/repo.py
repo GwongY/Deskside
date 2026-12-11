@@ -42,7 +42,7 @@ def mark_source_run(conn: sqlite3.Connection, source_id: int, *, status: str, wh
 
 
 def list_sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM source ORDER BY name").fetchall()
+    return conn.execute("SELECT * FROM source WHERE kind != 'decoy' ORDER BY name").fetchall()
 
 
 # ---------- raw items ----------
@@ -616,8 +616,17 @@ def set_paused(conn: sqlite3.Connection, paused: bool) -> None:
 # ---------- logs ----------
 
 def audit(conn: sqlite3.Connection, actor: str, event: str, detail: dict, *, now: datetime,
-          commit: bool = True) -> None:
-    """Record an action or decision. Never put email bodies or secrets in detail."""
+          commit: bool = True, request_id: int | None = None) -> None:
+    """Record an action or decision. Never put email bodies or secrets in detail.
+
+    `request_id` (docs/PRIVACY_PROOF_SPEC.md B1) links an owner change to the `request_log` row that asked for
+    it; for owner events it defaults to the request currently being served."""
+    if actor == "owner" and request_id is None:
+        from secretary import requestlog  # local: requestlog imports this module
+
+        request_id = requestlog.current()
+    if request_id is not None and "request_id" not in detail:
+        detail = {**detail, "request_id": int(request_id)}
     conn.execute(
         "INSERT INTO audit(ts, actor, event, detail) VALUES (?, ?, ?, ?)",
         (utc_iso(now), actor, event, json.dumps(detail, ensure_ascii=False, sort_keys=True)),

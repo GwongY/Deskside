@@ -6,6 +6,7 @@ address and the Host/Origin headers are loopback; the page loads nothing from th
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -21,7 +22,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary.bot import commands
+from secretary.bot import commands, messages
 from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
@@ -34,12 +35,12 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, timeline
-from secretary.pipeline import deadlines, form_fill, mail_warn, study_flow
+from secretary import mydata, privacy_report, requestlog, timeline, undo
+from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
-from secretary.safety import personal_detail
-from secretary.safety.approval_token import ApprovalBroker
+from secretary.safety import egress, outbound_preview, personal_detail
+from secretary.safety.approval_token import ApprovalBroker, ApprovalError, AutomationBiasGuardError
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
 from secretary.store.db import connect
@@ -176,6 +177,11 @@ class ConfirmPayload(BaseModel):
     confirm: bool = False
 
 
+class DiscordDetailPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: Literal["full", "minimal"]
+
+
 class MyDataDeletePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scope: Literal["item", "source", "contact", "personal_detail", "notes_index"]
@@ -267,11 +273,23 @@ def create_dashboard_app(
         task = None
         if settings.notes_dir is not None and not sandbox_public:
             task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
+
+        async def ledger_flush_loop() -> None:  # network ledger: write the counts every 5 minutes
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await asyncio.to_thread(egress.flush_if_due, db_path)
+                except Exception:  # noqa: BLE001 - a ledger problem must not stop the dashboard
+                    pass
+
+        flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         try:
             yield
         finally:
             if task is not None and not task.done():
                 task.cancel()
+            if flusher is not None:
+                flusher.cancel()
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
@@ -292,6 +310,7 @@ def create_dashboard_app(
         describe_t2_target=chat_service.describe_t2_target,
         bind_t2_arguments=chat_service.bind_t2_arguments,
         prepare_send_email=chat_service.prepare_send_email,
+        preview_t2=chat_service.preview_t2,
     ))
 
     # ---------------- pages & health ----------------
@@ -391,6 +410,7 @@ def create_dashboard_app(
     def api_item_done(item_id: int) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "done", now=_now())
             msg = commands.cmd_done(conn, item_id, now=datetime.now(settings.tz))
             return {"ok": msg.startswith("Marked"), "message": msg}
         finally:
@@ -406,7 +426,22 @@ def create_dashboard_app(
             if prov is None:
                 raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
             conflicts = [c.as_dict() for c in deadlines.find_conflicts(conn, item_id, tz=settings.tz)]
-            return {"provenance": prov, "conflicts": conflicts}
+            return {"provenance": prov, "conflicts": conflicts,
+                    "uncertainty": uncertainty.assess(conn, item_id, tz=settings.tz).as_dict()}
+        finally:
+            conn.close()
+
+    @app.get("/api/items/{item_id}/model-input")
+    def api_item_model_input(item_id: int) -> dict[str, Any]:
+        """What the local model was sent for this item's message, rebuilt with the agent's own prompt code
+        (docs/PRIVACY_PROOF_SPEC.md B4). The text is the owner's own mail: the page shows it with textContent."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            try:
+                return model_input.build(conn, settings, item_id, now=_now())
+            except model_input.NotAvailable:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.") from None
         finally:
             conn.close()
 
@@ -415,6 +450,7 @@ def create_dashboard_app(
         """Owner picks one of the disagreeing dates (T1). The other item becomes done, never deleted."""
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "resolve_conflict", now=_now())
             msg = commands.cmd_resolve_conflict(conn, item_id, body.keep_item_id,
                                                 now=datetime.now(settings.tz), tz=settings.tz)
             return {"ok": msg.startswith("Kept"), "message": msg}
@@ -425,6 +461,7 @@ def create_dashboard_app(
     def api_item_snooze(item_id: int, body: SnoozePayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "snooze", now=_now())
             msg = commands.cmd_snooze(conn, item_id, now=datetime.now(settings.tz), tz=settings.tz, hours=body.hours)
             return {"ok": not msg.startswith("No "), "message": msg}
         finally:
@@ -455,7 +492,11 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail="status must be done or skipped")
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "study_block", now=_now())
+            tr = undo.begin(conn, "study_block_status", {"block_id": block_id})
             ok = repo.set_study_block_status(conn, block_id, status, now=_now())
+            if ok:
+                undo.finish(tr, conn, now=_now())
             return {"ok": ok, "message": (f"Block #{block_id} {status}." if ok
                                           else f"Block #{block_id} is not open.")}
         finally:
@@ -465,8 +506,12 @@ def create_dashboard_app(
     def api_item_effort(item_id: int, body: EffortPayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "effort", now=_now())
+            tr = undo.begin(conn, "effort", {"item_id": item_id})
             ok = repo.set_item_effort(conn, item_id, body.hours)
             if ok:
+                repo.audit(conn, "owner", "effort", {"item_id": item_id}, now=_now())
+                undo.finish(tr, conn, now=_now())
                 repo.mark_study_plan_stale(conn, now=_now(), item_id=item_id)
             return {"ok": ok, "message": "Saved." if ok else f"No active item #{item_id}."}
         finally:
@@ -596,6 +641,49 @@ def create_dashboard_app(
             if vault is not None:
                 vault.close()
 
+    # ---------------- Privacy report and Discord detail (docs/PRIVACY_PROOF_SPEC.md A3, A4) ----------------
+    def _no_privacy_in_sandbox() -> None:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="The privacy report is off in the public sandbox.")
+
+    @app.get("/api/privacy-report")
+    def api_privacy_report(days: int = Query(7, ge=1, le=90)) -> dict[str, Any]:
+        """The privacy report without the self-test (that is a POST: it takes a while and runs code)."""
+        _no_privacy_in_sandbox()
+        conn = connect(db_path)
+        try:
+            egress.flush(conn, _now())  # this process's own counts first
+            return privacy_report.build_privacy_report(conn, settings, now=_now(), run_selftest=False, days=days)
+        finally:
+            conn.close()
+
+    @app.post("/api/privacy-report/selftest", dependencies=[Depends(guard_mutation)])
+    def api_privacy_selftest(body: ConfirmPayload) -> dict[str, Any]:
+        """Run the offline self-test on a TEMPORARY copy of simulated data (never your real database)."""
+        _no_privacy_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first: the self-test runs on simulated data.")
+        return privacy_report.run_selftest(settings, now=_now())
+
+    @app.get("/api/discord-detail")
+    def api_discord_detail() -> dict[str, Any]:
+        _no_privacy_in_sandbox()
+        conn = connect(db_path)
+        try:
+            return {"level": messages.detail_level(conn, settings), "configured": bool(settings.discord_bot_token)}
+        finally:
+            conn.close()
+
+    @app.post("/api/discord-detail", dependencies=[Depends(guard_mutation)])
+    def api_discord_detail_set(body: DiscordDetailPayload) -> dict[str, Any]:
+        _no_privacy_in_sandbox()
+        conn = connect(db_path)
+        try:
+            text = commands.cmd_discord_detail(conn, body.level, now=_now())
+            return {"ok": True, "level": body.level, "message": text}
+        finally:
+            conn.close()
+
     @app.post("/api/my-data/export", dependencies=[Depends(guard_mutation)])
     def api_my_data_export(body: ConfirmPayload) -> Response:
         """One file with everything stored about you, from both databases. The file holds your personal
@@ -617,6 +705,85 @@ def create_dashboard_app(
                 vault.close()
         return Response(content=payload, media_type=media, headers={
             "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+    # ---- restore from an export file (docs/PRIVACY_PROOF_SPEC.md C2). The file is the raw request body
+    # (application/octet-stream; no multipart parser is needed). Two steps: preview signs the file's sha256 into
+    # a single-use token, restore needs that token and the same bytes again.
+    def guard_upload(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
+                                                 allow_tauri=not sandbox_public):
+            raise HTTPException(status_code=403, detail="Cross-site request refused.")
+        if request.headers.get("x-secretary-request") != "1":
+            raise HTTPException(status_code=403, detail="Missing X-Secretary-Request header.")
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/octet-stream":
+            raise HTTPException(status_code=415, detail="Send the file as application/octet-stream.")
+
+    async def _restore_body(request: Request) -> bytes:
+        _no_my_data_in_sandbox()
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > mydata.RESTORE_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="That file is larger than 200 MB.")
+        data = await request.body()
+        if len(data) > mydata.RESTORE_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="That file is larger than 200 MB.")
+        if not data:
+            raise HTTPException(status_code=400, detail="The file is empty.")
+        return data
+
+    @app.post("/api/my-data/restore/preview", dependencies=[Depends(guard_upload)])
+    async def api_my_data_restore_preview(request: Request) -> dict[str, Any]:
+        data = await _restore_body(request)
+
+        def work() -> dict[str, Any]:
+            vault = chat_service.open_vault()
+            conn = connect(db_path)
+            try:
+                try:
+                    plan = mydata.plan_restore(conn, data, vault=vault)
+                except mydata.RestoreError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                proposal = approval_broker.propose(
+                    action_type="restore_my_data", target=plan.sha256, arguments={"sha256": plan.sha256},
+                    diff_summary=f"Restore from a file: {plan.counts_line()}")
+                return {"ok": True, "plan": plan.as_dict(), "token_id": proposal.token_id,
+                        "signature": proposal.signature, "expires_at": proposal.expires_at,
+                        "preview": outbound_preview.preview("restore_my_data", proposal.arguments, settings)}
+            finally:
+                conn.close()
+                if vault is not None:
+                    vault.close()
+        return await asyncio.to_thread(work)
+
+    @app.post("/api/my-data/restore", dependencies=[Depends(guard_upload)])
+    async def api_my_data_restore(request: Request) -> dict[str, Any]:
+        data = await _restore_body(request)
+        sha = hashlib.sha256(data).hexdigest()
+        try:
+            approval_broker.verify_and_consume(
+                token_id=request.headers.get("x-restore-token-id", ""),
+                signature=request.headers.get("x-restore-signature", ""),
+                action_type="restore_my_data", target=sha, arguments={"sha256": sha},
+                diff_acknowledged=request.headers.get("x-diff-acknowledged") == "1")
+        except AutomationBiasGuardError as exc:
+            raise HTTPException(status_code=428, detail=str(exc)) from exc
+        except ApprovalError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        def work() -> dict[str, Any]:
+            vault = chat_service.open_vault()
+            conn = connect(db_path)
+            try:
+                try:
+                    return mydata.execute_restore(conn, vault, data, expected_sha256=sha, now=_now())
+                except mydata.RestoreError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            finally:
+                conn.close()
+                if vault is not None:
+                    vault.close()
+        result = await asyncio.to_thread(work)
+        return {"ok": True, **result}
 
     def _my_data_delete(scope: str, key: str, confirm: bool) -> dict[str, Any]:
         _no_my_data_in_sandbox()
@@ -676,6 +843,7 @@ def create_dashboard_app(
         try:
             if conn.execute("SELECT 1 FROM item WHERE id = ?", (item_id,)).fetchone() is None:
                 raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            requestlog.log(conn, "dashboard", "", "item_text", now=_now())
             changed = repo.update_item_text(conn, item_id, title=title, course=course, now=_now())
             return {"ok": True, "changed": changed, "message": ("Saved." if changed else "Nothing changed.")}
         finally:
@@ -701,6 +869,7 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail="Confirm first.")
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "mail_warning_dismiss", now=_now())
             done = mail_warn.dismiss(conn, raw_item_id, now=_now())
             if done is None:
                 raise HTTPException(status_code=404, detail="No open warning for that message.")
@@ -718,10 +887,26 @@ def create_dashboard_app(
             conn.close()
 
 
+    @app.post("/api/timeline/undo/{undo_id}", dependencies=[Depends(guard_mutation)])
+    def api_timeline_undo(undo_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """Put one of your own changes back (docs/PRIVACY_PROOF_SPEC.md B2). Refused if the data changed again
+        since, if it was already undone, or after 7 days."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "undo", now=_now())
+            result = undo.undo(conn, undo_id, now=_now())
+            return {"ok": result.ok, "message": result.message, "kind": result.kind}
+        finally:
+            conn.close()
+
     @app.post("/api/student/items/{item_id}/fix-date")
     def api_item_fix_date(item_id: int, body: FixDatePayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "fix_date", now=_now())
             msg = commands.cmd_fix_date(conn, item_id, date_str=body.date_str, time_str=body.time_str,
                                         now=datetime.now(settings.tz), tz=settings.tz)
             return {"ok": msg.startswith("✏️"), "message": msg}

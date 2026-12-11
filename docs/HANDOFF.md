@@ -23,6 +23,23 @@
 - **Redesigned workspace page** (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`): WebGL water with shader frost, Home briefing, Ask/Trust switch, live pipeline graph, "Test injection attack" (simulated data only). Backend: `GET /api/home` (`dashboard/home.py`), `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, runs a hidden-text mail through the real graph; caught at Ingest; the mail stays in the simulated DB), `GET /fonts/NotoSansHK.woff2` (3.96 MB Big5 subset; rebuild with `scripts/subset_font.py`, `fonts` extra).
 - **Email sending through classic Outlook, tier T2S** (owner decision 10 Dec: send instead of copy-paste; paying, transferring, submitting and logging in stay impossible). Chat `send_email` intent and `save contact ... as ...`; signed card over From/To/Cc/subject/body; recipients only from the owner's own message or saved contacts; daily limit; Drafts fallback; the Rule-of-Two compliance check verifies every send. Off by default (`EMAIL_SEND_MODE=off`); how to turn it on: `README.md`, "Sending email through Outlook".
 
+**Built on 11 Dec, late (PR #6, spec `docs/PRIVACY_PROOF_SPEC.md`; offline suite 1194 passed, 6 skipped):**
+- **Network ledger and block** (`safety/egress.py`, `EGRESS_ENFORCE=true` by default): every connection is counted by destination; unexpected ones are refused before anything is sent.
+- **Outbound guard** (`safety/outbound.py`): Discord, approved email and link checks are checked for personal details, ID/phone/card shapes and planted decoys.
+- **Discord minimal mode**: counts only.
+- **Privacy report** (Trust pane, `secretary privacy-report [--selftest]`), with a control connection that must be blocked.
+- **Why and Undo**: each owner change records the request that caused it (`request_log`). Undo lasts 7 days (`undo_entry`) and is offered in the timeline and in chat ("undo that").
+- **Check this** uncertainty reasons, and **What the model saw**.
+- **Leaves this device** box on every approval card.
+- **Restore from an export**: fresh start only, signed over the file's sha256.
+- Built by three Sonnet agents from the spec, then reviewed and integrated. The integration fixed:
+  - restore on a used fresh install (ledger and request rows, the decoy);
+  - guard warnings in the preview box;
+  - the self-test control;
+  - local time on the calendar card.
+- **Checked in headless Chromium on simulated data, 0 console errors:** Check this, provenance and What the model saw, the calendar approval card, the self-test with its control, What I did with Undo, and Restore and Discord detail in Settings.
+- **Not yet checked:** the restore click-through and the email card with a warning in the browser.
+
 **Built on 11 Dec (PRs #3, #4; specs `docs/NATURAL_LANGUAGE_SPEC.md`, `docs/FORM_FILL_SPEC.md`, `docs/TRUST_UPGRADES_SPEC.md`; offline suite now 1091 passed, 6 skipped):**
 - **Plain-words chat and Discord DMs:** chat covers routine days/window, pause/resume, status, digest/weekly, opportunity details, `interested`, profile, portfolio, skipped and audit. Owner DMs and @mentions to the bot go through `UnifiedChatService` (`bot/natural.py`): T0/T1 run, T2 needs Approve on a signed single-use card, T2S email is redirected to the desktop app, T3 is refused. Replies are `defang`ed (no masked links or pings from mail titles). No `message_content` intent.
 - **Profile edits by chat** (`chat/profile_edit.py`): only allowlisted fields, and only when the value is in the owner's own text.
@@ -76,6 +93,9 @@
 ## Open work (priority order)
 
 ### Test on Windows first (new on 11 Dec, nothing below has been run outside the offline suite)
+- **Network block on Windows (PR #6):** start the bot, dashboard and collect with real Discord and Gmail set up, and confirm nothing legitimate is blocked. Then read `secretary privacy-report`: it should show 0 unexpected destinations. If a needed host is blocked, set `EGRESS_ENFORCE=false`, note the host, and add it to `safety/egress.classify`. The Tauri backend (`pythonw`) and Outlook COM are untested with the hook.
+- **Restore with a real SQLCipher vault** (DPAPI key): export, Delete everything, restore. Then check personal details and bank rows.
+- **Discord minimal mode** on the live bot: digest, urgent alert and a command reply.
 - **Discord DM:** plain-words commands, the Approve/Cancel card, the T2S redirect to the desktop app, @mentions, and that no message-content intent is needed.
 - **A real fillable PolyU form:** check label detection and how the filled PDF renders. Chinese values are left blank until tested on a real PDF.
 - **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages): click through them in a browser and in the Tauri window. The Origin guard and `tauri.localhost` are untested.

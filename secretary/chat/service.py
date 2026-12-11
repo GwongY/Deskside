@@ -20,9 +20,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary import mydata, timeline
+from secretary import mydata, requestlog, timeline, undo
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
+from secretary.safety import outbound_preview
 from secretary.chat import profile_edit
 from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
@@ -43,6 +44,7 @@ from secretary.chat.intents import (
     MarkDoneIntent,
     MarkInterestedIntent,
     PauseAgentIntent,
+    SetDiscordDetailIntent,
     PlanStudyIntent,
     ProfileEdit,
     ProhibitedT3Intent,
@@ -60,6 +62,7 @@ from secretary.chat.intents import (
     ShowProfileIntent,
     ShowSkippedIntent,
     ShowTimelineIntent,
+    UndoLastIntent,
     SnoozeItemIntent,
     StudyBlockStatusIntent,
     StageDraftIntent,
@@ -69,12 +72,14 @@ from secretary.chat.intents import (
     build_intent_router_system_prompt,
     detect_ask_notes,
     detect_check_message_request,
+    detect_discord_detail,
     detect_forget_request,
     detect_personal_detail_statement,
     detect_resolve_conflict,
     detect_save_contact,
     detect_send_request,
     detect_timeline_request,
+    detect_undo_request,
     normalize_day_string,
     valid_window_days,
     zh_day_string,
@@ -99,7 +104,7 @@ from secretary.pipeline import mail_warn
 from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
-from secretary.safety import personal_detail, phishing
+from secretary.safety import outbound, personal_detail, phishing
 from secretary.safety.allowlist import is_allowed_url, normalize_url
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -653,7 +658,26 @@ class UnifiedChatService:
 
     # -- routing --
 
-    async def parse_intent(self, user_text: str) -> IntentEnvelope:
+    async def parse_intent(self, user_text: str, *, via: str = "chat") -> IntentEnvelope:
+        """Route the owner's message, and write one `request_log` row for it (docs/PRIVACY_PROOF_SPEC.md B1).
+        The row's id becomes the current request, so what this message changes is linked to the owner's words."""
+        envelope = await self._route_intent(user_text)
+        redact = personal_detail.contains_hkid_pattern(user_text)
+        try:
+            rid = await asyncio.to_thread(self._write_request, via, user_text, envelope.parsed.intent, redact)
+            requestlog.CURRENT.set(rid)
+        except sqlite3.Error:
+            requestlog.CURRENT.set(None)  # a log failure never blocks the owner's request
+        return envelope
+
+    def _write_request(self, via: str, text: str, intent: str, redact: bool) -> int:
+        conn = connect(self.db_path)
+        try:
+            return requestlog.write(conn, via, text, intent, now=self._now(), redact=redact)
+        finally:
+            conn.close()
+
+    async def _route_intent(self, user_text: str) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
         check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
         if check is not None:
@@ -662,9 +686,15 @@ class UnifiedChatService:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
+        if undo_req is not None:
+            return IntentEnvelope(parsed=undo_req, reply_language=lang, confidence=1.0)
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        discord_detail = detect_discord_detail(user_text)  # "discord minimal": the owner's own words
+        if discord_detail is not None:
+            return IntentEnvelope(parsed=discord_detail, reply_language=lang, confidence=1.0)
         detail = detect_personal_detail_statement(user_text)  # "my HKID is ...": saved by code, never routed
         if detail is not None:
             return IntentEnvelope(parsed=detail, reply_language=lang, confidence=1.0)
@@ -848,7 +878,7 @@ class UnifiedChatService:
             tokens = _hint_tokens(hint, None)
             hits = [c for c in contacts if tokens and all(t in f"{c['name']} {c['address']}".lower() for t in tokens)]
             return self._plan_for_target(conn, f"contact:{hits[0]['address']}") if len(hits) == 1 else None
-        sources = conn.execute("SELECT id, name FROM source ORDER BY id").fetchall()
+        sources = conn.execute("SELECT id, name FROM source WHERE kind != 'decoy' ORDER BY id").fetchall()
         if "@" in hint:
             needle = hint.strip().strip("<>").lower()
             hits = [r for r in sources if needle in r["name"].lower()]
@@ -882,6 +912,52 @@ class UnifiedChatService:
             return {"bound_url": normalize_url(opp.official_url if opp else None)}
         finally:
             conn.close()
+
+    async def preview_t2(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The "Leaves this device" box for an approval card (docs/PRIVACY_PROOF_SPEC.md C1)."""
+        return await asyncio.to_thread(self._preview_sync, action_type, target, arguments)
+
+    def _preview_sync(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Built from the signed arguments; stored rows only fill in lines the arguments do not carry."""
+        fields: list[tuple[str, str]] = []
+        if action_type in ("export_calendar", "export_study_plan") and str(target).isdigit():
+            conn = connect(self.db_path)
+            try:
+                if action_type == "export_calendar":
+                    row = repo.item_with_source(conn, int(target))
+                    if row is not None:
+                        when = "(no date)"
+                        if row["due_at"]:
+                            local = datetime.fromisoformat(row["due_at"]).astimezone(self.settings.tz)
+                            when = local.strftime("%a %d %b %Y, %H:%M") if row["time_known"] else local.strftime(
+                                "%a %d %b %Y (no time given)")
+                        fields = [("Event title", f"{row['title']}"), ("When", when)]
+                else:
+                    try:
+                        view = study_flow.plan_view(conn, self.settings, int(target))
+                    except study_flow.StudyPlanError:
+                        view = {"blocks": []}
+                    fields = [("Study block", f"{b['title']}: {b['start']} to {b['end']}")
+                              for b in view["blocks"] if b["status"] == "planned"][:50]
+            finally:
+                conn.close()
+        prev = outbound_preview.preview(action_type, arguments, self.settings, fields=fields)
+        channel = {"send_email": "email", "scout_url": "scout_url"}.get(action_type)
+        if channel and prev["leaves_device"]:
+            # the outbound guard over exactly what the box shows (masked hits only, never the values)
+            text = "\n".join(f["value"] for f in prev["fields"])
+            conn = connect(self.db_path)
+            vault = self.open_vault()
+            try:
+                verdict = outbound.check_outbound(conn, vault, text, channel=channel)
+            finally:
+                if vault is not None:
+                    vault.close()
+                conn.close()
+            prev["warnings"] = [f"Contains {h}." for h in verdict.hits]
+            if not verdict.ok:
+                prev["warnings"].append("This will be blocked: it holds a value that must never leave this PC.")
+        return prev
 
     async def describe_t2_target(self, intent: IntentUnion, target: str) -> str:
         return await asyncio.to_thread(self._describe_t2_sync, intent, target)
@@ -1006,6 +1082,23 @@ class UnifiedChatService:
                 add(str(c["address"]).lower(), m.start(), "contact")
         return to, cc, sources
 
+    def _email_verdict(self, conn: sqlite3.Connection, email: OutgoingEmail, now: datetime) -> outbound.OutboundVerdict:
+        """The outbound guard over the exact From/To/Cc/subject/body. A decoy or canary blocks; one of the
+        owner's own details is only a warning on the card (docs/PRIVACY_PROOF_SPEC.md A2)."""
+        text = "\n".join([email.from_account, *email.to, *email.cc, email.subject, email.body])
+        vault = self.open_vault()
+        try:
+            return outbound.check_outbound(conn, vault, text, channel="email")
+        finally:
+            if vault is not None:
+                vault.close()
+
+    @staticmethod
+    def _email_held_back(conn: sqlite3.Connection, verdict: outbound.OutboundVerdict, now: datetime) -> str:
+        outbound.record_block(conn, "email", verdict, now=now)
+        return ("I held this email back: it contains text that must never leave this PC "
+                "(a planted privacy canary or a prompt marker). Nothing was staged or sent.")
+
     def _prepare_send_sync(self, intent: IntentUnion, target: str | None, user_text: str) -> SendPreparation | str:
         if not isinstance(intent, SendEmailIntent):
             return "That is not an email request."
@@ -1057,6 +1150,11 @@ class UnifiedChatService:
             except EmailValidationError as exc:
                 return f"I can't stage that email: {exc}."
 
+            verdict = self._email_verdict(conn, email, now)
+            if not verdict.ok:
+                return self._email_held_back(conn, verdict, now)
+            warnings = tuple(f"This email contains: {h}. Check that you mean to send it." for h in verdict.hits)
+
             fields = email.as_signed_fields()
             mode = self.settings.email_send_mode
             verb = "Send this email" if mode == "send" else "Save this email to your Outlook Drafts (not sent)"
@@ -1064,10 +1162,13 @@ class UnifiedChatService:
                             f"To: {', '.join(email.to)}\n"
                             + (f"Cc: {', '.join(email.cc)}\n" if email.cc else "")
                             + f"Subject: {email.subject}\n\n{email.body}")
+            if warnings:
+                diff_summary += "\n\n" + "\n".join(f"⚠ {w}" for w in warnings)
             return SendPreparation(
                 arguments={"email": fields, "item_id": str(target), "recipient_sources": sources, "mode": mode},
                 email=fields,
                 diff_summary=diff_summary,
+                warnings=warnings,
             )
         finally:
             conn.close()
@@ -1091,6 +1192,10 @@ class UnifiedChatService:
             return refuse(f"Not sent: {exc}.")
         if email.from_account != self.settings.outlook_send_account.strip().lower():
             return refuse("The From account changed after you approved. Nothing was sent.")
+        verdict = self._email_verdict(conn, email, now)  # checked again at Send, not only on the card
+        if not verdict.ok:
+            outbound.record_block(conn, "email", verdict, now=now)
+            return refuse("Not sent: the email holds text that must never leave this PC. Nothing was sent.")
         row = repo.item_with_source(conn, tid)
         if not row or row["status"] != "active" or row["suspicious"]:
             return refuse(f"#{tid} is no longer an open, trusted item. Nothing was sent.")
@@ -1230,7 +1335,10 @@ class UnifiedChatService:
                 if iid is None:
                     msg = "Which item? Give its course code and title, or its #number."
                 else:
+                    tr = undo.begin(conn, "effort", {"item_id": iid})
                     repo.set_item_effort(conn, iid, intent_obj.hours)
+                    repo.audit(conn, "owner", "effort", {"item_id": iid}, now=now)
+                    undo.finish(tr, conn, now=now)
                     repo.mark_study_plan_stale(conn, now=now, item_id=iid)
                     row = repo.item_with_source(conn, iid)
                     label = (f"[{row['course']}] " if row and row["course"] else "") + (row["title"] if row else f"#{iid}")
@@ -1326,6 +1434,9 @@ class UnifiedChatService:
                        else commands.cmd_resume(conn, now=now))
                 return self._text_result(msg, "pause" if intent_obj.paused else "resume")
 
+            if isinstance(intent_obj, SetDiscordDetailIntent):
+                return self._text_result(commands.cmd_discord_detail(conn, intent_obj.level, now=now), "discord_detail")
+
             if isinstance(intent_obj, AgentStatusIntent):
                 return self._text_result(commands.cmd_status(conn, self.settings), "status")
 
@@ -1377,6 +1488,9 @@ class UnifiedChatService:
                 return self._text_result(
                     timeline.timeline_text(conn, self.settings, now=now, days=intent_obj.days), "timeline")
 
+            if isinstance(intent_obj, UndoLastIntent):
+                return self._text_result(self._undo_last(conn, now), "undo")
+
             if isinstance(intent_obj, SaveContactIntent):
                 if not is_plain_address(intent_obj.address):
                     msg = "That is not a plain email address, so I did not save it."
@@ -1400,6 +1514,14 @@ class UnifiedChatService:
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    @staticmethod
+    def _undo_last(conn: sqlite3.Connection, now: datetime) -> str:
+        """'undo that' (T1): the newest undoable change from the last 10 minutes, if the data still matches."""
+        uid = undo.latest_undoable(conn, now=now)
+        if uid is None:
+            return "There is nothing to undo from the last 10 minutes. Open What I did to undo an older change."
+        return undo.undo(conn, uid, now=now).message
 
     # -- sensitive personal details (docs/FORM_FILL_SPEC.md section 3) --
 
@@ -1532,13 +1654,16 @@ class UnifiedChatService:
             proposal = broker.propose(
                 action_type="fill_form", target=str(form_id),
                 arguments={"sha256": sha, "plan": plan.args(), "values_hash": form_fill.values_hash(plan.items)},
-                diff_summary=form_fill.card_text(analysis, plan))
+                diff_summary=form_fill.card_text(analysis, plan, model_used=self.llm is not None))
+            shown = [(i.label, i.display) for i in plan.items]
+            prev = outbound_preview.preview("fill_form", proposal.arguments, self.settings, fields=shown)
             return {
                 "ok": True, "reason": "staged", "form_id": form_id, "summary": summary,
                 "message": "I staged this form for your approval. Review the card and click Approve to continue.",
                 "card": {"tier": "T2", "token_id": proposal.token_id, "signature": proposal.signature,
                          "action_type": proposal.action_type, "target": proposal.target,
                          "arguments": proposal.arguments, "diff_summary": proposal.diff_summary,
+                         "preview": prev,
                          "expires_at": proposal.expires_at, "require_diff_ack": proposal.require_diff_ack},
             }
         finally:
@@ -1661,10 +1786,12 @@ class UnifiedChatService:
         for e in edits:
             updates[e.field] = (profile_edit.merge_interests(current.get("interests", ""), e.value, e.add)
                                 if e.field == "interests" else e.value)
+        trs = {field: undo.begin(conn, "profile_edit", {"field": field}) for field in updates}
         repo.set_profile(conn, updates)
         rescore_all(conn)
         for field in updates:
             repo.audit(conn, "owner", "profile", {"field": field}, now=now)
+            undo.finish(trs[field], conn, now=now)
         saved = ", ".join(f"{k} = {v}" for k, v in updates.items())
         return f"Saved: {saved}. Opportunity fit scores updated."
 
@@ -1723,8 +1850,10 @@ class UnifiedChatService:
         row = repo.get_study_block(conn, block_id)
         if row is None:
             return f"No study block #{block_id}."
+        tr = undo.begin(conn, "study_block_status", {"block_id": block_id})
         if not repo.set_study_block_status(conn, block_id, intent.status, now=now):
             return f"Study block #{block_id} is already {row['status']}."
+        undo.finish(tr, conn, now=now)
         label = (f"[{row['course']}] " if row["course"] else "") + row["title"]
         if intent.status == "done":
             return f"Nice. Block #{block_id} ({label}) is done."

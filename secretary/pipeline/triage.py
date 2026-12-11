@@ -85,15 +85,21 @@ def _owner_block(interests: Interests, profile: dict[str, str]) -> str:
     return ("\n".join(lines) + "\n") if lines else ""
 
 
-def triage_mail(llm: JsonLLM, *, sender: str, title: str, body: str, interests: Interests,
-                profile: dict[str, str] | None = None) -> TriageDecision:
+def build_triage_messages(*, sender: str, title: str, body: str, interests: Interests,
+                          profile: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    """[(system, user)] sent to the model for one mail. Pure; `triage_mail` calls this same function.
+    The random untrusted tag differs on every call."""
     body = body.strip()
     preview = body[:longest_prefix_within(body, PREVIEW_TOKENS)]
-    decision = llm.complete_json(
-        system=SYSTEM.format(owner=_owner_block(interests, profile or {})),
-        user=wrap_untrusted(f"From: {sender}\nSubject: {title}\n\n{preview}", f"outlook:{sender}"),
-        schema=TriageDecision, step="triage", max_tokens=200,
-    )
+    return [(SYSTEM.format(owner=_owner_block(interests, profile or {})),
+             wrap_untrusted(f"From: {sender}\nSubject: {title}\n\n{preview}", f"outlook:{sender}"))]
+
+
+def triage_mail(llm: JsonLLM, *, sender: str, title: str, body: str, interests: Interests,
+                profile: dict[str, str] | None = None) -> TriageDecision:
+    ((system, user),) = build_triage_messages(sender=sender, title=title, body=body, interests=interests,
+                                              profile=profile)
+    decision = llm.complete_json(system=system, user=user, schema=TriageDecision, step="triage", max_tokens=200)
     return TriageDecision(bucket=decision.bucket, reason=decision.reason.strip()[:120])
 
 

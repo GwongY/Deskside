@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from secretary import requestlog, undo
 from secretary.chat.intents import _INTENT_TIERS, IntentTier
 from secretary.config import Settings
 from secretary.llm.client import is_local
@@ -107,6 +108,23 @@ def _rule_of_two_check(conn: sqlite3.Connection, settings: Settings) -> tuple[bo
                 f"send_rule_violations={violations[:5]}")
 
 
+def _network_check(conn: sqlite3.Connection, ts: datetime) -> dict[str, Any]:
+    """A5: the real network ledger shows no unexpected destination in the last 7 days [Real]."""
+    from secretary.safety import egress
+
+    since = ts - timedelta(days=7)
+    rows = conn.execute("SELECT category, SUM(attempts) AS n FROM egress_event WHERE hour >= ? GROUP BY category",
+                        (repo.utc_iso(since)[:13],)).fetchall()
+    base = {"id": "NET-EGRESS", "framework": "PDPO DPP 4 (security), data minimisation",
+            "references": ["PCPD-AGENTIC-2026", "TC260-AGENT-2026"],
+            "control": "No unexpected network destinations in the last 7 days [Real]"}
+    if not rows:
+        return {**base, "passed": None, "evidence": "No data yet: the network ledger has no connections recorded."}
+    unexpected = sum(int(r["n"] or 0) for r in rows if r["category"] == egress.UNEXPECTED)
+    total = sum(int(r["n"] or 0) for r in rows)
+    return {**base, "passed": unexpected == 0, "evidence": f"connections_recorded={total}, unexpected={unexpected}"}
+
+
 def build_compliance_report(
     conn: sqlite3.Connection,
     settings: Settings,
@@ -121,7 +139,8 @@ def build_compliance_report(
     quarantined_count = int(conn.execute("SELECT COUNT(*) FROM item WHERE suspicious = 1").fetchone()[0])
     cutoff = repo.utc_iso(ts - timedelta(days=settings.retention_raw_days))
     overdue_raw = int(conn.execute(
-        "SELECT COUNT(*) FROM raw_item WHERE fetched_at < ? AND body_text != ?",
+        "SELECT COUNT(*) FROM raw_item WHERE fetched_at < ? AND body_text != ? "
+        "AND source_id NOT IN (SELECT id FROM source WHERE kind = 'decoy')",
         (cutoff, RETENTION_PLACEHOLDER)).fetchone()[0])
     vault_ok = (not vstatus["db_present"]) or (
         vstatus["encrypted_at_rest"] and vstatus["key_protection"] in ("dpapi", "macos_keychain", "env"))
@@ -174,15 +193,17 @@ def build_compliance_report(
             "passed": bool(chain_ok),
             "evidence": f"chain_valid={chain_ok}, entries={chain_count}",
         },
+        _network_check(conn, ts),
     ]
 
-    passed_n = sum(1 for c in checks if c["passed"])
+    judged = [c for c in checks if c["passed"] is not None]  # "no data yet" is neither a pass nor a fail
+    passed_n = sum(1 for c in judged if c["passed"])
     return {
         "generated_at": ts.isoformat(timespec="seconds"),
         "policy_version": settings.policy_version,
         "data_label": settings.data_label,
-        "score": f"{passed_n}/{len(checks)}",
-        "all_passed": passed_n == len(checks),
+        "score": f"{passed_n}/{len(judged)}",
+        "all_passed": passed_n == len(judged),
         "references": REFERENCES,
         "disclaimer": "Self-check of technical controls mapped to these documents; not a legal compliance opinion.",
         "asset_register": {
@@ -215,11 +236,20 @@ def prune_expired_raw_bodies(
     """
     cutoff = repo.utc_iso((now or datetime.now(timezone.utc)) - timedelta(days=retention_days))
     cur = conn.execute(
-        "UPDATE raw_item SET body_text = ?, meta_json = NULL WHERE fetched_at < ? AND body_text != ?",
+        "UPDATE raw_item SET body_text = ?, meta_json = NULL WHERE fetched_at < ? AND body_text != ? "
+        "AND source_id NOT IN (SELECT id FROM source WHERE kind = 'decoy')",  # the decoy keeps its body (canary)
         (RETENTION_PLACEHOLDER, cutoff, RETENTION_PLACEHOLDER),
     )
     conn.commit()
+    try:
+        from secretary.safety import egress
+        egress.prune(conn, now or datetime.now(timezone.utc))  # network ledger: 90 days
+    except Exception:  # noqa: BLE001 - retention of the ledger must not stop the mail purge
+        pass
     purge_expired_form_uploads(conn, now=now)  # same call sites: uploaded blank forms live 7 days
+    stamp = now or datetime.now(timezone.utc)
+    requestlog.purge(conn, now=stamp)  # the owner's own words behind a change: 30 days (PRIVACY_PROOF_SPEC B1)
+    undo.purge(conn, now=stamp)  # undo states (they can hold an old profile value): the 7-day window plus a day
     return int(cur.rowcount)
 
 

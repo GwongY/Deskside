@@ -40,6 +40,12 @@ This document provides conventions, operational commands, and architectural guar
 
 # Run the evaluation (needs Strata; ~5 min) and rewrite eval/report.md:
 .venv\Scripts\python -m secretary eval            # --runs N for the stability check, --offline to skip the LLM
+
+# Privacy report (network ledger, outbound paths, static checks; --selftest runs features offline on simulated data):
+.venv\Scripts\python -m secretary privacy-report --selftest
+
+# Restore a My data export into a fresh start (dashboard and bot stopped; type RESTORE):
+.venv\Scripts\python -m secretary restore my-data-YYYYMMDD-HHMM.json
 ```
 
 **Evaluation honesty rule:** every number in `eval/report.md` must be produced by `eval/runner.py`
@@ -83,7 +89,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
 │   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
@@ -98,11 +104,16 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── mydata.py           # My data: inventory, export, delete, wipe (guarded mutation endpoints)
 │   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
+│   ├── requestlog.py       # which owner request caused a change (request_log)
+│   ├── undo.py             # Undo for the owner's own changes (undo_entry, 7 days)
+│   ├── privacy_report.py   # privacy report: network ledger, outbound paths, static checks, offline self-test
 │   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance,
-│   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers)
+│   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers),
+│   │                       #   uncertainty (Check this reasons), model_input (what the model saw)
 │   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist,
 │   │                       #   approval_token (signed single-use T2 approvals), personal_detail (masked vault values),
-│   │                       #   phishing (deterministic message warnings)
+│   │                       #   phishing (deterministic message warnings), egress (network ledger and block),
+│   │                       #   outbound (outbound guard and decoys), outbound_preview (Leaves this device box)
 │   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL),
 │                           #   finance_db.py (separate data/finance.db)
 ├── eval/
@@ -158,6 +169,7 @@ The dashboard page (`static/index.html`, vanilla JS, spec `docs/design/ui-redesi
 **Plain words, no "/" (11 Dec, `docs/NATURAL_LANGUAGE_SPEC.md`):** chat covers routine days/window, pause, status, digest, opp, profile (edits only for allowlisted fields whose value is in the owner's own text, `chat/profile_edit.py`), skipped, audit. Owner DMs / @mentions to the bot go through the same `UnifiedChatService` (`bot/natural.py`): T2 behind Approve/Cancel, T2S redirected to the desktop app, replies `defang`ed (no masked links or pings from mail titles), no `message_content` intent.
 **Form fill (11 Dec, `docs/FORM_FILL_SPEC.md`):** `POST /api/forms` + `pipeline/form_fill.py`: fillable PDF -> T2 card -> new `_FILLED.pdf` (never stored); the model sees field labels only, values come from `profile` and the vault table `personal_detail` (finance.db, masked everywhere, `safety/personal_detail.py`); "my HKID is ..." is saved before routing and a bare ID never reaches the model; dashboard only, never through Discord; Chinese values left for the owner.
 **Trust upgrades (11 Dec, `docs/TRUST_UPGRADES_SPEC.md`):** U1 `repo.item_provenance` + `deadlines.find_conflicts` (never auto-resolved); U2 `mydata.py` + `timeline.py`, mutation endpoints behind `guard_mutation` (Origin, `X-Secretary-Request: 1`, JSON); U3 `safety/phishing.py` (deterministic, links never fetched; look-alike sender alone is medium unless PolyU or another high sign) + `pipeline/mail_warn.py`; U4 passage-level notes index (`note_chunk`, trigram FTS5, md/txt/pdf, folder read-only) + `pipeline/notes_answer.py` (answers must cite retrieved passages; no Discord by default, `NOTES_IN_DISCORD`).
+**Privacy proof (11 Dec, `docs/PRIVACY_PROOF_SPEC.md`):** `safety/egress.py` audit hook on `socket.getaddrinfo`/`socket.connect` (installed only by the CLI commands collect/bot/dashboard/eval/privacy-report; `EGRESS_ENFORCE` blocks unexpected destinations; counts in `egress_event`; `offline_scope()` for the self-test); `safety/outbound.py` `check_outbound` before every Discord send (only via `bot/send.py`, enforced by `tests/test_outbound_chokepoints.py`), T2S email and scout (personal details, ID/phone/card shapes, planted decoys in a hidden `source.kind='decoy'` message excluded from every list/count/export, prompt canaries); Discord `full|minimal` (`setting.discord_detail`); `privacy_report.py` + `secretary privacy-report [--selftest]` (self-test runs on a temp simulated copy and includes a control connect that must be blocked). `requestlog.py` (owner's own words, 30 days) links audit rows to the request; `undo.py` (`undo_entry`, 7 days, refuses if state changed); `pipeline/uncertainty.py` (Check this reasons, code only); `pipeline/model_input.py` rebuilds what the model saw from the same pure prompt builders; `safety/outbound_preview.py` (Leaves this device box from the signed args); `mydata.plan_restore`/`execute_restore` (fresh start only, sha256 bound to a signed token, `secretary restore FILE`).
 **Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
 **Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses

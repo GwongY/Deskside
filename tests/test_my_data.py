@@ -165,7 +165,9 @@ def test_patch_item_title_and_course_is_audited_without_text(env):
     row = conn.execute("SELECT title, course FROM item WHERE id = ?", (env.ids.a1,)).fetchone()
     assert (row["title"], row["course"]) == ("Lab Four", "ABCT 2326")
     audit = conn.execute("SELECT detail FROM audit WHERE event = 'item_text_fix'").fetchone()
-    assert json.loads(audit["detail"]) == {"fields": ["title", "course"], "item_id": env.ids.a1}
+    detail = json.loads(audit["detail"])
+    assert isinstance(detail.pop("request_id"), int)  # the dashboard request that asked for it (B1)
+    assert detail == {"fields": ["title", "course"], "item_id": env.ids.a1}
     assert conn.execute("SELECT COUNT(*) FROM item_fts WHERE item_fts MATCH 'Four'").fetchone()[0] == 1
     conn.close()
     # a course can be cleared; the same value again changes nothing
@@ -470,7 +472,8 @@ def test_timeline_has_a_plain_line_for_each_kind_of_event(env):
     assert who["Agent"] == "agent" and who["You"] == "you"
     times = [e["ts"] for e in d["days"][0]["events"]]
     assert times == sorted(times, reverse=True)  # newest first
-    assert all(set(e) == {"ts", "time", "who", "kind", "text"} for e in d["days"][0]["events"])  # no 'safe' text leaks
+    base = {"ts", "time", "who", "kind", "text"}  # no 'safe' text leaks; undo_id / undo_note are added by B2
+    assert all(base <= set(e) <= base | {"undo_id", "undo_note"} for e in d["days"][0]["events"])
 
 
 def test_timeline_has_no_paths_prompts_or_quotes(env):

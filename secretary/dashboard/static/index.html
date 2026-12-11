@@ -191,6 +191,10 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .prov .side b { display: block; font-size: 19px; font-weight: 600; margin-bottom: 2px; }
 .prov .side .btn { margin-top: 8px; min-height: 40px; }
 .prov .why { color: var(--notice); font-weight: 500; }
+.prov .unsure { margin: 0 0 8px; padding-left: 20px; color: var(--notice); }
+.prov .seen { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.prov pre.seen-text { margin: 6px 0 0; padding: 10px 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; font-size: 16px; line-height: 1.4; border-radius: var(--r); background: var(--bg); border: 1px solid var(--line); }
+.crow .undo-note { color: var(--text2); font-size: 16px; }
 .foot { margin-top: auto; padding-top: 20px; display: flex; gap: 10px; align-items: center; color: var(--text2); font-size: 16px; }
 .foot svg { color: var(--danger); width: 20px; height: 20px; }
 
@@ -214,6 +218,11 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .item .q { grid-column: 1 / -1; font-size: 16px; color: var(--text2); overflow-wrap: anywhere; }
 .item .tag { grid-column: 1 / -1; justify-self: start; margin: 4px 0; }
 .item.bad > span:first-child { color: var(--danger); }
+.leaves { margin: 10px 0 0; padding: 12px 14px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); background: var(--field); }
+.leaves.out { box-shadow: inset 0 0 0 2px var(--warn, #b45309); }
+.leaves-head { font-weight: 600; }
+.leaves-dest { overflow-wrap: anywhere; margin: 2px 0 6px; }
+.leaves .fields dd { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
 .plan { margin: 6px 0 0; padding: 14px 16px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .typing { display: flex; gap: 6px; padding: 8px 2px; }
 .typing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text2); animation: blink 1s infinite; }
@@ -560,6 +569,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
             <div class="counter danger" id="cnt-q-wrap"><b id="c-q">-</b><span>Quarantined</span></div>
           </div>
           <div class="kv audit"><span>Audit chain, <span class="num" id="a-n">0</span> entries</span><span><span class="tag ok" id="a-tag">Valid</span><span class="num muted hash" id="a-hash"></span></span></div>
+          <div id="privacy-card" aria-label="Privacy report"></div>
         </div>
         <div>
           <div class="attack-note" id="attack-note" hidden></div>
@@ -1083,6 +1093,13 @@ function renderProvenance(host, data, afterResolve) {
   row('Received', p.received_at ? fmtWhen(p.received_at) : '');
   row('Page', p.url);
   host.appendChild(kv);
+  var un = data.uncertainty;
+  if (un && un.level === 'check' && un.reasons && un.reasons.length) {
+    host.appendChild(el('div', 'why', 'Check this: I am not sure about it.'));
+    var ul0 = el('ul', 'unsure');
+    un.reasons.forEach(function (r) { ul0.appendChild(el('li', null, r)); });
+    host.appendChild(ul0);
+  }
   var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
   if (p.revisions && p.revisions.length) {
     host.appendChild(el('div', 'muted', 'Date history'));
@@ -1118,6 +1135,31 @@ function renderProvenance(host, data, afterResolve) {
     box.appendChild(msg);
     host.appendChild(box);
   });
+  host.appendChild(modelSaw(p.item_id));
+}
+/* "What the model saw": the prompts rebuilt from the stored message. Mail text goes in with textContent only. */
+function modelSaw(itemId) {
+  var box = el('div', 'seen'), b = el('button', 'srcbtn', 'What the model saw'), out = el('div'), loaded = false;
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); out.hidden = true; out.setAttribute('aria-live', 'polite');
+  function block(label, text) {
+    out.appendChild(el('div', 'muted small', label));
+    var pre = el('pre', 'seen-text'); pre.textContent = text; pre.tabIndex = 0; out.appendChild(pre);
+  }
+  b.onclick = function () {
+    var open = out.hidden; out.hidden = !open; b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open || loaded) return;
+    out.textContent = 'Loading...';
+    getJSON('/api/items/' + encodeURIComponent(itemId) + '/model-input').then(function (d) {
+      loaded = true; clear(out);
+      if (!d.available) { out.appendChild(el('div', 'muted', d.reason || 'Not available.')); return; }
+      out.appendChild(el('div', 'muted small', d.note));
+      if (d.triage) { block('Sorting step: instructions', d.triage.system); block('Sorting step: the message it was given', d.triage.user); }
+      if (d.system) block('Reading step: instructions', d.system);
+      (d.user_parts || []).forEach(function (u, i) { block('Reading step: the message it was given' + (d.user_parts.length > 1 ? ' (part ' + (i + 1) + ')' : ''), u); });
+    }).catch(function (e) { out.textContent = 'Could not load this (' + e.message + ').'; });
+  };
+  box.appendChild(b); box.appendChild(out);
+  return box;
 }
 /* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
 function sourceBlock(rec) {
@@ -1130,6 +1172,11 @@ function sourceBlock(rec) {
   if (rec.conflict_count > 0) {
     var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
     warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
+  }
+  if (rec.uncertainty && rec.uncertainty.level === 'check') {
+    var chk = el('button', 'tag notice', 'Check this');
+    chk.type = 'button'; chk.setAttribute('aria-expanded', 'false');
+    chk.title = (rec.uncertainty.reasons || []).join(' '); tags.push(chk);
   }
   function toggle() {
     var open = panel.hidden;
@@ -1163,7 +1210,7 @@ function renderHome(h) {
       q.hidden = false;
     } else q.hidden = true;
     var ns = $('nd-src'); clear(ns);
-    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count}).forEach(function (n) { ns.appendChild(n); });
+    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
   } else {
     clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = h ? 'Nothing due soon' : 'Nothing to show yet';
@@ -1631,7 +1678,7 @@ var RENDER = {
     var c = card('Data-protection check, ' + d.score);
     list(c, d.checks, function (k) {
       var row = item(k.id + ': ' + k.control, '', k.references && k.references.length ? 'Maps to ' + k.references.join(', ') : null);
-      var t = el('span', 'tag ' + (k.passed ? 'ok' : 'danger'), k.passed ? 'Pass' : 'Fail');
+      var t = el('span', 'tag ' + (k.passed === null ? 'quiet' : k.passed ? 'ok' : 'danger'), k.passed === null ? 'No data yet' : k.passed ? 'Pass' : 'Fail');
       row.replaceChild(t, row.children[1]);
       return row;
     });
@@ -1651,6 +1698,20 @@ function genericCard(name, d) {
   return c;
 }
 
+function leavesBox(pv) {  // "Leaves this device" / "Stays on this PC"; every value is untrusted: textContent only
+  var b = el('div', 'leaves ' + (pv.leaves_device ? 'out' : 'in'));
+  b.appendChild(el('div', 'leaves-head', pv.leaves_device ? 'Leaves this device' : 'Stays on this PC'));
+  b.appendChild(el('div', 'leaves-dest', String(pv.destination || '')));
+  var fs = Array.isArray(pv.fields) ? pv.fields : [];
+  if (fs.length) {
+    var dl = el('dl', 'fields');
+    fs.slice(0, 60).forEach(function (f) { dl.appendChild(el('dt', null, String(f.label || ''))); dl.appendChild(el('dd', null, String(f.value == null ? '' : f.value))); });
+    b.appendChild(dl);
+  }
+  if (pv.stays) b.appendChild(el('div', 'muted small', String(pv.stays)));
+  (Array.isArray(pv.warnings) ? pv.warnings : []).forEach(function (w) { b.appendChild(el('div', 'warnline', String(w))); });
+  return b;
+}
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
   var isForm = d.action_type === 'fill_form';
@@ -1665,8 +1726,10 @@ function approvalCard(d) {
     if (em.cc && addrs(em.cc)) addField('Cc', addrs(em.cc));
     addField('Subject', em.subject || '');
     r.appendChild(fl);
+    (d.warnings || []).forEach(function (w) { r.appendChild(el('div', 'warnline', w)); });  // outbound guard notes
     r.appendChild(el('div', 'draft', em.body || ''));
   }
+  if (d.preview && typeof d.preview === 'object') r.appendChild(leavesBox(d.preview));
   var det = [];
   if (d.arguments && d.arguments.bound_url) det.push('Exact link: ' + d.arguments.bound_url);
   if (d.expires_at) det.push('Expires ' + new Date(d.expires_at * 1000).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}));  // Unix seconds from the approval broker
@@ -1852,7 +1915,7 @@ function layoutStrip() {
   var v = $('st-verify'), x = v.offsetLeft + v.offsetWidth / 2;
   $('qline').style.left = x + 'px'; $('qnode').style.left = x + 'px';
 }
-function onTrustOpen() { layoutStrip(); if (S.tel) countUp(); }
+function onTrustOpen() { layoutStrip(); if (S.tel) countUp(); loadPrivacyCard(); }
 addEventListener('resize', layoutStrip);
 
 function onTelemetry(t) {
@@ -2238,7 +2301,7 @@ function loadSchedule() {
       day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
       row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
-      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count}).forEach(function (n) { row.appendChild(n); });
+      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
       rows.appendChild(row);
     });
     calBody.appendChild(rows);
@@ -2573,7 +2636,45 @@ function loadMyData(host) {
           });
         }});
     };
-    act.appendChild(ex); act.appendChild(wp); body.appendChild(act);
+    // restore from an export file: choose a file -> counts card (what it holds, what stays out) -> Approve
+    var rs = btn('Restore from a file'), pick = document.createElement('input');
+    pick.type = 'file'; pick.accept = '.json,.zip,application/json,application/zip'; pick.style.display = 'none';
+    rs.onclick = function () { pick.value = ''; pick.click(); };
+    pick.onchange = function () {
+      var f = pick.files && pick.files[0]; if (!f) return;
+      say('Reading ' + f.name + '...');
+      f.arrayBuffer().then(function (buf) {
+        var OCT = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1'};
+        return fetch('/api/my-data/restore/preview', {method: 'POST', headers: OCT, body: buf}).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            if (!r.ok) { say(typeof j.detail === 'string' ? j.detail : 'That file cannot be restored (HTTP ' + r.status + ').'); return; }
+            say('');
+            var p = j.plan || {}, pv = j.preview || {}, lines = [p.counts_line ? 'This file holds: ' + p.counts_line + '.' : ''];
+            if (p.exported_at) lines.push('Exported at ' + p.exported_at + '.');
+            if (p.notes_skipped) lines.push('The notes index (' + p.notes_skipped + ' entries) is not restored; it is rebuilt from your folder.');
+            if (p.vault && !p.vault_available) lines.push('The private vault is closed, so its rows will be skipped.');
+            if (p.ignored_tables && p.ignored_tables.length) lines.push('Ignored: ' + p.ignored_tables.join(', ') + '.');
+            var cols = Object.keys(p.dropped_columns || {});
+            if (cols.length) lines.push('Ignored columns: ' + cols.map(function (t) { return t + ' (' + p.dropped_columns[t].join(', ') + ')'; }).join('; ') + '.');
+            lines.push((pv.destination || 'Stays on this PC.') + ' Restore works on a fresh start and cannot be undone.');
+            var ack = false;
+            confirmBox(body, {title: 'Restore from ' + f.name + '?', lines: lines.filter(Boolean), label: 'Approve restore',
+              onConfirm: function () {
+                var h = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1', 'X-Restore-Token-Id': j.token_id, 'X-Restore-Signature': j.signature};
+                if (ack) h['X-Diff-Acknowledged'] = '1';
+                return fetch('/api/my-data/restore', {method: 'POST', headers: h, body: buf}).then(function (r2) {
+                  return r2.json().catch(function () { return {}; }).then(function (b) {
+                    if (r2.status === 428) { ack = true; return {httpOk: false, message: 'That was very quick. Read the counts, then press Approve restore again.'}; }
+                    if (!r2.ok) return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Not restored (HTTP ' + r2.status + ').'};
+                    say(b.message || 'Restored.'); render(); return {httpOk: true};
+                  });
+                });
+              }});
+          });
+        });
+      }).catch(function (e) { say('Could not read that file: ' + e.message); });
+    };
+    act.appendChild(ex); act.appendChild(rs); act.appendChild(wp); act.appendChild(pick); body.appendChild(act);
   }
 
   function render() {
@@ -2603,13 +2704,126 @@ function loadTimeline(host) {
           var r = el('div', 'crow'), tag = el('span', 'tag ' + (e.who === 'you' ? 'ok' : 'quiet'), e.who === 'you' ? 'You' : 'Agent');
           var t = el('span', 'muted small num', e.time); t.style.marginRight = '10px';
           var left = el('span'); left.appendChild(t); left.appendChild(el('span', null, e.text.replace(/^(Agent|You) /, '')));
-          r.appendChild(left); r.appendChild(tag); body.appendChild(r);
+          if (e.undo_note) { var nt = el('div', 'undo-note', e.undo_note); left.appendChild(nt); }
+          var right = el('span'); right.style.display = 'flex'; right.style.gap = '10px'; right.style.alignItems = 'center';
+          if (e.undo_id) {
+            var ub = btn('Undo'); ub.setAttribute('aria-label', 'Undo: ' + e.text);
+            ub.onclick = function () {
+              ub.disabled = true;
+              sendJSON('POST', '/api/timeline/undo/' + encodeURIComponent(e.undo_id), {confirm: true}).then(function (res) {
+                var msg = el('span', 'muted small', res.message || (res.ok ? 'Undone.' : 'Not undone.')); msg.setAttribute('role', 'status');
+                right.replaceChild(msg, ub);
+                if (res.ok) { refreshDeadlineViews(); setTimeout(render, 900); }
+              }).catch(function (err) { ub.disabled = false; right.appendChild(el('span', 'muted small', 'Could not undo: ' + err.message)); });
+            };
+            right.appendChild(ub);
+          }
+          right.appendChild(tag);
+          r.appendChild(left); r.appendChild(right); body.appendChild(r);
         });
       });
     }).catch(function (e) { clear(body); loadError(body, e); });
   }
   seg.onchange = function () { TL_DAYS = parseInt(seg.value, 10) || 7; render(); };
   render();
+}
+
+/* Privacy report card (docs/PRIVACY_PROOF_SPEC.md A4). Everything comes from /api/privacy-report; text enters the
+   page through textContent only. Numbers carry the [Real] / [Simulated] label the server sets. */
+var PRIVACY = {selftest: null};
+function loadPrivacyCard() {
+  var host = $('privacy-card'); if (!host) return;
+  clear(host);
+  var head = el('div', 'week-head'); head.appendChild(el('h2', null, 'Privacy report')); host.appendChild(head);
+  var body = el('div'); host.appendChild(body);
+  getJSON('/api/privacy-report').then(function (d) { drawPrivacy(body, d); })
+    .catch(function (e) { body.appendChild(el('div', 'muted small', 'The privacy report could not be loaded (' + (e && e.message ? e.message : 'error') + ').')); });
+}
+function drawPrivacy(body, d) {
+  clear(body);
+  var n = d.network || {};
+  var h = el('div', 'sec-head'); h.appendChild(el('h3', null, 'Network ledger'));
+  h.appendChild(el('span', 'tag quiet', (n.label || '') + ' last ' + d.days + ' days'));
+  body.appendChild(h);
+  var bad = n.has_data && n.unexpected_count > 0;
+  body.appendChild(el('div', bad ? 'warnline' : 'muted', n.headline || ''));
+  (n.categories || []).forEach(function (c) {
+    var r = el('div', 'crow'), left = el('span', null, c.title + ': ' + plural(c.attempts, 'attempt', 'attempts') + (c.blocked ? ', ' + c.blocked + ' blocked' : ''));
+    r.appendChild(left);
+    var hosts = (c.hosts || []).slice(0, 3).map(function (x) { return x.port ? x.host + ':' + x.port : x.host; }).join(', ');
+    if (hosts) r.appendChild(el('span', 'muted small', hosts));
+    body.appendChild(r);
+  });
+  var ob = d.outbound_blocks || {};
+  body.appendChild(el('div', 'muted small', 'Messages held back by the outbound guard ' + (ob.label || '') + ': ' + (ob.total || 0)));
+
+  var ph = el('div', 'sec-head'); ph.appendChild(el('h3', null, 'What can leave this PC')); body.appendChild(ph);
+  (d.outbound_paths || []).forEach(function (p) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, p.title));
+    r.appendChild(el('span', 'tag ' + (p.on ? 'notice' : 'quiet'), p.state));
+    body.appendChild(r); body.appendChild(el('div', 'muted small', p.sends));
+  });
+
+  var ch = el('div', 'sec-head'); ch.appendChild(el('h3', null, 'Checks')); body.appendChild(ch);
+  (d.static_checks || []).forEach(function (c) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, c.title));
+    r.appendChild(el('span', 'tag ' + (c.status === 'PASS' ? 'ok' : c.status === 'FAIL' ? 'danger' : 'quiet'), c.status === 'PASS' ? 'Pass' : c.status === 'FAIL' ? 'Fail' : 'Not applicable'));
+    body.appendChild(r); body.appendChild(el('div', 'muted small', c.reason));
+  });
+
+  var sh = el('div', 'sec-head'); sh.appendChild(el('h3', null, 'Offline self-test')); sh.appendChild(el('span', 'tag quiet', '[Simulated]')); body.appendChild(sh);
+  var stBody = el('div'); body.appendChild(stBody);
+  function drawSelftest(st) {
+    clear(stBody);
+    if (!st) { stBody.appendChild(el('div', 'muted small', 'Not run yet. It runs the main features on simulated data with the network blocked. It never touches your real data.')); }
+    else {
+      stBody.appendChild(el('div', st.ran && st.passed === st.total ? 'muted' : 'warnline', st.headline || ''));
+      (st.probes || []).forEach(function (p) {
+        var r = el('div', 'crow'); r.appendChild(el('span', null, p.title + (p.detail ? ' (' + p.detail + ')' : '')));
+        r.appendChild(el('span', 'tag ' + (p.status === 'passed' ? 'ok' : p.status === 'failed' ? 'danger' : 'quiet'), cap(p.status) + ', ' + p.attempts + ' connections'));
+        stBody.appendChild(r);
+      });
+      if (st.control) {
+        var c = el('div', 'crow'); c.appendChild(el('span', null, st.control.title));
+        c.appendChild(el('span', 'tag ' + (st.control.blocked ? 'ok' : 'danger'), st.control.blocked ? 'Blocked, as it should be' : 'NOT blocked'));
+        stBody.appendChild(c);
+      }
+    }
+    var b = btn(st ? 'Run it again' : 'Run the offline self-test'); b.onclick = function () {
+      b.disabled = true; stBody.appendChild(el('div', 'muted small', 'Running...'));
+      sendJSON('POST', '/api/privacy-report/selftest', {confirm: true}).then(function (r) {
+        if (r.httpOk === false) { drawSelftest(PRIVACY.selftest); stBody.appendChild(el('div', 'warnline', r.message)); return; }
+        PRIVACY.selftest = r; drawSelftest(r);
+      }).catch(function (e) { b.disabled = false; stBody.appendChild(el('div', 'warnline', 'The self-test could not run: ' + e.message)); });
+    };
+    stBody.appendChild(b);
+  }
+  drawSelftest(PRIVACY.selftest);
+
+  var dr = d.data_at_rest || {}, t = dr.totals || {};
+  var dh = el('div', 'sec-head'); dh.appendChild(el('h3', null, 'Stored on this PC')); dh.appendChild(el('span', 'tag quiet', dr.label || '')); body.appendChild(dh);
+  body.appendChild(el('div', 'muted small', plural(t.messages || 0, 'message', 'messages') + ', ' + plural(t.items || 0, 'item', 'items') + ', ' + plural(dr.contacts || 0, 'contact', 'contacts') + '. ' + (dr.where || '')));
+}
+
+function loadDiscordDetail(host) {
+  var s = sec(host, 'Discord detail'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Discord is a cloud service: it stores what the bot sends. Minimal sends counts only, with no title, sender or quote.'));
+  var row = el('div', 'crow'), seg = el('div', 'seg'); seg.id = 'discord-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Discord detail');
+  var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status');
+  row.appendChild(el('span', null, 'What the bot may say'));
+  var btns = {};
+  ['full', 'minimal'].forEach(function (lv) {
+    var b = el('button', null, cap(lv)); b.type = 'button'; b.setAttribute('aria-pressed', 'false'); btns[lv] = b; seg.appendChild(b);
+    b.onclick = function () {
+      sendJSON('POST', '/api/discord-detail', {level: lv}).then(function (r) {
+        msg.textContent = r.message || '';
+        if (r.httpOk) mark(lv);
+      }).catch(function (e) { msg.textContent = 'Not changed: ' + e.message; });
+    };
+  });
+  function mark(lv) { Object.keys(btns).forEach(function (k) { btns[k].setAttribute('aria-pressed', String(k === lv)); }); }
+  row.appendChild(seg); body.appendChild(row); body.appendChild(msg);
+  getJSON('/api/discord-detail').then(function (d) { mark(d.level); }).catch(function () {});
 }
 
 function loadSettings() {
@@ -2633,7 +2847,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSkippedReview(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSkippedReview(host); loadDiscordDetail(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
@@ -2645,7 +2859,7 @@ function loadSettings() {
     cp.querySelector('.sec-head').appendChild(el('span', 'tag quiet num', d.score));
     (d.checks || []).forEach(function (k) {
       var row = el('div', 'crow'), left = el('span', null, k.id + ': ' + k.control);
-      row.appendChild(left); row.appendChild(el('span', 'tag ' + (k.passed ? 'ok' : 'danger'), k.passed ? 'Pass' : 'Fail'));
+      row.appendChild(left); row.appendChild(el('span', 'tag ' + (k.passed === null ? 'quiet' : k.passed ? 'ok' : 'danger'), k.passed === null ? 'No data yet' : k.passed ? 'Pass' : 'Fail'));
       cBody.appendChild(row);
     });
     if (d.disclaimer) cBody.appendChild(el('div', 'muted small', d.disclaimer));

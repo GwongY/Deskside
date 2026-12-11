@@ -86,6 +86,7 @@ Every extracted fact keeps an `evidence_quote` plus its source URL or message ID
 4. **Private data stays local.** Mail and mark text never goes to a cloud model. A unit test enforces this.
 5. **Logging.** The audit log records actions and decisions. Full email bodies are not written to logs.
 6. **Kill switch.** `/pause` stops all collectors and actions, and `/resume` restarts them.
+7. **Checkable boundary (added 11 Dec 2026, `docs/PRIVACY_PROOF_SPEC.md`).** Every connection the process makes is counted, and unexpected destinations are blocked. Every outbound message passes a guard for personal details and planted decoys. The privacy report shows both, with an offline self-test.
 
 ## 7. Telegram bot
 

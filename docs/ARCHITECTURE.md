@@ -25,6 +25,21 @@ exports never go through it; the bot answers such requests with "open the deskto
 values (HKID, passport, bank account and so on) never reach the model: form fill sends it field
 labels only, and code copies the values from the vault.
 
+**Checking the boundary (`docs/PRIVACY_PROOF_SPEC.md`).** Three layers make the promise checkable:
+
+1. **Network ledger** (`safety/egress.py`): a Python audit hook sees every `socket.getaddrinfo` and
+   `socket.connect` in the process, whatever library opened it. Destinations are classified (loopback,
+   Discord, Gmail IMAP, an approved scout host, unexpected). With `EGRESS_ENFORCE` on, unexpected ones
+   are refused before any packet leaves. Hourly counts go to `egress_event`.
+2. **Outbound guard** (`safety/outbound.py`): the text of every Discord message (only through
+   `bot/send.py`), approved email and scout URL is checked for saved personal details, ID/phone/card
+   shapes, planted decoy values and prompt canaries.
+3. **Privacy report** (`privacy_report.py`): ledger [Real], outbound paths, static checks, and an
+   offline self-test [Simulated] with a control connection that must be blocked.
+
+Discord `minimal` mode sends counts only. Approval cards show a "Leaves this device / Stays on this PC"
+box built from the same signed arguments that run (`safety/outbound_preview.py`).
+
 ---
 
 ## 2. Permission Ladder (T0, T1, T2, T2S, T3)

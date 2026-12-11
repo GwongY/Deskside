@@ -1,4 +1,4 @@
-"""python -m secretary [--now ISO] collect|digest|bot|eval|doctor|dashboard"""
+"""python -m secretary [--now ISO] collect|digest|bot|eval|doctor|dashboard|privacy-report"""
 from __future__ import annotations
 
 import argparse
@@ -186,6 +186,104 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def run_privacy_report(settings: Settings, *, now: datetime, days: int, selftest: bool) -> int:
+    """Print the privacy report and save it as Markdown in data/ (never in eval/)."""
+    from secretary import privacy_report
+    from secretary.safety import egress
+
+    conn = connect(settings.db_path)
+    try:
+        egress.flush(conn, now)  # this process's own counts first
+        report = privacy_report.build_privacy_report(conn, settings, now=now, run_selftest=selftest, days=days)
+    finally:
+        conn.close()
+    text = privacy_report.render_markdown(report)
+    print(text)
+    out = settings.db_path.parent / f"privacy-report-{now.date().isoformat()}.md"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        print(f"Saved to {out}")
+    except OSError as exc:
+        print(f"Could not save the report: {type(exc).__name__}", file=sys.stderr)
+    failed = [c for c in report["static_checks"] if c["status"] == "FAIL"]
+    return 1 if failed else 0
+
+
+def run_restore(settings: Settings, file: str | None, now: datetime, *, ask: Any = input) -> int:
+    """`secretary restore FILE`: show what the file holds and restore it after the typed word RESTORE."""
+    from secretary import mydata
+    from secretary.store import finance_db
+
+    if not file:
+        print("Usage: secretary restore FILE   (a My data export, .json or .zip)", file=sys.stderr)
+        return 2
+    path = Path(file)
+    if not path.is_file():
+        print(f"No such file: {path.name}", file=sys.stderr)
+        return 2
+    locks: list[Any] = []
+    try:
+        # holding both locks proves neither the dashboard nor the bot is running on this database
+        for role in ("dashboard", "bot"):
+            locks.append(acquire_db_lock(settings.db_path, role=role))
+    except DatabaseInUse as exc:
+        for lk in locks:
+            lk.release()
+        print(f"Cannot restore: {exc}", file=sys.stderr)
+        return 3
+    try:
+        return _restore_locked(settings, path, now, ask)
+    finally:
+        for lk in locks:
+            lk.release()
+
+
+def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any) -> int:
+    from secretary import mydata
+    from secretary.store import finance_db
+
+    data = path.read_bytes()
+    conn = connect(settings.db_path)
+    try:
+        try:
+            vault = finance_db.connect(settings.finance_db_path)
+        except Exception:  # noqa: BLE001 - restore the campus data even when the vault cannot be opened
+            vault = None
+        try:
+            try:
+                plan = mydata.plan_restore(conn, data, vault=vault)
+            except mydata.RestoreError as exc:
+                print(f"Not restored: {exc}", file=sys.stderr)
+                return 1
+            print(f"File: {path.name}  sha256 {plan.sha256}")
+            print(f"Exported at: {plan.exported_at or 'unknown'}   Data: {plan.data_label or 'unknown'}")
+            print(f"Will restore: {plan.counts_line()}")
+            if plan.vault and not plan.vault_available:
+                print("The private vault could not be opened, so its rows will be skipped.")
+            if plan.ignored_tables:
+                print("Ignored (not tables this app restores): " + ", ".join(plan.ignored_tables))
+            for t, cols in plan.dropped_columns.items():
+                print(f"Ignored columns in {t}: {', '.join(cols)}")
+            if plan.notes_skipped:
+                print(f"The notes index ({plan.notes_skipped} entries) is not restored; collect rebuilds it.")
+            if ask(f"Type {mydata.RESTORE_WORD} to restore: ").strip() != mydata.RESTORE_WORD:
+                print("Cancelled. Nothing was restored.")
+                return 1
+            try:
+                out = mydata.execute_restore(conn, vault, data, expected_sha256=plan.sha256, now=now)
+            except mydata.RestoreError as exc:
+                print(f"Not restored: {exc}", file=sys.stderr)
+                return 1
+            print(out["message"])
+            return 0
+        finally:
+            if vault is not None:
+                vault.close()
+    finally:
+        conn.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -193,11 +291,16 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
-    parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard"])
+    parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
+                                            "restore"])
+    parser.add_argument("file", nargs="?", help="restore: the My data export (.json or .zip) to restore")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")
     parser.add_argument("--port", type=int, default=8765, help="dashboard: bind port")
+    parser.add_argument("--selftest", action="store_true",
+                        help="privacy-report: also run the offline self-test on simulated data")
+    parser.add_argument("--days", type=int, default=7, help="privacy-report: days of the network ledger to show")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -208,6 +311,15 @@ def main(argv: list[str] | None = None) -> int:
         print(format_doctor_report(rep))
         ok = rep["strata"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
         return 0 if ok else 1
+    if args.command in ("collect", "bot", "dashboard", "eval", "privacy-report"):
+        # Count every socket this process opens (and block unexpected destinations). Never installed on import.
+        from secretary.safety import egress
+
+        egress.install(settings, process=args.command)
+    if args.command == "privacy-report":
+        return run_privacy_report(settings, now=now, days=args.days, selftest=args.selftest)
+    if args.command == "restore":
+        return run_restore(settings, args.file, now)
     if args.command in ("dashboard", "bot"):
         # One backend per database: a second copy would race the first on the same SQLite file.
         try:

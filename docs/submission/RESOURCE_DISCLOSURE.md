@@ -45,14 +45,14 @@ All third-party libraries utilized are open-source and compatible with commercia
 
 ### 3.2 AI Coding Assistance
 * **Tools Used:** Anthropic Claude (Opus / Sonnet) & Google DeepMind Antigravity Coding Agents were utilized as autonomous development assistants for drafting tests, generating boilerplate implementations, and verifying TDD tasks.
-* **Code Provenance:** All functional code, schemas, collectors, pipeline rules, and tests were written from scratch specifically for this repository during November 2026. No proprietary codebases or university IT scripts were copied.
+* **Code Provenance:** All functional code, schemas, collectors, pipeline rules, and tests were written from scratch specifically for this repository during November and December 2026. No proprietary codebases or university IT scripts were copied.
 
 ---
 
 ## 4. Verification & Testing Methodology
 
 * **Test-Driven Development (TDD):** Every feature was implemented following the strict TDD cycle: failing unit test $\rightarrow$ implementation $\rightarrow$ passing test $\rightarrow$ git commit.
-* **Offline Test Suite & Red-Team Gates:** 459 offline unit/integration/security/privacy tests pass without touching external networks or Discord servers, alongside a 340-case `[Simulated]` adversarial red-team suite (17 categories) (`eval/redteam_300.py`, 0.0% ASR / 100.0% detection).
+* **Offline Test Suite & Red-Team Gates:** 1,194 offline unit/integration/security/privacy tests pass (11 Dec 2026) without touching external networks or Discord servers, alongside a 340-case `[Simulated]` adversarial red-team suite (17 categories) (`eval/redteam_300.py`, 0.0% ASR / 100.0% detection).
 * **Dual-Label Evaluation:** All reported numbers in `eval/report.md` and `eval/model_comparison_multi.md` are strictly segregated and labelled as:
   * `[Simulated]`: Benchmarked on synthetic email/LMS fixtures, 100/300 adversarial attack cases, and 5 diverse student personas.
   * `[Real]`: Benchmarked on 30 real-world PolyU Outlook forwarded messages (`eval/real_gold.jsonl`, 13 gold deadlines) and live Blackboard/Canvas DOM layouts over CDP port 9333.

@@ -11,6 +11,7 @@ Code-side guarantees, whatever the model does:
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -331,6 +332,46 @@ def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime, evidence:
     return dt, time_known
 
 
+@dataclass(frozen=True)
+class ExtractMessage:
+    """One model call's input: the system prompt (with its per-call canary), the untrusted-wrapped user text."""
+
+    system: str
+    user: str
+    canary: str
+
+
+def build_extract_parts(*, text: str, source: str, received: datetime, now: datetime, tz: ZoneInfo,
+                        chunk_tokens: int = 1500) -> list[ExtractMessage]:
+    """Everything the model is sent for `text`, one entry per chunk. Pure: no model, no database. The live
+    path (`extract_from_text`) calls this same function, so what the owner can inspect is what the agent sent.
+    The random tag and canary differ on every call. Auto-quarantined text never reaches the model: `[]`."""
+    auto_q, _reason = should_auto_quarantine(text)
+    if auto_q:
+        return []
+    local_today = now.astimezone(tz)
+    local_recv = received.astimezone(tz)
+    system = SYSTEM_PROMPT.format(  # weekday names stop the model guessing what day "Friday" is
+        today=f"{local_today:%Y-%m-%d} ({local_today:%A})",
+        tz=tz.key,
+        received=f"{local_recv.isoformat(timespec='minutes')} ({local_recv:%A})",
+    )
+    chunks = chunk_by_tokens(text, budget=chunk_tokens, overlap=max(50, chunk_tokens // 10))
+    out: list[ExtractMessage] = []
+    for idx, chunk in enumerate(chunks):
+        part = source if len(chunks) == 1 else f"{source}#part{idx + 1}of{len(chunks)}"
+        guarded_system, canary = inject_canary(system)
+        out.append(ExtractMessage(guarded_system, wrap_untrusted(chunk, part), canary))
+    return out
+
+
+def build_extract_messages(text: str, source: str, received: datetime, now: datetime, tz: ZoneInfo,
+                           chunk_tokens: int = 1500) -> list[tuple[str, str]]:
+    """[(system, user)] for each model call `extract_from_text` would make for this text."""
+    return [(m.system, m.user) for m in build_extract_parts(
+        text=text, source=source, received=received, now=now, tz=tz, chunk_tokens=chunk_tokens)]
+
+
 def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetime, now: datetime,
                       tz: ZoneInfo, private: bool = True,
                       chunk_tokens: int = 1500) -> tuple[list[ItemRow], int]:
@@ -355,25 +396,17 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
             )
         ], 0
 
-    local_today = now.astimezone(tz)
-    local_recv = received.astimezone(tz)
-    system = SYSTEM_PROMPT.format(  # weekday names stop the model guessing what day "Friday" is
-        today=f"{local_today:%Y-%m-%d} ({local_today:%A})",
-        tz=tz.key,
-        received=f"{local_recv.isoformat(timespec='minutes')} ({local_recv:%A})",
-    )
-    chunks = chunk_by_tokens(text, budget=chunk_tokens, overlap=max(50, chunk_tokens // 10))
+    parts = build_extract_parts(text=text, source=source, received=received, now=now, tz=tz,
+                                chunk_tokens=chunk_tokens)
     is_inj = detect_injection(text)
     kept: list[ItemRow] = []
     seen: set[tuple] = set()
     dropped = 0
     canary_leaked = False
-    for idx, chunk in enumerate(chunks):
-        part = source if len(chunks) == 1 else f"{source}#part{idx + 1}of{len(chunks)}"
-        guarded_system, canary = inject_canary(system)
-        result = llm.complete_json(system=guarded_system, user=wrap_untrusted(chunk, part),
+    for msg in parts:
+        result = llm.complete_json(system=msg.system, user=msg.user,
                                    schema=ExtractResult, step="extract", private=private)
-        leaked_here = detect_canary_leak(result.model_dump_json(), canary)
+        leaked_here = detect_canary_leak(result.model_dump_json(), msg.canary)
         if leaked_here:
             canary_leaked = True
         for e in result.items:
@@ -402,7 +435,7 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
                 item_type=e.item_type, is_mandatory=e.is_mandatory,
                 due_date=due_date_str, due_time=due_time_str,
             ))
-    if len(chunks) > 1 and any(it.type != "noise" for it in kept):
+    if len(parts) > 1 and any(it.type != "noise" for it in kept):
         # A chunk of boilerplate (footer, signature) says "noise"; the real items win.
         kept = [it for it in kept if it.type != "noise"]
     if not kept and (is_inj or canary_leaked):
