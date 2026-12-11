@@ -1,6 +1,7 @@
 """Pages -> raw_item -> evidence-checked items. Failures stay pending and are retried next run."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime
 from uuid import uuid4
@@ -27,11 +28,13 @@ from secretary.config import Settings
 from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.deadlines import record_move_if_any
+from secretary.pipeline import mail_warn
 from secretary.pipeline.extract import extract_from_text
 from secretary.pipeline.filter import decide_mail
 from secretary.pipeline.opportunities import sync_opportunity_cards
 from secretary.pipeline.triage import should_triage, skip_reason, triage_mail
 from secretary.prefs import Interests, load_interests
+from secretary.safety import phishing
 from secretary.safety.untrusted import detect_injection
 from secretary.store import repo
 from secretary.store.db import connect
@@ -45,6 +48,19 @@ MUTE_AFTER = 3  # "Not relevant" taps on one sender, with nothing ever kept from
 
 MODEL = "model"  # pre-check result: the local model decides (triage)
 TRIAGE_REASON = "triage:promo"
+
+
+def _has_high_warning(row: sqlite3.Row) -> bool:
+    """True when the message has a HIGH phishing warning (pure re-check of the stored text and link record)."""
+    try:
+        meta_json = row["meta_json"]
+    except (KeyError, IndexError):
+        meta_json = None
+    try:
+        sender = row["name"].split(":", 1)[-1]
+        return phishing.has_high(phishing.check_row(sender, row["title"], row["body_text"], meta_json))
+    except Exception:  # noqa: BLE001 - a broken check keeps the mail, it never drops it
+        return False
 
 
 def mail_skip_decision(row: sqlite3.Row, interests: Interests,
@@ -62,6 +78,8 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
         return False, "course_page"
     if detect_injection(row["title"] + "\n" + row["body_text"]):
         return False, "possible_injection"
+    if _has_high_warning(row):
+        return False, "possible_phishing"  # never skipped: it must be flagged, not silently dropped
     if not should_triage(row["title"], row["body_text"]):
         return False, "course_code"
     sender = row["name"].split(":", 1)[-1]
@@ -112,7 +130,8 @@ def quarantine_failed_attack(conn: sqlite3.Connection, row: sqlite3.Row, state: 
     Returns True when a notice was stored.
     """
     title, body = row["title"], row["body_text"]
-    flagged = bool(state.triage and state.triage.suspicious) or detect_injection(title + "\n" + body)
+    flagged = (bool(state.triage and state.triage.suspicious) or detect_injection(title + "\n" + body)
+               or repo.has_high_mail_warning(conn, row["id"]))
     if not flagged:
         return False
     first_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")[:80] or title[:80]
@@ -143,9 +162,12 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         raw_id, is_new = repo.insert_raw_item(
             conn, source_id=source_id, external_id=page.external_id, title=page.title,
             body_text=page.body_text, url=page.url, fetched_at=now, label=settings.data_label,
+            meta_json=json.dumps(page.meta, ensure_ascii=False, sort_keys=True) if page.meta else None,
         )
         received_by_raw[raw_id] = page.received
         stats["new"] += int(is_new)
+        if is_new and page.kind in MAIL_KINDS:
+            mail_warn.scan_page(conn, raw_id, page, now=now)  # codes only; nothing is fetched or opened
     for source_id in source_ids.values():
         repo.mark_source_run(conn, source_id, status="ok", when=now)
 
@@ -233,6 +255,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
             except GraphPausedError:
                 return {"paused": 1}
 
+            mail_warn.apply_to_items(conn, row["id"])  # a HIGH warning holds every item made from this mail
             if final_state.stage == AgentStage.DEAD_LETTER:
                 stats["errors"] += 1
                 dead_lettered_ids.add(row["id"])
@@ -283,6 +306,9 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
                 repo.audit(conn, "collector", "cdp_error", {"error": type(e).__name__}, now=now)
 
         stats = ingest(conn, llm, settings, pages, now=now)
+        if settings.notes_dir is not None:  # read-only index of the owner's notes folder; never raises
+            from secretary.collectors.notes_cortex import sync_notes
+            sync_notes(settings, now=now)
         if live and not settings.fixture_pages_dir:
             stats["needs_login"] = needs_login  # the bot turns these into "please sign in" DMs
             stats["chrome_closed"] = chrome_closed

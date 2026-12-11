@@ -11,18 +11,21 @@ import json
 import logging
 import re
 import sys
+import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands
 from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
+from secretary.collectors.notes_cortex import passage_view, sync_notes
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
 from secretary.dashboard import events as ev
@@ -31,8 +34,11 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary.pipeline import study_flow
+from secretary import mydata, timeline
+from secretary.pipeline import deadlines, form_fill, mail_warn, study_flow
+from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
+from secretary.safety import personal_detail
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -96,6 +102,19 @@ def scope_is_loopback(scope: dict[str, Any]) -> bool:
     return True
 
 
+def own_origin(origin: str, host: str, *, allow_tauri: bool) -> bool:
+    """True when an Origin header names this dashboard itself: the same host and port as the Host header
+    (or, with the loopback guard on, the Tauri window). Another loopback page (localhost:3000) is not."""
+    o = (origin or "").strip()
+    m = _ORIGIN_RE.match(o)
+    if not m:  # "null", a path, or anything odd
+        return False
+    name = (m.group(1) or m.group(2) or "").lower()
+    if o.split("://", 1)[1].rstrip("/").lower() == (host or "").strip().lower():
+        return True
+    return allow_tauri and name in _TAURI_ORIGIN_HOSTS
+
+
 class LoopbackGuard:
     """Pure-ASGI guard so HTTP and WebSocket scopes are covered by the same check."""
 
@@ -121,6 +140,11 @@ class SnoozePayload(BaseModel):
     hours: int = Field(default=24, ge=1, le=336)
 
 
+class ResolveConflictPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keep_item_id: int = Field(ge=1)
+
+
 class EffortPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hours: float | None = Field(default=None, ge=0.5, le=60)  # None = back to the keyword estimate
@@ -143,6 +167,41 @@ class FixDatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     date_str: str = Field(..., max_length=10)
     time_str: str = Field(default="", max_length=5)
+
+
+class ConfirmPayload(BaseModel):
+    """Body of every My data export / delete: JSON, with an explicit confirm."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = False
+
+
+class MyDataDeletePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["item", "source", "contact", "personal_detail", "notes_index"]
+    key: str = Field(default="all", max_length=200)
+    confirm: bool = False  # False: only say what would go (the counts for the confirm dialog)
+
+
+class WipePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_text: str = Field(default="", max_length=40)
+
+
+class ItemTextPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, max_length=repo.ITEM_TEXT_MAX)
+    course: str | None = Field(default=None, max_length=repo.ITEM_TEXT_MAX)
+
+
+def _one_line(text: str | None) -> str | None:
+    """Owner-typed text for a title or course: trimmed, one line, no control characters; None if not given."""
+    if text is None:
+        return None
+    t = " ".join(text.split())
+    if re.search(r"[\x00-\x1f\x7f]", t):
+        raise ValueError("control characters")
+    return t
 
 
 class SandboxInjectPayload(BaseModel):
@@ -202,7 +261,20 @@ def create_dashboard_app(
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
                                       allow_network=not sandbox_public, mail_client=mail_client)
 
-    app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):  # noqa: ANN202
+        # Index the notes folder (read-only) in a worker thread so a big folder never blocks the event loop.
+        task = None
+        if settings.notes_dir is not None and not sandbox_public:
+            task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
+        try:
+            yield
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
+
+    app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)
     if not sandbox_public:
         app.add_middleware(LoopbackGuard)
     app.state.bus = bus
@@ -324,6 +396,31 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/items/{item_id}/provenance")
+    def api_item_provenance(item_id: int) -> dict[str, Any]:
+        """Where this item's date came from, and any other source that disagrees (SQLite only, no model).
+        Quotes, subjects and sender names are untrusted: the page shows them with textContent."""
+        conn = connect(db_path)
+        try:
+            prov = repo.item_provenance(conn, item_id)
+            if prov is None:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            conflicts = [c.as_dict() for c in deadlines.find_conflicts(conn, item_id, tz=settings.tz)]
+            return {"provenance": prov, "conflicts": conflicts}
+        finally:
+            conn.close()
+
+    @app.post("/api/student/items/{item_id}/resolve-conflict")
+    def api_item_resolve_conflict(item_id: int, body: ResolveConflictPayload) -> dict[str, Any]:
+        """Owner picks one of the disagreeing dates (T1). The other item becomes done, never deleted."""
+        conn = connect(db_path)
+        try:
+            msg = commands.cmd_resolve_conflict(conn, item_id, body.keep_item_id,
+                                                now=datetime.now(settings.tz), tz=settings.tz)
+            return {"ok": msg.startswith("Kept"), "message": msg}
+        finally:
+            conn.close()
+
     @app.post("/api/student/items/{item_id}/snooze")
     def api_item_snooze(item_id: int, body: SnoozePayload) -> dict[str, Any]:
         conn = connect(db_path)
@@ -405,6 +502,222 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    # ---------------- fill a PDF form (docs/FORM_FILL_SPEC.md) ----------------
+    @app.post("/api/forms")
+    async def api_forms(request: Request) -> dict[str, Any]:
+        """A blank PDF form (raw application/pdf body, name in X-Filename). Returns a T2 approval card
+        in the same shape as the chat's cards, or an explanation when nothing can be filled.
+        The card holds labels and masked values only."""
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Forms are off in the public sandbox.")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > form_fill.MAX_PDF_BYTES:
+            raise HTTPException(status_code=413, detail="That PDF is larger than 10 MB.")
+        data = await request.body()
+        if len(data) > form_fill.MAX_PDF_BYTES:
+            raise HTTPException(status_code=413, detail="That PDF is larger than 10 MB.")
+        filename = form_fill.decode_header_name(request.headers.get("x-filename", ""))
+        try:
+            return await asyncio.to_thread(chat_service.stage_form_upload, data, filename, approval_broker)
+        except ValueError as exc:  # a fixed, owner-facing reason
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ---------------- sensitive personal details (docs/FORM_FILL_SPEC.md section 3) ----------------
+    def _no_details_in_sandbox() -> None:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Personal details are off in the public sandbox.")
+
+    def _detail_key(key: str) -> str:
+        if key not in personal_detail.KEYS:
+            raise HTTPException(status_code=404, detail="Unknown detail.")
+        return key
+
+    @app.get("/api/personal-details")
+    def api_personal_details() -> dict[str, Any]:
+        _no_details_in_sandbox()
+        return {"details": chat_service.personal_details_view()}  # masked values only
+
+    @app.put("/api/personal-details/{key}")
+    async def api_personal_detail_put(key: str, request: Request) -> dict[str, Any]:
+        _no_details_in_sandbox()
+        _detail_key(key)
+        raw = await request.body()
+        if len(raw) > 2000:
+            raise HTTPException(status_code=413, detail="That value is too long.")
+        try:  # parsed by hand: a framework validation error would echo the value back
+            value = json.loads(raw.decode("utf-8")).get("value")
+        except (ValueError, AttributeError):
+            value = None
+        if not isinstance(value, str):
+            raise HTTPException(status_code=400, detail="Send {\"value\": \"...\"}.")
+        try:
+            masked = await asyncio.to_thread(chat_service.set_personal_detail_value, key, value)
+        except personal_detail.PersonalDetailError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "key": key, "masked": masked}
+
+    @app.delete("/api/personal-details/{key}")
+    async def api_personal_detail_delete(key: str) -> dict[str, Any]:
+        _no_details_in_sandbox()
+        _detail_key(key)
+        gone = await asyncio.to_thread(chat_service.delete_personal_detail_value, key)
+        return {"ok": True, "key": key, "deleted": gone}
+
+    # ---------------- My data and What I did (docs/TRUST_UPGRADES_SPEC.md U2) ----------------
+    def guard_mutation(request: Request) -> None:
+        """Cross-site guard for every export / delete / correct endpoint. A web page open in the same browser
+        can reach 127.0.0.1, so: (a) an Origin header, if sent, must be this dashboard's own origin;
+        (b) the custom header X-Secretary-Request: 1 is required (a cross-site page cannot send it without
+        a CORS preflight, which this app never allows); (c) the body must be JSON."""
+        origin = request.headers.get("origin")
+        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
+                                                 allow_tauri=not sandbox_public):
+            raise HTTPException(status_code=403, detail="Cross-site request refused.")
+        if request.headers.get("x-secretary-request") != "1":
+            raise HTTPException(status_code=403, detail="Missing X-Secretary-Request header.")
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(status_code=415, detail="Send a JSON body.")
+
+    def _no_my_data_in_sandbox() -> None:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="My data is off in the public sandbox.")
+
+    @app.get("/api/my-data")
+    def api_my_data() -> dict[str, Any]:
+        """What is stored about you: counts per source, lists you can correct. Names only, no paths,
+        personal details masked."""
+        _no_my_data_in_sandbox()
+        vault = chat_service.open_vault()
+        conn = connect(db_path)
+        try:
+            return mydata.inventory(conn, settings, vault)
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
+
+    @app.post("/api/my-data/export", dependencies=[Depends(guard_mutation)])
+    def api_my_data_export(body: ConfirmPayload) -> Response:
+        """One file with everything stored about you, from both databases. The file holds your personal
+        details in the clear, so it needs an explicit confirm; the action row keeps counts only."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first: the file holds your personal details.")
+        now = _now()
+        vault = chat_service.open_vault()
+        conn = connect(db_path)
+        try:
+            data = mydata.build_export(conn, settings, vault, now=now)
+            payload, filename, media = mydata.export_bytes(data, now=now)
+            mydata.record_export(conn, size=len(payload), zipped=filename.endswith(".zip"),
+                                 counts=mydata.export_row_counts(data), now=now)
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
+        return Response(content=payload, media_type=media, headers={
+            "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+    def _my_data_delete(scope: str, key: str, confirm: bool) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        vault = chat_service.open_vault() if scope == "personal_detail" else None
+        conn = connect(db_path)
+        try:
+            plan = mydata.plan_delete(conn, scope, key, vault=vault)
+            if plan is None:
+                raise HTTPException(status_code=404, detail="There is nothing like that to delete.")
+            if not confirm:  # the confirm dialog lists these counts
+                return {"ok": True, "confirmed": False, "scope": scope, "key": plan.key, "label": plan.label,
+                        "counts": plan.counts, "counts_line": plan.counts_line(), "mutes_sender": plan.mute is not None}
+            try:
+                done = mydata.execute_delete(conn, vault, plan.arguments(), now=_now(), tier="T1",
+                                             mute_threshold=MUTE_AFTER, run_ref=f"my-data-{uuid.uuid4().hex[:12]}")
+            except mydata.DeleteError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {"ok": True, "confirmed": True, "scope": scope, "counts": done["counts"],
+                    "message": mydata.result_text(scope, done["counts"])}
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
+
+    @app.post("/api/my-data/delete", dependencies=[Depends(guard_mutation)])
+    def api_my_data_delete(body: MyDataDeletePayload) -> dict[str, Any]:
+        """Delete one item, everything from one sender or source (and mute it), one contact, one personal
+        detail or the notes index. With confirm false it only returns the counts for the dialog."""
+        return _my_data_delete(body.scope, body.key, body.confirm)
+
+    @app.delete("/api/contacts/{address}", dependencies=[Depends(guard_mutation)])
+    def api_contact_delete(address: str, body: ConfirmPayload) -> dict[str, Any]:
+        return _my_data_delete("contact", address, body.confirm)
+
+    @app.post("/api/my-data/wipe", dependencies=[Depends(guard_mutation)])
+    def api_my_data_wipe(body: WipePayload) -> dict[str, Any]:
+        """Delete everything (`decommission_wipe`). Needs the typed word DELETE; nothing is touched without it."""
+        _no_my_data_in_sandbox()
+        if body.confirm_text != mydata.WIPE_WORD:
+            raise HTTPException(status_code=400, detail=f"Type {mydata.WIPE_WORD} (capital letters) to delete everything.")
+        receipt = mydata.wipe_everything(settings, now=_now())
+        return {"ok": True, "message": "Everything stored on this PC was deleted.", **receipt}
+
+    @app.patch("/api/items/{item_id}", dependencies=[Depends(guard_mutation)])
+    def api_item_patch(item_id: int, body: ItemTextPayload) -> dict[str, Any]:
+        """Correct an item's title and/or course (typed by you, one line, at most 120 characters)."""
+        _no_my_data_in_sandbox()
+        try:
+            title, course = _one_line(body.title), _one_line(body.course)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Use plain text on one line.") from None
+        if title is None and course is None:
+            raise HTTPException(status_code=400, detail="Give a title or a course.")
+        if title is not None and not title:
+            raise HTTPException(status_code=400, detail="The title cannot be empty.")
+        conn = connect(db_path)
+        try:
+            if conn.execute("SELECT 1 FROM item WHERE id = ?", (item_id,)).fetchone() is None:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            changed = repo.update_item_text(conn, item_id, title=title, course=course, now=_now())
+            return {"ok": True, "changed": changed, "message": ("Saved." if changed else "Nothing changed.")}
+        finally:
+            conn.close()
+
+    # ---------------- Message warnings (docs/TRUST_UPGRADES_SPEC.md U3) ----------------
+    @app.get("/api/mail-warnings")
+    def api_mail_warnings() -> dict[str, Any]:
+        """Messages with an open warning, worst first. Sender, subject and evidence lines are untrusted text:
+        the page shows them with textContent only, and no link in them is ever opened."""
+        conn = connect(db_path)
+        try:
+            return {"mails": mail_warn.warned_mails(conn)}
+        finally:
+            conn.close()
+
+    @app.post("/api/mail-warnings/{raw_item_id}/dismiss", dependencies=[Depends(guard_mutation)])
+    def api_mail_warning_dismiss(raw_item_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """'This is fine': owner override for ONE message. Clears its warnings and releases only the items made
+        from it; audited with ids and codes. Nothing else is touched."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            done = mail_warn.dismiss(conn, raw_item_id, now=_now())
+            if done is None:
+                raise HTTPException(status_code=404, detail="No open warning for that message.")
+            return {"ok": True, "message": "Marked as fine. Its items are no longer held back.", **done}
+        finally:
+            conn.close()
+
+    @app.get("/api/timeline")
+    def api_timeline(days: int = Query(7, ge=1, le=90)) -> dict[str, Any]:
+        """One plain line per thing the agent or you did, newest first, grouped by day (no prompts, no paths)."""
+        conn = connect(db_path)
+        try:
+            return timeline.build_timeline(conn, settings, now=_now(), days=days)
+        finally:
+            conn.close()
+
+
     @app.post("/api/student/items/{item_id}/fix-date")
     def api_item_fix_date(item_id: int, body: FixDatePayload) -> dict[str, Any]:
         conn = connect(db_path)
@@ -480,6 +793,21 @@ def create_dashboard_app(
     @app.get("/api/notes")
     def api_notes(q: str = Query("", max_length=200), limit: int = 5) -> dict[str, Any]:
         return collector.search_notes(q, limit)
+
+    @app.get("/api/notes/passage/{chunk_id}")
+    def api_note_passage(chunk_id: int) -> dict[str, Any]:
+        """One note passage with the passage before and after it. File names are relative to the notes folder,
+        never absolute paths; the text is untrusted and the page shows it with textContent only."""
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Not available in the public sandbox.")
+        conn = collector.conn()
+        try:
+            view = passage_view(conn, chunk_id)
+        finally:
+            conn.close()
+        if view is None:
+            raise HTTPException(status_code=404, detail="That passage is no longer in the index.")
+        return view
 
     @app.get("/api/pipeline")
     def api_pipeline() -> dict[str, Any]:

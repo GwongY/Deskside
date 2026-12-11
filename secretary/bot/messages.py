@@ -7,7 +7,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from secretary.domain import Opportunity
+from secretary.pipeline import deadlines
 from secretary.prefs import Interests, Routine, interest_verdict, load_interests
+from secretary.safety import phishing
 from secretary.store import repo
 
 MESSAGE_LIMIT = 1900  # Discord's hard limit is 2000 characters
@@ -129,6 +131,43 @@ def build_opportunity_section(conn: sqlite3.Connection, *, now: datetime) -> str
     return "\n".join(lines)
 
 
+CONFLICT_DIGEST_MAX = 4
+
+
+def build_conflict_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: int) -> str | None:
+    """One line per real disagreement among the deadlines due soon (each pair once), else None.
+    Built from SQLite facts by code; sender names and titles are escaped."""
+    rows = visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn))
+    seen: set[frozenset[int]] = set()
+    lines: list[str] = []
+    for r in rows:
+        if r["type"] != "deadline" or r["suspicious"]:
+            continue
+        for c in deadlines.find_conflicts(conn, int(r["id"]), tz=tz):
+            pair = frozenset((c.item_id, c.other_item_id))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            a, b = ((c.this_source_short, c.this_due_at, c.this_time_known),
+                    (c.other_source_short, c.other_due_at, c.other_time_known))
+            if c.other_authority > c.this_authority:
+                a, b = b, a  # the higher-ranked source is named first
+            name = f"{r['course']} {r['title']}" if r["course"] and r["course"] not in r["title"] else r["title"]
+            lines.append(f"⚠ {esc(name)}: {esc(a[0])} says {_short_date(a[1], a[2], tz)}, "
+                         f"{esc(b[0])} says {_short_date(b[1], b[2], tz)} — say 'why' to see both.")
+    if not lines:
+        return None
+    if len(lines) > CONFLICT_DIGEST_MAX:
+        extra = len(lines) - CONFLICT_DIGEST_MAX
+        lines = [*lines[:CONFLICT_DIGEST_MAX], f"…and {extra} more. Say 'why' about any item."]
+    return "\n".join(lines)
+
+
+def _short_date(iso: str, time_known: bool, tz: ZoneInfo) -> str:
+    d = _local(iso, tz)
+    return f"{d.day} {d:%b}" + (f" {d:%H:%M}" if time_known else "")
+
+
 def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool,
                  routine: Routine | None = None, summary: str | None = None,
                  study_lines: list[str] | None = None, replan_notice: str | None = None) -> str:
@@ -139,6 +178,8 @@ def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, pause
     if paused:
         parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
     parts.append(build_week(conn, now=now, tz=tz, days=window))
+    if conflict_text := build_conflict_digest(conn, now=now, tz=tz, days=window):
+        parts.append(conflict_text)
     if study_lines:  # from the approved study plan in SQLite (facts only, no model)
         parts.append("\n".join(["**📚 Today's study**", *(f"• {esc(ln)}" for ln in study_lines),
                                  "Tick one off with `/studydone block:<#>`."]))
@@ -186,6 +227,31 @@ _reason_text = reason_text  # old name, kept for imports
 
 
 URGENT_HEADER = "⏰ **Due within 48 hours**"
+
+
+def _plain_defanged(text: str, hosts: list[str] | tuple[str, ...] = ()) -> str:
+    """Untrusted text for Discord: host names bracketed so none becomes a link, markdown and @ neutralised."""
+    return esc(phishing.defang_text(text, hosts))
+
+
+def build_mail_warning(title: str, sender: str, warnings: list[phishing.MailWarning], link_hosts: list[str], *,
+                       more: int = 0) -> str:
+    """One DM for a message with a HIGH warning. Link host names appear as plain text only, never as a link.
+    Nothing was opened; the text says so and says what the owner can do (nothing is clicked or deleted for him)."""
+    hosts = list(link_hosts) + [h for w in warnings for h in w.hosts]
+    lines = ["🚨 **A message looks like phishing. I held it back.**",
+             f"Subject: {_plain_defanged(title, hosts)[:140]}",
+             f"From: {_plain_defanged(sender, hosts)[:100]}"]
+    for w in [w for w in warnings if w.severity == phishing.HIGH][:4] or warnings[:2]:
+        r = phishing.render(w, "en", safe=True)
+        lines.append(f"• {esc(r['reason'])}")
+    if link_hosts:
+        lines.append("Link hosts (not opened): " + ", ".join(esc(phishing.defang_host(h)) for h in link_hosts))
+    lines.append("I did not open any link or attachment, and I did not reply, report or delete anything. "
+                 "If it is a real message, press This is fine in the dashboard (Vault, Message warnings).")
+    if more:
+        lines.append(f"{more} more warned message{'s' if more != 1 else ''} are waiting in the dashboard.")
+    return "\n".join(lines)
 
 
 def build_urgent(rows: list[sqlite3.Row], *, now: datetime, tz: ZoneInfo,
@@ -319,6 +385,52 @@ def build_search_results(query: str, rows: list[sqlite3.Row], *, tz: ZoneInfo) -
     return fit_message("\n".join(lines))
 
 
+def _plain_when(iso: str | None, time_known: bool, tz: ZoneInfo) -> str:
+    if not iso:
+        return "no date"
+    return _local(iso, tz).strftime("%a %d %b %Y %H:%M" if time_known else "%a %d %b %Y")
+
+
+def _quote(text: str | None, limit: int = 200) -> str:
+    """A quote from the source, escaped (no markdown, no pings) and cut at `limit` characters."""
+    t = " ".join((text or "").split())
+    return f"“{esc(t[:limit])}{'…' if len(t) > limit else ''}”" if t else "(no quote kept)"
+
+
+def build_provenance_lines(prov: dict, *, tz: ZoneInfo) -> list[str]:
+    """Where a date came from, in plain words. Everything from the source is escaped."""
+    lines = [f"**Where this date came from** (item #{prov['item_id']})",
+             f"• **{esc(prov['title'])}** is due {_plain_when(prov['due_at'], prov['time_known'], tz)}.",
+             f"• Source: {esc(prov['source_label'])} · standing: {esc(prov['authority_name'])}"]
+    if prov.get("subject") and prov["source_group"] != "lms":
+        lines.append(f"• Subject: {esc(prov['subject'][:120])}")
+    if prov.get("received_at"):
+        lines.append(f"• Received: {_plain_when(prov['received_at'], True, tz)}")
+    if prov.get("url"):
+        lines.append(f"• Page: <{prov['url'].replace('>', '')}>")
+    lines.append(f"• It says: {_quote(prov['evidence_quote'])}")
+    for rev in prov.get("revisions", [])[:3]:
+        was = f"{rev['prev_due_date']} {rev['prev_due_time'] or ''}".strip()
+        now = f"{rev['new_due_date']} {rev['new_due_time'] or ''}".strip()
+        lines.append(f"• Moved from {esc(was)} to {esc(now)} ({esc(rev['authority_name'])} source)")
+    return lines
+
+
+def build_conflict_lines(conflicts: list, *, tz: ZoneInfo) -> list[str]:
+    """Sources that disagree: both dates side by side, then which one is used and why."""
+    if not conflicts:
+        return []
+    lines = ["⚠️ **Sources disagree**"]
+    for c in conflicts[:3]:
+        lines.append(f"• {esc(c.this_source_label)} says "
+                     f"**{_plain_when(c.this_due_at, c.this_time_known, tz)}** (#{c.item_id}): {_quote(c.this_quote, 120)}")
+        lines.append(f"• {esc(c.other_source_label)} says "
+                     f"**{_plain_when(c.other_due_at, c.other_time_known, tz)}** (#{c.other_item_id}): {_quote(c.other_quote, 120)}")
+        lines.append(f"{esc(c.sentence)} Say \"use the email date\" or \"use the Blackboard date\" to choose; "
+                     "I will not pick for you.")
+    return lines
+
+
 def build_audit_card(
     row: sqlite3.Row,
     *,
@@ -327,17 +439,26 @@ def build_audit_card(
     chain_count: int,
     revisions: list[sqlite3.Row],
     chain_rows: list[sqlite3.Row],
+    provenance: dict | None = None,
+    conflicts: list | None = None,
 ) -> str:
+    """Provenance first (source, when received, quote), then disagreeing sources, then the hash chain."""
     due = _local(row["due_at"], tz).strftime("%Y-%m-%d %H:%M" if row["time_known"] else "%Y-%m-%d") if row["due_at"] else "none"
     chain_badge = f"✅ Valid ({chain_count} entries)" if chain_ok else f"❌ Tampered at #{chain_count}"
-    lines = [
+    lines: list[str] = []
+    if provenance:
+        lines += build_provenance_lines(provenance, tz=tz)
+        lines += ["", *build_conflict_lines(conflicts or [], tz=tz)] if conflicts else []
+        lines.append("")
+    lines += [
         f"**Audit Trail — Item #{row['id']}**",
         f"• Title: **{esc(row['title'])}** ({esc(row['type'])}, status: {esc(row['status'])})",
         f"• Source: {esc(row['source_name'])} ({esc(row['kind'])}) | Due: {due}",
         f"• Suspicious: {'Yes' if row['suspicious'] else 'No'} | Hash Chain: {chain_badge}",
-        f"• Verbatim Quote: `{esc(row['evidence_quote'][:240])}`",
     ]
-    if revisions:
+    if not provenance:
+        lines.append(f"• Verbatim Quote: `{esc(row['evidence_quote'][:240])}`")
+    if revisions and not provenance:
         lines.append("• Revisions:")
         for rev in revisions[:5]:
             lines.append(

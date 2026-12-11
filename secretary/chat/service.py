@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import math
 import re
 import sqlite3
@@ -19,37 +20,64 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from secretary import mydata, timeline
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
+from secretary.chat import profile_edit
 from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
+    AgentStatusIntent,
+    AskNotesIntent,
     ComplianceReportIntent,
+    CheckMessageIntent,
     ExportCalendarIntent,
     ExportStudyPlanIntent,
     FinanceSummaryIntent,
+    ForgetDataIntent,
     GeneralHelpIntent,
     IntentEnvelope,
     IntentUnion,
     ListOpportunitiesIntent,
     MarkDoneIntent,
+    MarkInterestedIntent,
+    PauseAgentIntent,
     PlanStudyIntent,
+    ProfileEdit,
     ProhibitedT3Intent,
     ReadDeadlinesIntent,
+    ResolveConflictIntent,
     SaveContactIntent,
+    SavePersonalDetailIntent,
     ScoutOpportunityIntent,
     SearchMemoryIntent,
     SendEmailIntent,
     SetEffortIntent,
+    ShowAuditIntent,
+    ShowDigestIntent,
+    ShowOpportunityIntent,
+    ShowProfileIntent,
+    ShowSkippedIntent,
+    ShowTimelineIntent,
     SnoozeItemIntent,
     StudyBlockStatusIntent,
     StageDraftIntent,
     UpdatePreferencesIntent,
+    UpdateProfileIntent,
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
+    detect_ask_notes,
+    detect_check_message_request,
+    detect_forget_request,
+    detect_personal_detail_statement,
+    detect_resolve_conflict,
     detect_save_contact,
     detect_send_request,
+    detect_timeline_request,
+    normalize_day_string,
+    valid_window_days,
+    zh_day_string,
 )
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
@@ -65,11 +93,17 @@ from secretary.pipeline.send_mail import (
     deliver,
     is_plain_address,
 )
-from secretary.pipeline import study_flow
+from secretary.collectors import notes_cortex
+from secretary.pipeline import deadlines, form_fill, notes_answer, study_flow
+from secretary.pipeline import mail_warn
+from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
+from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
+from secretary.safety import personal_detail, phishing
 from secretary.safety.allowlist import is_allowed_url, normalize_url
+from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
-from secretary.store import repo
+from secretary.store import finance_db, repo
 from secretary.store.db import connect
 
 _COURSE_RE = re.compile(r"\b([A-Z]{2,5}\s?\d{3,4}[A-Z]?)\b", re.IGNORECASE)
@@ -82,10 +116,17 @@ _INJECTION_REPLY = (
     "so I did not act on it. If you pasted an email, I will treat it as data: ask me a question about it."
 )
 
+_ID_LOOKS_LIKE = "That looks like an ID number. Say 'my HKID is …' to save it, or remove it."
+_VAULT_CLOSED = "I could not open the private vault on this PC, so nothing was saved."
+_DETAILS_CHANGED = "Your details changed since the card; upload it again."
+
 _IntentName = Literal[
     "read_deadlines", "search_memory", "list_opportunities", "plan_study", "finance_summary",
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
+    "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
+    "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
+    "check_message", "ask_notes",
 ]
 
 
@@ -105,11 +146,24 @@ class FlatIntentCall(BaseModel):
     item_id: str | None = None
     opp_id: str | None = None
     title_hint: str | None = None
+    keep_item_id: str | None = None
+    keep_source: Literal["email", "lms", "timetable"] | None = None
     hours: int = Field(default=24, ge=1, le=336)
     add_keep: list[str] = Field(default_factory=list)
     add_skip: list[str] = Field(default_factory=list)
     remove_terms: list[str] = Field(default_factory=list)
     digest_time: str | None = None
+    # unconstrained here on purpose (99 must not fail the whole reply); `to_envelope` turns bad values into None
+    digest_days: str | None = None
+    routine_window_days: int | None = None
+    opps_days: str | None = None
+    paused: bool = True
+    digest_kind: Literal["daily", "weekly"] = "daily"
+    profile_kind: Literal["profile", "portfolio"] = "profile"
+    timeline_days: int | None = None  # out of range = the default, never an error
+    profile_field: str | None = None
+    profile_value: str | None = None
+    profile_add: bool = False
     question: str | None = None
     tone: Literal["polite", "concise", "formal"] = "polite"
     finance_focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = "overview"
@@ -142,7 +196,41 @@ class FlatIntentCall(BaseModel):
             parsed = UpdatePreferencesIntent(
                 add_keep=self.add_keep[:10], add_skip=self.add_skip[:10], remove_terms=self.remove_terms[:10],
                 digest_time=self.digest_time if self.digest_time and _DIGEST_TIME_RE.match(self.digest_time) else None,
+                # invalid values are "no change", exactly like digest_time
+                digest_days=normalize_day_string(self.digest_days),
+                window_days=valid_window_days(self.routine_window_days),
+                opps_days=normalize_day_string(self.opps_days),
             )
+        elif self.intent == "update_profile":
+            parsed = UpdateProfileIntent(field=self.profile_field or "", value=self.profile_value or "",
+                                         add=self.profile_add)
+        elif self.intent == "pause_agent":
+            parsed = PauseAgentIntent(paused=self.paused)
+        elif self.intent == "agent_status":
+            parsed = AgentStatusIntent()
+        elif self.intent == "show_digest":
+            parsed = ShowDigestIntent(kind=self.digest_kind)
+        elif self.intent == "show_opportunity":
+            parsed = ShowOpportunityIntent(opp_id=self.opp_id, title_hint=hint)
+        elif self.intent == "mark_interested":
+            parsed = MarkInterestedIntent(opp_id=self.opp_id, title_hint=hint)
+        elif self.intent == "show_profile":
+            parsed = ShowProfileIntent(kind=self.profile_kind)
+        elif self.intent == "show_skipped":
+            parsed = ShowSkippedIntent()
+        elif self.intent == "show_audit":
+            parsed = ShowAuditIntent(item_id=self.item_id, title_hint=hint)
+        elif self.intent == "show_timeline":
+            parsed = ShowTimelineIntent(days=self.timeline_days if (
+                isinstance(self.timeline_days, int) and 1 <= self.timeline_days <= 90) else 1)
+        elif self.intent == "check_message":
+            # no text field on purpose: a pasted message is read by code before routing, never by the model
+            parsed = CheckMessageIntent(item_id=self.item_id, reply_language=self.reply_language)
+        elif self.intent == "ask_notes":
+            parsed = AskNotesIntent(question=(self.question or self.query or raw_text)[:400])
+        elif self.intent == "resolve_conflict":
+            parsed = ResolveConflictIntent(item_id=self.item_id, keep_item_id=self.keep_item_id,
+                                           keep_source=self.keep_source, title_hint=hint)
         elif self.intent == "export_calendar":
             parsed = ExportCalendarIntent(item_id=self.item_id, title_hint=hint)
         elif self.intent == "stage_draft":
@@ -213,6 +301,145 @@ def _one_line(text: str, limit: int) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", re.sub(r"\s+", " ", text or "")).strip()[:limit]
 
 
+# --- settings / read-only phrases for the keyword router (EN + 中文) ----------------------------------
+
+_EN_DAY = (r"(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|"
+           r"sat(?:urday)?|sun(?:day)?)")
+_EN_DAY_RANGE = re.compile(rf"\b({_EN_DAY})s?\s*(?:-|to|through|until)\s*({_EN_DAY})s?\b")
+_EN_DAY_WORD = re.compile(rf"\b({_EN_DAY})s?\b")
+_WINDOW_RES = (
+    re.compile(r"\blook(?:ing)?\s+ahead\s+(?:for\s+|by\s+|to\s+)?(\d{1,3})\s*days?\b"),
+    re.compile(r"\b(\d{1,3})\s*days?\s+(?:ahead|in\s+advance)\b"),
+    re.compile(r"\bwindow\s+(?:of\s+|to\s+)?(\d{1,3})\b"),
+    re.compile(r"(?:睇多|望多|提前|預覽|預先睇)\s*(\d{1,3})\s*[日天]"),
+)
+_TIME_RES = (
+    re.compile(r"(?<![\d:.])([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)"),
+    re.compile(r"\b(1[0-2]|0?[1-9])\s*(am|pm)\b"),
+)
+_CHANGE_EN = ("only", "every", "each", "change", "set", "switch", "make", "send", "move", "update",
+              "instead", "from now")
+_CHANGE_ZH = ("改", "轉", "換", "變", "只", "設", "做", "收", "發", "送")
+_AGENTISH = ("agent", "alerts", "alert", "notifications", "collector", "collectors", "secretary", "bot",
+             "提醒", "通知", "收集", "代理")
+_COMPLIANCE_WORDS = ("pcpd", "pdpo", "compliance", "privacy", "data protection", "data-protection",
+                     "合規", "私隱", "資料保障")
+
+
+def _en_days(low: str) -> str | None:
+    if re.search(r"\bweekdays?\b|\bwork\s*days?\b|\bworking\s+days?\b", low):
+        return "mon-fri"
+    if re.search(r"\bweekends?\b", low):
+        return "sat-sun"
+    if m := _EN_DAY_RANGE.search(low):
+        return f"{m.group(1)[:3]}-{m.group(2)[:3]}"
+    names = list(dict.fromkeys(m.group(1)[:3] for m in _EN_DAY_WORD.finditer(low)))
+    if names:
+        return ",".join(names)
+    if re.search(r"\b(?:daily|every\s*day|everyday|each\s+day)\b", low):
+        return "daily"
+    return None
+
+
+def _clock_from(low: str) -> str | None:
+    if m := _TIME_RES[0].search(low):
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+    if m := _TIME_RES[1].search(low):
+        hour = int(m.group(1)) % 12 + (12 if m.group(2) == "pm" else 0)
+        return f"{hour:02d}:00"
+    return None
+
+
+def _routine_change(text: str, low: str) -> UpdatePreferencesIntent | None:
+    """A /routine change spelled in words, or None. Values are checked like the model's: a bad
+    one is None (no change). Needs a change word, so "show my daily digest" stays a read."""
+    zh = bool(_ZH_RE.search(text))
+    window = next((int(m.group(1)) for r in _WINDOW_RES if (m := r.search(low))), None)
+    mentions_routine = _has(low, "digest", "routine", "摘要", "例行")
+    changing = _has(low, *_CHANGE_EN, *_CHANGE_ZH)
+    days = time_str = None
+    if mentions_routine and changing:
+        days = normalize_day_string(zh_day_string(text) if zh else None) or normalize_day_string(_en_days(low))
+        if days == "daily" and zh and not _has(low, *_CHANGE_ZH[:-3]):
+            days = None  # "每日摘要" is a name, not a request, unless a change word comes with it
+        time_str = _clock_from(low)
+    if window is None and days is None and time_str is None:
+        return None
+    opps = days if days and _has(low, "opportunities", "opportunity", "opps", "機會") else None
+    return UpdatePreferencesIntent(digest_time=time_str, digest_days=None if opps else days,
+                                   window_days=valid_window_days(window), opps_days=opps)
+
+
+_PROV_EN = (
+    re.compile(r"\bwhy\b.{0,80}\b(?:due|deadline|date|dated|on\s+(?:mon|tue|wed|thu|fri|sat|sun))", re.I),
+    re.compile(r"\bwhere\b.{0,30}\b(?:get|got|find|found|come|came|see|saw|read|from)\b.{0,50}\b(?:date|deadline|due|that|this|it)\b", re.I),
+    re.compile(r"\b(?:source|sources|provenance)\b.{0,40}\b(?:date|deadline|due)\b", re.I),
+    re.compile(r"\bhow\s+do\s+you\s+know\b.{0,60}\b(?:due|date|deadline)\b", re.I),
+    re.compile(r"\bwhich\s+(?:email|mail|source)\b.{0,40}\b(?:date|deadline|due|say|said)\b", re.I),
+)
+_PROV_ZH = re.compile(r"邊度(?:話|睇到|嚟|來|講|見到|搵到)|點解.{0,40}(?:交|死線|截止|限期|日期)|(?:日期|死線|限期).{0,6}(?:來源|出處)|(?:來源|出處)")
+_PROV_BARE = re.compile(r"^\s*(?:why|why\s+that|why\s+is\s+that|點解|點解呀?)\s*[?？]?\s*$", re.I)
+
+
+def _asks_provenance(text: str, low: str) -> bool:
+    """'why is the ABCT lab due Friday?', 'where did you get that date?', '邊度話星期五交?': a question
+    about where a deadline came from. Questions only; a statement never routes here."""
+    return bool(_PROV_BARE.match(text) or _PROV_ZH.search(text) or any(rx.search(low) for rx in _PROV_EN))
+
+
+def _settings_route(text: str, low: str, *, explicit_id: str | None, hint: str,
+                    course: str | None) -> IntentUnion | None:
+    """Keyword route for the settings and read-only phrases (pause, status, routine, digest, ...)."""
+    if edits := profile_edit.keyword_edits(text):
+        first, rest = edits[0], edits[1:]
+        return UpdateProfileIntent(
+            field=first.field, value=first.value, add=first.add,
+            more=[ProfileEdit(field=e.field, value=e.value, add=e.add) for e in rest])
+    words = len(low.split())
+    agentish = _has(low, *_AGENTISH)
+    if _has(low, "暫停", "暂停") or (_has(low, "pause") and (words <= 3 or agentish)):
+        if not _has(low, "resume", "unpause", "恢復", "恢复", "繼續", "继续"):
+            return PauseAgentIntent(paused=True)
+    if (_has(low, "resume", "unpause") and (words <= 3 or agentish)) or (
+            _has(low, "恢復", "恢复", "繼續", "继续") and (len(text) <= 10 or agentish)):
+        return PauseAgentIntent(paused=False)
+    if _has(low, "status", "狀態", "状态", "狀況") and (
+            words <= 3 or _has(low, "agent", "you", "your", "system", "bot", "secretary", "running",
+                               "你", "系統", "代理")):
+        return AgentStatusIntent()
+    if (change := _routine_change(text, low)) is not None:
+        return change
+    if _has(low, "routine", "例行"):
+        return UpdatePreferencesIntent()  # nothing to change: shows the current routine
+    if _has(low, "weekly", "每週", "每周", "週報", "周報", "周报") and (
+            _has(low, "review", "digest", "summary", "recap", "週報", "周報", "周报", "回顧", "回顾")):
+        return ShowDigestIntent(kind="weekly")
+    if _has(low, "digest", "摘要"):
+        return ShowDigestIntent(kind="daily")
+    if _has(low, "portfolio", "作品集"):
+        return ShowProfileIntent(kind="portfolio")
+    if _has(low, "profile", "個人檔案", "個人資料") and not _has(
+            low, "update", "change", "set", "edit", "改", "更新"):
+        return ShowProfileIntent(kind="profile")
+    if _has(low, "skipped", "what did you skip", "跳過", "被過濾", "過濾咗"):
+        return ShowSkippedIntent()
+    if _has(low, "audit", "查核", "審計") and not _has(low, *_COMPLIANCE_WORDS):
+        if explicit_id:
+            return ShowAuditIntent(item_id=explicit_id)
+        if course:
+            return ShowAuditIntent(title_hint=hint)
+    if _asks_provenance(text, low):
+        return ShowAuditIntent(item_id=explicit_id, title_hint=hint)  # "why is the lab due Friday?"
+    opp_word = _has(low, "opportunity", "opp", "機會")
+    if _has(low, "interested", "有興趣", "感興趣") and (
+            opp_word or explicit_id or _has(low, "mark", "track", "標記")):
+        return MarkInterestedIntent(opp_id=explicit_id, title_hint=hint)
+    if opp_word and not _has(low, "scout", "clash", "撞期", "calendar", "ics", "draft", "email") and (explicit_id or _has(low, "detail", "details", "card", "more about", "tell me about",
+                                         "詳情", "資料")):
+        return ShowOpportunityIntent(opp_id=explicit_id, title_hint=hint)
+    return None
+
+
 def _heuristic_route(text: str) -> IntentEnvelope:
     """Deterministic bilingual fallback router (no model, or the model call failed)."""
     low = text.lower()
@@ -226,6 +453,16 @@ def _heuristic_route(text: str) -> IntentEnvelope:
     def env(parsed: IntentUnion, conf: float = 0.85) -> IntentEnvelope:
         return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=conf)
 
+    if (check := detect_check_message_request(text)) is not None:
+        return env(check, 0.95)  # scanned by code only
+    if (forget := detect_forget_request(text)) is not None:
+        return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
+    if (timeline_req := detect_timeline_request(text)) is not None:
+        return env(timeline_req, 0.9)
+    if (ask_notes := detect_ask_notes(text, loose=True)) is not None:
+        return env(ask_notes, 0.9)  # a question about the owner's own notes
+    if _has(low, "audit", "查核", "審計") and explicit_id and not _has(low, *_COMPLIANCE_WORDS):
+        return env(ShowAuditIntent(item_id=explicit_id), 0.9)  # "audit #12" is one item, not the report
     if _has(low, "pcpd", "pdpo", "compliance", "audit", "privacy", "data protection", "data-protection",
             "合規", "私隱", "審計", "資料保障"):
         return env(ComplianceReportIntent(), 0.9)
@@ -238,6 +475,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
         return env(FinanceSummaryIntent(focus=focus), 0.9)
     if detect_send_request(text):
         return env(_send_intent_from_text(text, explicit_id))
+    if (settings_intent := _settings_route(text, low, explicit_id=explicit_id, hint=hint, course=course)) is not None:
+        return env(settings_intent, 0.9)
     if _has(low, "draft", "寫信", "草稿", "擬"):
         return env(StageDraftIntent(item_id=explicit_id, title_hint=hint, question=text[:400]))
     if _has(low, "calendar", "ics", "日曆", "日历", "行事曆"):
@@ -286,27 +525,43 @@ _HINT_STOPWORDS = frozenset("""
 a an the my me i to for of on in at by and or is it this that please pls can could would you help
 add put export calendar ics file draft email mail write reply ask asking question about mark done
 finished completed snooze remind later item task deadline due scout check link opportunity opp
+show view details detail card interested track status
+why where did get got source sources come came from which one say says said use keep trust go with take
+date dates email mail blackboard canvas moodle lms timetable page know that
 """.split())
 
 
+# Cantonese filler that says nothing about WHICH item ("用電郵個日期": use the email date)
+_ZH_FILLER = re.compile(r"電郵|郵件|信件|日期|日子|死線|限期|邊度|睇到|點解|點樣|星期[一二三四五六日天]|[用揀跟信個嘅嗰話係交咩呢呀啊]")
+
+
 def _hint_tokens(hint: str, course: str | None) -> list[str]:
+    hint = _ZH_FILLER.sub(" ", hint)
     toks = re.findall(r"[a-z0-9]+|[一-鿿]{2,}", hint.lower())
     course_low = (course or "").lower()
     return [t for t in toks if t not in _HINT_STOPWORDS and len(t) >= 3 and t != course_low
             and not (course_low and t in course_low)]
 
 
-def _pick_unique(rows: list[Any], tokens: list[str], hay) -> int | None:
-    """Best match must cover at least half the content tokens and be the only one at that score."""
+def _rid(r: Any) -> int:
+    return int(r["id"] if isinstance(r, sqlite3.Row) else r.id)
+
+
+def _pick_best(rows: list[Any], tokens: list[str], hay) -> list[Any]:
+    """Every row tied for best match, or [] when the best one covers less than half the content tokens."""
     if not tokens:
-        return int(rows[0]["id"] if isinstance(rows[0], sqlite3.Row) else rows[0].id) if len(rows) == 1 else None
+        return list(rows) if len(rows) == 1 else []
     scored = [(sum(1 for t in tokens if t in hay(r)), r) for r in rows]
     best = max((s for s, _ in scored), default=0)
-    winners = [r for s, r in scored if s == best]
-    if best < max(1, math.ceil(len(tokens) / 2)) or len(winners) != 1:
-        return None
-    w = winners[0]
-    return int(w["id"] if isinstance(w, sqlite3.Row) else w.id)
+    if best < max(1, math.ceil(len(tokens) / 2)):
+        return []
+    return [r for s, r in scored if s == best]
+
+
+def _pick_unique(rows: list[Any], tokens: list[str], hay) -> int | None:
+    """Best match must cover at least half the content tokens and be the only one at that score."""
+    winners = _pick_best(rows, tokens, hay)
+    return _rid(winners[0]) if len(winners) == 1 else None
 
 
 def resolve_item_id(conn: sqlite3.Connection, item_id: str | None, title_hint: str | None) -> int | None:
@@ -330,6 +585,36 @@ def resolve_item_id(conn: sqlite3.Connection, item_id: str | None, title_hint: s
     if not tokens and not course:
         return None
     return _pick_unique(rows, tokens, lambda r: f"{r['course'] or ''} {r['title']}".lower())
+
+
+def resolve_conflict_group(conn: sqlite3.Connection, item_id: str | None, title_hint: str | None) -> list[int]:
+    """The active deadline(s) a "why" / "use the email date" message is about.
+
+    A task whose sources disagree has two active items with the same title, so a plain title hint is
+    ambiguous. Here a tie is accepted only when every tied item is the same task (`same_task`); two
+    different tasks still give []. With no hint at all, the one task that has a conflict, if there is
+    exactly one."""
+    if item_id and str(item_id).strip().lstrip("#").isdigit():
+        iid = int(str(item_id).strip().lstrip("#"))
+        return [iid] if conn.execute("SELECT 1 FROM item WHERE id=? AND suspicious=0", (iid,)).fetchone() else []
+    rows = conn.execute(
+        "SELECT id, title, course, evidence_quote FROM item WHERE status='active' AND suspicious=0 "
+        "AND type='deadline' ORDER BY due_at IS NULL, due_at, id LIMIT 300").fetchall()
+    course_m = _COURSE_RE.search(title_hint or "")
+    course = re.sub(r"\s+", "", course_m.group(1)).upper() if course_m else None
+    if course:
+        rows = [r for r in rows if re.sub(r"\s+", "", (r["course"] or "")).upper() == course]
+    tokens = _hint_tokens(title_hint or "", course)
+    if rows and (tokens or course):
+        winners = _pick_best(rows, tokens, lambda r: f"{r['course'] or ''} {r['title']}".lower())
+        if winners and all(deadlines.same_task(winners[0]["title"], winners[0]["course"], w["title"], w["course"])
+                           for w in winners[1:]):
+            return [int(w["id"]) for w in winners]
+        return []
+    groups = {frozenset({int(r["id"]), *(c.other_item_id for c in deadlines.find_conflicts(conn, int(r["id"])))})
+              for r in rows}
+    groups = {g for g in groups if len(g) > 1}
+    return sorted(next(iter(groups))) if len(groups) == 1 else []
 
 
 def resolve_opp_id(conn: sqlite3.Connection, opp_id: str | None, title_hint: str | None) -> int | None:
@@ -370,6 +655,9 @@ class UnifiedChatService:
 
     async def parse_intent(self, user_text: str) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
+        if check is not None:
+            return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
         if detect_injection(user_text):
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
@@ -377,10 +665,33 @@ class UnifiedChatService:
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        detail = detect_personal_detail_statement(user_text)  # "my HKID is ...": saved by code, never routed
+        if detail is not None:
+            return IntentEnvelope(parsed=detail, reply_language=lang, confidence=1.0)
+        if personal_detail.contains_hkid_pattern(user_text):
+            # An ID number the owner did not label as a save command must not reach the model
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_ID_LOOKS_LIKE),
+                                  reply_language=lang, confidence=1.0)
         study = detect_study_command(user_text)  # owner's own words; hours and times never model-built
         if study is not None:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
+        choice = detect_resolve_conflict(user_text)  # "use the email date": the owner's words, never the model's
+        if choice is not None:
+            return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
+        forget = detect_forget_request(user_text)  # a delete is asked for in the owner's own words, never the model's
+        if forget is not None:
+            return IntentEnvelope(parsed=forget, reply_language=lang, confidence=1.0)
+        timeline_req = detect_timeline_request(user_text)
+        if timeline_req is not None:
+            return IntentEnvelope(parsed=timeline_req, reply_language=lang, confidence=1.0)
+        ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
+        if ask_notes is not None:
+            return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
+        if isinstance(envelope.parsed, ResolveConflictIntent):
+            envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
+        if isinstance(envelope.parsed, UpdateProfileIntent):
+            envelope = self._vet_profile_edit(envelope, user_text)
         if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
             # A clear "email X ..." request stays a send request whatever the model said; keep the
             # model's item pointer if it found one.
@@ -391,6 +702,25 @@ class UnifiedChatService:
                 title_hint=getattr(p, "title_hint", None) or _send_hint(user_text) or None,
                 question=user_text[:400]), reply_language=lang, confidence=envelope.confidence)
         return envelope
+
+    @staticmethod
+    def _vet_profile_edit(envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
+        """Keep a profile edit only if every field is allowed and every value is in the owner's own
+        words; otherwise answer with a fixed sentence and write nothing."""
+        p = envelope.parsed
+        assert isinstance(p, UpdateProfileIntent)
+        try:
+            raw = [profile_edit.Edit(p.field, p.value, p.add), *(profile_edit.Edit(e.field, e.value, e.add) for e in p.more)]
+            done = [profile_edit.normalize(e, user_text, email_ok=is_plain_address) for e in raw[:profile_edit.MAX_EDITS]]
+        except profile_edit.ProfileEditError as exc:
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=envelope.reply_language,
+                                                           clarification_prompt=str(exc)),
+                                  reply_language=envelope.reply_language, confidence=1.0)
+        first, rest = done[0], done[1:]
+        return IntentEnvelope(
+            parsed=UpdateProfileIntent(field=first.field, value=first.value, add=first.add,
+                                       more=[ProfileEdit(field=e.field, value=e.value, add=e.add) for e in rest]),
+            reply_language=envelope.reply_language, confidence=envelope.confidence)
 
     async def _route(self, user_text: str) -> IntentEnvelope:
         if self.llm is None:
@@ -417,6 +747,40 @@ class UnifiedChatService:
                     reply_language=lang, confidence=envelope.confidence)
         return envelope
 
+    @staticmethod
+    def _check_message(conn: sqlite3.Connection, intent: CheckMessageIntent) -> str:
+        """'Is this email safe?' Rules only (safety/phishing.py): pasted text or a stored message is scanned by
+        code, nothing is sent to the model, no link is opened. Host names are shown defanged."""
+        lang = intent.reply_language
+        zh = lang == "zh-HK"
+        if intent.text:
+            sender, subject, body, meta = phishing.parse_pasted(intent.text)
+            return phishing.chat_text(phishing.assess_message(sender, subject, body, meta), lang)
+        raw = str(intent.item_id or "").strip().lstrip("#")
+        if not raw.isdigit():
+            return ("請貼上封電郵嘅內容（最好連埋寄件人同主旨），或者話我知電郵項目嘅 #號碼，例如「check email #12」。"
+                    if zh else
+                    "Paste the email text under your question (with the From and Subject lines if you can), or give "
+                    "me the #number of one of its items, for example \"check email #12\".")
+        row = conn.execute("SELECT raw_item_id FROM item WHERE id = ?", (int(raw),)).fetchone()
+        mail = repo.raw_item_mail(conn, int(row["raw_item_id"])) if row else None
+        if mail is None:
+            return f"我搵唔到項目 #{raw}。" if zh else f"I cannot find item #{raw}."
+        if mail["kind"] not in MAIL_KINDS:
+            return (f"#{raw} 唔係來自電郵，所以我冇喺度檢查。" if zh else
+                    f"Item #{raw} did not come from an email, so I did not check it here.")
+        rid = int(mail["id"])
+        warnings = phishing.check_row(mail_warn.sender_of(mail["name"]), mail["title"], mail["body_text"],
+                                      mail["meta_json"])
+        head = f"#{raw} 「{messages.esc(mail['title'])[:80]}」" if zh else f"Email #{raw} \"{messages.esc(mail['title'])[:80]}\""
+        lines = [head, phishing.chat_text(warnings, lang)]
+        if mail["meta_json"] is None:
+            lines.append("呢封係舊郵件，冇儲存連結資料，我只可以睇內容文字。" if zh else
+                         "This email was collected before link checking existed, so I could only read its text, not its links.")
+        if repo.mail_warning_rows(conn, rid, include_dismissed=True) and not repo.mail_warning_rows(conn, rid):
+            lines.append("你之前已經標記呢封「冇問題」。" if zh else "You marked this email as fine earlier.")
+        return "\n".join(lines)
+
     # -- T2 target binding (called by the AG-UI router before signing) --
 
     async def resolve_t2_target(self, intent: IntentUnion) -> str | None:
@@ -429,6 +793,9 @@ class UnifiedChatService:
                 pid = intent.plan_id or study_flow.latest_proposed_plan_id(conn, now=self._now())
                 plan = repo.get_study_plan(conn, pid) if pid else None
                 return str(pid) if plan is not None and plan["status"] == "proposed" else None
+            if isinstance(intent, ForgetDataIntent):
+                plan = self._forget_plan(conn, intent)
+                return plan.target() if plan is not None else None
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
             elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
@@ -443,9 +810,62 @@ class UnifiedChatService:
         """Facts signed into the approval token; re-checked before the action runs."""
         if isinstance(intent, ExportStudyPlanIntent):
             return await asyncio.to_thread(self._bind_study_plan, target)
+        if isinstance(intent, ForgetDataIntent):
+            return await asyncio.to_thread(self._bind_forget, target)
         if not isinstance(intent, ScoutOpportunityIntent):
             return {}
         return await asyncio.to_thread(self._bind_scout_url, target)
+
+    def _plan_for_target(self, conn: sqlite3.Connection, target: str) -> mydata.DeletePlan | None:
+        scope, _, key = str(target).partition(":")
+        vault = self.open_vault() if scope == "personal_detail" else None
+        try:
+            return mydata.plan_delete(conn, scope, key, vault=vault)
+        finally:
+            if vault is not None:
+                vault.close()
+
+    def _forget_plan(self, conn: sqlite3.Connection, intent: ForgetDataIntent) -> mydata.DeletePlan | None:
+        """Find the ONE thing the owner's words name, or None (the card is then not made). Ids come
+        from the stored rows, never from the model."""
+        if intent.scope == "notes_index":
+            return self._plan_for_target(conn, "notes_index:all")
+        if intent.scope == "personal_detail":
+            return self._plan_for_target(conn, f"personal_detail:{intent.detail_key or ''}")
+        if intent.scope == "item":
+            raw = str(intent.item_id or "").strip().lstrip("#")
+            iid = int(raw) if raw.isdigit() else resolve_item_id(conn, None, intent.title_hint)
+            return self._plan_for_target(conn, f"item:{iid}") if iid is not None else None
+        hint = (intent.source_hint if intent.scope == "source" else intent.contact_hint) or ""
+        if intent.scope == "contact":
+            contacts = repo.list_contacts(conn)
+            if "@" in hint:
+                addr = hint.strip().strip("<>").lower()
+                return self._plan_for_target(conn, f"contact:{addr}") if any(c["address"] == addr for c in contacts) else None
+            exact = [c for c in contacts if c["name"].casefold() == hint.strip().casefold()]
+            if len(exact) == 1:
+                return self._plan_for_target(conn, f"contact:{exact[0]['address']}")
+            tokens = _hint_tokens(hint, None)
+            hits = [c for c in contacts if tokens and all(t in f"{c['name']} {c['address']}".lower() for t in tokens)]
+            return self._plan_for_target(conn, f"contact:{hits[0]['address']}") if len(hits) == 1 else None
+        sources = conn.execute("SELECT id, name FROM source ORDER BY id").fetchall()
+        if "@" in hint:
+            needle = hint.strip().strip("<>").lower()
+            hits = [r for r in sources if needle in r["name"].lower()]
+            sid = int(hits[0]["id"]) if len(hits) == 1 else None
+        else:
+            tokens = _hint_tokens(hint, None)
+            sid = _pick_unique(sources, tokens, lambda r: r["name"].lower()) if tokens else None
+        return self._plan_for_target(conn, f"source:{sid}") if sid is not None else None
+
+    def _bind_forget(self, target: str) -> dict[str, Any]:
+        """The exact ids, signed into the approval token: Approve deletes these and nothing else."""
+        conn = connect(self.db_path)
+        try:
+            plan = self._plan_for_target(conn, target)
+            return {"plan": plan.arguments() if plan is not None else {}}
+        finally:
+            conn.close()
 
     def _bind_study_plan(self, target: str) -> dict[str, Any]:
         conn = connect(self.db_path)
@@ -472,6 +892,8 @@ class UnifiedChatService:
         try:
             if isinstance(intent, ExportStudyPlanIntent):
                 return study_flow.describe_for_approval(conn, self.settings, int(target))
+            if isinstance(intent, ForgetDataIntent):
+                return self._describe_forget(conn, target)
             if isinstance(intent, ScoutOpportunityIntent):
                 opp = repo.get_opportunity(conn, int(target))
                 if opp is None:
@@ -488,6 +910,48 @@ class UnifiedChatService:
             return f"Make a calendar file (.ics) for {label}"
         finally:
             conn.close()
+
+    def _describe_forget(self, conn: sqlite3.Connection, target: str) -> str:
+        """What the approval card says: what goes, how many, and what stays. Mail-derived names are escaped."""
+        plan = self._plan_for_target(conn, target)
+        if plan is None:
+            return "Delete: nothing matches any more."
+        esc = messages.esc
+        lines = [f"Delete {esc(plan.label)}: {plan.counts_line()}. This cannot be undone."]
+        shown = plan.ids.get("item_ids", [])[:5]
+        if plan.scope == "source" and shown:
+            titles = "; ".join(f"#{r['id']} {esc(r['title'])}" for r in conn.execute(
+                f"SELECT id, title FROM item WHERE id IN ({','.join('?' * len(shown))}) ORDER BY id", shown))
+            lines.append(f"Items include: {titles}" + (" ..." if len(plan.ids["item_ids"]) > len(shown) else ""))
+        if plan.mute:
+            lines.append("I will also skip that sender from now on.")
+        if plan.scope == "item":
+            lines.append("The message body is erased; a blank row stays so the same mail is not read again.")
+        if plan.scope == "notes_index":
+            lines.append("Your notes files are not touched; the index is rebuilt on the next collect.")
+        return "\n".join(lines)
+
+    def _execute_forget(self, conn: sqlite3.Connection, target: str, arguments: dict[str, Any],
+                        now: datetime) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval, and deletes exactly the signed ids."""
+        plan_args = arguments.get("plan")
+        if not isinstance(plan_args, dict) or f"{plan_args.get('scope')}:{plan_args.get('key')}" != target:
+            return {"ok": False, "message": "The approval does not match this delete. Nothing was deleted."}
+        token_id = str(arguments.get("approval_token_id") or "")
+        vault = self.open_vault() if plan_args.get("scope") == "personal_detail" else None
+        try:
+            done = mydata.execute_delete(conn, vault, plan_args, now=now, tier="T2", mute_threshold=MUTE_AFTER,
+                                         run_ref=token_id or f"forget-{target}")
+        except mydata.DeleteError as exc:
+            return {"ok": False, "message": str(exc)}
+        finally:
+            if vault is not None:
+                vault.close()
+        action_id = repo.create_action(conn, kind="forget_data", payload={
+            "scope": done["scope"], "counts": done["counts"], "approval_token_id": token_id}, proposed_at=now)
+        repo.decide_action(conn, action_id, "approved", decided_at=now, result="deleted on owner approval")
+        return {"ok": True, "action_id": action_id, "counts": done["counts"],
+                "message": mydata.result_text(done["scope"], done["counts"])}
 
     # -- T2S: one email through the owner's Outlook --
 
@@ -837,16 +1301,81 @@ class UnifiedChatService:
                         skip=", ".join(intent_obj.add_skip) or None,
                         remove=", ".join(intent_obj.remove_terms) or None,
                         use_model=self.settings.llm_triage))
-                if intent_obj.digest_time:
-                    msgs.append(commands.cmd_routine(conn, self.settings, now=now, time=intent_obj.digest_time))
-                reply = "\n".join(msgs) or "No preference changes detected."
+                routine_args = {"time": intent_obj.digest_time, "days": intent_obj.digest_days,
+                                "window": intent_obj.window_days, "opps_days": intent_obj.opps_days}
+                if any(v is not None for v in routine_args.values()):
+                    # same function and audit as /routine; one validated save for all four fields
+                    msgs.append(commands.cmd_routine(conn, self.settings, now=now, **routine_args))
+                if not msgs:  # nothing to change: show the current routine, like /routine with no options
+                    msgs.append(commands.cmd_routine(conn, self.settings, now=now))
+                reply = "\n".join(msgs)
                 return IntentExecutionResult(
                     summary_text=reply,
                     card_tool_name="render_preferences_diff",
                     card_payload={"add_keep": intent_obj.add_keep, "add_skip": intent_obj.add_skip,
                                   "remove_terms": intent_obj.remove_terms, "digest_time": intent_obj.digest_time,
-                                  "message": reply},
+                                  "digest_days": intent_obj.digest_days, "window_days": intent_obj.window_days,
+                                  "opps_days": intent_obj.opps_days, "message": reply},
                 )
+
+            if isinstance(intent_obj, UpdateProfileIntent):
+                return self._text_result(self._apply_profile_edits(conn, intent_obj, now), "update_profile")
+
+            if isinstance(intent_obj, PauseAgentIntent):
+                msg = (commands.cmd_pause(conn, now=now) if intent_obj.paused
+                       else commands.cmd_resume(conn, now=now))
+                return self._text_result(msg, "pause" if intent_obj.paused else "resume")
+
+            if isinstance(intent_obj, AgentStatusIntent):
+                return self._text_result(commands.cmd_status(conn, self.settings), "status")
+
+            if isinstance(intent_obj, ShowDigestIntent):
+                # the same text as /digest and /weekly; it does not mark the scheduled send as done
+                text = (commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm)
+                        if intent_obj.kind == "weekly"
+                        else commands.cmd_digest(conn, self.settings, now=now, llm=self.llm))
+                return self._text_result(text, f"digest_{intent_obj.kind}")
+
+            if isinstance(intent_obj, (ShowOpportunityIntent, MarkInterestedIntent)):
+                oid = resolve_opp_id(conn, intent_obj.opp_id, intent_obj.title_hint)
+                if oid is None:
+                    return self._text_result(
+                        "Which opportunity do you mean? Give its #number from the opportunities list, or its name.",
+                        "opportunity")
+                if isinstance(intent_obj, ShowOpportunityIntent):
+                    return self._text_result(commands.cmd_opp(conn, oid), "opportunity")
+                return self._text_result(commands.cmd_interested(conn, oid, now=now), "interested")
+
+            if isinstance(intent_obj, ShowProfileIntent):
+                text = (commands.cmd_portfolio(conn) if intent_obj.kind == "portfolio"
+                        else commands.cmd_profile(conn))
+                return self._text_result(text, intent_obj.kind)
+
+            if isinstance(intent_obj, ShowSkippedIntent):
+                return self._text_result(commands.cmd_skipped(conn, self.settings, now=now), "skipped")
+
+            if isinstance(intent_obj, ShowAuditIntent):
+                raw = str(intent_obj.item_id or "").strip().lstrip("#")
+                # an explicit #number is audited whatever its status (suspicious items are the point)
+                iid = int(raw) if raw.isdigit() else self._lead_item(conn, intent_obj.title_hint)
+                if iid is None:
+                    return self._text_result("Which item should I audit? Give its #number, or its course code and title.",
+                                             "audit")
+                # provenance in plain words first, then any disagreeing sources, then the hash chain
+                return self._text_result(commands.cmd_audit(conn, iid, tz=self.settings.tz), "audit")
+
+            if isinstance(intent_obj, ResolveConflictIntent):
+                return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
+
+            if isinstance(intent_obj, CheckMessageIntent):
+                return self._text_result(self._check_message(conn, intent_obj), "check_message")
+
+            if isinstance(intent_obj, AskNotesIntent):
+                return self._ask_notes(conn, intent_obj)
+
+            if isinstance(intent_obj, ShowTimelineIntent):
+                return self._text_result(
+                    timeline.timeline_text(conn, self.settings, now=now, days=intent_obj.days), "timeline")
 
             if isinstance(intent_obj, SaveContactIntent):
                 if not is_plain_address(intent_obj.address):
@@ -858,6 +1387,9 @@ class UnifiedChatService:
                 return IntentExecutionResult(summary_text=msg, card_tool_name="render_status_pill",
                                              card_payload={"action": "save_contact", "message": msg})
 
+            if isinstance(intent_obj, SavePersonalDetailIntent):
+                return self._text_result(self._save_personal_detail(conn, intent_obj, now), "save_personal_detail")
+
             if isinstance(intent_obj, GeneralHelpIntent):
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,
@@ -868,6 +1400,299 @@ class UnifiedChatService:
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    # -- sensitive personal details (docs/FORM_FILL_SPEC.md section 3) --
+
+    def open_vault(self) -> Any:
+        """The private vault (data/finance.db), or None when this server must not hold personal
+        details (public sandbox) or the file cannot be opened."""
+        if not self.allow_network:  # False only in the public judge sandbox
+            return None
+        try:
+            return finance_db.connect(self.settings.finance_db_path)
+        except Exception:  # noqa: BLE001 - never surface paths or key errors
+            return None
+
+    def _save_personal_detail(self, conn: sqlite3.Connection, intent: SavePersonalDetailIntent,
+                              now: datetime) -> str:
+        """Save one detail the owner typed. The reply and the audit row hold the key and a masked
+        value only; an invalid value gets a fixed sentence that does not repeat it."""
+        vault = self.open_vault()
+        if vault is None:
+            return "Personal details are off in the public sandbox." if not self.allow_network else _VAULT_CLOSED
+        try:
+            masked = finance_db.set_personal_detail(vault, intent.key, intent.value, now)
+        except personal_detail.PersonalDetailError as exc:
+            return str(exc)
+        finally:
+            vault.close()
+        repo.audit(conn, "owner", "personal_detail", {"key": intent.key}, now=now)
+        title = personal_detail.TITLES.get(intent.key, intent.key).lower()
+        msg = (f"Saved your {title} as {masked}. It stays in the private vault on this PC; "
+               "only the masked form is ever shown.")
+        if intent.extra:
+            msg += " I took the first detail only; send the others one at a time."
+        return msg
+
+    def personal_details_view(self) -> list[dict[str, Any]]:
+        """Every key with its masked value (or None). Safe for an API response."""
+        vault = self.open_vault()
+        saved: dict[str, dict[str, str]] = {}
+        if vault is not None:
+            try:
+                saved = finance_db.masked_personal_details(vault)
+            finally:
+                vault.close()
+        return [{"key": k, "label": personal_detail.TITLES[k], "hint": personal_detail.HINTS[k],
+                 "saved": k in saved, "masked": saved[k]["masked"] if k in saved else None,
+                 "updated_at": saved[k]["updated_at"] if k in saved else None}
+                for k in personal_detail.KEYS]
+
+    def set_personal_detail_value(self, key: str, value: str) -> str:
+        """Save from Settings. Returns the masked value; raises PersonalDetailError (fixed text)."""
+        vault = self.open_vault()
+        if vault is None:
+            raise personal_detail.PersonalDetailError(_VAULT_CLOSED)
+        now = self._now()
+        try:
+            masked = finance_db.set_personal_detail(vault, key, value, now)
+        finally:
+            vault.close()
+        conn = connect(self.db_path)
+        try:
+            repo.audit(conn, "owner", "personal_detail", {"key": key}, now=now)
+        finally:
+            conn.close()
+        return masked
+
+    def delete_personal_detail_value(self, key: str) -> bool:
+        vault = self.open_vault()
+        if vault is None:
+            return False
+        now = self._now()
+        try:
+            gone = finance_db.delete_personal_detail(vault, key)
+        finally:
+            vault.close()
+        if gone:
+            conn = connect(self.db_path)
+            try:
+                repo.audit(conn, "owner", "personal_detail_delete", {"key": key}, now=now)
+            finally:
+                conn.close()
+        return gone
+
+    # -- fill an uploaded PDF form (docs/FORM_FILL_SPEC.md sections 1, 2 and 4) --
+
+    def _form_values(self, conn: sqlite3.Connection) -> dict[str, str]:
+        """RAW values by key: the profile table plus the vault. In-process only; callers must never
+        return, log or prompt with this dict."""
+        profile = repo.get_profile(conn)
+        values = {k: str(profile[k]).strip() for k in form_fill.PLAIN_KEYS if str(profile.get(k) or "").strip()}
+        vault = self.open_vault()
+        if vault is not None:
+            try:
+                values.update({k: v for k, v in finance_db.get_personal_details(vault).items() if v.strip()})
+            except Exception:  # noqa: BLE001 - the sensitive boxes simply stay blank
+                pass
+            finally:
+                vault.close()
+        return values
+
+    def stage_form_upload(self, data: bytes, filename: str, broker: ApprovalBroker) -> dict[str, Any]:
+        """Analyse an uploaded PDF and, when something can be filled, stage one signed T2 card.
+
+        Raises ValueError (an owner-facing reason) for a file that must be refused. The result holds
+        labels and masked values only; the PDF is stored blank and the filled copy is never stored."""
+        now = self._now()
+        name = form_fill.sanitize_upload_name(filename)
+        analysis = form_fill.analyse_pdf(data)
+        if analysis.suspicious:
+            return {"ok": False, "reason": "suspicious", "message": form_fill.SUSPICIOUS_LINE, "card": None}
+        if not analysis.fillable:
+            return {"ok": True, "reason": "no_fields", "message": form_fill.checklist_text(analysis),
+                    "checklist": analysis.checklist, "secret_warning": bool(analysis.secret_labels), "card": None}
+        conn = connect(self.db_path)
+        try:
+            repo.purge_form_uploads(conn, now=now)
+            values = self._form_values(conn)
+            plan = form_fill.build_plan(analysis, form_fill.map_fields(analysis, self.llm), values)
+            summary = form_fill.public_summary(analysis, plan)
+            if not plan.items:
+                msg = (f"This form has {analysis.total_fields} fields, but I have none of your saved details "
+                       "that fit them. Add them in Settings, Personal details, or tell me in chat "
+                       "(for example \"my name is ...\").")
+                if plan.blank:
+                    msg += "\nLeft blank (you fill these): " + ", ".join(plan.blank[:25])
+                if analysis.secret_labels:
+                    msg += "\n" + form_fill.SECRET_WARNING
+                return {"ok": True, "reason": "nothing_to_fill", "message": msg, "card": None, "summary": summary}
+            sha = hashlib.sha256(data).hexdigest()
+            form_id = repo.insert_form_upload(conn, sha256=sha, filename=name, pdf=data, now=now)
+            proposal = broker.propose(
+                action_type="fill_form", target=str(form_id),
+                arguments={"sha256": sha, "plan": plan.args(), "values_hash": form_fill.values_hash(plan.items)},
+                diff_summary=form_fill.card_text(analysis, plan))
+            return {
+                "ok": True, "reason": "staged", "form_id": form_id, "summary": summary,
+                "message": "I staged this form for your approval. Review the card and click Approve to continue.",
+                "card": {"tier": "T2", "token_id": proposal.token_id, "signature": proposal.signature,
+                         "action_type": proposal.action_type, "target": proposal.target,
+                         "arguments": proposal.arguments, "diff_summary": proposal.diff_summary,
+                         "expires_at": proposal.expires_at, "require_diff_ack": proposal.require_diff_ack},
+            }
+        finally:
+            conn.close()
+
+    def _execute_fill_form(self, conn: sqlite3.Connection, tid: int, arguments: dict[str, Any],
+                           now: datetime) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval. Re-checks the upload, the form and the
+        stored details, writes the copy in memory and returns it; it is never stored."""
+        def refuse(msg: str) -> dict[str, Any]:
+            return {"ok": False, "form_id": tid, "message": msg}
+
+        row = repo.get_form_upload(conn, tid)
+        if row is None:
+            return refuse("I no longer have that form. Upload it again.")
+        if row["sha256"] != arguments.get("sha256"):
+            return refuse("The approval does not match this form. Upload it again.")
+        if row["status"] != "analysed":
+            return refuse("That form was already filled or has expired. Upload it again.")
+        if datetime.fromisoformat(row["uploaded_at"]) < now - timedelta(days=repo.FORM_UPLOAD_KEEP_DAYS):
+            repo.claim_form_upload(conn, tid, from_status="analysed", to_status="expired")
+            return refuse("That upload has expired. Upload it again.")
+        pdf = bytes(row["pdf"])
+        if hashlib.sha256(pdf).hexdigest() != row["sha256"]:
+            return refuse("The stored form no longer matches. Upload it again.")
+        try:
+            analysis = form_fill.analyse_pdf(pdf)
+        except ValueError as exc:
+            return refuse(str(exc))
+        if analysis.suspicious or not analysis.fillable:
+            return refuse("This form can't be filled safely. Nothing was written.")
+
+        by_name = {f.field_name: f for f in analysis.fields}
+        values = self._form_values(conn)
+        items: list[form_fill.PlanItem] = []
+        for entry in arguments.get("plan") or []:
+            if not (isinstance(entry, (list, tuple)) and len(entry) == 2):
+                return refuse("The approval does not match this form. Upload it again.")
+            fname, key = str(entry[0]), str(entry[1])
+            ff = by_name.get(fname)
+            if ff is None or ff.secret or key not in form_fill.ALLOWED_KEYS:
+                return refuse("The approval does not match this form. Upload it again.")
+            stored = (values.get(key) or "").strip()
+            written = form_fill.format_value(key, stored, ff) if stored else None
+            if written is None:
+                return refuse(_DETAILS_CHANGED)
+            items.append(form_fill.PlanItem(field_name=fname, label=ff.label, key=key, value=written))
+        if not items or form_fill.values_hash(items) != arguments.get("values_hash"):
+            return refuse(_DETAILS_CHANGED)
+
+        try:
+            filled = form_fill.fill_pdf(pdf, {i.field_name: i.value for i in items})
+        except Exception:  # noqa: BLE001 - never echo library errors
+            return refuse("I could not write into that PDF. Nothing was changed.")
+        if not repo.claim_form_upload(conn, tid, from_status="analysed", to_status="filled"):
+            return refuse("That form was already filled. Upload it again.")
+        token_id = str(arguments.get("approval_token_id") or "")
+        action_id = repo.create_action(conn, kind="fill_form", payload={
+            "form_id": tid, "sha256": row["sha256"], "approval_token_id": token_id,
+            "fields": [{"field": i.field_name, "key": i.key} for i in items],  # names and keys, never values
+        }, proposed_at=now)
+        repo.decide_action(conn, action_id, "approved", decided_at=now, result=f"filled {len(items)} fields")
+        repo.append_audit_chain(conn, run_id=token_id or f"action-{action_id}", node_name="fill_form", tier="T2",
+                                status="ok", now=now)
+        return {"ok": True, "form_id": tid, "action_id": action_id, "filled_count": len(items),
+                "filename": form_fill.output_filename(row["filename"]),
+                "pdf_base64": base64.b64encode(filled).decode("ascii"),
+                "message": form_fill.FILLED_MESSAGE}
+
+    def _lead_item(self, conn: sqlite3.Connection, title_hint: str | None) -> int | None:
+        """The item a "why is this due ...?" question is about. If several sources disagree about the
+        task, the one the agent trusts most (highest authority, then lowest id): the card lists the rest."""
+        group = resolve_conflict_group(conn, None, title_hint)
+        if group:
+            return min(group, key=lambda i: (-(repo.item_provenance(conn, i) or {"authority": 0})["authority"], i))
+        return resolve_item_id(conn, None, title_hint)
+
+    def _resolve_conflict(self, conn: sqlite3.Connection, intent: ResolveConflictIntent, now: datetime) -> str:
+        """T1. Keep one of the ids that really conflict; the rest become done (never deleted)."""
+        tz = self.settings.tz
+        base = resolve_conflict_group(conn, intent.item_id, intent.title_hint)
+        if not base:
+            return "Which deadline do you mean? Give its #number, or its course code and title."
+        ids = set(base)
+        for i in base:
+            ids |= {c.other_item_id for c in deadlines.find_conflicts(conn, i, tz=tz)}
+        if len(ids) < 2:
+            return "No sources disagree about that item, so there is nothing to choose."
+        keep: int | None = None
+        if intent.keep_item_id and str(intent.keep_item_id).strip().lstrip("#").isdigit():
+            keep = int(str(intent.keep_item_id).strip().lstrip("#"))
+            if keep not in ids:
+                return "That is not one of the items whose dates disagree. Say \"why\" to see them."
+        elif intent.keep_source:
+            matches = [i for i in sorted(ids)
+                       if (repo.item_provenance(conn, i) or {}).get("source_group") == intent.keep_source]
+            if len(matches) != 1:
+                return ("I could not tell which date you mean from that. Say \"why\" to see both, "
+                        "then \"use #<number>\".")
+            keep = matches[0]
+        if keep is None:
+            return "Which date should I keep? Say \"use the email date\", or \"use #<number>\"."
+        return commands.cmd_resolve_conflict(conn, keep, keep, now=now, tz=tz)
+
+    @staticmethod
+    def _text_result(text: str, action: str) -> IntentExecutionResult:
+        """A ready-made text answer (the same text the slash command sends)."""
+        return IntentExecutionResult(summary_text=text, card_tool_name="render_status_pill",
+                                     card_payload={"action": action, "message": text})
+
+    def _apply_profile_edits(self, conn: sqlite3.Connection, intent: UpdateProfileIntent, now: datetime) -> str:
+        """Validate every edit first, then write all (or none). The audit row names the fields only."""
+        try:
+            edits = [profile_edit.normalize(profile_edit.Edit(e.field, e.value, e.add), None, email_ok=is_plain_address)
+                     for e in (intent, *intent.more)]
+        except profile_edit.ProfileEditError as exc:
+            return str(exc)
+        current = repo.get_profile(conn)
+        updates: dict[str, str] = {}
+        for e in edits:
+            updates[e.field] = (profile_edit.merge_interests(current.get("interests", ""), e.value, e.add)
+                                if e.field == "interests" else e.value)
+        repo.set_profile(conn, updates)
+        rescore_all(conn)
+        for field in updates:
+            repo.audit(conn, "owner", "profile", {"field": field}, now=now)
+        saved = ", ".join(f"{k} = {v}" for k, v in updates.items())
+        return f"Saved: {saved}. Opportunity fit scores updated."
+
+    def _ask_notes(self, conn: sqlite3.Connection, intent: AskNotesIntent) -> IntentExecutionResult:
+        """Answer from the notes index: passages found by code, an answer only if the model's text is grounded
+        in the passages it cites (pipeline/notes_answer.py). Locations are file names relative to the notes
+        folder, never absolute paths."""
+        reply = notes_answer.ask_notes(conn, self.settings.notes_dir is not None, self.llm, intent.question)
+        return IntentExecutionResult(
+            summary_text=reply.message, card_tool_name="render_notes_card",
+            card_payload={"question": intent.question, "status": reply.status, "answer": reply.answer,
+                          "passages": reply.passages, "reason": reply.reason},
+            state_snapshot={"note_passages": len(reply.passages)})
+
+    def notes_locations_text(self, question: str) -> str:
+        """Discord with NOTES_IN_DISCORD=true: file name and location only. No snippet, no answer, no model."""
+        conn = connect(self.db_path)
+        try:
+            if self.settings.notes_dir is None:
+                return notes_answer.NOT_SET_UP
+            found = notes_cortex.search_passages(conn, question, notes_answer.TOP_K)
+        finally:
+            conn.close()
+        if not found:
+            return notes_answer.NOTHING_FOUND
+        lines = ["Matches in your notes (open the desktop app to read them):"]
+        lines += [f"\u2022 {messages.esc(p.file_name)} \u2014 {p.location}" for p in found]
+        return "\n".join(lines)
 
     def _note_hits(self, conn: sqlite3.Connection, query: str) -> list[dict[str, str]] | None:
         """Notes matches as plain data (title, file name, snippet), or None when notes are not set up.
@@ -912,6 +1737,12 @@ class UnifiedChatService:
 
     def _execute_t2_sync(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Acts on the signed `target` id only; arguments add wording, never pick the item."""
+        if action_type == "forget_data":  # its target is "scope:key", not a bare id
+            conn = connect(self.db_path)
+            try:
+                return self._execute_forget(conn, str(target), arguments, self._now())
+            finally:
+                conn.close()
         if not str(target).isdigit():
             return {"ok": False, "message": "Approval target is not a stored id."}
         tid = int(target)
@@ -927,6 +1758,9 @@ class UnifiedChatService:
 
             if action_type == "send_email":
                 return self._execute_send(conn, tid, arguments, now)
+
+            if action_type == "fill_form":
+                return self._execute_fill_form(conn, tid, arguments, now)
 
             if action_type == "export_study_plan":
                 if arguments.get("plan_id") != tid:

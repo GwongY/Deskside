@@ -1,0 +1,121 @@
+"""Message warnings at ingest and on show (docs/TRUST_UPGRADES_SPEC.md U3).
+
+`scan_page` runs `safety/phishing.assess_message` for each new mail and stores only the codes
+(`mail_warning`). A HIGH warning marks the items made from that mail `suspicious`, which the digest,
+calendar export and the emailed-question path already skip. Nothing here fetches a link, opens an
+attachment, unsubscribes, replies, reports or deletes mail.
+
+The sentence the owner reads is rebuilt from the stored message each time (`warnings_for_raw`), so no mail
+text is kept twice. If the body has since been blanked by retention, the code's own generic sentence is used.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+from secretary.collectors.base import FetchedPage
+from secretary.safety import phishing
+from secretary.safety.phishing import MailWarning
+from secretary.store import repo
+
+
+def sender_of(source_name: str) -> str:
+    """'outlook:Name <a@b>' -> 'Name <a@b>'."""
+    return source_name.split(":", 1)[-1] if ":" in source_name else source_name
+
+
+def scan_page(conn: sqlite3.Connection, raw_item_id: int, page: FetchedPage, *, now: datetime) -> list[MailWarning]:
+    """Assess one newly stored mail and keep the codes. Never raises: a failed scan must not stop collection."""
+    try:
+        warnings = phishing.assess_message(sender_of(page.source_name), page.title, page.body_text, page.meta)
+        if not warnings:
+            return []
+        repo.add_mail_warnings(conn, raw_item_id, [(w.code, w.severity) for w in warnings], now=now)
+        repo.audit(conn, "collector", "mail_warning",
+                   {"raw_item_id": raw_item_id, "codes": [w.code for w in warnings],
+                    "high": phishing.has_high(warnings)}, now=now)
+        return warnings
+    except Exception as e:  # noqa: BLE001 - type only: messages may quote mail text
+        repo.audit(conn, "collector", "mail_warning_error", {"raw_item_id": raw_item_id, "error": type(e).__name__},
+                   now=now)
+        return []
+
+
+def apply_to_items(conn: sqlite3.Connection, raw_item_id: int) -> int:
+    """Hold the items made from a message that has an open HIGH warning. Returns how many were marked."""
+    if repo.has_high_mail_warning(conn, raw_item_id):
+        return repo.mark_items_suspicious_for_raw(conn, raw_item_id)
+    return 0
+
+
+def warnings_for_raw(conn: sqlite3.Connection, raw_item_id: int, *, include_dismissed: bool = False) -> list[MailWarning]:
+    """The open warnings of one stored message, with their sentences rebuilt from the message itself."""
+    rows = repo.mail_warning_rows(conn, raw_item_id, include_dismissed=include_dismissed)
+    if not rows:
+        return []
+    mail = repo.raw_item_mail(conn, raw_item_id)
+    fresh: dict[str, MailWarning] = {}
+    if mail is not None:
+        try:
+            fresh = {w.code: w for w in phishing.check_row(sender_of(mail["name"]), mail["title"], mail["body_text"],
+                                                           mail["meta_json"])}
+        except Exception:  # noqa: BLE001
+            fresh = {}
+    out = [fresh.get(r["code"]) or phishing.generic_warning(r["code"]) for r in rows]
+    return phishing.sort_warnings(w for w in out if w is not None)
+
+
+def link_hosts(meta_json: str | None, limit: int = 6) -> list[str]:
+    """Distinct link host names recorded for a mail (names only, never a full link)."""
+    if not meta_json:
+        return []
+    try:
+        meta = json.loads(meta_json)
+    except ValueError:
+        return []
+    hosts: list[str] = []
+    for lk in (meta.get("links") if isinstance(meta, dict) and isinstance(meta.get("links"), list) else []):
+        h = phishing.clean_host(lk.get("host") if isinstance(lk, dict) else "")
+        if h and h not in hosts:
+            hosts.append(h)
+    return hosts[:limit]
+
+
+def _api(w: MailWarning) -> dict[str, str]:
+    en, zh = phishing.render(w, "en"), phishing.render(w, "zh-HK")
+    return {"code": w.code, "severity": w.severity, "headline": en["headline"], "headline_zh": zh["headline"],
+            "reason": en["reason"], "reason_zh": zh["reason"], "evidence": en["evidence"]}
+
+
+def warned_mails(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
+    """Messages with an open warning, for the dashboard. Untrusted strings (title, sender, evidence) are sent
+    as plain text and shown with textContent."""
+    out: list[dict[str, Any]] = []
+    for rid in repo.warned_raw_item_ids(conn, limit=limit):
+        mail = repo.raw_item_mail(conn, rid)
+        if mail is None:
+            continue
+        ws = warnings_for_raw(conn, rid)
+        if not ws:
+            continue
+        items = [int(r[0]) for r in conn.execute("SELECT id FROM item WHERE raw_item_id = ? ORDER BY id", (rid,))]
+        out.append({"raw_item_id": rid, "title": mail["title"][:200], "sender": sender_of(mail["name"])[:200],
+                    "received": mail["fetched_at"], "severity": ws[0].severity, "item_ids": items,
+                    "link_hosts": link_hosts(mail["meta_json"]), "warnings": [_api(w) for w in ws]})
+    return out
+
+
+def dismiss(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime, actor: str = "owner") -> dict[str, Any] | None:
+    """'This is fine': owner override for ONE message. Audited with ids and codes only. None = nothing to dismiss."""
+    rows = repo.mail_warning_rows(conn, raw_item_id)
+    if not rows:
+        return None
+    codes = [r["code"] for r in rows]
+    dismissed, released = repo.dismiss_mail_warnings(conn, raw_item_id, now=now)
+    repo.audit(conn, actor, "mail_warning_dismissed",
+               {"raw_item_id": raw_item_id, "codes": codes, "items_released": released}, now=now)
+    repo.append_audit_chain(conn, run_id=f"mail-warning-{raw_item_id}", node_name="mail_warning_dismissed",
+                            tier="T1", status="ok", now=now)
+    return {"raw_item_id": raw_item_id, "dismissed": dismissed, "items_released": released}

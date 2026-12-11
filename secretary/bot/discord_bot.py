@@ -19,9 +19,12 @@ from secretary.bot import commands
 from secretary.bot.action_buttons import ActionButton, action_view
 from secretary.bot.buttons import FixDateModal, ItemButton, item_view
 from secretary.bot.messages import fit_message
+from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, say
+from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.llm.factory import make_llm
+from secretary.collectors.notes_cortex import sync_notes
 from secretary.pipeline.collect import collect_all
 from secretary.store import repo
 from secretary.store.db import connect
@@ -61,11 +64,20 @@ COMMAND_NAMES = (
 NOT_AUTHORISED = "Not authorised."
 
 
+def _is_pdf_attachment(attachment) -> bool:
+    """A PDF by its declared type or name; the file itself is never fetched."""
+    ctype = str(getattr(attachment, "content_type", "") or "").lower()
+    name = str(getattr(attachment, "filename", "") or "").lower()
+    return ctype.startswith("application/pdf") or name.endswith(".pdf")
+
+
 class SecretaryBot(discord.Client):
     def __init__(self, settings: Settings, llm: JsonLLM, *,
                  now_fn: Callable[[], dt.datetime] | None = None) -> None:
         intents = discord.Intents.none()
         intents.guilds = True  # no privileged intents
+        intents.dm_messages = True  # plain-words DMs; message_content stays off (DMs and @mentions still carry text)
+        intents.guild_messages = True  # so an @mention in a server reaches on_message
         super().__init__(intents=intents)
         self.settings = settings
         self.llm = llm
@@ -73,6 +85,10 @@ class SecretaryBot(discord.Client):
         self._sleep = asyncio.sleep
         self.tree = app_commands.CommandTree(self)
         self._register_commands()
+        self.chat = UnifiedChatService(settings.db_path, settings, llm=llm)  # the dashboard's own router
+        self.natural = NaturalChat(settings, self.chat)
+        self._rate = RateLimiter()
+        self._rate_notified = False
 
         async def collect_body() -> None:
             await self._guarded("collect", self._collect_tick)
@@ -383,6 +399,60 @@ class SecretaryBot(discord.Client):
             else:
                 await interaction.followup.send(text, ephemeral=True)
 
+    # ---- plain-words chat -------------------------------------------------
+    def _mention_text(self, message) -> str | None:
+        """The message text without the bot @mention, or None for a server message not aimed at the bot."""
+        bot_id = self.user.id if self.user is not None else None
+        text = message.content or ""
+        if message.guild is None:
+            return text
+        if bot_id is None or not any(getattr(m, "id", None) == bot_id for m in message.mentions):
+            return None
+        return text.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
+
+    async def on_message(self, message) -> None:
+        if message.author.bot or (self.user is not None and message.author.id == self.user.id):
+            return
+        text = self._mention_text(message)
+        if text is None:
+            return
+        if not commands.is_owner(message.author.id, self.settings):
+            log.warning("Ignored message from non-owner user id %s", message.author.id)
+            return
+        if any(_is_pdf_attachment(a) for a in getattr(message, "attachments", None) or ()):
+            # A form can hold an HKID and Discord is a cloud service: never read or download it.
+            target = message.channel if message.guild is None else message.author
+            await target.send(say("form", "en"), allowed_mentions=NO_MENTIONS)
+            return
+        text = " ".join(text.split())[:MAX_INPUT_CHARS]
+        if not text:
+            return
+        if not self._rate.allow():
+            if not self._rate_notified:
+                self._rate_notified = True
+                await message.channel.send(say("slow", "zh-HK" if any("一" <= c <= "鿿" for c in text) else "en"))
+            return
+        self._rate_notified = False
+        # a server message is answered in the owner's DMs: private data must not land in a channel
+        target = message.channel if message.guild is None else message.author
+        try:
+            async with message.channel.typing():
+                reply = await self.natural.respond(text)
+        except Exception as e:  # noqa: BLE001 - type only: messages may hold private text
+            log.error("natural-language message failed: %s", type(e).__name__)
+            await target.send(say("error", "en"))
+            return
+        kwargs: dict = {"allowed_mentions": NO_MENTIONS}
+        if reply.view is not None:
+            kwargs["view"] = reply.view
+        if reply.file is not None:
+            kwargs["file"] = discord.File(io.BytesIO(reply.file[0]), filename=reply.file[1])
+        sent = await target.send(reply.text, **kwargs)
+        if reply.view is not None and hasattr(reply.view, "message"):
+            reply.view.message = sent
+        if message.guild is not None:
+            await message.channel.send(say("guild", "en"))
+
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
         user = await self.fetch_user(self.settings.discord_owner_id)
@@ -496,6 +566,7 @@ class SecretaryBot(discord.Client):
                     return []
                 tz = self.settings.tz
                 return ([("login", t, []) for t in commands.login_alert_texts(conn, stats, now=now)]
+                        + [("phish", t, ids) for t, ids in commands.mail_warning_alert_texts(conn, now=now, tz=tz)]
                         + [("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)]
                         + [("urgent", t, ids) for t, ids in commands.urgent_alert_text(conn, now=now, tz=tz)])
             finally:
@@ -506,13 +577,18 @@ class SecretaryBot(discord.Client):
             try:
                 if kind == "moved":
                     repo.mark_move_alerted(conn, ids, now=now)
+                elif kind == "phish":  # ids are message ids here, not item ids; the audit row counts the day's DMs
+                    for rid in ids:
+                        repo.mark_mail_warnings_alerted(conn, rid, now=now)
+                        repo.audit(conn, "bot", "mail_warning_dm", {"raw_item_id": rid}, now=now)
                 else:
                     repo.mark_alerted(conn, ids, now=now)
             finally:
                 conn.close()
 
         for kind, text, ids in await asyncio.to_thread(build):
-            await self._dm_owner(text, item_view(ids))  # mark alerted only after this message was sent
+            # mark alerted only after this message was sent; a phishing DM has no item buttons
+            await self._dm_owner(text, None if kind == "phish" else item_view(ids))
             await asyncio.to_thread(mark, kind, ids)
 
     async def _digest_tick(self) -> None:
@@ -535,6 +611,9 @@ class SecretaryBot(discord.Client):
         if weekly:
             await self._dm_owner(weekly)
 
+    async def _index_notes(self) -> None:
+        await asyncio.to_thread(sync_notes, self.settings)
+
     async def _guarded(self, name: str, tick: Callable) -> None:
         try:
             await tick()
@@ -544,6 +623,8 @@ class SecretaryBot(discord.Client):
     async def setup_hook(self) -> None:
         self.add_dynamic_items(ItemButton, ActionButton)  # buttons on old messages keep working after a restart
         await self.tree.sync()
+        if self.settings.notes_dir is not None:  # index the notes folder at start without blocking the loop
+            self._notes_task = asyncio.create_task(self._guarded("notes", self._index_notes))
         self.collect_loop.before_loop(self.wait_until_ready)
         self.digest_loop.before_loop(self.wait_until_ready)
         self.collect_loop.start()

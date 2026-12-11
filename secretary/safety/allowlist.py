@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunsplit
 
 _IPV4_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _IPV6_ULA = ipaddress.ip_network("fc00::/7")
@@ -93,3 +93,18 @@ def is_allowed_url(url: str, allowlist: tuple[str, ...] = ALLOWED_PATTERNS) -> b
         return False
     except Exception:
         return False
+
+
+def read_url(url: str) -> tuple[str, str, str, dict[str, list[str]]]:
+    """(scheme, host, path, query parameters) read out of the text of a link. Nothing is fetched.
+
+    A malformed link reads as ('', '', '', {}). Used by safety/phishing.py so that module needs no urllib."""
+    try:
+        parts = urlsplit(url.strip())
+        return parts.scheme.lower(), (parts.hostname or "").lower(), parts.path, parse_qs(parts.query)
+    except ValueError:
+        return "", "", "", {}
+
+
+def unquote_url(text: str) -> str:
+    return unquote(text)

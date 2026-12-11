@@ -110,6 +110,9 @@ Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Benchmarks: `eval/model_co
    `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
    `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort`, `/studyprefs`, `/profile`, `/portfolio`,
    `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`.
+   You can just DM me in plain words, e.g. 'what's due this week', 'snooze the lab report till Friday',
+   '每日摘要改做平日' (the same chat as the desktop Ask box; staged actions still need an Approve tap, and
+   email is only sent from the desktop app).
    Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 

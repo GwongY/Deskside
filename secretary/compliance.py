@@ -23,7 +23,12 @@ from secretary.store import finance_db, repo
 # Every action kind the agent can record. T2: staged on this PC, owner-approved, nothing sent.
 # create_draft: the finance pipeline's text-only bank query (agents/state.ProposedAction), never sent.
 # export_study_plan: a study plan as an .ics file for the owner to import (docs/STUDY_PLAN_SPEC.md).
-KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft", "export_study_plan"})
+# fill_form: a filled copy of an uploaded PDF form, built in memory for the owner to sign and submit
+# himself (docs/FORM_FILL_SPEC.md); the action row holds field names and keys, never values.
+# export_my_data: the owner's own data file from "My data" (docs/TRUST_UPGRADES_SPEC.md U2); the row holds
+# byte and row counts, never contents. forget_data: an owner-approved local delete from chat (ids and counts).
+KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft", "export_study_plan",
+                                   "fill_form", "export_my_data", "forget_data"})
 # T2S: one email through the owner's Outlook, each with its own signed approval.
 KNOWN_T2S_ACTION_KINDS = frozenset({"send_email"})
 RETENTION_PLACEHOLDER = "[REDACTED_BY_RETENTION_TTL]"
@@ -54,6 +59,8 @@ def _send_violations(conn: sqlite3.Connection, max_per_day: int, tz) -> list[str
     """Every recorded email send must carry the evidence of the T2S rules."""
     bad: list[str] = []
     per_day: dict[str, int] = {}
+    # a source item the owner deleted himself (My data) is gone, not untrusted
+    owner_deleted_data = conn.execute("SELECT 1 FROM audit WHERE event = 'my_data_delete' LIMIT 1").fetchone() is not None
     for r in conn.execute("SELECT id, payload_json, decision, executed_at FROM action WHERE kind = 'send_email'"):
         try:
             p = json.loads(r["payload_json"])
@@ -69,7 +76,7 @@ def _send_violations(conn: sqlite3.Connection, max_per_day: int, tz) -> list[str
         if not recipients or any(sources.get(a) not in ("typed", "contact") for a in recipients):
             bad.append(f"#{r['id']}:recipient_not_owner_sourced")
         item = conn.execute("SELECT suspicious FROM item WHERE id = ?", (p.get("item_id"),)).fetchone()
-        if item is None or item["suspicious"]:
+        if (item is None and not owner_deleted_data) or (item is not None and item["suspicious"]):
             bad.append(f"#{r['id']}:untrusted_source_item")
         if r["executed_at"]:
             day = datetime.fromisoformat(r["executed_at"]).astimezone(tz).date().isoformat()
@@ -145,7 +152,8 @@ def build_compliance_report(
             "passed": bool(vault_ok),
             "evidence": (
                 f"db_present={vstatus['db_present']}, encrypted_at_rest={vstatus['encrypted_at_rest']}, "
-                f"key_protection={vstatus['key_protection']}, dpapi_evidence={vstatus['evidence_sealed_dpapi']}"
+                f"key_protection={vstatus['key_protection']}, dpapi_evidence={vstatus['evidence_sealed_dpapi']}, "
+                f"personal_details_saved={vstatus['personal_details']}"  # a count only
             ),
         },
         {
@@ -202,15 +210,22 @@ def prune_expired_raw_bodies(
 ) -> int:
     """DPP 2 retention: blank raw_item.body_text older than retention_days.
 
-    Hashes, titles and extracted items (with their short evidence quotes) are kept.
+    Hashes, titles and extracted items (with their short evidence quotes) are kept. Uploaded blank
+    PDF forms older than 7 days are deleted in the same call (the return value counts mail bodies only).
     """
     cutoff = repo.utc_iso((now or datetime.now(timezone.utc)) - timedelta(days=retention_days))
     cur = conn.execute(
-        "UPDATE raw_item SET body_text = ? WHERE fetched_at < ? AND body_text != ?",
+        "UPDATE raw_item SET body_text = ?, meta_json = NULL WHERE fetched_at < ? AND body_text != ?",
         (RETENTION_PLACEHOLDER, cutoff, RETENTION_PLACEHOLDER),
     )
     conn.commit()
+    purge_expired_form_uploads(conn, now=now)  # same call sites: uploaded blank forms live 7 days
     return int(cur.rowcount)
+
+
+def purge_expired_form_uploads(conn: sqlite3.Connection, *, now: datetime | None = None) -> int:
+    """Delete uploaded blank PDF forms older than repo.FORM_UPLOAD_KEEP_DAYS (docs/FORM_FILL_SPEC.md)."""
+    return repo.purge_form_uploads(conn, now=now or datetime.now(timezone.utc))
 
 
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
@@ -239,6 +254,9 @@ def decommission_wipe(
 
     The overwrite is best effort: on SSDs, wear levelling can keep old blocks, so the strongest
     protection for finance.db is that it was SQLCipher-encrypted and its key file is wiped too.
+    finance.db also holds the `personal_detail` table (HKID, phone, ...), so wiping it, its key and
+    its Keychain entry shreds those details with everything else; the campus DB holds the uploaded
+    blank forms (`form_upload`).
     The receipt digest makes the receipt tamper-evident; it is not a signature.
     """
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")

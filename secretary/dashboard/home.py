@@ -13,7 +13,7 @@ from typing import Any
 
 from secretary.bot.messages import visible
 from secretary.config import Settings
-from secretary.pipeline import briefing
+from secretary.pipeline import briefing, deadlines
 from secretary.prefs import load_interests
 from secretary.store import repo
 
@@ -106,6 +106,19 @@ def build_briefing(rows: list[sqlite3.Row], next_deadline: sqlite3.Row | None, *
     return None
 
 
+def source_brief(conn: sqlite3.Connection, item_id: int, settings: Settings) -> dict[str, Any]:
+    """The "from: Blackboard, 3 Dec" line and the disagreement badge for one row (SQLite only).
+    The label can hold a sender name from a mail: the page shows it with textContent only."""
+    prov = repo.item_provenance(conn, item_id)
+    if prov is None:
+        return {"source_label": None, "source_group": None, "received_at": None, "conflict_count": 0}
+    return {
+        "source_label": prov["source_label"], "source_group": prov["source_group"],
+        "received_at": _local(prov["received_at"], settings).isoformat() if prov["received_at"] else None,
+        "conflict_count": len(deadlines.find_conflicts(conn, item_id, tz=settings.tz)),
+    }
+
+
 def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
                quarantine_count: int) -> dict[str, Any]:
     interests = load_interests(conn)
@@ -124,11 +137,13 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
             "due_at": _local(deadline_row["due_at"], settings).isoformat(),
             "quote": quote or None,
             "source": source["source_name"] if source else None,
+            **source_brief(conn, int(deadline_row["id"]), settings),
         }
     week = [{
         "item_id": r["id"], "title": r["title"], "kind": _kind(r),
         "start": _local(r["due_at"], settings).isoformat(),
         "moved_from": _local(r["previous_due_at"], settings).isoformat() if r["previous_due_at"] else None,
+        **source_brief(conn, int(r["id"]), settings),
     } for r in rows]
     return {
         "now": now.astimezone(settings.tz).isoformat(timespec="seconds"),

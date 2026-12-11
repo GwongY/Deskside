@@ -175,6 +175,22 @@ h2 { font-size: 20px; font-weight: 600; }
 .row .time { font-size: 21px; font-weight: 550; font-variant-numeric: tabular-nums; }
 .row .moved { grid-column: 2 / -1; justify-self: start; }
 .empty { padding: 14px 0; color: var(--text2); }
+.srcline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+.row .srcline, .row .prov { grid-column: 2 / -1; }
+.srcbtn { background: none; border: 0; padding: 4px 0; min-height: 32px; color: var(--text2); font: inherit; font-size: 16px; text-align: left; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.srcbtn:hover { color: var(--text); }
+.srcbtn:focus-visible, button.tag:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
+button.tag { border: 0; font-family: inherit; cursor: pointer; }
+.prov { margin: 6px 0 8px; padding: 12px 14px; border-radius: var(--r); background: var(--field); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.prov .kvl { margin: 0 0 8px; }
+.prov q { quotes: "\201C" "\201D"; color: var(--text); }
+.prov .hist { margin: 4px 0 0; padding-left: 20px; color: var(--text2); }
+.prov .conf { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.prov .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 8px 0; }
+.prov .side { padding: 10px 12px; border-radius: var(--r); border: 1px solid var(--line); }
+.prov .side b { display: block; font-size: 19px; font-weight: 600; margin-bottom: 2px; }
+.prov .side .btn { margin-top: 8px; min-height: 40px; }
+.prov .why { color: var(--notice); font-weight: 500; }
 .foot { margin-top: auto; padding-top: 20px; display: flex; gap: 10px; align-items: center; color: var(--text2); font-size: 16px; }
 .foot svg { color: var(--danger); width: 20px; height: 20px; }
 
@@ -235,6 +251,23 @@ h2 { font-size: 20px; font-weight: 600; }
 .composer { padding: 12px 20px 20px; display: flex; gap: 10px; }
 .field { flex: 1; min-width: 0; height: 48px; padding: 0 18px; border: 0; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; }
 .field::placeholder { color: var(--hint); }
+#pane-ask.drop-on { outline: 2px dashed var(--action-text); outline-offset: -8px; }
+.pd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 10px 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.pd-row:last-of-type { border-bottom: 0; }
+.pd-row .field { flex: none; width: 100%; height: 44px; }
+.pd-row .pd-btns { display: flex; gap: 8px; }
+.mydata-list { margin-top: 16px; }
+.mydata-list h3 { margin: 0 0 4px; }
+.mydata-confirm { margin: 12px 0; }
+.mydata-confirm .field { margin: 8px 0; }
+.mw-card { margin: 10px 0; padding: 14px 16px; border-radius: var(--r); background: var(--lens-tint); box-shadow: inset 0 0 0 1px var(--line); }
+.mw-card.high { background: var(--danger-bg); box-shadow: inset 0 0 0 1.5px var(--danger); }
+.mw-card h3 { margin: 0 0 6px; overflow-wrap: anywhere; }
+.mw-line { margin: 6px 0 0; overflow-wrap: anywhere; }
+.mw-line .tag { margin-right: 8px; }
+.mw-evidence { margin: 2px 0 0 0; overflow-wrap: anywhere; }
+.pd-saved { font-variant-numeric: tabular-nums; color: var(--text2); }
+@media (max-width: 700px) { .pd-row { grid-template-columns: 1fr; } }
 
 /* Trust pane */
 .trust-body { padding: 18px 26px 4px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; scrollbar-width: none; }
@@ -479,6 +512,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
           <div class="when" id="nd-when" hidden><span class="num" id="nd-date"></span><span class="tag quiet num" id="countdown"></span></div>
           <div class="quote" id="nd-quote" hidden></div>
+          <div id="nd-src"></div>
         </div>
         <hr class="divider">
         <div class="week-head"><h2>This week</h2><span class="label num" id="wk-count"></span></div>
@@ -494,6 +528,8 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
           <div class="msg-bot hello" id="chat-hello">What would you like to know?</div>
         </div>
         <form class="composer" id="chat-form" autocomplete="off">
+          <button type="button" class="btn icon" id="chat-attach" aria-label="Attach a PDF form to fill in"><span data-icon="paperclip"></span></button>
+          <input type="file" id="chat-file" accept="application/pdf" hidden>
           <input class="field" id="chat-input" maxlength="2000" placeholder="Ask in English, 中文 or 廣東話" aria-label="Ask">
           <button type="submit" class="btn primary icon" id="chat-send" aria-label="Send"><span data-icon="arrow-up"></span></button>
         </form>
@@ -631,6 +667,8 @@ var ICONS = {
   'maximize-2': [['pl', '15 3 21 3 21 9'], ['pl', '9 21 3 21 3 15'], ['l', 21, 3, 14, 10], ['l', 3, 21, 10, 14]],
   'flask-conical': [['p', 'M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2'], ['p', 'M6.453 15h11.094'], ['p', 'M8.5 2h7']],
   'copy': [['r', 8, 8, 14, 14, 2], ['p', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2']],
+  'paperclip': [['p', 'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48']],
+  'file-text': [['p', 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'], ['p', 'M14 2v4a2 2 0 0 0 2 2h4'], ['p', 'M10 13H8'], ['p', 'M16 17H8']],
   'calendar': [['p', 'M8 2v4'], ['p', 'M16 2v4'], ['r', 3, 4, 18, 18, 2], ['p', 'M3 10h18']]
 };
 function icon(name) {
@@ -1028,6 +1066,84 @@ function setDataLabel(label) {
   var t = $('data-tag'); t.hidden = false; t.textContent = S.simulated ? 'Simulated data' : 'Real data';
   $$('[data-attack]').forEach(function (b) { b.hidden = !S.simulated; });
 }
+/* ---------------------------------------------------------------- where a date came from (U1) */
+function fmtShortDay(iso) {
+  var d = new Date(iso); if (isNaN(d)) return '';
+  return d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'});
+}
+function refreshDeadlineViews() { loadHome(); if (S.view === 'schedule') loadSchedule(); }
+/* Everything below comes from mail or LMS pages: only textContent, never markup. */
+function renderProvenance(host, data, afterResolve) {
+  clear(host);
+  var p = data.provenance, kv = el('dl', 'kvl');
+  function row(k, v) { if (v === null || v === undefined || v === '') return; kv.appendChild(el('dt', null, k)); kv.appendChild(el('dd', null, v)); }
+  row('Source', p.source_label);
+  row('Standing', p.authority_name);
+  if (p.source_group !== 'lms') row('Subject', p.subject);
+  row('Received', p.received_at ? fmtWhen(p.received_at) : '');
+  row('Page', p.url);
+  host.appendChild(kv);
+  var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
+  if (p.revisions && p.revisions.length) {
+    host.appendChild(el('div', 'muted', 'Date history'));
+    var ul = el('ul', 'hist');
+    p.revisions.forEach(function (r) {
+      ul.appendChild(el('li', null, 'Moved from ' + [r.prev_due_date, r.prev_due_time].join(' ').trim() + ' to ' + [r.new_due_date, r.new_due_time].join(' ').trim() + ' (' + r.authority_name + ' source)'));
+    });
+    host.appendChild(ul);
+  }
+  (data.conflicts || []).forEach(function (c) {
+    var box = el('div', 'conf'), msg = el('div', 'muted small');
+    box.appendChild(el('div', 'why', '\u26A0 ' + plural(2, 'source', 'sources') + ' disagree'));
+    var sides = el('div', 'sides');
+    [[c.item_id, c.this_due_at, c.this_time_known, c.this_source_label, c.this_quote],
+     [c.other_item_id, c.other_due_at, c.other_time_known, c.other_source_label, c.other_quote]].forEach(function (s) {
+      var side = el('div', 'side');
+      side.appendChild(el('b', null, c.this_time_known || c.other_time_known ? fmtWhen(s[1]) : fmtDay(s[1])));
+      side.appendChild(el('div', null, s[3]));
+      var q = el('div', 'muted small'); q.appendChild(el('q', null, s[4] || '(no quote kept)')); side.appendChild(q);
+      var use = btn('Use this date');
+      use.onclick = function () {
+        sides.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+        postJSON('/api/student/items/' + encodeURIComponent(s[0]) + '/resolve-conflict', {keep_item_id: s[0]}).then(function (r) {
+          msg.textContent = (r && r.message) || 'Could not change it.';
+          if (r && r.ok) afterResolve(); else sides.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+        }).catch(function (e) { msg.textContent = 'Could not change it: ' + e.message; sides.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); });
+      };
+      side.appendChild(use); sides.appendChild(side);
+    });
+    box.appendChild(sides);
+    box.appendChild(el('div', 'why', c.sentence));
+    box.appendChild(el('div', 'muted small', 'Nothing is deleted. The other date stays in your log.'));
+    box.appendChild(msg);
+    host.appendChild(box);
+  });
+}
+/* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
+function sourceBlock(rec) {
+  if (!rec || !rec.source_label || !rec.item_id) return [];
+  var line = el('div', 'srcline'), panel = el('div', 'prov'), loaded = false;
+  panel.hidden = true; panel.setAttribute('aria-live', 'polite');
+  var b = el('button', 'srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false');
+  var tags = [b];
+  if (rec.conflict_count > 0) {
+    var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
+    warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
+  }
+  function toggle() {
+    var open = panel.hidden;
+    panel.hidden = !open;
+    tags.forEach(function (t) { t.setAttribute('aria-expanded', open ? 'true' : 'false'); });
+    if (open && !loaded) {
+      panel.textContent = 'Loading...';
+      getJSON('/api/items/' + encodeURIComponent(rec.item_id) + '/provenance').then(function (d) { loaded = true; renderProvenance(panel, d, refreshDeadlineViews); })
+        .catch(function (e) { panel.textContent = 'Could not load where this date came from (' + e.message + ').'; });
+    }
+  }
+  tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
+  return [line, panel];
+}
 function renderHome(h) {
   var now = h && h.now ? Date.parse(h.now) : NaN;
   if (!isNaN(now)) S.skew = now - Date.now();
@@ -1046,7 +1162,10 @@ function renderHome(h) {
       if (nd.source) q.appendChild(document.createTextNode(' ' + nd.source));
       q.hidden = false;
     } else q.hidden = true;
+    var ns = $('nd-src'); clear(ns);
+    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count}).forEach(function (n) { ns.appendChild(n); });
   } else {
+    clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = h ? 'Nothing due soon' : 'Nothing to show yet';
     $('nd-when').hidden = true; $('nd-quote').hidden = true;
   }
@@ -1064,6 +1183,7 @@ function renderHome(h) {
     row.appendChild(el('div', 'meta', cap(w.kind)));
     row.appendChild(el('div', 'time', fmtTime(w.start)));
     if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
+    if (w.kind === 'deadline') sourceBlock(w).forEach(function (n) { row.appendChild(n); });
     rows.appendChild(row);
   });
   if (h) {
@@ -1438,6 +1558,36 @@ function loadSkippedReview(host) {
   });
 }
 
+/* Answers from the owner's own notes. Every passage (file name, heading, location, snippet) and the answer are
+   untrusted text: textContent only. "Open" fetches the passage with the one before and after it. */
+function notesCard(d) {
+  var c = card('Your notes');
+  if (d.answer) c.appendChild(el('div', 'detail', d.answer));
+  else if (d.status === 'passages_only') c.appendChild(el('div', 'muted small', d.reason === 'no_model' ? 'No local model is running, so these are the matching passages.' : 'I did not write an answer from these passages. They are what your notes say.'));
+  if (!d.passages || !d.passages.length) { if (!d.answer) c.appendChild(el('div', 'muted', 'Nothing to show.')); return c; }
+  var w = el('div', 'items');
+  d.passages.forEach(function (p) {
+    var row = el('div', 'item'), head = el('span', null, p.file_name + (p.heading ? ' \u00b7 ' + p.heading : ''));
+    row.appendChild(head); row.appendChild(el('span', 'num muted', p.location));
+    if (p.flagged) row.appendChild(el('span', 'tag danger', 'Held as suspicious: it contains instructions aimed at the assistant'));
+    row.appendChild(el('span', 'q', '\u201c' + p.snippet + '\u201d'));
+    var open = btn('Open'), view = el('div', 'muted small');
+    open.onclick = function () {
+      clear(view); open.disabled = true;
+      getJSON('/api/notes/passage/' + encodeURIComponent(p.chunk_id)).then(function (r) {
+        [['Before', r.before], ['This passage', r.chunk], ['After', r.after]].forEach(function (pair) {
+          if (!pair[1]) return;
+          view.appendChild(el('div', 'sub', pair[0] + (pair[1].location ? ' (' + pair[1].location + ')' : '')));
+          var pre = el('pre', 'plan', pair[1].text); pre.style.whiteSpace = 'pre-wrap'; view.appendChild(pre);
+        });
+        open.disabled = false;
+      }).catch(function (e) { open.disabled = false; view.textContent = 'Could not open it (' + (e && e.message ? e.message : 'error') + ').'; });
+    };
+    row.appendChild(open); row.appendChild(view); w.appendChild(row);
+  });
+  c.appendChild(w);
+  return c;
+}
 var RENDER = {
   render_deadlines_card: function (d) {
     var c = card('Due in the next ' + d.window_days + ' days');
@@ -1457,6 +1607,7 @@ var RENDER = {
     });
     return c;
   },
+  render_notes_card: notesCard,
   render_opportunities_card: function (d) {
     var c = card('Opportunities');
     list(c, d.opportunities, function (o) {
@@ -1502,7 +1653,10 @@ function genericCard(name, d) {
 
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
-  var r = region('notice live', 'clock', 'Needs your approval', isMail ? 'Send this email from Outlook' : cap(d.diff_summary || d.action_type));
+  var isForm = d.action_type === 'fill_form';
+  var r = region('notice live', isForm ? 'file-text' : 'clock', 'Needs your approval',
+                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : cap(d.diff_summary || d.action_type));
+  if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');
     function addField(k, v) { fl.appendChild(el('dt', null, k)); fl.appendChild(el('dd', null, v)); }
@@ -1519,7 +1673,7 @@ function approvalCard(d) {
   if (det.length) r.appendChild(el('div', 'detail num', det.join('. ') + '.'));
   var row = el('div', 'btns'), ok = el('button', 'btn primary'), no = el('button', 'btn', 'Cancel');
   ok.type = no.type = 'button';
-  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = 'Approve';
+  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = isForm ? 'Fill it in' : 'Approve';
   row.appendChild(ok); row.appendChild(no); r.appendChild(row);
   var warn = null;
 
@@ -1566,6 +1720,12 @@ function showResult(wrap, r, skipMessage) {
     b.onclick = function () { download(r.filename, r.ics_base64, 'text/calendar'); };
     wrap.appendChild(b);
     download(r.filename, r.ics_base64, 'text/calendar');
+  }
+  if (r.pdf_base64 && r.filename) {
+    var pb = el('button', 'btn'); pb.type = 'button'; pb.appendChild(icon('file-text')); pb.appendChild(document.createTextNode('Download ' + r.filename));
+    pb.onclick = function () { download(r.filename, r.pdf_base64, 'application/pdf'); };
+    wrap.appendChild(pb);
+    download(r.filename, r.pdf_base64, 'application/pdf');  // the copy exists only in this page: it is not stored
   }
   if (r.draft) {
     wrap.appendChild(el('div', 'draft', r.draft));
@@ -1628,6 +1788,43 @@ function ask(text) {
   }).then(function () { if (thinking.parentNode) thinking.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
+
+/* ---------------------------------------------------------------- fill a PDF form: upload, one approval card, download */
+var attachBtn = $('chat-attach'), fileInput = $('chat-file'), askPane = $('pane-ask');
+function uploadForm(file) {
+  if (!file) return;
+  if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name || '')) { add(el('div', 'msg-err', 'Only PDF forms can be filled in.')); return; }
+  add(el('div', 'msg-user seq', 'Fill in this form: ' + file.name));  // the file name is untrusted: textContent only
+  var thinking = add(typingEl());
+  S.chatBusy = true; updateEnergy();
+  file.arrayBuffer().then(function (buf) {
+    return fetch('/api/forms', {method: 'POST', headers: {'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name)}, body: buf});
+  }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (b) { return {ok: r.ok, body: b}; });
+  }).then(function (res) {
+    thinking.remove();
+    if (!res.ok) { add(el('div', 'msg-err', (res.body && res.body.detail) || 'That form could not be read.')); return; }
+    var b = res.body;
+    add(el('div', 'msg-bot seq', b.message || ''));
+    if (b.card) add(approvalCard(b.card));
+    updateWarm();
+  }).catch(function (e) {
+    if (thinking.parentNode) thinking.remove();
+    add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
+  }).then(function () { S.chatBusy = false; updateEnergy(); });
+}
+attachBtn.addEventListener('click', function () { fileInput.click(); });
+fileInput.addEventListener('change', function () { var f = fileInput.files && fileInput.files[0]; fileInput.value = ''; uploadForm(f); });
+['dragenter', 'dragover'].forEach(function (t) {
+  askPane.addEventListener(t, function (e) { if (e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) { e.preventDefault(); askPane.classList.add('drop-on'); } });
+});
+['dragleave', 'drop'].forEach(function (t) {
+  askPane.addEventListener(t, function () { askPane.classList.remove('drop-on'); });
+});
+askPane.addEventListener('drop', function (e) {
+  if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+  e.preventDefault(); uploadForm(e.dataTransfer.files[0]);
+});
 
 /* ---------------------------------------------------------------- Trust pane: telemetry, pipeline strip, counters */
 var counted = false, counterShown = {};
@@ -2041,6 +2238,7 @@ function loadSchedule() {
       day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
       row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
+      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count}).forEach(function (n) { row.appendChild(n); });
       rows.appendChild(row);
     });
     calBody.appendChild(rows);
@@ -2069,6 +2267,50 @@ function loadSchedule() {
   }).catch(function (e) { loadError(inBody, e); });
 }
 
+/* Message warnings (docs/TRUST_UPGRADES_SPEC.md U3). Sender, subject, reasons and evidence come from the message:
+   textContent only, and nothing here is a link (host names are plain text). "This is fine" is the owner's override
+   for that one message: POST with X-Secretary-Request, audited on the server. */
+function loadMailWarnings(host) {
+  var ws = sec(host, 'Message warnings', null), body = el('div'); ws.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function draw(d) {
+    clear(body); body.appendChild(status);
+    var mails = d.mails || [];
+    var head = ws.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
+    var high = mails.filter(function (m) { return m.severity === 'high'; }).length;
+    head.appendChild(el('span', 'tag ' + (high ? 'danger' : mails.length ? 'notice' : 'ok'),
+      mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
+    if (!mails.length) { empty(body, 'No message has a warning.'); return; }
+    body.appendChild(el('div', 'muted small', 'I never open links or attachments. Host names below are plain text, not links.'));
+    mails.forEach(function (m) {
+      var card = el('div', 'mw-card' + (m.severity === 'high' ? ' high' : ''));
+      card.appendChild(el('h3', null, m.title || '(no subject)'));
+      card.appendChild(el('div', 'muted small', 'From ' + (m.sender || 'unknown sender')));
+      m.warnings.forEach(function (w) {
+        var line = el('div', 'mw-line');
+        line.appendChild(el('span', 'tag ' + (w.severity === 'high' ? 'danger' : 'notice'), '\u26A0 ' + w.headline));
+        line.appendChild(document.createTextNode(w.reason));
+        card.appendChild(line);
+        if (w.evidence) card.appendChild(el('div', 'muted small mw-evidence', w.evidence));
+      });
+      if (m.link_hosts && m.link_hosts.length) card.appendChild(el('div', 'muted small', 'Link hosts (not opened): ' + m.link_hosts.join(', ')));
+      if (m.item_ids && m.item_ids.length && m.severity === 'high') card.appendChild(el('div', 'muted small', plural(m.item_ids.length, 'item', 'items') + ' from it are held as data.'));
+      var row = el('div', 'pd-btns'), fine = btn('This is fine');
+      fine.setAttribute('aria-label', 'This is fine: ' + (m.title || 'this message'));
+      fine.onclick = function () {
+        fine.disabled = true; status.textContent = '';
+        sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/dismiss', {confirm: true}).then(function (r) {
+          if (r.httpOk === false) { status.textContent = r.message || 'Not done.'; fine.disabled = false; return; }
+          status.textContent = r.message || 'Marked as fine.'; refresh();
+        }).catch(function (e) { status.textContent = 'Could not do that: ' + e.message; fine.disabled = false; });
+      };
+      row.appendChild(fine); card.appendChild(row); body.appendChild(card);
+    });
+  }
+  function refresh() { getJSON('/api/mail-warnings').then(draw).catch(function (e) { clear(body); loadError(body, e); }); }
+  refresh();
+}
+
 function loadVault() {
   var host = $('p-vault'); clear(host);
   var fin = sec(host, 'Finance', 'Read-only, aggregates only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
@@ -2078,6 +2320,8 @@ function loadVault() {
     kvl(d.summary || {}, finBody);
     if (d.vault) kvl(d.vault, finBody);
   }).catch(function (e) { loadError(finBody, e); });
+
+  loadMailWarnings(host);
 
   var qs = sec(host, 'Quarantined', null), qBody = el('div'); qs.appendChild(qBody);
   getJSON('/api/quarantine').then(function (d) {
@@ -2110,6 +2354,264 @@ function loadVault() {
   }).catch(function (e) { loadError(dBody, e); });
 }
 
+/* Personal details for filling forms: one input per key. The server returns masked values only; a value
+   is typed here, saved by code and never shown again. Everything goes through textContent. */
+function loadPersonalDetails(host) {
+  var s = sec(host, 'Personal details'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Used only to fill PDF forms on this PC. Stored in your private vault; the model never sees them, and only a masked form is shown here.'));
+  var rows = el('div'); body.appendChild(rows);
+  function row(d) {
+    var r = el('div', 'pd-row'), lab = el('label', null, d.label), inp = el('input', 'field');
+    inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.maxLength = 120;
+    inp.placeholder = d.saved ? 'Replace it (' + d.hint + ')' : d.hint;
+    lab.appendChild(el('div', 'pd-saved', d.saved ? 'Saved: ' + d.masked : 'Not saved'));
+    inp.setAttribute('aria-label', d.label);
+    var bt = el('div', 'pd-btns'), save = btn('Save', 'primary'), del = btn('Delete'), msg = el('div', 'pl-msg');
+    msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+    del.disabled = !d.saved; bt.appendChild(save); bt.appendChild(del);
+    function done(res) {
+      var detail = (res.body && (res.body.detail || res.body.message)) || '';
+      if (!res.ok) { msg.textContent = detail || 'Could not save.'; save.disabled = false; del.disabled = !d.saved; return; }
+      refresh(); // redraw from the server: the typed value is gone, only the masked form shows
+    }
+    save.onclick = function () {
+      if (!inp.value.trim()) { msg.textContent = 'Type the value first.'; return; }
+      save.disabled = del.disabled = true; msg.textContent = 'Saving...';
+      fetch('/api/personal-details/' + encodeURIComponent(d.key), {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value: inp.value})})
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { inp.value = ''; return {ok: r.ok, body: b}; }); })
+        .then(done).catch(function (e) { msg.textContent = 'Could not save: ' + e.message; save.disabled = false; });
+    };
+    del.onclick = function () {
+      save.disabled = del.disabled = true;
+      fetch('/api/personal-details/' + encodeURIComponent(d.key), {method: 'DELETE'})
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return {ok: r.ok, body: b}; }); })
+        .then(done).catch(function (e) { msg.textContent = 'Could not delete: ' + e.message; del.disabled = false; });
+    };
+    r.appendChild(lab); r.appendChild(inp); r.appendChild(bt);
+    var wrap = el('div'); wrap.appendChild(r); wrap.appendChild(msg); return wrap;
+  }
+  function refresh() {
+    getJSON('/api/personal-details').then(function (d) {
+      clear(rows); (d.details || []).forEach(function (x) { rows.appendChild(row(x)); });
+    }).catch(function (e) { clear(rows); loadError(rows, e); });
+  }
+  refresh();
+}
+
+/* My data and What I did (docs/TRUST_UPGRADES_SPEC.md U2). Every export, delete or correct sends the header
+   X-Secretary-Request: 1 and a JSON body, so another web page open in this browser cannot trigger it.
+   Message text (sender names, titles, quotes) enters the page through textContent only. */
+function sendJSON(method, path, body) {
+  return fetch(path, {method: method, headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'}, body: JSON.stringify(body || {})})
+    .then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) {
+        b.httpOk = r.ok;
+        if (!r.ok) b.message = typeof b.detail === 'string' ? b.detail : (b.message || ('Not accepted (HTTP ' + r.status + ')'));
+        return b;
+      });
+    });
+}
+
+/* A confirm panel inside the page: says what will happen, lists counts, optionally wants a typed word. */
+function confirmBox(host, opts) {
+  var old = host.querySelector('.mydata-confirm'); if (old) old.remove();
+  var box = el('div', 'card mydata-confirm'); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', opts.title);
+  box.appendChild(el('h3', null, opts.title));
+  (opts.lines || []).forEach(function (t) { box.appendChild(el('p', 'small', t)); });
+  var typed = null;
+  if (opts.word) {
+    typed = el('input', 'field'); typed.type = 'text'; typed.autocomplete = 'off'; typed.spellcheck = false;
+    typed.setAttribute('aria-label', 'Type ' + opts.word + ' to confirm'); typed.placeholder = 'Type ' + opts.word;
+    box.appendChild(typed);
+  }
+  var row = el('div', 'pd-btns'), go = btn(opts.label || 'Confirm', 'primary'), no = btn('Cancel'), msg = el('div', 'pl-msg');
+  msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  no.onclick = function () { box.remove(); };
+  go.onclick = function () {
+    if (opts.word && typed.value !== opts.word) { msg.textContent = 'Type ' + opts.word + ' exactly (capital letters).'; return; }
+    go.disabled = no.disabled = true; msg.textContent = 'Working...';
+    Promise.resolve(opts.onConfirm(typed ? typed.value : '')).then(function (r) {
+      if (r && r.httpOk === false) { msg.textContent = r.message || 'Not done.'; go.disabled = no.disabled = false; return; }
+      box.remove();
+    }).catch(function (e) { msg.textContent = 'Could not do that: ' + e.message; go.disabled = no.disabled = false; });
+  };
+  row.appendChild(go); row.appendChild(no); box.appendChild(row); box.appendChild(msg);
+  host.insertBefore(box, host.firstChild.nextSibling || null);
+  go.focus();
+  return box;
+}
+
+function loadMyData(host) {
+  var s = sec(host, 'My data', 'On this PC'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function say(t) { status.textContent = t || ''; }
+
+  function askDelete(scope, key, title, extraLine) {
+    say('');
+    sendJSON('POST', '/api/my-data/delete', {scope: scope, key: String(key), confirm: false}).then(function (p) {
+      if (p.httpOk === false) { say(p.message); return; }
+      var lines = ['This will delete ' + p.label + ': ' + p.counts_line + '. It cannot be undone.'];
+      if (p.mutes_sender) lines.push('That sender will be skipped from now on.');
+      if (extraLine) lines.push(extraLine);
+      confirmBox(body, {title: title, lines: lines, label: 'Delete', onConfirm: function () {
+        return sendJSON('POST', '/api/my-data/delete', {scope: scope, key: String(key), confirm: true}).then(function (r) {
+          if (r.httpOk) { say(r.message || 'Deleted.'); render(); }
+          return r;
+        });
+      }});
+    }).catch(function (e) { say('Could not check that: ' + e.message); });
+  }
+
+  function listBlock(title, rows, line) {
+    var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
+    if (!rows.length) b.appendChild(el('div', 'muted small', 'None.'));
+    rows.forEach(function (r) { b.appendChild(line(r)); });
+    return b;
+  }
+  function rowWith(text, buttons) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, text));
+    var bt = el('div', 'pd-btns'); buttons.forEach(function (b) { bt.appendChild(b); }); r.appendChild(bt); return r;
+  }
+
+  function draw(d) {
+    clear(body);
+    body.appendChild(el('div', 'muted small', 'What is stored on this PC about you. Correct it, download it, or delete it. Nothing here leaves this PC.'));
+    body.appendChild(status);
+    var t = d.totals || {};
+    body.appendChild(el('div', 'muted small', plural(t.messages || 0, 'message', 'messages') + ', ' + plural(t.items || 0, 'item', 'items') + ' and ' + plural(t.opportunities || 0, 'opportunity', 'opportunities') + ' stored. ' + (d.groups && d.groups[0] ? d.groups[0].retention : '')));
+
+    (d.groups || []).forEach(function (g) {
+      var r = el('div', 'crow'), left = el('span', null, g.label + ': ' + plural(g.messages, 'message', 'messages') + ', ' + plural(g.items, 'item', 'items') + ', ' + plural(g.opportunities, 'opportunity', 'opportunities'));
+      r.appendChild(left);
+      r.appendChild(el('span', 'muted small num', (g.oldest ? fmtShortDay(g.oldest) : '-') + ' to ' + (g.newest ? fmtShortDay(g.newest) : '-')));
+      body.appendChild(r);
+    });
+    if (d.timetable && d.timetable.uploaded) body.appendChild(el('div', 'muted small', 'Timetable: ' + plural(d.timetable.events, 'class', 'classes') + ' uploaded.'));
+
+    // senders: forget everything from one
+    body.appendChild(listBlock('Forget a sender', d.senders || [], function (x) {
+      var b = btn('Forget'); b.setAttribute('aria-label', 'Forget everything from ' + x.sender);
+      b.onclick = function () { askDelete('source', x.source_id, 'Forget everything from this sender?'); };
+      return rowWith(x.sender + ' (' + plural(x.messages, 'message', 'messages') + ')', [b]);
+    }));
+
+    // items: correct the title or course, or delete one
+    body.appendChild(listBlock('Items (correct or delete)', d.recent_items || [], function (it) {
+      var wrap = el('div'), editBtn = btn('Edit'), delBtn = btn('Delete');
+      var row = rowWith('#' + it.id + ' ' + withCourse(it.course, it.title), [editBtn, delBtn]);
+      var form = el('div', 'pd-row'); form.hidden = true;
+      var ti = el('input', 'field'), co = el('input', 'field'), save = btn('Save', 'primary'), m = el('div', 'pl-msg');
+      ti.value = it.title; co.value = it.course || ''; ti.maxLength = co.maxLength = 120;
+      ti.setAttribute('aria-label', 'Title of item ' + it.id); co.setAttribute('aria-label', 'Course of item ' + it.id);
+      co.placeholder = 'Course code (optional)';
+      form.appendChild(ti); form.appendChild(co); form.appendChild(save);
+      editBtn.onclick = function () { form.hidden = !form.hidden; };
+      save.onclick = function () {
+        save.disabled = true; m.textContent = 'Saving...';
+        sendJSON('PATCH', '/api/items/' + encodeURIComponent(it.id), {title: ti.value, course: co.value}).then(function (r) {
+          m.textContent = r.httpOk ? 'Saved.' : r.message; save.disabled = false; if (r.httpOk) { say('Saved.'); refreshDeadlineViews(); render(); }
+        }).catch(function (e) { m.textContent = 'Could not save: ' + e.message; save.disabled = false; });
+      };
+      delBtn.onclick = function () { askDelete('item', it.id, 'Delete this item?'); };
+      wrap.appendChild(row); wrap.appendChild(form); wrap.appendChild(m); return wrap;
+    }));
+
+    // contacts
+    body.appendChild(listBlock('Saved contacts', d.contacts || [], function (c) {
+      var b = btn('Delete'); b.setAttribute('aria-label', 'Delete contact ' + c.name);
+      b.onclick = function () { askDelete('contact', c.address, 'Delete this contact?'); };
+      return rowWith(c.name + ' <' + c.address + '>', [b]);
+    }));
+
+    // profile, interests, personal details: the existing editors
+    var pk = el('div', 'crow'); pk.appendChild(el('span', null, 'Profile: ' + plural((d.profile_keys || []).length, 'saved field', 'saved fields') + (d.profile_keys && d.profile_keys.length ? ' (' + d.profile_keys.join(', ') + ')' : '')));
+    var pb = btn('Edit in Ask'); pb.onclick = function () { openAsk('show my profile'); }; pk.appendChild(pb); body.appendChild(pk);
+    var ik = el('div', 'crow'); ik.appendChild(el('span', null, 'Interests, skip lists and routine'));
+    var ib = btn('Edit in Ask'); ib.onclick = function () { openAsk('what is my routine'); }; ik.appendChild(ib); body.appendChild(ik);
+    var v = d.vault || {}, pd = v.personal_details || [];
+    var pr = el('div', 'crow'); pr.appendChild(el('span', null, v.available === false ? 'Personal details: the private vault is not open.' : 'Personal details: ' + plural(pd.length, 'saved', 'saved') + (pd.length ? ' (' + pd.map(function (x) { return x.label + ' ' + x.masked; }).join(', ') + ')' : '')));
+    var pdb = btn('Edit above'); pdb.onclick = function () {
+      var h = Array.prototype.filter.call(document.querySelectorAll('#p-settings .sec-head h2'), function (x) { return x.textContent === 'Personal details'; })[0];
+      if (h) h.scrollIntoView({block: 'start'});
+    }; pr.appendChild(pdb); body.appendChild(pr);
+    if (v.statements) body.appendChild(el('div', 'muted small', 'Bank statements in the vault: ' + plural(v.statements.files, 'file', 'files') + ', ' + plural(v.statements.transactions, 'transaction', 'transactions') + ' (aggregates only on screen).'));
+    if (d.study_plans && d.study_plans.length) body.appendChild(el('div', 'muted small', 'Study plans: ' + d.study_plans.length + ' (latest is ' + d.study_plans[0].status + ').'));
+
+    // notes
+    var n = d.notes || {}, nr = el('div', 'crow');
+    nr.appendChild(el('span', null, n.configured ? 'Notes folder "' + (n.folder || '') + '": ' + plural(n.files, 'file', 'files') + ' indexed' : 'Notes: no folder set up'));
+    if (n.files) { var nb = btn('Delete index'); nb.onclick = function () { askDelete('notes_index', 'all', 'Delete the notes index?', 'Your notes files are not touched.'); }; nr.appendChild(nb); }
+    body.appendChild(nr);
+
+    // export and delete everything
+    var act = el('div', 'pd-btns'); act.style.marginTop = '14px';
+    var ex = btn('Download all my data', 'primary');
+    ex.onclick = function () {
+      confirmBox(body, {title: 'Download everything stored about you?', lines: [d.export_warning || 'This file contains your personal details. Keep it safe.'],
+        label: 'Download', onConfirm: function () {
+          return fetch('/api/my-data/export', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'}, body: JSON.stringify({confirm: true})})
+            .then(function (r) {
+              if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) { return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Could not make the file.'}; });
+              var name = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'my-data.json';
+              return r.blob().then(function (blob) {
+                var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+                setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+                say('Saved ' + name + ' to your downloads.'); return {httpOk: true};
+              });
+            });
+        }});
+    };
+    var wp = btn('Delete everything');
+    wp.onclick = function () {
+      confirmBox(body, {title: 'Delete everything?', lines: [
+        'This wipes every message, item, setting and audit row on this PC, and your private vault (personal details and bank statements), and destroys the vault key.',
+        'It cannot be undone. Your notes files and downloads are not touched.'], word: 'DELETE', label: 'Delete everything',
+        onConfirm: function (typedWord) {
+          return sendJSON('POST', '/api/my-data/wipe', {confirm_text: typedWord}).then(function (r) {
+            if (r.httpOk) { say(r.message || 'Everything was deleted.'); render(); }
+            return r;
+          });
+        }});
+    };
+    act.appendChild(ex); act.appendChild(wp); body.appendChild(act);
+  }
+
+  function render() {
+    getJSON('/api/my-data').then(draw).catch(function (e) {
+      clear(body);
+      empty(body, /403/.test(e.message) ? 'My data is off in the public sandbox.' : 'This part could not be loaded (' + e.message + ').');
+    });
+  }
+  render();
+}
+
+var TL_DAYS = 7;
+function loadTimeline(host) {
+  var s = sec(host, 'What I did', null), body = el('div'); s.appendChild(body);
+  var head = s.querySelector('.sec-head'), seg = el('select', 'field'); seg.setAttribute('aria-label', 'How far back');
+  seg.style.maxWidth = '180px'; seg.style.height = '36px';
+  [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; if (o[0] === TL_DAYS) op.selected = true; seg.appendChild(op); });
+  head.appendChild(seg);
+  function render() {
+    getJSON('/api/timeline?days=' + encodeURIComponent(TL_DAYS)).then(function (d) {
+      clear(body);
+      if (!d.days.length) { empty(body, 'Nothing yet for this period.'); return; }
+      body.appendChild(el('div', 'muted small', 'One line per thing the agent or you did, newest first. Model use is shown as a count only.'));
+      d.days.forEach(function (day) {
+        body.appendChild(el('h3', null, day.label));
+        day.events.forEach(function (e) {
+          var r = el('div', 'crow'), tag = el('span', 'tag ' + (e.who === 'you' ? 'ok' : 'quiet'), e.who === 'you' ? 'You' : 'Agent');
+          var t = el('span', 'muted small num', e.time); t.style.marginRight = '10px';
+          var left = el('span'); left.appendChild(t); left.appendChild(el('span', null, e.text.replace(/^(Agent|You) /, '')));
+          r.appendChild(left); r.appendChild(tag); body.appendChild(r);
+        });
+      });
+    }).catch(function (e) { clear(body); loadError(body, e); });
+  }
+  seg.onchange = function () { TL_DAYS = parseInt(seg.value, 10) || 7; render(); };
+  render();
+}
+
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
@@ -2131,7 +2633,8 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSkippedReview(host);
+  loadSetupChecklist(host); loadSkippedReview(host); loadPersonalDetails(host);
+  loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';

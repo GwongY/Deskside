@@ -358,7 +358,7 @@ def create_agui_router(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
         arguments = dict(proposal.arguments)  # the server's signed copy, never the client's
-        if proposal.action_type in ("send_email", "export_study_plan"):
+        if proposal.action_type in ("send_email", "export_study_plan", "fill_form", "forget_data"):
             arguments["approval_token_id"] = proposal.token_id  # recorded with the action
         outcome = await execute_approved_t2(proposal.action_type, proposal.target, arguments)
         return {"status": "approved", "action_type": proposal.action_type, "result": outcome}

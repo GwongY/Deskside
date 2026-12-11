@@ -78,7 +78,7 @@ def test_notes_index_search_update_delete(tmp_path):
     (notes / "one.md").write_text("---\ntags: frontmattertag\n---\n# Anatomy Notes\nThe femur is long.\n",
                                   encoding="utf-8")
     (notes / "two.markdown").write_text("no heading, mentions radiograph\n", encoding="utf-8")
-    (notes / "skip.txt").write_text("femur", encoding="utf-8")
+    (notes / "skip.docx").write_text("femur", encoding="utf-8")  # .docx is out of scope (.txt is indexed now)
     snapshot = {p: p.read_bytes() for p in notes.rglob("*") if p.is_file()}
 
     conn = sqlite3.connect(":memory:")

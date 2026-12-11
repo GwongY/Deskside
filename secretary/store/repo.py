@@ -48,7 +48,8 @@ def list_sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 # ---------- raw items ----------
 
 def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: str, title: str,
-                    body_text: str, url: str | None, fetched_at: datetime, label: str) -> tuple[int, bool]:
+                    body_text: str, url: str | None, fetched_at: datetime, label: str,
+                    meta_json: str | None = None) -> tuple[int, bool]:
     """Store a fetched item. Returns (raw_item_id, is_new).
 
     Dedupe is against the LATEST stored version of the same external_id:
@@ -71,9 +72,9 @@ def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: st
             (source_id, external_id),
         )
     cur = conn.execute(
-        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label),
+        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label, meta_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label, meta_json),
     )
     conn.commit()
     return cur.lastrowid, True
@@ -383,6 +384,93 @@ def mark_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime
     conn.commit()
 
 
+# ---- message warnings (docs/TRUST_UPGRADES_SPEC.md U3) --------------------------------------------------
+
+MAIL_WARNING_DMS_PER_DAY = 5
+
+
+def add_mail_warnings(conn: sqlite3.Connection, raw_item_id: int, warnings: list[tuple[str, str]], *,
+                      now: datetime, commit: bool = True) -> int:
+    """Store (code, severity) pairs for one message; a code already stored for it is left alone."""
+    n = 0
+    for code, severity in warnings:
+        n += conn.execute(
+            "INSERT OR IGNORE INTO mail_warning(raw_item_id, code, severity, created_at) VALUES (?, ?, ?, ?)",
+            (raw_item_id, code, severity, utc_iso(now))).rowcount
+    if commit:
+        conn.commit()
+    return n
+
+
+def mail_warning_rows(conn: sqlite3.Connection, raw_item_id: int, *, include_dismissed: bool = False) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM mail_warning WHERE raw_item_id = ?" + ("" if include_dismissed else " AND dismissed_at IS NULL")
+        + " ORDER BY id", (raw_item_id,)).fetchall()
+
+
+def has_high_mail_warning(conn: sqlite3.Connection, raw_item_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM mail_warning WHERE raw_item_id = ? AND severity = 'high' AND dismissed_at IS NULL LIMIT 1",
+        (raw_item_id,)).fetchone() is not None
+
+
+def mark_items_suspicious_for_raw(conn: sqlite3.Connection, raw_item_id: int, *, commit: bool = True) -> int:
+    """A message with a high warning: every item made from it is held as data."""
+    n = conn.execute("UPDATE item SET suspicious = 1 WHERE raw_item_id = ? AND suspicious = 0",
+                     (raw_item_id,)).rowcount
+    if commit:
+        conn.commit()
+    return n
+
+
+def warned_raw_item_ids(conn: sqlite3.Connection, *, limit: int = 50) -> list[int]:
+    """Messages with an open (not dismissed) warning: high first, then newest."""
+    return [int(r[0]) for r in conn.execute(
+        """SELECT raw_item_id FROM mail_warning WHERE dismissed_at IS NULL
+           GROUP BY raw_item_id
+           ORDER BY MIN(CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END), raw_item_id DESC
+           LIMIT ?""", (limit,))]
+
+
+def raw_item_mail(conn: sqlite3.Connection, raw_item_id: int) -> sqlite3.Row | None:
+    """A stored message with its source: title, body, meta_json, sender (source name) and when it arrived."""
+    return conn.execute(
+        """SELECT r.id, r.title, r.body_text, r.meta_json, r.fetched_at, r.filtered_reason, s.kind AS kind, s.name AS name
+           FROM raw_item r JOIN source s ON s.id = r.source_id WHERE r.id = ?""", (raw_item_id,)).fetchone()
+
+
+def dismiss_mail_warnings(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> tuple[int, int]:
+    """The owner says this message is fine: its warnings stop counting and its items are no longer held.
+    Only this message is touched. Returns (warnings dismissed, items released)."""
+    dismissed = conn.execute(
+        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND dismissed_at IS NULL",
+        (utc_iso(now), raw_item_id)).rowcount
+    released = conn.execute("UPDATE item SET suspicious = 0 WHERE raw_item_id = ? AND suspicious = 1",
+                            (raw_item_id,)).rowcount if dismissed else 0
+    conn.commit()
+    return dismissed, released
+
+
+def unalerted_high_mail_warnings(conn: sqlite3.Connection, *, since: datetime) -> list[int]:
+    """Messages with an open high warning that no Discord DM has covered yet, oldest first."""
+    return [int(r[0]) for r in conn.execute(
+        """SELECT raw_item_id FROM mail_warning
+           WHERE severity = 'high' AND dismissed_at IS NULL AND alerted_at IS NULL AND created_at >= ?
+           GROUP BY raw_item_id ORDER BY raw_item_id""", (utc_iso(since),))]
+
+
+def mark_mail_warnings_alerted(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> None:
+    conn.execute("UPDATE mail_warning SET alerted_at = ? WHERE raw_item_id = ? AND alerted_at IS NULL",
+                 (utc_iso(now), raw_item_id))
+    conn.commit()
+
+
+def mail_warning_dms_since(conn: sqlite3.Connection, *, since: datetime) -> int:
+    """Warning DMs sent since `since` (the day's limit counts these)."""
+    return int(conn.execute("SELECT COUNT(*) FROM audit WHERE event = 'mail_warning_dm' AND ts >= ?",
+                            (utc_iso(since),)).fetchone()[0])
+
+
 def suspicious_items(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM item WHERE suspicious = 1 AND created_at >= ? ORDER BY id", (utc_iso(since),)
@@ -395,6 +483,67 @@ def item_with_source(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | No
            JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id WHERE i.id = ?""",
         (item_id,),
     ).fetchone()
+
+
+_LMS_LABELS = {"blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle"}
+
+
+def source_display_label(kind: str, name: str) -> tuple[str, str]:
+    """(plain label, group) for a source. Group is lms | email | timetable | other.
+
+    The sender text in an email label comes from the mail itself: untrusted, escape it when shown."""
+    k = (kind or "").strip().lower()
+    if k in _LMS_LABELS:
+        return _LMS_LABELS[k], "lms"
+    if k == "outlook":
+        sender = (name or "").split(":", 1)[-1].strip() or "an unknown sender"
+        return f"Email from {sender}", "email"
+    if k == "ics":
+        return ("Timetable", "timetable") if "timetable" in (name or "").lower() else ("Calendar feed", "timetable")
+    return {"web": "Web page", "pdf": "PDF"}.get(k, "Other source"), "other"
+
+
+def _safe_http_url(url: str | None) -> str | None:
+    u = (url or "").strip()
+    return u[:500] if u.lower().startswith(("http://", "https://")) else None
+
+
+def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
+    """Where an item's date came from, read from SQLite only (no model). None if there is no such item.
+
+    Every text field (subject, quote, sender in the label, url) is untrusted display text."""
+    from secretary.pipeline import deadlines  # lazy: deadlines imports this module
+
+    row = conn.execute(
+        """SELECT i.*, r.title AS subject, r.fetched_at AS received_at, r.url AS url,
+                  s.kind AS source_kind, s.name AS source_name
+           FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
+           WHERE i.id = ?""",
+        (item_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    label, group = source_display_label(row["source_kind"], row["source_name"])
+    auth = deadlines.classify_source_authority(row["source_kind"], row["source_name"])
+    revisions = [{
+        "prev_due_date": rev["prev_due_date"], "prev_due_time": rev["prev_due_time"],
+        "new_due_date": rev["new_due_date"], "new_due_time": rev["new_due_time"],
+        "authority": int(rev["source_authority"]),
+        "authority_name": deadlines.authority_name(int(rev["source_authority"])),
+        "evidence_quote": rev["evidence_quote"], "created_at": rev["created_at"],
+        "source_label": label,  # the revision was recorded from this item's own message
+    } for rev in list_item_revisions(conn, item_id)]
+    return {
+        "item_id": int(row["id"]), "title": row["title"], "course": row["course"], "type": row["type"],
+        "status": row["status"], "suspicious": bool(row["suspicious"]),
+        "due_at": row["due_at"], "time_known": bool(row["time_known"]), "previous_due_at": row["previous_due_at"],
+        "source_kind": row["source_kind"], "source_group": group, "source_label": label,
+        "subject": row["subject"], "received_at": row["received_at"],
+        "evidence_quote": row["evidence_quote"],
+        "url": _safe_http_url(row["url"]) if group == "lms" else None,
+        "authority": auth, "authority_name": deadlines.authority_name(auth),
+        "revisions": revisions,
+    }
 
 
 def record_sender_feedback(conn: sqlite3.Connection, sender: str, *, kept: bool, now: datetime) -> sqlite3.Row:
@@ -413,6 +562,19 @@ def muted_senders(conn: sqlite3.Connection, *, threshold: int) -> set[str]:
     """Senders the owner dismissed `threshold`+ times and never kept anything from."""
     return {r["sender"] for r in conn.execute(
         "SELECT sender FROM sender_feedback WHERE dismissed_count >= ? AND kept_count = 0", (threshold,))}
+
+
+def mute_sender(conn: sqlite3.Connection, sender: str, *, threshold: int, now: datetime) -> None:
+    """Skip this sender from now on (the same mute three 'Not relevant' taps give): the dismissed count
+    is raised to `threshold` and the kept count cleared. A keep word in the owner's interests still wins."""
+    key = sender.strip().casefold()
+    conn.execute(
+        """INSERT INTO sender_feedback(sender, dismissed_count, kept_count, updated_at) VALUES (?, ?, 0, ?)
+           ON CONFLICT(sender) DO UPDATE SET dismissed_count = MAX(dismissed_count, excluded.dismissed_count),
+             kept_count = 0, updated_at = excluded.updated_at""",
+        (key, threshold, utc_iso(now)),
+    )
+    conn.commit()
 
 
 def dismiss_item(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -600,6 +762,36 @@ def update_item_due(
     )
     conn.commit()
     return cur.rowcount == 1
+
+
+ITEM_TEXT_MAX = 120
+
+
+def update_item_text(conn: sqlite3.Connection, item_id: int, *, title: str | None = None,
+                     course: str | None = None, now: datetime) -> list[str]:
+    """Owner-typed correction of an item's title and/or course (one line each, at most 120 characters;
+    an empty course clears it). Returns the names of the fields changed ([] if the item does not exist
+    or nothing differed). The audit row names the fields, never the new text."""
+    row = conn.execute("SELECT title, course FROM item WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        return []
+    changed: list[str] = []
+    sets: list[str] = []
+    params: list[object] = []
+    if title is not None and title != row["title"]:
+        sets.append("title = ?")
+        params.append(title)
+        changed.append("title")
+    if course is not None and (course or None) != row["course"]:
+        sets.append("course = ?")
+        params.append(course or None)
+        changed.append("course")
+    if not sets:
+        return []
+    conn.execute(f"UPDATE item SET {', '.join(sets)} WHERE id = ?", (*params, item_id))
+    audit(conn, "owner", "item_text_fix", {"item_id": item_id, "fields": changed}, now=now, commit=False)
+    conn.commit()
+    return changed
 
 
 def mark_item_optional(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -911,6 +1103,14 @@ def list_contacts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute("SELECT address, name, added_at FROM contact ORDER BY name").fetchall()
 
 
+def delete_contact(conn: sqlite3.Connection, address: str) -> bool:
+    """Remove one saved contact (the owner's own list). Returns False if there was none. No audit here:
+    the caller (`mydata`) records the delete with ids and counts only, never the address."""
+    cur = conn.execute("DELETE FROM contact WHERE address = ?", (address.strip().lower(),))
+    conn.commit()
+    return cur.rowcount > 0
+
+
 def get_contact(conn: sqlite3.Connection, address: str) -> sqlite3.Row | None:
     return conn.execute("SELECT address, name, added_at FROM contact WHERE address = ?",
                         (address.strip().lower(),)).fetchone()
@@ -1004,6 +1204,38 @@ def save_timetable(conn: sqlite3.Connection, ics: bytes, *, event_count: int, no
 
 def get_timetable(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM timetable WHERE id = 1").fetchone()
+
+
+# ---------- uploaded PDF forms (docs/FORM_FILL_SPEC.md) ----------
+
+FORM_UPLOAD_KEEP_DAYS = 7
+
+
+def insert_form_upload(conn: sqlite3.Connection, *, sha256: str, filename: str, pdf: bytes, now: datetime) -> int:
+    cur = conn.execute(
+        "INSERT INTO form_upload(sha256, filename, size, pdf, uploaded_at, status) VALUES (?,?,?,?,?, 'analysed')",
+        (sha256, filename, len(pdf), pdf, utc_iso(now)))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def get_form_upload(conn: sqlite3.Connection, form_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM form_upload WHERE id = ?", (form_id,)).fetchone()
+
+
+def claim_form_upload(conn: sqlite3.Connection, form_id: int, *, from_status: str, to_status: str) -> bool:
+    """analysed -> filled exactly once: a second approval of the same upload changes nothing."""
+    cur = conn.execute("UPDATE form_upload SET status = ? WHERE id = ? AND status = ?",
+                       (to_status, form_id, from_status))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def purge_form_uploads(conn: sqlite3.Connection, *, now: datetime, keep_days: int = FORM_UPLOAD_KEEP_DAYS) -> int:
+    cutoff = utc_iso(now - timedelta(days=keep_days))
+    cur = conn.execute("DELETE FROM form_upload WHERE uploaded_at < ?", (cutoff,))
+    conn.commit()
+    return int(cur.rowcount)
 
 
 def set_item_effort(conn: sqlite3.Connection, item_id: int, hours: float | None) -> bool:

@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     # Private Cortex (optional read-only local context; never leaves this PC)
     dev_repo_path: Path | None = None
     notes_dir: Path | None = None
+    # Discord is a cloud service: by default note questions get "open the desktop app". True = reply with
+    # file name + location only (never a snippet or an answer).
+    notes_in_discord: bool = False
 
     # PCPD / TC260 data lifecycle controls
     retention_raw_days: int = 30  # auto-purge raw email bodies older than N days while keeping hashed items

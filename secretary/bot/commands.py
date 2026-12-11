@@ -13,7 +13,7 @@ from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import briefing, live_scout, weekly_review
+from secretary.pipeline import briefing, deadlines, live_scout, mail_warn, weekly_review
 from secretary.pipeline.opportunities import (
     evaluate_eligibility,
     parse_eligibility_rules,
@@ -24,6 +24,10 @@ from secretary.safety.allowlist import is_allowed_url
 from secretary.store import repo
 
 URGENT_WITHIN = timedelta(hours=48)
+
+
+PLAIN_WORDS_TIP = ("You can just DM me in plain words, e.g. 'what's due this week', "
+                   "'snooze the lab report till Friday', '每日摘要改做平日'.")
 
 
 def is_owner(user_id: int, settings: Settings) -> bool:
@@ -290,7 +294,7 @@ def cmd_resume(conn: sqlite3.Connection, *, now: datetime) -> str:
 
 def cmd_status(conn: sqlite3.Connection, settings: Settings) -> str:
     return messages.build_status(conn, tz=settings.tz, model=settings.llm_model,
-                                 data_label=settings.data_label)
+                                 data_label=settings.data_label) + "\n" + PLAIN_WORDS_TIP
 
 
 def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
@@ -310,6 +314,29 @@ def moved_alert_text(conn: sqlite3.Connection, *, tz: ZoneInfo) -> list[tuple[st
     after its message was sent. Items on topics the owner skips stay quiet."""
     rows = messages.visible(repo.unalerted_moves(conn), prefs.load_interests(conn))
     return [(messages.build_moved(r, tz=tz), [r["id"]]) for r in rows]
+
+
+MAIL_WARNING_LOOKBACK = timedelta(days=3)
+
+
+def mail_warning_alert_texts(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> list[tuple[str, list[int]]]:
+    """(DM text, [raw_item id]) for messages with a HIGH warning that no DM covered yet: at most
+    MAIL_WARNING_DMS_PER_DAY a day. The rest wait for the next day and are mentioned on the last DM.
+    The caller marks each one only after its message was sent."""
+    day_start = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    left = max(0, repo.MAIL_WARNING_DMS_PER_DAY - repo.mail_warning_dms_since(conn, since=day_start))
+    pending = repo.unalerted_high_mail_warnings(conn, since=now - MAIL_WARNING_LOOKBACK)
+    send, overflow = pending[:left], max(0, len(pending) - left)
+    out: list[tuple[str, list[int]]] = []
+    for i, rid in enumerate(send):
+        mail = repo.raw_item_mail(conn, rid)
+        warnings = mail_warn.warnings_for_raw(conn, rid)
+        if mail is None or not warnings:
+            continue
+        out.append((messages.build_mail_warning(
+            mail["title"], mail_warn.sender_of(mail["name"]), warnings, mail_warn.link_hosts(mail["meta_json"]),
+            more=overflow if i == len(send) - 1 else 0), [rid]))
+    return out
 
 
 LOGIN_ALERT_EVERY = timedelta(hours=12)
@@ -492,7 +519,24 @@ def cmd_audit(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo) -> str:
         chain_count=chain_count,
         revisions=revisions,
         chain_rows=chain_rows,
+        provenance=repo.item_provenance(conn, item_id),  # plain-words source first, chain detail last
+        conflicts=deadlines.find_conflicts(conn, item_id, tz=tz),
     )
+
+
+def cmd_resolve_conflict(conn: sqlite3.Connection, item_id: int, keep_item_id: int, *, now: datetime,
+                         tz: ZoneInfo) -> str:
+    """Owner's choice between disagreeing sources (T1). Keeps one date, hides the others as done."""
+    try:
+        kept, dropped = deadlines.resolve_conflict(conn, item_id, keep_item_id, now=now, tz=tz)
+    except deadlines.ConflictResolutionError as exc:
+        return f"Not changed: {exc}"
+    prov = repo.item_provenance(conn, kept)
+    when = messages._plain_when(prov["due_at"], prov["time_known"], tz) if prov else "that date"
+    src = f" ({messages.esc(prov['source_label'])})" if prov else ""
+    gone = ", ".join(f"#{i}" for i in dropped)
+    return (f"Kept #{kept}: {when}{src}. Marked {gone} as done because you chose the other date. "
+            "Nothing was deleted; the audit log has both.")
 
 
 def cmd_export(

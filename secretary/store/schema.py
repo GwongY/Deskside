@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS raw_item (
   hash        TEXT NOT NULL,
   label       TEXT NOT NULL CHECK (label IN ('real', 'simulated')),
   extracted_at TEXT,                       -- NULL until the extractor has processed this row
-  filtered_reason TEXT                     -- set when the promo filter skipped it (never sent to the LLM)
+  filtered_reason TEXT,                    -- set when the promo filter skipped it (never sent to the LLM)
+  meta_json   TEXT                         -- mail only: link hosts, Reply-To domain, attachment names (no body text)
 );
 CREATE INDEX IF NOT EXISTS ix_raw_item_external ON raw_item(source_id, external_id);
 
@@ -200,6 +201,18 @@ CREATE TABLE IF NOT EXISTS study_block (
 CREATE INDEX IF NOT EXISTS ix_block_plan ON study_block(plan_id);
 CREATE INDEX IF NOT EXISTS ix_block_item ON study_block(item_id, status);
 
+-- A blank PDF form the owner dropped into the Ask chat (docs/FORM_FILL_SPEC.md). Only the blank
+-- original is kept (purged after 7 days); the filled copy is built in memory and never stored.
+CREATE TABLE IF NOT EXISTS form_upload (
+  id          INTEGER PRIMARY KEY,
+  sha256      TEXT NOT NULL,
+  filename    TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  pdf         BLOB NOT NULL,
+  uploaded_at TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'analysed' CHECK (status IN ('analysed','filled','expired'))
+);
+
 CREATE TABLE IF NOT EXISTS triage_label (
   id          INTEGER PRIMARY KEY,
   raw_item_id INTEGER NOT NULL REFERENCES raw_item(id),
@@ -208,6 +221,19 @@ CREATE TABLE IF NOT EXISTS triage_label (
   labelled_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_triage_label_raw ON triage_label(raw_item_id);
+
+-- Warnings about a message (docs/TRUST_UPGRADES_SPEC.md U3). Only the code is stored: the sentence is
+-- rebuilt from the message, so no mail text is kept twice. dismissed_at = the owner pressed "This is fine".
+CREATE TABLE IF NOT EXISTS mail_warning (
+  id           INTEGER PRIMARY KEY,
+  raw_item_id  INTEGER NOT NULL REFERENCES raw_item(id),
+  code         TEXT NOT NULL,
+  severity     TEXT NOT NULL CHECK (severity IN ('low','medium','high')),
+  created_at   TEXT NOT NULL,
+  alerted_at   TEXT,                       -- when the Discord DM about it went out
+  dismissed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_warning ON mail_warning(raw_item_id, code);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
@@ -229,14 +255,40 @@ END;
 
 -- Private Cortex notes index (collectors/notes_cortex.py); FTS5 is already required by item_fts
 CREATE TABLE IF NOT EXISTS note_meta (
-  path   TEXT PRIMARY KEY,
-  mtime  REAL NOT NULL,
-  sha256 TEXT NOT NULL
+  path    TEXT PRIMARY KEY,
+  mtime   REAL NOT NULL,
+  sha256  TEXT NOT NULL,
+  chunked INTEGER NOT NULL DEFAULT 0
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
   path UNINDEXED, title, body
 );
 """
+
+# Passages of the notes folder (collectors/notes_cortex.py, docs/TRUST_UPGRADES_SPEC.md U4). `path` is the
+# folder-relative name, never an absolute path; for a .pdf loc_start = loc_end = the page, else line numbers.
+# Trigram FTS so Chinese text is searchable without a word segmenter (terms of 3+ characters).
+NOTE_CHUNK_DDL = """
+CREATE TABLE IF NOT EXISTS note_chunk (
+  id        INTEGER PRIMARY KEY,
+  path      TEXT NOT NULL,
+  heading   TEXT NOT NULL DEFAULT '',
+  loc_start INTEGER NOT NULL,
+  loc_end   INTEGER NOT NULL,
+  text      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_note_chunk_path ON note_chunk(path, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS note_chunk_fts USING fts5(
+  heading, text, content='note_chunk', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS note_chunk_ai AFTER INSERT ON note_chunk BEGIN
+  INSERT INTO note_chunk_fts(rowid, heading, text) VALUES (new.id, new.heading, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS note_chunk_ad AFTER DELETE ON note_chunk BEGIN
+  INSERT INTO note_chunk_fts(note_chunk_fts, rowid, heading, text) VALUES ('delete', old.id, old.heading, old.text);
+END;
+"""
+SCHEMA = SCHEMA + NOTE_CHUNK_DDL
 
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
@@ -249,4 +301,6 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("item", "snoozed_until", "TEXT"),
     ("item", "effort_hours", "REAL"),
     ("item", "plan_stale_at", "TEXT"),
+    ("raw_item", "meta_json", "TEXT"),
+    ("note_meta", "chunked", "INTEGER NOT NULL DEFAULT 0"),
 )
