@@ -383,3 +383,25 @@ def test_forgetting_the_notes_index_clears_passages_too(tmp_path, folder):
     assert conn.execute("SELECT COUNT(*) FROM note_chunk").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM note_chunk_fts WHERE note_chunk_fts MATCH 'midterm'").fetchone()[0] == 0
     conn.close()
+
+
+def test_two_threads_opening_a_fresh_database_do_not_hit_database_is_locked(tmp_path):
+    """Dashboard start-up indexing and the first request both open a brand-new file."""
+    import threading
+    from secretary.store.db import connect as db_connect
+    for n in range(10):
+        db = tmp_path / f"race{n}.db"
+        errors: list[Exception] = []
+
+        def open_it() -> None:
+            try:
+                db_connect(db).close()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=open_it) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors, errors

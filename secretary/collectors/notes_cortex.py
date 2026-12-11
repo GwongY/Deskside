@@ -358,7 +358,16 @@ def index_notes(conn: sqlite3.Connection, folder: str | Path) -> IndexStats:
     return IndexStats(added, updated, removed, unchanged, skipped)
 
 
-_SYNC_LOCK = threading.Lock()
+_SYNC_LOCKS: dict[str, threading.Lock] = {}
+_SYNC_LOCKS_GUARD = threading.Lock()
+
+
+def _sync_lock(db_path) -> threading.Lock:  # noqa: ANN001
+    """One lock per database: a sync for another database (another app or test in this process) must
+    not make this one skip."""
+    key = str(Path(db_path).resolve())
+    with _SYNC_LOCKS_GUARD:
+        return _SYNC_LOCKS.setdefault(key, threading.Lock())
 
 
 def sync_notes(settings, *, now=None) -> IndexStats | None:  # noqa: ANN001 - Settings, imported lazily
@@ -368,7 +377,8 @@ def sync_notes(settings, *, now=None) -> IndexStats | None:  # noqa: ANN001 - Se
     with `asyncio.to_thread` from async code."""
     if getattr(settings, "notes_dir", None) is None:
         return None
-    if not _SYNC_LOCK.acquire(blocking=False):
+    lock = _sync_lock(settings.db_path)
+    if not lock.acquire(blocking=False):
         return None
     conn = None
     try:
@@ -389,7 +399,7 @@ def sync_notes(settings, *, now=None) -> IndexStats | None:  # noqa: ANN001 - Se
     finally:
         if conn is not None:
             conn.close()
-        _SYNC_LOCK.release()
+        lock.release()
 
 
 # --- search ---------------------------------------------------------------------------------------
