@@ -208,3 +208,24 @@ def test_shortfall_shows_in_view(conn, add_item, settings):
     item = view["items"][0]
     assert item["shortfall_hours"] > 0
     assert "Not enough time" in study_flow.plan_text(view)
+
+
+def test_events_get_study_time_only_when_they_look_like_exams(conn, add_item, settings):
+    add_item(title="SIM3003 Lab session", type_="event", due=NOW + timedelta(days=3))
+    exam = add_item(title="Midterm test", type_="event", due=NOW + timedelta(days=5))
+    pid = study_flow.propose(conn, settings, now=NOW)
+    assert {r["item_id"] for r in repo.study_blocks(conn, pid)} == {exam}
+
+
+def test_timetable_upload_validation(conn, settings):
+    with pytest.raises(ValueError, match="empty"):
+        study_flow.save_timetable_upload(conn, settings, b"", now=NOW)
+    with pytest.raises(ValueError, match="not a calendar"):
+        study_flow.save_timetable_upload(conn, settings, b"hello", now=NOW)
+    with pytest.raises(ValueError, match="no events"):
+        study_flow.save_timetable_upload(conn, settings, b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", now=NOW)
+    with pytest.raises(ValueError, match="512 KB"):
+        study_flow.save_timetable_upload(conn, settings, b"BEGIN:VCALENDAR" + b"x" * 600_000, now=NOW)
+    msg = study_flow.save_timetable_upload(conn, settings, TIMETABLE, now=NOW)
+    assert msg.startswith("Saved 1 class event(s). Next one:") and "ABCT2326 Lecture" in msg
+    assert repo.get_timetable(conn)["event_count"] == 1

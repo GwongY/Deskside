@@ -68,6 +68,8 @@ def load_inputs(conn: sqlite3.Connection, settings: Settings, *, start: datetime
     tasks: list[Task] = []
     for r in repo.items_due_between(conn, start=start, end=end + timedelta(seconds=1)):
         estimate, is_exam = estimate_effort(r["title"], r["weight"])
+        if r["type"] == "event" and not is_exam:
+            continue  # a lecture, lab or tutorial is not homework; only exam-like events get study time
         effort = float(r["effort_hours"]) if r["effort_hours"] is not None else estimate
         tasks.append(Task(
             item_id=int(r["id"]), title=r["title"], course=r["course"], due_at=_dt(r["due_at"], settings),
@@ -334,3 +336,50 @@ def replan_notice(conn: sqlite3.Connection) -> str | None:
     names = ", ".join((f"[{r['course']}] " if r["course"] else "") + r["title"] for r in rows[:3])
     more = f" and {len(rows) - 3} more" if len(rows) > 3 else ""
     return f"Your study plan changed ({names}{more}). Say \"plan my week\" to re-plan."
+
+
+def save_timetable_upload(conn: sqlite3.Connection, settings: Settings, data: bytes, *, now: datetime) -> str:
+    """Store the owner's class timetable (.ics). Raises ValueError with an owner-facing reason.
+    Class names are display text only: they never reach the model."""
+    if not data:
+        raise ValueError("the file is empty")
+    if len(data) > repo.TIMETABLE_MAX_BYTES:
+        raise ValueError("the file is larger than 512 KB")
+    text = data.decode("utf-8", errors="replace")
+    if "BEGIN:VCALENDAR" not in text:
+        raise ValueError("that is not a calendar (.ics) file")
+    event_count = text.count("BEGIN:VEVENT")
+    if event_count < 1:
+        raise ValueError("the calendar has no events")
+    local = now.astimezone(settings.tz)
+    upcoming = parse_timetable_ics(data, start_dt=local, days=28)
+    repo.save_timetable(conn, data, event_count=event_count, now=now)
+    repo.mark_study_plan_stale(conn, now=now)
+    if not upcoming:
+        return (f"Saved {event_count} calendar event(s), but none fall in the next 4 weeks. "
+                "Check that it is this term's timetable.")
+    s, _, label = upcoming[0]
+    return f"Saved {event_count} class event(s). Next one: {s:%a %d %b %H:%M} {label[:60]}."
+
+
+def dashboard_state(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> dict[str, Any]:
+    """GET /api/study-plan: the approved plan, today's blocks, the re-plan notice and the settings."""
+    from dataclasses import asdict
+
+    plan = repo.approved_study_plan(conn)
+    tt = repo.get_timetable(conn)
+    prefs = load_study_prefs(conn)
+    p = asdict(prefs)
+    p["window_start"] = prefs.window_start.strftime("%H:%M")
+    p["window_end"] = prefs.window_end.strftime("%H:%M")
+    p["study_days"] = list(prefs.study_days)
+    return {
+        "approved": plan_view(conn, settings, int(plan["id"])) if plan is not None else None,
+        "today": [{**b, "start": b["start"].isoformat(), "end": b["end"].isoformat()}
+                  for b in today_blocks(conn, settings, now=now)],
+        "replan_notice": replan_notice(conn),
+        "prefs": p,
+        "prefs_text": describe_study_prefs(prefs),
+        "timetable": ({"event_count": int(tt["event_count"]), "uploaded_at": tt["uploaded_at"]}
+                      if tt is not None else None),
+    }
