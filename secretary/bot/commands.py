@@ -5,15 +5,15 @@ Each function takes an open connection (it never opens one) and returns reply te
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from secretary import prefs
+from secretary import prefs, undo
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import briefing, deadlines, live_scout, mail_warn, weekly_review
+from secretary.pipeline import briefing, deadlines, live_scout, mail_warn, uncertainty, weekly_review
 from secretary.pipeline.opportunities import (
     evaluate_eligibility,
     parse_eligibility_rules,
@@ -185,11 +185,13 @@ def _sender_of(row: sqlite3.Row) -> str | None:
 
 def cmd_done(conn: sqlite3.Connection, item_id: int, *, now: datetime) -> str:
     row = repo.item_with_source(conn, item_id)
+    tr = undo.begin(conn, "item_done", {"item_id": item_id})
     if not repo.mark_done(conn, item_id):
         return f"No active item #{item_id}."
     if sender := _sender_of(row):
         repo.record_sender_feedback(conn, sender, kept=True, now=now)  # useful mail: never auto-mute it
     repo.audit(conn, "owner", "done", {"item_id": item_id}, now=now)
+    undo.finish(tr, conn, now=now)
     return f"Marked #{item_id} as done."
 
 
@@ -198,13 +200,18 @@ def cmd_not_relevant(conn: sqlite3.Connection, item_id: int, *, now: datetime) -
     from secretary.pipeline.collect import MUTE_AFTER
 
     row = repo.item_with_source(conn, item_id)
+    tr = undo.begin(conn, "item_done", {"item_id": item_id})
     if not repo.dismiss_item(conn, item_id):
         return f"No active item #{item_id}."
     repo.audit(conn, "owner", "not_relevant", {"item_id": item_id}, now=now)
+    undo.finish(tr, conn, now=now)
     sender = _sender_of(row)
     if not sender:
         return f"Hidden #{item_id}."
+    mute_tr = undo.begin(conn, "sender_mute", {"sender": sender})
     fb = repo.record_sender_feedback(conn, sender, kept=False, now=now)
+    if fb["kept_count"] == 0 and fb["dismissed_count"] == MUTE_AFTER:
+        undo.finish(mute_tr, conn, now=now)  # this tap is the one that muted the sender
     if fb["kept_count"] == 0 and fb["dismissed_count"] >= MUTE_AFTER:
         return (f"Hidden #{item_id}. Mail from {messages.esc(sender)} will now be skipped "
                 f"(see /skipped; `/interests keep:` a word to let some through).")
@@ -245,9 +252,11 @@ def cmd_snooze(conn: sqlite3.Connection, item_id: int, *, now: datetime, tz: Zon
     hours = max(1, min(int(hours), SNOOZE_MAX_HOURS))
     row = repo.item_with_source(conn, item_id)
     until = now + timedelta(hours=hours)
+    tr = undo.begin(conn, "item_snooze", {"item_id": item_id})
     if not row or not repo.snooze_item(conn, item_id, until=until):
         return f"No open item #{item_id}."
     repo.audit(conn, "owner", "snooze", {"item_id": item_id, "hours": hours}, now=now)
+    undo.finish(tr, conn, now=now)
     note = ""
     if row["due_at"] and datetime.fromisoformat(row["due_at"]) <= until:
         note = " It is due before then, so there will be no more reminder; it still shows in /today."
@@ -460,8 +469,10 @@ def cmd_study_block(conn: sqlite3.Connection, block_id: int, *, now: datetime, s
     if row is None:
         return f"No study block #{block_id}."
     status = "skipped" if skip else "done"
+    tr = undo.begin(conn, "study_block_status", {"block_id": block_id})
     if not repo.set_study_block_status(conn, block_id, status, now=now):
         return f"Study block #{block_id} is already {row['status']}."
+    undo.finish(tr, conn, now=now)
     label = messages.esc((f"[{row['course']}] " if row["course"] else "") + row["title"])
     if skip:
         return f"Skipped block #{block_id} ({label}). Run /plan to fit the time back in."
@@ -471,8 +482,11 @@ def cmd_study_block(conn: sqlite3.Connection, block_id: int, *, now: datetime, s
 def cmd_effort(conn: sqlite3.Connection, item_id: int, hours: float | None, *, now: datetime) -> str:
     if hours is not None and not 0.5 <= hours <= 60:
         return "Hours must be 0.5 to 60."
+    tr = undo.begin(conn, "effort", {"item_id": item_id})
     if not repo.set_item_effort(conn, item_id, None if hours is None else round(hours * 2) / 2):
         return f"No active item #{item_id}."
+    repo.audit(conn, "owner", "effort", {"item_id": item_id}, now=now)
+    undo.finish(tr, conn, now=now)
     repo.mark_study_plan_stale(conn, now=now, item_id=item_id)
     if hours is None:
         return f"#{item_id} is back to the estimated study time. Run /plan to re-plan."
@@ -512,7 +526,7 @@ def cmd_audit(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo) -> str:
     chain_ok, chain_count = repo.verify_audit_chain(conn)
     revisions = repo.list_item_revisions(conn, item_id)
     chain_rows = repo.recent_audit_chain(conn, limit=10)
-    return messages.build_audit_card(
+    card = messages.build_audit_card(
         row,
         tz=tz,
         chain_ok=chain_ok,
@@ -522,15 +536,23 @@ def cmd_audit(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo) -> str:
         provenance=repo.item_provenance(conn, item_id),  # plain-words source first, chain detail last
         conflicts=deadlines.find_conflicts(conn, item_id, tz=tz),
     )
+    unsure = uncertainty.assess(conn, item_id, tz=tz)
+    if unsure.level == "check":  # B3: say so first, then show the source
+        card = messages.fit_message(f"I'm not sure about this one: {' '.join(unsure.reasons)} "
+                                    f"Please check the source:\n{card}")
+    return card
 
 
 def cmd_resolve_conflict(conn: sqlite3.Connection, item_id: int, keep_item_id: int, *, now: datetime,
                          tz: ZoneInfo) -> str:
     """Owner's choice between disagreeing sources (T1). Keeps one date, hides the others as done."""
+    group = [item_id, keep_item_id, *(c.other_item_id for c in deadlines.find_conflicts(conn, item_id, tz=tz))]
+    tr = undo.begin(conn, "conflict_resolve", {"item_ids": sorted(set(group))})
     try:
         kept, dropped = deadlines.resolve_conflict(conn, item_id, keep_item_id, now=now, tz=tz)
     except deadlines.ConflictResolutionError as exc:
         return f"Not changed: {exc}"
+    undo.finish(tr, conn, now=now)
     prov = repo.item_provenance(conn, kept)
     when = messages._plain_when(prov["due_at"], prov["time_known"], tz) if prov else "that date"
     src = f" ({messages.esc(prov['source_label'])})" if prov else ""
@@ -616,9 +638,11 @@ def cmd_fix_date(
             time_known = False
     except ValueError:
         return "Invalid date/time format. Use YYYY-MM-DD and optional HH:MM."
+    tr = undo.begin(conn, "fix_date", {"item_id": item_id})
     if not repo.update_item_due(conn, item_id, due_at=due_dt, time_known=time_known, now=now):
         return f"No active item #{item_id}."
     repo.audit(conn, "owner", "fix_date", {"item_id": item_id, "time_known": time_known}, now=now)
+    undo.finish(tr, conn, now=now)
     when = due_dt.strftime("%a %d %b %H:%M" if time_known else "%a %d %b (all-day)")
     return f"✏️ Updated #{item_id} due date to {when}."
 
@@ -633,7 +657,8 @@ def cmd_mark_optional(conn: sqlite3.Connection, item_id: int, *, now: datetime) 
     return f"🏷️ Marked #{item_id} as optional event."
 
 
-def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None) -> str:
+def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None, *, now: datetime | None = None) -> str:
+    now = now or datetime.now(timezone.utc)
     if update_str:
         updates = {}
         for part in update_str.split(","):
@@ -641,7 +666,11 @@ def cmd_profile(conn: sqlite3.Connection, update_str: str | None = None) -> str:
                 k, v = part.split("=", 1)
                 updates[k.strip()] = v.strip()
         if updates:
+            trs = [undo.begin(conn, "profile_edit", {"field": k}) for k in updates]
             repo.set_profile(conn, updates)
+            for k in updates:
+                repo.audit(conn, "owner", "profile", {"field": k}, now=now)
+                undo.finish(trs.pop(0), conn, now=now)
             rescore_all(conn)
             return f"Updated profile fields: {', '.join(updates.keys())}. Opportunity fit scores updated."
 
@@ -673,6 +702,7 @@ def cmd_routine(conn: sqlite3.Connection, settings: Settings, *, now: datetime, 
                 days: str | None = None, window: int | None = None, opps_days: str | None = None) -> str:
     if all(v is None for v in (time, days, window, opps_days)):
         return build_routine_text(prefs.load_routine(conn, settings))
+    tr = undo.begin(conn, "prefs_change", {})
     try:
         routine = prefs.update_routine(conn, settings, time_str=time, days=days, window=window,
                                        opps_days=opps_days)
@@ -681,6 +711,7 @@ def cmd_routine(conn: sqlite3.Connection, settings: Settings, *, now: datetime, 
     repo.audit(conn, "owner", "routine", {"time": f"{routine.digest_time:%H:%M}",
                                           "days": list(routine.digest_days), "window": routine.window_days,
                                           "opps_days": list(routine.opps_days)}, now=now)
+    undo.finish(tr, conn, now=now)
     return "Saved.\n" + build_routine_text(routine)
 
 
@@ -704,8 +735,10 @@ def cmd_interests(conn: sqlite3.Connection, *, now: datetime, keep: str | None =
         return build_interests_text(prefs.load_interests(conn))
     from secretary.pipeline.collect import requeue_after_prefs_change
 
+    tr = undo.begin(conn, "prefs_change", {})
     interests = prefs.update_interests(conn, keep=keep or "", skip=skip or "", remove=remove or "")
     repo.audit(conn, "owner", "interests", {"keep": len(interests.keep), "skip": len(interests.skip)}, now=now)
+    undo.finish(tr, conn, now=now)
     back = requeue_after_prefs_change(conn, now=now, use_model=use_model)
     rescore_all(conn)
     verb = "checked again" if use_model else "read"

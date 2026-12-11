@@ -197,7 +197,8 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
-                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning")
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "request_log",
+                  "undo_entry")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 

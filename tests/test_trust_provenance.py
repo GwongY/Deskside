@@ -170,7 +170,8 @@ def test_audit_card_leads_with_provenance_then_conflicts_then_chain(conn):
     lms_id, org_id = seed_conflict(conn, org_quote=EVIL_QUOTE)
     repo.append_audit_chain(conn, run_id="r", node_name="verifier_critic", tier="T0", status="ok", now=NOW)
     out = commands.cmd_audit(conn, org_id, tz=TZ)
-    assert out.startswith("**Where this date came from**")
+    assert out.startswith("I'm not sure about this one: ")  # B3: an uncertain item says so first
+    assert out.split("Please check the source:\n", 1)[1].startswith("**Where this date came from**")
     assert out.index("Where this date came from") < out.index("Sources disagree") < out.index("Hash Chain")
     assert "Using Blackboard's date" in out
     assert "**bold**" not in out and "@everyone" not in out  # escaped
@@ -274,7 +275,8 @@ def test_chat_why_leads_with_provenance_for_an_ambiguous_title(settings, seeded)
     env = run(svc.parse_intent("why is the ABCT2326 Lab 2 due Friday?"))
     assert isinstance(env.parsed, ShowAuditIntent)
     out = run(svc.execute_safe_intent(env.parsed)).summary_text
-    assert out.startswith("**Where this date came from**")
+    assert out.startswith("I'm not sure about this one: Another source gives a different date.")
+    assert "Please check the source:\n**Where this date came from**" in out
     assert "Source: Blackboard" in out and "Sources disagree" in out  # leads with the trusted one
     assert "@everyone" not in out
 

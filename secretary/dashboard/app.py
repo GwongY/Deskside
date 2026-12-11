@@ -34,8 +34,8 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, timeline
-from secretary.pipeline import deadlines, form_fill, mail_warn, study_flow
+from secretary import mydata, requestlog, timeline, undo
+from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.safety import personal_detail
@@ -391,6 +391,7 @@ def create_dashboard_app(
     def api_item_done(item_id: int) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "done", now=_now())
             msg = commands.cmd_done(conn, item_id, now=datetime.now(settings.tz))
             return {"ok": msg.startswith("Marked"), "message": msg}
         finally:
@@ -406,7 +407,22 @@ def create_dashboard_app(
             if prov is None:
                 raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
             conflicts = [c.as_dict() for c in deadlines.find_conflicts(conn, item_id, tz=settings.tz)]
-            return {"provenance": prov, "conflicts": conflicts}
+            return {"provenance": prov, "conflicts": conflicts,
+                    "uncertainty": uncertainty.assess(conn, item_id, tz=settings.tz).as_dict()}
+        finally:
+            conn.close()
+
+    @app.get("/api/items/{item_id}/model-input")
+    def api_item_model_input(item_id: int) -> dict[str, Any]:
+        """What the local model was sent for this item's message, rebuilt with the agent's own prompt code
+        (docs/PRIVACY_PROOF_SPEC.md B4). The text is the owner's own mail: the page shows it with textContent."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            try:
+                return model_input.build(conn, settings, item_id, now=_now())
+            except model_input.NotAvailable:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.") from None
         finally:
             conn.close()
 
@@ -415,6 +431,7 @@ def create_dashboard_app(
         """Owner picks one of the disagreeing dates (T1). The other item becomes done, never deleted."""
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "resolve_conflict", now=_now())
             msg = commands.cmd_resolve_conflict(conn, item_id, body.keep_item_id,
                                                 now=datetime.now(settings.tz), tz=settings.tz)
             return {"ok": msg.startswith("Kept"), "message": msg}
@@ -425,6 +442,7 @@ def create_dashboard_app(
     def api_item_snooze(item_id: int, body: SnoozePayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "snooze", now=_now())
             msg = commands.cmd_snooze(conn, item_id, now=datetime.now(settings.tz), tz=settings.tz, hours=body.hours)
             return {"ok": not msg.startswith("No "), "message": msg}
         finally:
@@ -455,7 +473,11 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail="status must be done or skipped")
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "study_block", now=_now())
+            tr = undo.begin(conn, "study_block_status", {"block_id": block_id})
             ok = repo.set_study_block_status(conn, block_id, status, now=_now())
+            if ok:
+                undo.finish(tr, conn, now=_now())
             return {"ok": ok, "message": (f"Block #{block_id} {status}." if ok
                                           else f"Block #{block_id} is not open.")}
         finally:
@@ -465,8 +487,12 @@ def create_dashboard_app(
     def api_item_effort(item_id: int, body: EffortPayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "effort", now=_now())
+            tr = undo.begin(conn, "effort", {"item_id": item_id})
             ok = repo.set_item_effort(conn, item_id, body.hours)
             if ok:
+                repo.audit(conn, "owner", "effort", {"item_id": item_id}, now=_now())
+                undo.finish(tr, conn, now=_now())
                 repo.mark_study_plan_stale(conn, now=_now(), item_id=item_id)
             return {"ok": ok, "message": "Saved." if ok else f"No active item #{item_id}."}
         finally:
@@ -676,6 +702,7 @@ def create_dashboard_app(
         try:
             if conn.execute("SELECT 1 FROM item WHERE id = ?", (item_id,)).fetchone() is None:
                 raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            requestlog.log(conn, "dashboard", "", "item_text", now=_now())
             changed = repo.update_item_text(conn, item_id, title=title, course=course, now=_now())
             return {"ok": True, "changed": changed, "message": ("Saved." if changed else "Nothing changed.")}
         finally:
@@ -701,6 +728,7 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail="Confirm first.")
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "mail_warning_dismiss", now=_now())
             done = mail_warn.dismiss(conn, raw_item_id, now=_now())
             if done is None:
                 raise HTTPException(status_code=404, detail="No open warning for that message.")
@@ -718,10 +746,26 @@ def create_dashboard_app(
             conn.close()
 
 
+    @app.post("/api/timeline/undo/{undo_id}", dependencies=[Depends(guard_mutation)])
+    def api_timeline_undo(undo_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """Put one of your own changes back (docs/PRIVACY_PROOF_SPEC.md B2). Refused if the data changed again
+        since, if it was already undone, or after 7 days."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "undo", now=_now())
+            result = undo.undo(conn, undo_id, now=_now())
+            return {"ok": result.ok, "message": result.message, "kind": result.kind}
+        finally:
+            conn.close()
+
     @app.post("/api/student/items/{item_id}/fix-date")
     def api_item_fix_date(item_id: int, body: FixDatePayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
+            requestlog.log(conn, "dashboard", "", "fix_date", now=_now())
             msg = commands.cmd_fix_date(conn, item_id, date_str=body.date_str, time_str=body.time_str,
                                         now=datetime.now(settings.tz), tz=settings.tz)
             return {"ok": msg.startswith("✏️"), "message": msg}

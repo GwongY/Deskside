@@ -191,6 +191,10 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .prov .side b { display: block; font-size: 19px; font-weight: 600; margin-bottom: 2px; }
 .prov .side .btn { margin-top: 8px; min-height: 40px; }
 .prov .why { color: var(--notice); font-weight: 500; }
+.prov .unsure { margin: 0 0 8px; padding-left: 20px; color: var(--notice); }
+.prov .seen { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.prov pre.seen-text { margin: 6px 0 0; padding: 10px 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; font-size: 16px; line-height: 1.4; border-radius: var(--r); background: var(--bg); border: 1px solid var(--line); }
+.crow .undo-note { color: var(--text2); font-size: 16px; }
 .foot { margin-top: auto; padding-top: 20px; display: flex; gap: 10px; align-items: center; color: var(--text2); font-size: 16px; }
 .foot svg { color: var(--danger); width: 20px; height: 20px; }
 
@@ -1083,6 +1087,13 @@ function renderProvenance(host, data, afterResolve) {
   row('Received', p.received_at ? fmtWhen(p.received_at) : '');
   row('Page', p.url);
   host.appendChild(kv);
+  var un = data.uncertainty;
+  if (un && un.level === 'check' && un.reasons && un.reasons.length) {
+    host.appendChild(el('div', 'why', 'Check this: I am not sure about it.'));
+    var ul0 = el('ul', 'unsure');
+    un.reasons.forEach(function (r) { ul0.appendChild(el('li', null, r)); });
+    host.appendChild(ul0);
+  }
   var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
   if (p.revisions && p.revisions.length) {
     host.appendChild(el('div', 'muted', 'Date history'));
@@ -1118,6 +1129,31 @@ function renderProvenance(host, data, afterResolve) {
     box.appendChild(msg);
     host.appendChild(box);
   });
+  host.appendChild(modelSaw(p.item_id));
+}
+/* "What the model saw": the prompts rebuilt from the stored message. Mail text goes in with textContent only. */
+function modelSaw(itemId) {
+  var box = el('div', 'seen'), b = el('button', 'srcbtn', 'What the model saw'), out = el('div'), loaded = false;
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); out.hidden = true; out.setAttribute('aria-live', 'polite');
+  function block(label, text) {
+    out.appendChild(el('div', 'muted small', label));
+    var pre = el('pre', 'seen-text'); pre.textContent = text; pre.tabIndex = 0; out.appendChild(pre);
+  }
+  b.onclick = function () {
+    var open = out.hidden; out.hidden = !open; b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open || loaded) return;
+    out.textContent = 'Loading...';
+    getJSON('/api/items/' + encodeURIComponent(itemId) + '/model-input').then(function (d) {
+      loaded = true; clear(out);
+      if (!d.available) { out.appendChild(el('div', 'muted', d.reason || 'Not available.')); return; }
+      out.appendChild(el('div', 'muted small', d.note));
+      if (d.triage) { block('Sorting step: instructions', d.triage.system); block('Sorting step: the message it was given', d.triage.user); }
+      if (d.system) block('Reading step: instructions', d.system);
+      (d.user_parts || []).forEach(function (u, i) { block('Reading step: the message it was given' + (d.user_parts.length > 1 ? ' (part ' + (i + 1) + ')' : ''), u); });
+    }).catch(function (e) { out.textContent = 'Could not load this (' + e.message + ').'; });
+  };
+  box.appendChild(b); box.appendChild(out);
+  return box;
 }
 /* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
 function sourceBlock(rec) {
@@ -1130,6 +1166,11 @@ function sourceBlock(rec) {
   if (rec.conflict_count > 0) {
     var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
     warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
+  }
+  if (rec.uncertainty && rec.uncertainty.level === 'check') {
+    var chk = el('button', 'tag notice', 'Check this');
+    chk.type = 'button'; chk.setAttribute('aria-expanded', 'false');
+    chk.title = (rec.uncertainty.reasons || []).join(' '); tags.push(chk);
   }
   function toggle() {
     var open = panel.hidden;
@@ -1163,7 +1204,7 @@ function renderHome(h) {
       q.hidden = false;
     } else q.hidden = true;
     var ns = $('nd-src'); clear(ns);
-    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count}).forEach(function (n) { ns.appendChild(n); });
+    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
   } else {
     clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = h ? 'Nothing due soon' : 'Nothing to show yet';
@@ -2238,7 +2279,7 @@ function loadSchedule() {
       day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
       row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
-      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count}).forEach(function (n) { row.appendChild(n); });
+      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
       rows.appendChild(row);
     });
     calBody.appendChild(rows);
@@ -2603,7 +2644,22 @@ function loadTimeline(host) {
           var r = el('div', 'crow'), tag = el('span', 'tag ' + (e.who === 'you' ? 'ok' : 'quiet'), e.who === 'you' ? 'You' : 'Agent');
           var t = el('span', 'muted small num', e.time); t.style.marginRight = '10px';
           var left = el('span'); left.appendChild(t); left.appendChild(el('span', null, e.text.replace(/^(Agent|You) /, '')));
-          r.appendChild(left); r.appendChild(tag); body.appendChild(r);
+          if (e.undo_note) { var nt = el('div', 'undo-note', e.undo_note); left.appendChild(nt); }
+          var right = el('span'); right.style.display = 'flex'; right.style.gap = '10px'; right.style.alignItems = 'center';
+          if (e.undo_id) {
+            var ub = btn('Undo'); ub.setAttribute('aria-label', 'Undo: ' + e.text);
+            ub.onclick = function () {
+              ub.disabled = true;
+              sendJSON('POST', '/api/timeline/undo/' + encodeURIComponent(e.undo_id), {confirm: true}).then(function (res) {
+                var msg = el('span', 'muted small', res.message || (res.ok ? 'Undone.' : 'Not undone.')); msg.setAttribute('role', 'status');
+                right.replaceChild(msg, ub);
+                if (res.ok) { refreshDeadlineViews(); setTimeout(render, 900); }
+              }).catch(function (err) { ub.disabled = false; right.appendChild(el('span', 'muted small', 'Could not undo: ' + err.message)); });
+            };
+            right.appendChild(ub);
+          }
+          right.appendChild(tag);
+          r.appendChild(left); r.appendChild(right); body.appendChild(r);
         });
       });
     }).catch(function (e) { clear(body); loadError(body, e); });

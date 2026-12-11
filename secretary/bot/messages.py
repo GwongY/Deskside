@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from secretary.domain import Opportunity
-from secretary.pipeline import deadlines
+from secretary.pipeline import deadlines, uncertainty
 from secretary.prefs import Interests, Routine, interest_verdict, load_interests
 from secretary.safety import phishing
 from secretary.store import repo
@@ -86,18 +86,25 @@ def visible(rows: list[sqlite3.Row], interests: Interests) -> list[sqlite3.Row]:
     return [r for r in rows if shown(r)]
 
 
+CHECK_FOOTER = "Lines marked (check) are guesses: say 'why' to see the source."
+
+
 def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: int = 7) -> str:
     rows = visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn))
     header = f"**Next {days} days**"
     if not rows:
         return f"{header}\nNothing due. 🎉"
-    lines, current_day = [header], None
+    lines, current_day, marked = [header], None, False
     for row in rows:
         day = _local(row["due_at"], tz).strftime("%a %d %b")
         if day != current_day:
             lines.append(f"**{day}**")
             current_day = day
-        lines.append(_line(row, tz, now, with_day=False))
+        unsure = uncertainty.assess(conn, int(row["id"]), tz=tz).level == "check"
+        lines.append(_line(row, tz, now, with_day=False) + (" (check)" if unsure else ""))
+        marked = marked or unsure
+    if marked:
+        lines.append(CHECK_FOOTER)
     return fit_message("\n".join(lines))
 
 

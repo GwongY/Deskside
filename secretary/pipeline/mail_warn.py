@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from secretary.collectors.base import FetchedPage
+from secretary import undo
 from secretary.safety import phishing
 from secretary.safety.phishing import MailWarning
 from secretary.store import repo
@@ -113,9 +114,12 @@ def dismiss(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime, actor:
     if not rows:
         return None
     codes = [r["code"] for r in rows]
+    tr = undo.begin(conn, "mail_warning_dismiss", {"raw_item_id": raw_item_id}) if actor == "owner" else None
     dismissed, released = repo.dismiss_mail_warnings(conn, raw_item_id, now=now)
     repo.audit(conn, actor, "mail_warning_dismissed",
                {"raw_item_id": raw_item_id, "codes": codes, "items_released": released}, now=now)
+    if tr is not None:
+        undo.finish(tr, conn, now=now)
     repo.append_audit_chain(conn, run_id=f"mail-warning-{raw_item_id}", node_name="mail_warning_dismissed",
                             tier="T1", status="ok", now=now)
     return {"raw_item_id": raw_item_id, "dismissed": dismissed, "items_released": released}

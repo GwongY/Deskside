@@ -1,0 +1,290 @@
+"""Undo for the owner's own changes (docs/PRIVACY_PROOF_SPEC.md B2). Code only, no model.
+
+Each undoable change stores two small JSON states: `before` (what to put back) and `after` (what the change
+left). `undo` writes `before` back only if the data still equals `after`, so it can never overwrite something
+that changed since. Entries older than 7 days, or already undone, are refused.
+
+Every kind has a `ref` (which row or setting it is about, ids and field names only) and two functions:
+`read_state(conn, kind, ref)` and `write_state(conn, kind, before)`. Call sites use:
+
+    tr = undo.begin(conn, "item_done", {"item_id": 7})   # reads the state before
+    ... change it, then repo.audit(...) ...
+    undo.finish(tr, conn, now=now)                        # reads the state after; records only if it changed
+
+Not undoable, by design: agent actions, and T2 / T2S results (a calendar file the owner was given, an email
+that was sent). `NOT_UNDOABLE_WHY` gives the sentence the timeline shows for those.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from secretary import requestlog
+from secretary.store import repo
+
+WINDOW = timedelta(days=7)
+CHAT_WINDOW = timedelta(minutes=10)
+KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mute", "prefs_change", "profile_edit",
+         "mail_warning_dismiss", "effort", "study_block_status")
+# audit event -> why the timeline line has no Undo button
+NOT_UNDOABLE_WHY = {
+    "export_ics": "the file was given to you", "export_study_plan": "the file was given to you",
+    "fill_form": "the file was given to you", "draft_email": "the text was shown to you",
+    "stage_draft": "the text was shown to you", "send_email": "the email was sent",
+    "scout_done": "the link was already checked", "action_decision": "the decision was acted on",
+    "my_data_export": "the file was given to you", "my_data_delete": "the data is deleted",
+    "my_data_wipe": "the data is deleted",
+}
+STUDY_STATES = ("planned", "done", "skipped", "stale", "cancelled")
+
+
+@dataclass
+class UndoResult:
+    ok: bool
+    message: str
+    kind: str | None = None
+    undo_id: int | None = None
+
+
+@dataclass
+class Tracker:
+    kind: str
+    ref: dict[str, Any]
+    before: dict[str, Any] | None
+
+
+# ---------------------------------------------------------------- state readers and writers
+
+def _item_cols(conn: sqlite3.Connection, item_id: int, cols: str) -> sqlite3.Row | None:
+    return conn.execute(f"SELECT {cols} FROM item WHERE id = ?", (item_id,)).fetchone()
+
+
+def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict[str, Any] | None:
+    """The current state of what `ref` points at, or None when it is gone."""
+    if kind == "item_done":
+        r = _item_cols(conn, int(ref["item_id"]), "status")
+        return None if r is None else {"item_id": ref["item_id"], "status": r["status"]}
+    if kind == "item_snooze":
+        r = _item_cols(conn, int(ref["item_id"]), "snoozed_until, alerted_at")
+        return None if r is None else {"item_id": ref["item_id"], "snoozed_until": r["snoozed_until"],
+                                       "alerted_at": r["alerted_at"]}
+    if kind == "fix_date":
+        r = _item_cols(conn, int(ref["item_id"]), "due_at, time_known, due_changed_at")
+        return None if r is None else {"item_id": ref["item_id"], "due_at": r["due_at"],
+                                       "time_known": int(r["time_known"]), "due_changed_at": r["due_changed_at"]}
+    if kind == "effort":
+        r = _item_cols(conn, int(ref["item_id"]), "effort_hours")
+        return None if r is None else {"item_id": ref["item_id"], "effort_hours": r["effort_hours"]}
+    if kind == "conflict_resolve":
+        statuses: dict[str, str] = {}
+        for iid in ref["item_ids"]:
+            r = _item_cols(conn, int(iid), "status")
+            if r is None:
+                return None
+            statuses[str(iid)] = r["status"]
+        return {"statuses": statuses}
+    if kind == "sender_mute":
+        r = conn.execute("SELECT dismissed_count, kept_count FROM sender_feedback WHERE sender = ?",
+                         (str(ref["sender"]).strip().casefold(),)).fetchone()
+        return {"sender": str(ref["sender"]).strip().casefold(),
+                "dismissed_count": r["dismissed_count"] if r else 0, "kept_count": r["kept_count"] if r else 0}
+    if kind == "prefs_change":
+        return {"interests": repo.get_setting(conn, "interests"), "routine": repo.get_setting(conn, "routine")}
+    if kind == "profile_edit":
+        row = conn.execute("SELECT value FROM profile WHERE key = ?", (ref["field"],)).fetchone()
+        return {"field": ref["field"], "value": row["value"] if row else None}
+    if kind == "mail_warning_dismiss":
+        rid = int(ref["raw_item_id"])
+        open_w = [int(r["id"]) for r in conn.execute(
+            "SELECT id FROM mail_warning WHERE raw_item_id = ? AND dismissed_at IS NULL ORDER BY id", (rid,))]
+        held = [int(r["id"]) for r in conn.execute(
+            "SELECT id FROM item WHERE raw_item_id = ? AND suspicious = 1 ORDER BY id", (rid,))]
+        return {"raw_item_id": rid, "open_warnings": open_w, "held_items": held}
+    if kind == "study_block_status":
+        row = conn.execute("SELECT uid FROM study_block WHERE id = ?", (int(ref["block_id"]),)).fetchone()
+        if row is None:
+            return None
+        return {"block_id": int(ref["block_id"]), "uid": row["uid"],
+                "statuses": {str(r["id"]): r["status"] for r in conn.execute(
+                    "SELECT id, status FROM study_block WHERE uid = ? ORDER BY id", (row["uid"],))}}
+    raise ValueError(f"unknown undo kind {kind!r}")
+
+
+def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], after: dict[str, Any], *,
+                now: datetime) -> None:
+    """Put `before` back. The caller has already checked that the data equals `after`."""
+    if kind == "item_done":
+        conn.execute("UPDATE item SET status = ? WHERE id = ?", (before["status"], before["item_id"]))
+    elif kind == "item_snooze":
+        conn.execute("UPDATE item SET snoozed_until = ?, alerted_at = ? WHERE id = ?",
+                     (before["snoozed_until"], before["alerted_at"], before["item_id"]))
+    elif kind == "fix_date":
+        conn.execute("UPDATE item SET due_at = ?, time_known = ?, due_changed_at = ? WHERE id = ?",
+                     (before["due_at"], before["time_known"], before["due_changed_at"], before["item_id"]))
+    elif kind == "effort":
+        conn.execute("UPDATE item SET effort_hours = ? WHERE id = ?", (before["effort_hours"], before["item_id"]))
+    elif kind == "conflict_resolve":
+        for iid, status in before["statuses"].items():
+            conn.execute("UPDATE item SET status = ? WHERE id = ?", (status, int(iid)))
+    elif kind == "sender_mute":
+        conn.execute("UPDATE sender_feedback SET dismissed_count = ?, kept_count = ?, updated_at = ? WHERE sender = ?",
+                     (before["dismissed_count"], before["kept_count"], repo.utc_iso(now), before["sender"]))
+    elif kind == "prefs_change":
+        for key in ("interests", "routine"):
+            if before[key] is None:
+                conn.execute("DELETE FROM setting WHERE key = ?", (key,))
+            else:
+                conn.execute("INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                             "value = excluded.value", (key, before[key]))
+    elif kind == "profile_edit":
+        if before["value"] is None:
+            conn.execute("DELETE FROM profile WHERE key = ?", (before["field"],))
+        else:
+            conn.execute("INSERT INTO profile(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                         "value = excluded.value", (before["field"], before["value"]))
+    elif kind == "mail_warning_dismiss":
+        for wid in before["open_warnings"]:
+            conn.execute("UPDATE mail_warning SET dismissed_at = NULL WHERE id = ?", (wid,))
+        for iid in before["held_items"]:
+            conn.execute("UPDATE item SET suspicious = 1 WHERE id = ?", (iid,))
+    elif kind == "study_block_status":
+        for bid, status in before["statuses"].items():
+            conn.execute("UPDATE study_block SET status = ?, updated_at = ? WHERE id = ?",
+                         (status, repo.utc_iso(now), int(bid)))
+    else:
+        raise ValueError(f"unknown undo kind {kind!r}")
+
+
+# ---------------------------------------------------------------- recording
+
+def begin(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> Tracker:
+    return Tracker(kind, ref, read_state(conn, kind, ref))
+
+
+def record(conn: sqlite3.Connection, kind: str, before: dict[str, Any], after: dict[str, Any], *,
+           audit_id: int | None, now: datetime) -> int:
+    if kind not in KINDS:
+        raise ValueError(f"unknown undo kind {kind!r}")
+    cur = conn.execute(
+        "INSERT INTO undo_entry(ts, kind, audit_id, before_json, after_json) VALUES (?, ?, ?, ?, ?)",
+        (repo.utc_iso(now), kind, audit_id, json.dumps(before, sort_keys=True, ensure_ascii=False),
+         json.dumps(after, sort_keys=True, ensure_ascii=False)))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def finish(tr: Tracker, conn: sqlite3.Connection, *, now: datetime) -> int | None:
+    """Record the change if the state really changed. Call right after the change's own `repo.audit`, so the
+    entry points at that audit row. Returns the undo id, or None when nothing changed."""
+    if tr.before is None:
+        return None
+    after = read_state(conn, tr.kind, tr.ref)
+    if after is None or after == tr.before:
+        return None
+    row = conn.execute("SELECT MAX(id) AS m FROM audit").fetchone()
+    return record(conn, tr.kind, tr.before, after, audit_id=row["m"] if row else None, now=now)
+
+
+# ---------------------------------------------------------------- undoing
+
+_STALE_MSG = "This changed again since; undo the later change first."
+_LABEL = {
+    "item_done": "marking an item as done", "item_snooze": "a snooze", "conflict_resolve": "your choice between two dates",
+    "fix_date": "a date correction", "sender_mute": "muting a sender", "prefs_change": "your keep, skip or routine change",
+    "profile_edit": "a profile change", "mail_warning_dismiss": "marking a warned email as fine",
+    "effort": "a study-time estimate", "study_block_status": "a study block check-off",
+}
+
+
+def describe(kind: str) -> str:
+    return _LABEL.get(kind, kind)
+
+
+def _load(conn: sqlite3.Connection, undo_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM undo_entry WHERE id = ?", (undo_id,)).fetchone()
+
+
+def status(conn: sqlite3.Connection, undo_id: int, *, now: datetime) -> str:
+    """'ok' | 'missing' | 'done' | 'expired' | 'changed'"""
+    row = _load(conn, undo_id)
+    if row is None:
+        return "missing"
+    if row["undone_at"]:
+        return "done"
+    if now - datetime.fromisoformat(row["ts"]) > WINDOW:
+        return "expired"
+    try:
+        ref = _ref_of(row["kind"], json.loads(row["before_json"]))
+        current = read_state(conn, row["kind"], ref)
+    except (ValueError, KeyError):
+        return "changed"
+    return "ok" if current == json.loads(row["after_json"]) else "changed"
+
+
+def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
+    if kind in ("item_done", "item_snooze", "fix_date", "effort"):
+        return {"item_id": before["item_id"]}
+    if kind == "conflict_resolve":
+        return {"item_ids": [int(i) for i in before["statuses"]]}
+    if kind == "sender_mute":
+        return {"sender": before["sender"]}
+    if kind == "prefs_change":
+        return {}
+    if kind == "profile_edit":
+        return {"field": before["field"]}
+    if kind == "mail_warning_dismiss":
+        return {"raw_item_id": before["raw_item_id"]}
+    if kind == "study_block_status":
+        return {"block_id": before["block_id"]}
+    raise ValueError(kind)
+
+
+def undo(conn: sqlite3.Connection, undo_id: int, *, now: datetime) -> UndoResult:
+    row = _load(conn, undo_id)
+    if row is None:
+        return UndoResult(False, "There is nothing to undo there.")
+    kind = row["kind"]
+    if row["undone_at"]:
+        return UndoResult(False, "That was already undone.", kind, undo_id)
+    if now - datetime.fromisoformat(row["ts"]) > WINDOW:
+        return UndoResult(False, "Too late: changes can be undone for 7 days only.", kind, undo_id)
+    before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
+    try:
+        current = read_state(conn, kind, _ref_of(kind, before))
+    except (ValueError, KeyError):
+        current = None
+    if current != after:
+        return UndoResult(False, _STALE_MSG, kind, undo_id)
+    write_state(conn, kind, before, after, now=now)
+    conn.execute("UPDATE undo_entry SET undone_at = ? WHERE id = ?", (repo.utc_iso(now), undo_id))
+    request_id = requestlog.current()
+    repo.audit(conn, "owner", "undo", {"undo_id": undo_id, "kind": kind}, now=now, commit=False, request_id=request_id)
+    conn.commit()
+    return UndoResult(True, f"Undone: {describe(kind)}.", kind, undo_id)
+
+
+def latest_undoable(conn: sqlite3.Connection, *, now: datetime, within: timedelta = CHAT_WINDOW) -> int | None:
+    """Newest entry from the last `within` that is not undone and can still be undone."""
+    cutoff = repo.utc_iso(now - within)
+    for r in conn.execute("SELECT id FROM undo_entry WHERE undone_at IS NULL AND ts >= ? ORDER BY id DESC", (cutoff,)):
+        if status(conn, int(r["id"]), now=now) == "ok":
+            return int(r["id"])
+    return None
+
+
+def by_audit(conn: sqlite3.Connection, *, now: datetime) -> dict[int, int]:
+    """audit_id -> undo_id for entries that are still within the window and not undone (for the timeline)."""
+    cutoff = repo.utc_iso(now - WINDOW)
+    return {int(r["audit_id"]): int(r["id"]) for r in conn.execute(
+        "SELECT id, audit_id FROM undo_entry WHERE undone_at IS NULL AND audit_id IS NOT NULL AND ts >= ? ORDER BY id",
+        (cutoff,))}
+
+
+def purge(conn: sqlite3.Connection, *, now: datetime) -> int:
+    """Entries past the window are dropped (an old profile value must not linger)."""
+    cur = conn.execute("DELETE FROM undo_entry WHERE ts < ?", (repo.utc_iso(now - WINDOW - timedelta(days=1)),))
+    conn.commit()
+    return int(cur.rowcount)
