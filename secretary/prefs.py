@@ -184,3 +184,111 @@ def update_routine(conn: sqlite3.Connection, settings: Settings, *, time_str: st
     data["digest_time"] = new.digest_time.strftime("%H:%M")
     repo.set_setting(conn, "routine", json.dumps(data))
     return new
+
+
+# ---------- study plan ----------
+
+PREFER_CHOICES = ("morning", "afternoon", "evening")
+
+
+@dataclass(frozen=True)
+class StudyPrefs:
+    """How the study-plan scheduler may use the owner's time (docs/STUDY_PLAN_SPEC.md §5)."""
+    window_start: time = time(9, 0)
+    window_end: time = time(22, 0)
+    study_days: tuple[int, ...] = tuple(range(7))
+    max_hours_per_day: float = 4.0
+    block_minutes: int = 90
+    min_block_minutes: int = 30
+    gap_minutes: int = 15
+    prefer: str = "afternoon"
+    finish_buffer_hours: float = 12.0
+    skip_public_holidays: bool = False
+
+
+def _validate_study(p: StudyPrefs) -> None:
+    window_min = (p.window_end.hour * 60 + p.window_end.minute) - (p.window_start.hour * 60 + p.window_start.minute)
+    if window_min <= 0:
+        raise ValueError("the study window must end after it starts")
+    if p.window_start.minute % 30 or p.window_end.minute % 30:
+        raise ValueError("study window times must be on the hour or half hour")
+    if not 30 <= p.block_minutes <= 180 or p.block_minutes % 30:
+        raise ValueError("block length must be 30 to 180 minutes, in steps of 30")
+    if not 30 <= p.min_block_minutes <= p.block_minutes or p.min_block_minutes % 30:
+        raise ValueError("shortest block must be 30 minutes or more, in steps of 30, and not above the block length")
+    if window_min < p.block_minutes:
+        raise ValueError("the study window is shorter than one block")
+    if not 0.5 <= p.max_hours_per_day <= 12:
+        raise ValueError("daily study cap must be 0.5 to 12 hours")
+    if not 0 <= p.gap_minutes <= 60:
+        raise ValueError("gap must be 0 to 60 minutes")
+    if p.prefer not in PREFER_CHOICES:
+        raise ValueError("preferred time must be morning, afternoon or evening")
+    if not 0 <= p.finish_buffer_hours <= 72:
+        raise ValueError("finish buffer must be 0 to 72 hours")
+
+
+def _study_to_json(p: StudyPrefs) -> str:
+    data = asdict(p)
+    data["window_start"] = p.window_start.strftime("%H:%M")
+    data["window_end"] = p.window_end.strftime("%H:%M")
+    data["study_days"] = list(p.study_days)
+    return json.dumps(data)
+
+
+def load_study_prefs(conn: sqlite3.Connection) -> StudyPrefs:
+    data = json.loads(repo.get_setting(conn, "study_prefs", "{}") or "{}")
+    base = StudyPrefs()
+    try:
+        p = StudyPrefs(
+            window_start=parse_clock(data["window_start"]) if "window_start" in data else base.window_start,
+            window_end=parse_clock(data["window_end"]) if "window_end" in data else base.window_end,
+            study_days=tuple(int(d) for d in data.get("study_days", base.study_days)),
+            max_hours_per_day=float(data.get("max_hours_per_day", base.max_hours_per_day)),
+            block_minutes=int(data.get("block_minutes", base.block_minutes)),
+            min_block_minutes=int(data.get("min_block_minutes", base.min_block_minutes)),
+            gap_minutes=int(data.get("gap_minutes", base.gap_minutes)),
+            prefer=str(data.get("prefer", base.prefer)),
+            finish_buffer_hours=float(data.get("finish_buffer_hours", base.finish_buffer_hours)),
+            skip_public_holidays=bool(data.get("skip_public_holidays", base.skip_public_holidays)),
+        )
+        _validate_study(p)
+        return p
+    except (ValueError, TypeError, KeyError):
+        return base  # a damaged setting must not break planning
+
+
+def update_study_prefs(conn: sqlite3.Connection, *, window_start: str | None = None,
+                       window_end: str | None = None, days: str | None = None,
+                       max_hours_per_day: float | None = None, block_minutes: int | None = None,
+                       gap_minutes: int | None = None, prefer: str | None = None,
+                       finish_buffer_hours: float | None = None,
+                       skip_public_holidays: bool | None = None) -> StudyPrefs:
+    """Validate everything first, then save; a bad value changes nothing (raises ValueError)."""
+    cur = load_study_prefs(conn)
+    try:
+        new_days = parse_days(days) if days is not None else cur.study_days
+    except ValueError:
+        raise ValueError("days look like mon-fri, mon,thu, daily, weekends or none") from None
+    new = StudyPrefs(
+        window_start=parse_clock(window_start) if window_start else cur.window_start,
+        window_end=parse_clock(window_end) if window_end else cur.window_end,
+        study_days=new_days,
+        max_hours_per_day=cur.max_hours_per_day if max_hours_per_day is None else float(max_hours_per_day),
+        block_minutes=cur.block_minutes if block_minutes is None else int(block_minutes),
+        min_block_minutes=min(cur.min_block_minutes,
+                              cur.block_minutes if block_minutes is None else int(block_minutes)),
+        gap_minutes=cur.gap_minutes if gap_minutes is None else int(gap_minutes),
+        prefer=(prefer or cur.prefer).strip().casefold(),
+        finish_buffer_hours=cur.finish_buffer_hours if finish_buffer_hours is None else float(finish_buffer_hours),
+        skip_public_holidays=cur.skip_public_holidays if skip_public_holidays is None else bool(skip_public_holidays),
+    )
+    _validate_study(new)
+    repo.set_setting(conn, "study_prefs", _study_to_json(new))
+    return new
+
+
+def describe_study_prefs(p: StudyPrefs) -> str:
+    return (f"Study {p.window_start:%H:%M}–{p.window_end:%H:%M} on {format_days(p.study_days)}, "
+            f"at most {p.max_hours_per_day:g} h a day, {p.block_minutes}-minute blocks, "
+            f"{p.prefer} first, finish {p.finish_buffer_hours:g} h before each deadline.")

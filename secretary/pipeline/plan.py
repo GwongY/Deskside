@@ -183,15 +183,17 @@ def export_study_blocks_ics(blocks: list[dict[str, Any]], *, now: datetime) -> b
     for b in blocks:
         s_dt = b["block_start"].astimezone(timezone.utc)
         e_dt = (b["block_start"] + timedelta(hours=int(b.get("duration_hours", 2)))).astimezone(timezone.utc)
+        from secretary.pipeline.actions import _ics_text
+
         course = f"[{b['course']}] " if b.get("course") else ""
-        summary = f"{course}{b['title']}".replace("\n", " ")
+        summary = _ics_text(f"{course}{b['title']}"[:200])  # RFC 5545 escaping: a title can't add properties
         lines.extend([
             "BEGIN:VEVENT",
             f"UID:study-{uuid.uuid4().hex[:12]}@campus-secretary.local",
             f"DTSTAMP:{stamp}",
             f"DTSTART:{s_dt:%Y%m%dT%H%M%SZ}",
             f"DTEND:{e_dt:%Y%m%dT%H%M%SZ}",
-            f"SUMMARY:{summary[:200]}",
+            f"SUMMARY:{summary}",
             "END:VEVENT",
         ])
     lines.append("END:VCALENDAR")
