@@ -63,6 +63,13 @@ COMMAND_NAMES = (
 NOT_AUTHORISED = "Not authorised."
 
 
+def _is_pdf_attachment(attachment) -> bool:
+    """A PDF by its declared type or name; the file itself is never fetched."""
+    ctype = str(getattr(attachment, "content_type", "") or "").lower()
+    name = str(getattr(attachment, "filename", "") or "").lower()
+    return ctype.startswith("application/pdf") or name.endswith(".pdf")
+
+
 class SecretaryBot(discord.Client):
     def __init__(self, settings: Settings, llm: JsonLLM, *,
                  now_fn: Callable[[], dt.datetime] | None = None) -> None:
@@ -410,6 +417,11 @@ class SecretaryBot(discord.Client):
             return
         if not commands.is_owner(message.author.id, self.settings):
             log.warning("Ignored message from non-owner user id %s", message.author.id)
+            return
+        if any(_is_pdf_attachment(a) for a in getattr(message, "attachments", None) or ()):
+            # A form can hold an HKID and Discord is a cloud service: never read or download it.
+            target = message.channel if message.guild is None else message.author
+            await target.send(say("form", "en"), allowed_mentions=NO_MENTIONS)
             return
         text = " ".join(text.split())[:MAX_INPUT_CHARS]
         if not text:

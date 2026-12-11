@@ -200,6 +200,18 @@ CREATE TABLE IF NOT EXISTS study_block (
 CREATE INDEX IF NOT EXISTS ix_block_plan ON study_block(plan_id);
 CREATE INDEX IF NOT EXISTS ix_block_item ON study_block(item_id, status);
 
+-- A blank PDF form the owner dropped into the Ask chat (docs/FORM_FILL_SPEC.md). Only the blank
+-- original is kept (purged after 7 days); the filled copy is built in memory and never stored.
+CREATE TABLE IF NOT EXISTS form_upload (
+  id          INTEGER PRIMARY KEY,
+  sha256      TEXT NOT NULL,
+  filename    TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  pdf         BLOB NOT NULL,
+  uploaded_at TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'analysed' CHECK (status IN ('analysed','filled','expired'))
+);
+
 CREATE TABLE IF NOT EXISTS triage_label (
   id          INTEGER PRIMARY KEY,
   raw_item_id INTEGER NOT NULL REFERENCES raw_item(id),

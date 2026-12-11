@@ -32,6 +32,7 @@ from secretary.chat.intents import (
 )
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
+from secretary.safety.personal_detail import contains_hkid_pattern, detect_personal_details
 from secretary.safety.approval_token import (
     ApprovalBroker,
     ApprovalError,
@@ -57,6 +58,10 @@ _TEXT = {
     "cancelled": ("Cancelled. Nothing was done.", "已取消，沒有做任何事。"),
     "closed": ("This request was cancelled.", "此請求已取消。"),
     "guild": ("I replied in your DMs.", "我已經喺私訊回覆你。"),
+    "ids": ("Please don't type ID numbers in Discord; it is a cloud service. Add them in the desktop app's Settings.",
+            "請唔好喺 Discord 輸入身份證等號碼，因為 Discord 係雲端服務。請喺桌面版嘅「設定」入面加。"),
+    "form": ("Forms with personal details are filled in the desktop app's Ask chat, so they never leave your PC.",
+             "有個人資料嘅表格要喺桌面版 Ask 對話入面填，咁啲資料就唔會離開你部電腦。"),
 }
 
 
@@ -250,6 +255,10 @@ class NaturalChat:
         return reply
 
     async def _respond(self, user_text: str) -> Reply:
+        # Sensitive details are never typed here: Discord is a cloud service. Nothing is saved or routed.
+        if contains_hkid_pattern(user_text) or detect_personal_details(user_text) is not None:
+            lang = "zh-HK" if any("一" <= c <= "鿿" for c in user_text) else "en"
+            return Reply(say("ids", lang))
         envelope = detect_explicit_t3_request(user_text)
         if envelope is None:
             envelope = await self.chat.parse_intent(user_text)

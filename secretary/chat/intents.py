@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.prefs import parse_days
+from secretary.safety.personal_detail import detect_personal_details
 
 
 class IntentTier(str, Enum):
@@ -232,6 +233,18 @@ class SaveContactIntent(_StrictBase):
     name: str = Field(..., min_length=2, max_length=60)
 
 
+class SavePersonalDetailIntent(_StrictBase):
+    """The owner's own 'my HKID is ...' statement for the form-filling vault. Built only by
+    `detect_personal_detail_statement` from his message, never by the model, and handled before any
+    model call. The value is validated when it is saved (a fixed 'not saved' sentence, never an echo),
+    so it has no length limit here: a validation error would print the value."""
+
+    intent: Literal["save_personal_detail"] = "save_personal_detail"
+    key: str = Field(..., min_length=1, max_length=40)
+    value: str = Field(..., repr=False)
+    extra: bool = False  # the message held more than one detail; only the first is taken
+
+
 # --- T2 / Human-Approved Staged Intents -------------------------------------
 
 
@@ -317,6 +330,7 @@ IntentUnion = Annotated[
     | ShowSkippedIntent
     | ShowAuditIntent
     | SaveContactIntent
+    | SavePersonalDetailIntent
     | SetEffortIntent
     | UpdateStudyPrefsIntent
     | StudyBlockStatusIntent
@@ -359,6 +373,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_skipped": IntentTier.T0_READ,
     "show_audit": IntentTier.T0_READ,
     "save_contact": IntentTier.T1_STATE,
+    "save_personal_detail": IntentTier.T1_STATE,
     "set_effort": IntentTier.T1_STATE,
     "update_study_prefs": IntentTier.T1_STATE,
     "study_block_status": IntentTier.T1_STATE,
@@ -506,6 +521,14 @@ def detect_save_contact(user_text: str) -> SaveContactIntent | None:
         return SaveContactIntent(address=address, name=name)
     except Exception:
         return None
+
+
+def detect_personal_detail_statement(user_text: str) -> SavePersonalDetailIntent | None:
+    """'my HKID is ...', '我身份證號碼係 ...' and the like, read without the model."""
+    hit = detect_personal_details(user_text)
+    if hit is None:
+        return None
+    return SavePersonalDetailIntent(key=hit.key, value=hit.value, extra=hit.extra)
 
 
 # --- day strings for /routine (chat layer only; prefs.parse_days stays the single validator) --------

@@ -23,7 +23,10 @@ from secretary.store import finance_db, repo
 # Every action kind the agent can record. T2: staged on this PC, owner-approved, nothing sent.
 # create_draft: the finance pipeline's text-only bank query (agents/state.ProposedAction), never sent.
 # export_study_plan: a study plan as an .ics file for the owner to import (docs/STUDY_PLAN_SPEC.md).
-KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft", "export_study_plan"})
+# fill_form: a filled copy of an uploaded PDF form, built in memory for the owner to sign and submit
+# himself (docs/FORM_FILL_SPEC.md); the action row holds field names and keys, never values.
+KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft", "export_study_plan",
+                                   "fill_form"})
 # T2S: one email through the owner's Outlook, each with its own signed approval.
 KNOWN_T2S_ACTION_KINDS = frozenset({"send_email"})
 RETENTION_PLACEHOLDER = "[REDACTED_BY_RETENTION_TTL]"
@@ -145,7 +148,8 @@ def build_compliance_report(
             "passed": bool(vault_ok),
             "evidence": (
                 f"db_present={vstatus['db_present']}, encrypted_at_rest={vstatus['encrypted_at_rest']}, "
-                f"key_protection={vstatus['key_protection']}, dpapi_evidence={vstatus['evidence_sealed_dpapi']}"
+                f"key_protection={vstatus['key_protection']}, dpapi_evidence={vstatus['evidence_sealed_dpapi']}, "
+                f"personal_details_saved={vstatus['personal_details']}"  # a count only
             ),
         },
         {
@@ -202,7 +206,8 @@ def prune_expired_raw_bodies(
 ) -> int:
     """DPP 2 retention: blank raw_item.body_text older than retention_days.
 
-    Hashes, titles and extracted items (with their short evidence quotes) are kept.
+    Hashes, titles and extracted items (with their short evidence quotes) are kept. Uploaded blank
+    PDF forms older than 7 days are deleted in the same call (the return value counts mail bodies only).
     """
     cutoff = repo.utc_iso((now or datetime.now(timezone.utc)) - timedelta(days=retention_days))
     cur = conn.execute(
@@ -210,7 +215,13 @@ def prune_expired_raw_bodies(
         (RETENTION_PLACEHOLDER, cutoff, RETENTION_PLACEHOLDER),
     )
     conn.commit()
+    purge_expired_form_uploads(conn, now=now)  # same call sites: uploaded blank forms live 7 days
     return int(cur.rowcount)
+
+
+def purge_expired_form_uploads(conn: sqlite3.Connection, *, now: datetime | None = None) -> int:
+    """Delete uploaded blank PDF forms older than repo.FORM_UPLOAD_KEEP_DAYS (docs/FORM_FILL_SPEC.md)."""
+    return repo.purge_form_uploads(conn, now=now or datetime.now(timezone.utc))
 
 
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
@@ -239,6 +250,9 @@ def decommission_wipe(
 
     The overwrite is best effort: on SSDs, wear levelling can keep old blocks, so the strongest
     protection for finance.db is that it was SQLCipher-encrypted and its key file is wiped too.
+    finance.db also holds the `personal_detail` table (HKID, phone, ...), so wiping it, its key and
+    its Keychain entry shreds those details with everything else; the campus DB holds the uploaded
+    blank forms (`form_upload`).
     The receipt digest makes the receipt tamper-evident; it is not a signature.
     """
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")

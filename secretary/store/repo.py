@@ -1006,6 +1006,38 @@ def get_timetable(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM timetable WHERE id = 1").fetchone()
 
 
+# ---------- uploaded PDF forms (docs/FORM_FILL_SPEC.md) ----------
+
+FORM_UPLOAD_KEEP_DAYS = 7
+
+
+def insert_form_upload(conn: sqlite3.Connection, *, sha256: str, filename: str, pdf: bytes, now: datetime) -> int:
+    cur = conn.execute(
+        "INSERT INTO form_upload(sha256, filename, size, pdf, uploaded_at, status) VALUES (?,?,?,?,?, 'analysed')",
+        (sha256, filename, len(pdf), pdf, utc_iso(now)))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def get_form_upload(conn: sqlite3.Connection, form_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM form_upload WHERE id = ?", (form_id,)).fetchone()
+
+
+def claim_form_upload(conn: sqlite3.Connection, form_id: int, *, from_status: str, to_status: str) -> bool:
+    """analysed -> filled exactly once: a second approval of the same upload changes nothing."""
+    cur = conn.execute("UPDATE form_upload SET status = ? WHERE id = ? AND status = ?",
+                       (to_status, form_id, from_status))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def purge_form_uploads(conn: sqlite3.Connection, *, now: datetime, keep_days: int = FORM_UPLOAD_KEEP_DAYS) -> int:
+    cutoff = utc_iso(now - timedelta(days=keep_days))
+    cur = conn.execute("DELETE FROM form_upload WHERE uploaded_at < ?", (cutoff,))
+    conn.commit()
+    return int(cur.rowcount)
+
+
 def set_item_effort(conn: sqlite3.Connection, item_id: int, hours: float | None) -> bool:
     cur = conn.execute("UPDATE item SET effort_hours = ? WHERE id = ? AND status = 'active'", (hours, item_id))
     conn.commit()

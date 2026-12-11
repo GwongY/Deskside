@@ -235,6 +235,13 @@ h2 { font-size: 20px; font-weight: 600; }
 .composer { padding: 12px 20px 20px; display: flex; gap: 10px; }
 .field { flex: 1; min-width: 0; height: 48px; padding: 0 18px; border: 0; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; }
 .field::placeholder { color: var(--hint); }
+#pane-ask.drop-on { outline: 2px dashed var(--action-text); outline-offset: -8px; }
+.pd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 10px 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.pd-row:last-of-type { border-bottom: 0; }
+.pd-row .field { flex: none; width: 100%; height: 44px; }
+.pd-row .pd-btns { display: flex; gap: 8px; }
+.pd-saved { font-variant-numeric: tabular-nums; color: var(--text2); }
+@media (max-width: 700px) { .pd-row { grid-template-columns: 1fr; } }
 
 /* Trust pane */
 .trust-body { padding: 18px 26px 4px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; scrollbar-width: none; }
@@ -494,6 +501,8 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
           <div class="msg-bot hello" id="chat-hello">What would you like to know?</div>
         </div>
         <form class="composer" id="chat-form" autocomplete="off">
+          <button type="button" class="btn icon" id="chat-attach" aria-label="Attach a PDF form to fill in"><span data-icon="paperclip"></span></button>
+          <input type="file" id="chat-file" accept="application/pdf" hidden>
           <input class="field" id="chat-input" maxlength="2000" placeholder="Ask in English, 中文 or 廣東話" aria-label="Ask">
           <button type="submit" class="btn primary icon" id="chat-send" aria-label="Send"><span data-icon="arrow-up"></span></button>
         </form>
@@ -631,6 +640,8 @@ var ICONS = {
   'maximize-2': [['pl', '15 3 21 3 21 9'], ['pl', '9 21 3 21 3 15'], ['l', 21, 3, 14, 10], ['l', 3, 21, 10, 14]],
   'flask-conical': [['p', 'M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2'], ['p', 'M6.453 15h11.094'], ['p', 'M8.5 2h7']],
   'copy': [['r', 8, 8, 14, 14, 2], ['p', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2']],
+  'paperclip': [['p', 'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48']],
+  'file-text': [['p', 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'], ['p', 'M14 2v4a2 2 0 0 0 2 2h4'], ['p', 'M10 13H8'], ['p', 'M16 17H8']],
   'calendar': [['p', 'M8 2v4'], ['p', 'M16 2v4'], ['r', 3, 4, 18, 18, 2], ['p', 'M3 10h18']]
 };
 function icon(name) {
@@ -1502,7 +1513,10 @@ function genericCard(name, d) {
 
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
-  var r = region('notice live', 'clock', 'Needs your approval', isMail ? 'Send this email from Outlook' : cap(d.diff_summary || d.action_type));
+  var isForm = d.action_type === 'fill_form';
+  var r = region('notice live', isForm ? 'file-text' : 'clock', 'Needs your approval',
+                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : cap(d.diff_summary || d.action_type));
+  if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');
     function addField(k, v) { fl.appendChild(el('dt', null, k)); fl.appendChild(el('dd', null, v)); }
@@ -1519,7 +1533,7 @@ function approvalCard(d) {
   if (det.length) r.appendChild(el('div', 'detail num', det.join('. ') + '.'));
   var row = el('div', 'btns'), ok = el('button', 'btn primary'), no = el('button', 'btn', 'Cancel');
   ok.type = no.type = 'button';
-  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = 'Approve';
+  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = isForm ? 'Fill it in' : 'Approve';
   row.appendChild(ok); row.appendChild(no); r.appendChild(row);
   var warn = null;
 
@@ -1566,6 +1580,12 @@ function showResult(wrap, r, skipMessage) {
     b.onclick = function () { download(r.filename, r.ics_base64, 'text/calendar'); };
     wrap.appendChild(b);
     download(r.filename, r.ics_base64, 'text/calendar');
+  }
+  if (r.pdf_base64 && r.filename) {
+    var pb = el('button', 'btn'); pb.type = 'button'; pb.appendChild(icon('file-text')); pb.appendChild(document.createTextNode('Download ' + r.filename));
+    pb.onclick = function () { download(r.filename, r.pdf_base64, 'application/pdf'); };
+    wrap.appendChild(pb);
+    download(r.filename, r.pdf_base64, 'application/pdf');  // the copy exists only in this page: it is not stored
   }
   if (r.draft) {
     wrap.appendChild(el('div', 'draft', r.draft));
@@ -1628,6 +1648,43 @@ function ask(text) {
   }).then(function () { if (thinking.parentNode) thinking.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
+
+/* ---------------------------------------------------------------- fill a PDF form: upload, one approval card, download */
+var attachBtn = $('chat-attach'), fileInput = $('chat-file'), askPane = $('pane-ask');
+function uploadForm(file) {
+  if (!file) return;
+  if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name || '')) { add(el('div', 'msg-err', 'Only PDF forms can be filled in.')); return; }
+  add(el('div', 'msg-user seq', 'Fill in this form: ' + file.name));  // the file name is untrusted: textContent only
+  var thinking = add(typingEl());
+  S.chatBusy = true; updateEnergy();
+  file.arrayBuffer().then(function (buf) {
+    return fetch('/api/forms', {method: 'POST', headers: {'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(file.name)}, body: buf});
+  }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (b) { return {ok: r.ok, body: b}; });
+  }).then(function (res) {
+    thinking.remove();
+    if (!res.ok) { add(el('div', 'msg-err', (res.body && res.body.detail) || 'That form could not be read.')); return; }
+    var b = res.body;
+    add(el('div', 'msg-bot seq', b.message || ''));
+    if (b.card) add(approvalCard(b.card));
+    updateWarm();
+  }).catch(function (e) {
+    if (thinking.parentNode) thinking.remove();
+    add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
+  }).then(function () { S.chatBusy = false; updateEnergy(); });
+}
+attachBtn.addEventListener('click', function () { fileInput.click(); });
+fileInput.addEventListener('change', function () { var f = fileInput.files && fileInput.files[0]; fileInput.value = ''; uploadForm(f); });
+['dragenter', 'dragover'].forEach(function (t) {
+  askPane.addEventListener(t, function (e) { if (e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) { e.preventDefault(); askPane.classList.add('drop-on'); } });
+});
+['dragleave', 'drop'].forEach(function (t) {
+  askPane.addEventListener(t, function () { askPane.classList.remove('drop-on'); });
+});
+askPane.addEventListener('drop', function (e) {
+  if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+  e.preventDefault(); uploadForm(e.dataTransfer.files[0]);
+});
 
 /* ---------------------------------------------------------------- Trust pane: telemetry, pipeline strip, counters */
 var counted = false, counterShown = {};
@@ -2110,6 +2167,50 @@ function loadVault() {
   }).catch(function (e) { loadError(dBody, e); });
 }
 
+/* Personal details for filling forms: one input per key. The server returns masked values only; a value
+   is typed here, saved by code and never shown again. Everything goes through textContent. */
+function loadPersonalDetails(host) {
+  var s = sec(host, 'Personal details'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Used only to fill PDF forms on this PC. Stored in your private vault; the model never sees them, and only a masked form is shown here.'));
+  var rows = el('div'); body.appendChild(rows);
+  function row(d) {
+    var r = el('div', 'pd-row'), lab = el('label', null, d.label), inp = el('input', 'field');
+    inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.maxLength = 120;
+    inp.placeholder = d.saved ? 'Replace it (' + d.hint + ')' : d.hint;
+    lab.appendChild(el('div', 'pd-saved', d.saved ? 'Saved: ' + d.masked : 'Not saved'));
+    inp.setAttribute('aria-label', d.label);
+    var bt = el('div', 'pd-btns'), save = btn('Save', 'primary'), del = btn('Delete'), msg = el('div', 'pl-msg');
+    msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+    del.disabled = !d.saved; bt.appendChild(save); bt.appendChild(del);
+    function done(res) {
+      var detail = (res.body && (res.body.detail || res.body.message)) || '';
+      if (!res.ok) { msg.textContent = detail || 'Could not save.'; save.disabled = false; del.disabled = !d.saved; return; }
+      refresh(); // redraw from the server: the typed value is gone, only the masked form shows
+    }
+    save.onclick = function () {
+      if (!inp.value.trim()) { msg.textContent = 'Type the value first.'; return; }
+      save.disabled = del.disabled = true; msg.textContent = 'Saving...';
+      fetch('/api/personal-details/' + encodeURIComponent(d.key), {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value: inp.value})})
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { inp.value = ''; return {ok: r.ok, body: b}; }); })
+        .then(done).catch(function (e) { msg.textContent = 'Could not save: ' + e.message; save.disabled = false; });
+    };
+    del.onclick = function () {
+      save.disabled = del.disabled = true;
+      fetch('/api/personal-details/' + encodeURIComponent(d.key), {method: 'DELETE'})
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return {ok: r.ok, body: b}; }); })
+        .then(done).catch(function (e) { msg.textContent = 'Could not delete: ' + e.message; del.disabled = false; });
+    };
+    r.appendChild(lab); r.appendChild(inp); r.appendChild(bt);
+    var wrap = el('div'); wrap.appendChild(r); wrap.appendChild(msg); return wrap;
+  }
+  function refresh() {
+    getJSON('/api/personal-details').then(function (d) {
+      clear(rows); (d.details || []).forEach(function (x) { rows.appendChild(row(x)); });
+    }).catch(function (e) { clear(rows); loadError(rows, e); });
+  }
+  refresh();
+}
+
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
@@ -2131,7 +2232,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSkippedReview(host);
+  loadSetupChecklist(host); loadSkippedReview(host); loadPersonalDetails(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import math
 import re
 import sqlite3
@@ -43,6 +44,7 @@ from secretary.chat.intents import (
     ProhibitedT3Intent,
     ReadDeadlinesIntent,
     SaveContactIntent,
+    SavePersonalDetailIntent,
     ScoutOpportunityIntent,
     SearchMemoryIntent,
     SendEmailIntent,
@@ -59,6 +61,7 @@ from secretary.chat.intents import (
     UpdateProfileIntent,
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
+    detect_personal_detail_statement,
     detect_save_contact,
     detect_send_request,
     normalize_day_string,
@@ -79,12 +82,14 @@ from secretary.pipeline.send_mail import (
     deliver,
     is_plain_address,
 )
-from secretary.pipeline import study_flow
+from secretary.pipeline import form_fill, study_flow
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
+from secretary.safety import personal_detail
 from secretary.safety.allowlist import is_allowed_url, normalize_url
+from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
-from secretary.store import repo
+from secretary.store import finance_db, repo
 from secretary.store.db import connect
 
 _COURSE_RE = re.compile(r"\b([A-Z]{2,5}\s?\d{3,4}[A-Z]?)\b", re.IGNORECASE)
@@ -96,6 +101,10 @@ _INJECTION_REPLY = (
     "That message contains instructions aimed at the assistant itself (a prompt-injection pattern), "
     "so I did not act on it. If you pasted an email, I will treat it as data: ask me a question about it."
 )
+
+_ID_LOOKS_LIKE = "That looks like an ID number. Say 'my HKID is …' to save it, or remove it."
+_VAULT_CLOSED = "I could not open the private vault on this PC, so nothing was saved."
+_DETAILS_CHANGED = "Your details changed since the card; upload it again."
 
 _IntentName = Literal[
     "read_deadlines", "search_memory", "list_opportunities", "plan_study", "finance_summary",
@@ -552,6 +561,13 @@ class UnifiedChatService:
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        detail = detect_personal_detail_statement(user_text)  # "my HKID is ...": saved by code, never routed
+        if detail is not None:
+            return IntentEnvelope(parsed=detail, reply_language=lang, confidence=1.0)
+        if personal_detail.contains_hkid_pattern(user_text):
+            # An ID number the owner did not label as a save command must not reach the model
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_ID_LOOKS_LIKE),
+                                  reply_language=lang, confidence=1.0)
         study = detect_study_command(user_text)  # owner's own words; hours and times never model-built
         if study is not None:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
@@ -577,7 +593,7 @@ class UnifiedChatService:
         assert isinstance(p, UpdateProfileIntent)
         try:
             raw = [profile_edit.Edit(p.field, p.value, p.add), *(profile_edit.Edit(e.field, e.value, e.add) for e in p.more)]
-            done = [profile_edit.normalize(e, user_text) for e in raw[:profile_edit.MAX_EDITS]]
+            done = [profile_edit.normalize(e, user_text, email_ok=is_plain_address) for e in raw[:profile_edit.MAX_EDITS]]
         except profile_edit.ProfileEditError as exc:
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=envelope.reply_language,
                                                            clarification_prompt=str(exc)),
@@ -1105,6 +1121,9 @@ class UnifiedChatService:
                 return IntentExecutionResult(summary_text=msg, card_tool_name="render_status_pill",
                                              card_payload={"action": "save_contact", "message": msg})
 
+            if isinstance(intent_obj, SavePersonalDetailIntent):
+                return self._text_result(self._save_personal_detail(conn, intent_obj, now), "save_personal_detail")
+
             if isinstance(intent_obj, GeneralHelpIntent):
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,
@@ -1116,6 +1135,213 @@ class UnifiedChatService:
         finally:
             conn.close()
 
+    # -- sensitive personal details (docs/FORM_FILL_SPEC.md section 3) --
+
+    def open_vault(self) -> Any:
+        """The private vault (data/finance.db), or None when this server must not hold personal
+        details (public sandbox) or the file cannot be opened."""
+        if not self.allow_network:  # False only in the public judge sandbox
+            return None
+        try:
+            return finance_db.connect(self.settings.finance_db_path)
+        except Exception:  # noqa: BLE001 - never surface paths or key errors
+            return None
+
+    def _save_personal_detail(self, conn: sqlite3.Connection, intent: SavePersonalDetailIntent,
+                              now: datetime) -> str:
+        """Save one detail the owner typed. The reply and the audit row hold the key and a masked
+        value only; an invalid value gets a fixed sentence that does not repeat it."""
+        vault = self.open_vault()
+        if vault is None:
+            return "Personal details are off in the public sandbox." if not self.allow_network else _VAULT_CLOSED
+        try:
+            masked = finance_db.set_personal_detail(vault, intent.key, intent.value, now)
+        except personal_detail.PersonalDetailError as exc:
+            return str(exc)
+        finally:
+            vault.close()
+        repo.audit(conn, "owner", "personal_detail", {"key": intent.key}, now=now)
+        title = personal_detail.TITLES.get(intent.key, intent.key).lower()
+        msg = (f"Saved your {title} as {masked}. It stays in the private vault on this PC; "
+               "only the masked form is ever shown.")
+        if intent.extra:
+            msg += " I took the first detail only; send the others one at a time."
+        return msg
+
+    def personal_details_view(self) -> list[dict[str, Any]]:
+        """Every key with its masked value (or None). Safe for an API response."""
+        vault = self.open_vault()
+        saved: dict[str, dict[str, str]] = {}
+        if vault is not None:
+            try:
+                saved = finance_db.masked_personal_details(vault)
+            finally:
+                vault.close()
+        return [{"key": k, "label": personal_detail.TITLES[k], "hint": personal_detail.HINTS[k],
+                 "saved": k in saved, "masked": saved[k]["masked"] if k in saved else None,
+                 "updated_at": saved[k]["updated_at"] if k in saved else None}
+                for k in personal_detail.KEYS]
+
+    def set_personal_detail_value(self, key: str, value: str) -> str:
+        """Save from Settings. Returns the masked value; raises PersonalDetailError (fixed text)."""
+        vault = self.open_vault()
+        if vault is None:
+            raise personal_detail.PersonalDetailError(_VAULT_CLOSED)
+        now = self._now()
+        try:
+            masked = finance_db.set_personal_detail(vault, key, value, now)
+        finally:
+            vault.close()
+        conn = connect(self.db_path)
+        try:
+            repo.audit(conn, "owner", "personal_detail", {"key": key}, now=now)
+        finally:
+            conn.close()
+        return masked
+
+    def delete_personal_detail_value(self, key: str) -> bool:
+        vault = self.open_vault()
+        if vault is None:
+            return False
+        now = self._now()
+        try:
+            gone = finance_db.delete_personal_detail(vault, key)
+        finally:
+            vault.close()
+        if gone:
+            conn = connect(self.db_path)
+            try:
+                repo.audit(conn, "owner", "personal_detail_delete", {"key": key}, now=now)
+            finally:
+                conn.close()
+        return gone
+
+    # -- fill an uploaded PDF form (docs/FORM_FILL_SPEC.md sections 1, 2 and 4) --
+
+    def _form_values(self, conn: sqlite3.Connection) -> dict[str, str]:
+        """RAW values by key: the profile table plus the vault. In-process only; callers must never
+        return, log or prompt with this dict."""
+        profile = repo.get_profile(conn)
+        values = {k: str(profile[k]).strip() for k in form_fill.PLAIN_KEYS if str(profile.get(k) or "").strip()}
+        vault = self.open_vault()
+        if vault is not None:
+            try:
+                values.update({k: v for k, v in finance_db.get_personal_details(vault).items() if v.strip()})
+            except Exception:  # noqa: BLE001 - the sensitive boxes simply stay blank
+                pass
+            finally:
+                vault.close()
+        return values
+
+    def stage_form_upload(self, data: bytes, filename: str, broker: ApprovalBroker) -> dict[str, Any]:
+        """Analyse an uploaded PDF and, when something can be filled, stage one signed T2 card.
+
+        Raises ValueError (an owner-facing reason) for a file that must be refused. The result holds
+        labels and masked values only; the PDF is stored blank and the filled copy is never stored."""
+        now = self._now()
+        name = form_fill.sanitize_upload_name(filename)
+        analysis = form_fill.analyse_pdf(data)
+        if analysis.suspicious:
+            return {"ok": False, "reason": "suspicious", "message": form_fill.SUSPICIOUS_LINE, "card": None}
+        if not analysis.fillable:
+            return {"ok": True, "reason": "no_fields", "message": form_fill.checklist_text(analysis),
+                    "checklist": analysis.checklist, "secret_warning": bool(analysis.secret_labels), "card": None}
+        conn = connect(self.db_path)
+        try:
+            repo.purge_form_uploads(conn, now=now)
+            values = self._form_values(conn)
+            plan = form_fill.build_plan(analysis, form_fill.map_fields(analysis, self.llm), values)
+            summary = form_fill.public_summary(analysis, plan)
+            if not plan.items:
+                msg = (f"This form has {analysis.total_fields} fields, but I have none of your saved details "
+                       "that fit them. Add them in Settings, Personal details, or tell me in chat "
+                       "(for example \"my name is ...\").")
+                if plan.blank:
+                    msg += "\nLeft blank (you fill these): " + ", ".join(plan.blank[:25])
+                if analysis.secret_labels:
+                    msg += "\n" + form_fill.SECRET_WARNING
+                return {"ok": True, "reason": "nothing_to_fill", "message": msg, "card": None, "summary": summary}
+            sha = hashlib.sha256(data).hexdigest()
+            form_id = repo.insert_form_upload(conn, sha256=sha, filename=name, pdf=data, now=now)
+            proposal = broker.propose(
+                action_type="fill_form", target=str(form_id),
+                arguments={"sha256": sha, "plan": plan.args(), "values_hash": form_fill.values_hash(plan.items)},
+                diff_summary=form_fill.card_text(analysis, plan))
+            return {
+                "ok": True, "reason": "staged", "form_id": form_id, "summary": summary,
+                "message": "I staged this form for your approval. Review the card and click Approve to continue.",
+                "card": {"tier": "T2", "token_id": proposal.token_id, "signature": proposal.signature,
+                         "action_type": proposal.action_type, "target": proposal.target,
+                         "arguments": proposal.arguments, "diff_summary": proposal.diff_summary,
+                         "expires_at": proposal.expires_at, "require_diff_ack": proposal.require_diff_ack},
+            }
+        finally:
+            conn.close()
+
+    def _execute_fill_form(self, conn: sqlite3.Connection, tid: int, arguments: dict[str, Any],
+                           now: datetime) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval. Re-checks the upload, the form and the
+        stored details, writes the copy in memory and returns it; it is never stored."""
+        def refuse(msg: str) -> dict[str, Any]:
+            return {"ok": False, "form_id": tid, "message": msg}
+
+        row = repo.get_form_upload(conn, tid)
+        if row is None:
+            return refuse("I no longer have that form. Upload it again.")
+        if row["sha256"] != arguments.get("sha256"):
+            return refuse("The approval does not match this form. Upload it again.")
+        if row["status"] != "analysed":
+            return refuse("That form was already filled or has expired. Upload it again.")
+        if datetime.fromisoformat(row["uploaded_at"]) < now - timedelta(days=repo.FORM_UPLOAD_KEEP_DAYS):
+            repo.claim_form_upload(conn, tid, from_status="analysed", to_status="expired")
+            return refuse("That upload has expired. Upload it again.")
+        pdf = bytes(row["pdf"])
+        if hashlib.sha256(pdf).hexdigest() != row["sha256"]:
+            return refuse("The stored form no longer matches. Upload it again.")
+        try:
+            analysis = form_fill.analyse_pdf(pdf)
+        except ValueError as exc:
+            return refuse(str(exc))
+        if analysis.suspicious or not analysis.fillable:
+            return refuse("This form can't be filled safely. Nothing was written.")
+
+        by_name = {f.field_name: f for f in analysis.fields}
+        values = self._form_values(conn)
+        items: list[form_fill.PlanItem] = []
+        for entry in arguments.get("plan") or []:
+            if not (isinstance(entry, (list, tuple)) and len(entry) == 2):
+                return refuse("The approval does not match this form. Upload it again.")
+            fname, key = str(entry[0]), str(entry[1])
+            ff = by_name.get(fname)
+            if ff is None or ff.secret or key not in form_fill.ALLOWED_KEYS:
+                return refuse("The approval does not match this form. Upload it again.")
+            stored = (values.get(key) or "").strip()
+            written = form_fill.format_value(key, stored, ff) if stored else None
+            if written is None:
+                return refuse(_DETAILS_CHANGED)
+            items.append(form_fill.PlanItem(field_name=fname, label=ff.label, key=key, value=written))
+        if not items or form_fill.values_hash(items) != arguments.get("values_hash"):
+            return refuse(_DETAILS_CHANGED)
+
+        try:
+            filled = form_fill.fill_pdf(pdf, {i.field_name: i.value for i in items})
+        except Exception:  # noqa: BLE001 - never echo library errors
+            return refuse("I could not write into that PDF. Nothing was changed.")
+        if not repo.claim_form_upload(conn, tid, from_status="analysed", to_status="filled"):
+            return refuse("That form was already filled. Upload it again.")
+        token_id = str(arguments.get("approval_token_id") or "")
+        action_id = repo.create_action(conn, kind="fill_form", payload={
+            "form_id": tid, "sha256": row["sha256"], "approval_token_id": token_id,
+            "fields": [{"field": i.field_name, "key": i.key} for i in items],  # names and keys, never values
+        }, proposed_at=now)
+        repo.decide_action(conn, action_id, "approved", decided_at=now, result=f"filled {len(items)} fields")
+        repo.append_audit_chain(conn, run_id=token_id or f"action-{action_id}", node_name="fill_form", tier="T2",
+                                status="ok", now=now)
+        return {"ok": True, "form_id": tid, "action_id": action_id, "filled_count": len(items),
+                "filename": form_fill.output_filename(row["filename"]),
+                "pdf_base64": base64.b64encode(filled).decode("ascii"),
+                "message": form_fill.FILLED_MESSAGE}
+
     @staticmethod
     def _text_result(text: str, action: str) -> IntentExecutionResult:
         """A ready-made text answer (the same text the slash command sends)."""
@@ -1125,7 +1351,7 @@ class UnifiedChatService:
     def _apply_profile_edits(self, conn: sqlite3.Connection, intent: UpdateProfileIntent, now: datetime) -> str:
         """Validate every edit first, then write all (or none). The audit row names the fields only."""
         try:
-            edits = [profile_edit.normalize(profile_edit.Edit(e.field, e.value, e.add), None)
+            edits = [profile_edit.normalize(profile_edit.Edit(e.field, e.value, e.add), None, email_ok=is_plain_address)
                      for e in (intent, *intent.more)]
         except profile_edit.ProfileEditError as exc:
             return str(exc)
@@ -1199,6 +1425,9 @@ class UnifiedChatService:
 
             if action_type == "send_email":
                 return self._execute_send(conn, tid, arguments, now)
+
+            if action_type == "fill_form":
+                return self._execute_fill_form(conn, tid, arguments, now)
 
             if action_type == "export_study_plan":
                 if arguments.get("plan_id") != tid:

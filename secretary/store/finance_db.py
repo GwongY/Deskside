@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from secretary.domain import AnomalyFlag, BillDue, TransactionRecord
+from secretary.safety import personal_detail
+from secretary.safety.personal_detail import mask  # noqa: F401 - re-exported: the only form that leaves the vault
 
 try:
     from sqlcipher3 import dbapi2 as _sqlcipher  # type: ignore[import-not-found]
@@ -106,6 +108,14 @@ CREATE TABLE IF NOT EXISTS finance_audit (
   ts    TEXT NOT NULL,
   event TEXT NOT NULL,
   count INTEGER NOT NULL DEFAULT 0   -- counts and event types only, never amounts or merchants
+);
+
+-- The owner's own sensitive details for filling forms (HKID, phone, ...). Typed by the owner in
+-- Settings or in his own chat message, never taken from mail, LMS pages or PDFs, never sent to a model.
+CREATE TABLE IF NOT EXISTS personal_detail (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,          -- sealed with DPAPI on Windows, like evidence_quote
+  updated_at TEXT NOT NULL
 );
 """
 
@@ -404,7 +414,41 @@ def log_event(conn: sqlite3.Connection, event: str, count: int = 0, *, now: date
     conn.commit()
 
 
+def set_personal_detail(conn: sqlite3.Connection, key: str, value: str, now: datetime | None = None) -> str:
+    """Validate, normalise and store one detail. Returns the masked value (never the raw one).
+    Raises PersonalDetailError with a fixed sentence that does not repeat the value."""
+    clean = personal_detail.validate(key, value)
+    conn.execute(
+        "INSERT INTO personal_detail(key, value, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (key, seal(clean), _now_iso(now)))
+    conn.commit()
+    return mask(key, clean)
+
+
+def delete_personal_detail(conn: sqlite3.Connection, key: str) -> bool:
+    cur = conn.execute("DELETE FROM personal_detail WHERE key = ?", (key,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
 # --- reads --------------------------------------------------------------------------------------
+
+def get_personal_details(conn: sqlite3.Connection) -> dict[str, str]:
+    """RAW values, for form_fill's code path only. Everything that leaves the process uses
+    `masked_personal_details`."""
+    return {r["key"]: unseal(r["value"]) for r in conn.execute("SELECT key, value FROM personal_detail")
+            if r["key"] in personal_detail.KEYS}
+
+
+def masked_personal_details(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    """key -> {"masked", "updated_at"} for the keys that are saved. Safe for API responses."""
+    out: dict[str, dict[str, str]] = {}
+    for r in conn.execute("SELECT key, value, updated_at FROM personal_detail"):
+        if r["key"] in personal_detail.KEYS:
+            out[r["key"]] = {"masked": mask(r["key"], unseal(r["value"])), "updated_at": r["updated_at"]}
+    return out
+
 
 def _tx_from_row(r: sqlite3.Row) -> TransactionRecord:
     return TransactionRecord(
@@ -468,7 +512,7 @@ def vault_status(settings: object | None = None) -> dict:
         "evidence_sealed_dpapi": dpapi_available(),
         "drop_files_waiting": (sum(1 for p in drop.iterdir() if p.is_file() and p.suffix.lower() in (".pdf", ".csv"))
                                if drop.is_dir() else 0),
-        "files_ingested": 0, "files_quarantined": 0,
+        "files_ingested": 0, "files_quarantined": 0, "personal_details": 0,
         "recovery_note": RECOVERY_NOTE,
     }
     if db_present and status["encrypted_at_rest"] and not status["sqlcipher_installed"]:
@@ -478,6 +522,7 @@ def vault_status(settings: object | None = None) -> dict:
         try:
             for st, key in (("ingested", "files_ingested"), ("quarantined", "files_quarantined")):
                 status[key] = conn.execute("SELECT COUNT(*) FROM ingested_files WHERE status=?", (st,)).fetchone()[0]
+            status["personal_details"] = conn.execute("SELECT COUNT(*) FROM personal_detail").fetchone()[0]  # a count only
         finally:
             conn.close()
     return status

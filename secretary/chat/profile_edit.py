@@ -8,12 +8,13 @@ no database and no model.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from secretary.safety.untrusted import detect_injection
 
-PROFILE_FIELDS = ("name", "programme", "major", "department", "degree_level", "year", "gpa",
-                  "interests", "role", "full_time", "institution")
+PROFILE_FIELDS = ("name", "name_chinese", "student_id", "programme", "major", "department", "degree_level",
+                  "year", "gpa", "interests", "role", "full_time", "institution", "email")
 MAX_VALUE_CHARS = 80
 MAX_EDITS = 3
 
@@ -56,9 +57,12 @@ def _in_text(value: str, text: str | None) -> bool:
     return text is None or _norm(value) in _norm(text)
 
 
-def normalize(edit: Edit, user_text: str | None) -> Edit:
+def normalize(edit: Edit, user_text: str | None, *, email_ok: Callable[[str], bool] | None = None) -> Edit:
     """The edit with a clean value, or ProfileEditError. user_text None skips only the
-    'appears in the owner's words' check (the executor re-checks the rest)."""
+    'appears in the owner's words' check (the executor re-checks the rest).
+
+    `email_ok` is the plain-address check (`send_mail.is_plain_address`); chat/service.py passes it,
+    because only that module may import the mail sender. Without it an email edit is refused."""
     field = canonical_field(edit.field)
     if field is None:
         raise ProfileEditError(CANT_STORE)
@@ -67,6 +71,18 @@ def normalize(edit: Edit, user_text: str | None) -> Edit:
         raise ProfileEditError(f"Not saved: {field} must be 1 to {MAX_VALUE_CHARS} characters.")
     if detect_injection(value):
         raise ProfileEditError("Not saved: that value looks like an instruction, not a profile detail.")
+    if field == "email":
+        if email_ok is None or not email_ok(value):
+            raise ProfileEditError("Not saved: that is not a plain email address.")
+        if not _in_text(value, user_text):
+            raise ProfileEditError(SAY_PLAINLY)
+        return Edit(field, value.lower())
+    if field == "student_id":
+        if not re.fullmatch(r"[A-Za-z0-9]{6,12}", value):
+            raise ProfileEditError("Not saved: a student ID is 6 to 12 letters and digits, like 21012345D.")
+        if not _in_text(value, user_text):
+            raise ProfileEditError(SAY_PLAINLY)
+        return Edit(field, value.upper())
     if field == "year":
         digits = set(re.findall(r"(?<!\d)[1-6](?!\d)", value))
         if len(digits) != 1:
@@ -118,6 +134,10 @@ _TAIL = r"([^,.;!?\n]{2,60}?)(?=\s+and\s+i\b|\s*[,.;!?\n]|\s*$)"
 _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bmy\s+name\s+is\s+" + _TAIL, re.I), "name"),
     (re.compile(r"\bmy\s+(?:programme|program)\s+is\s+" + _TAIL, re.I), "programme"),
+    (re.compile(r"\bmy\s+chinese\s+name\s+is\s+" + _TAIL, re.I), "name_chinese"),
+    (re.compile(r"我(?:嘅|的)?中文(?:姓)?名(?:係|是)\s*" + _TAIL), "name_chinese"),
+    (re.compile(r"\bmy\s+student\s*(?:id|no\.?|number)\s+is\s+([A-Za-z0-9]{6,12})\b", re.I), "student_id"),
+    (re.compile(r"\bmy\s+e-?mail(?:\s+address)?\s+is\s+([^\s,;]+@[^\s,;]+?)(?=[.,;!?]?(?:\s|$))", re.I), "email"),
     (re.compile(r"\bmy\s+major\s+is\s+" + _TAIL, re.I), "major"),
     (re.compile(r"\bmy\s+(?:department|faculty)\s+is\s+" + _TAIL, re.I), "department"),
     (re.compile(r"\bmy\s+role\s+is\s+" + _TAIL, re.I), "role"),

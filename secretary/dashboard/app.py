@@ -31,8 +31,9 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary.pipeline import study_flow
+from secretary.pipeline import form_fill, study_flow
 from secretary.prefs import describe_study_prefs, update_study_prefs
+from secretary.safety import personal_detail
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -404,6 +405,67 @@ def create_dashboard_app(
             return {"ok": True, "message": msg}
         finally:
             conn.close()
+
+    # ---------------- fill a PDF form (docs/FORM_FILL_SPEC.md) ----------------
+    @app.post("/api/forms")
+    async def api_forms(request: Request) -> dict[str, Any]:
+        """A blank PDF form (raw application/pdf body, name in X-Filename). Returns a T2 approval card
+        in the same shape as the chat's cards, or an explanation when nothing can be filled.
+        The card holds labels and masked values only."""
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Forms are off in the public sandbox.")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > form_fill.MAX_PDF_BYTES:
+            raise HTTPException(status_code=413, detail="That PDF is larger than 10 MB.")
+        data = await request.body()
+        if len(data) > form_fill.MAX_PDF_BYTES:
+            raise HTTPException(status_code=413, detail="That PDF is larger than 10 MB.")
+        filename = form_fill.decode_header_name(request.headers.get("x-filename", ""))
+        try:
+            return await asyncio.to_thread(chat_service.stage_form_upload, data, filename, approval_broker)
+        except ValueError as exc:  # a fixed, owner-facing reason
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ---------------- sensitive personal details (docs/FORM_FILL_SPEC.md section 3) ----------------
+    def _no_details_in_sandbox() -> None:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Personal details are off in the public sandbox.")
+
+    def _detail_key(key: str) -> str:
+        if key not in personal_detail.KEYS:
+            raise HTTPException(status_code=404, detail="Unknown detail.")
+        return key
+
+    @app.get("/api/personal-details")
+    def api_personal_details() -> dict[str, Any]:
+        _no_details_in_sandbox()
+        return {"details": chat_service.personal_details_view()}  # masked values only
+
+    @app.put("/api/personal-details/{key}")
+    async def api_personal_detail_put(key: str, request: Request) -> dict[str, Any]:
+        _no_details_in_sandbox()
+        _detail_key(key)
+        raw = await request.body()
+        if len(raw) > 2000:
+            raise HTTPException(status_code=413, detail="That value is too long.")
+        try:  # parsed by hand: a framework validation error would echo the value back
+            value = json.loads(raw.decode("utf-8")).get("value")
+        except (ValueError, AttributeError):
+            value = None
+        if not isinstance(value, str):
+            raise HTTPException(status_code=400, detail="Send {\"value\": \"...\"}.")
+        try:
+            masked = await asyncio.to_thread(chat_service.set_personal_detail_value, key, value)
+        except personal_detail.PersonalDetailError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "key": key, "masked": masked}
+
+    @app.delete("/api/personal-details/{key}")
+    async def api_personal_detail_delete(key: str) -> dict[str, Any]:
+        _no_details_in_sandbox()
+        _detail_key(key)
+        gone = await asyncio.to_thread(chat_service.delete_personal_detail_value, key)
+        return {"ok": True, "key": key, "deleted": gone}
 
     @app.post("/api/student/items/{item_id}/fix-date")
     def api_item_fix_date(item_id: int, body: FixDatePayload) -> dict[str, Any]:
