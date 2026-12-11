@@ -85,6 +85,8 @@ class GeneralHelpIntent(_StrictBase):
         default="Ask about deadlines, study plans, opportunities, emails to your lecturers, or your finance vault.",
         max_length=280,
     )
+    # Fixed example prompts from chat/suggest.py (never the student's own text); data for the UI
+    suggestions: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=3)
 
 
 # --- T1 / Local State Intents -----------------------------------------------

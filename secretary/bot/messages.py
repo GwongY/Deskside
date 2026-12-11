@@ -170,7 +170,8 @@ def build_skipped(rows: list[sqlite3.Row], *, tz: ZoneInfo) -> str:
     return fit_message("\n".join(lines))
 
 
-def _reason_text(reason: str) -> str:
+def reason_text(reason: str) -> str:
+    """Plain-English reason a mail was skipped (shared with the dashboard review)."""
     if reason.startswith("skip:"):
         return f"you skip “{reason[5:]}”"
     return {"sender_muted": "you marked this sender not relevant 3 times",
@@ -179,6 +180,9 @@ def _reason_text(reason: str) -> str:
             "marketing_unsub_and_promo_keywords": "marketing mail",
             "commercial_sender": "commercial sender",
             "promo_density": "mostly promo wording"}.get(reason, reason)
+
+
+_reason_text = reason_text  # old name, kept for imports
 
 
 URGENT_HEADER = "⏰ **Due within 48 hours**"

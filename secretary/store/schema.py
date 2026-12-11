@@ -200,6 +200,15 @@ CREATE TABLE IF NOT EXISTS study_block (
 CREATE INDEX IF NOT EXISTS ix_block_plan ON study_block(plan_id);
 CREATE INDEX IF NOT EXISTS ix_block_item ON study_block(item_id, status);
 
+CREATE TABLE IF NOT EXISTS triage_label (
+  id          INTEGER PRIMARY KEY,
+  raw_item_id INTEGER NOT NULL REFERENCES raw_item(id),
+  verdict     TEXT NOT NULL CHECK (verdict IN ('correct_skip','wrong_skip')),
+  reason      TEXT,                        -- the filtered_reason at labelling time
+  labelled_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_triage_label_raw ON triage_label(raw_item_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
 );
@@ -217,6 +226,16 @@ CREATE TRIGGER IF NOT EXISTS item_fts_au AFTER UPDATE ON item BEGIN
   INSERT INTO item_fts(rowid, title, course, evidence_quote)
   VALUES (new.id, new.title, COALESCE(new.course, ''), new.evidence_quote);
 END;
+
+-- Private Cortex notes index (collectors/notes_cortex.py); FTS5 is already required by item_fts
+CREATE TABLE IF NOT EXISTS note_meta (
+  path   TEXT PRIMARY KEY,
+  mtime  REAL NOT NULL,
+  sha256 TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
+  path UNINDEXED, title, body
+);
 """
 
 # Columns added after the first real database was created: (table, column, column definition).

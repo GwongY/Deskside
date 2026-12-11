@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands
+from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
 from secretary.compliance import build_compliance_report
@@ -28,6 +29,7 @@ from secretary.dashboard import events as ev
 from secretary.dashboard.data import NODE_DEFS, Collector
 from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
+from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
 from secretary.pipeline import study_flow
 from secretary.prefs import describe_study_prefs, update_study_prefs
@@ -247,6 +249,45 @@ def create_dashboard_app(
         conn = connect(db_path)
         try:
             return build_home(conn, settings, now=_now(), quarantine_count=quarantine_count(conn))
+        finally:
+            conn.close()
+
+    @app.get("/api/setup-status")
+    def api_setup_status() -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return setup_status(settings, conn, sandbox_public=sandbox_public)
+        finally:
+            conn.close()
+
+    @app.get("/api/skipped")
+    def api_skipped() -> dict[str, Any]:
+        """Skipped mail for the 'why was this skipped?' review (short previews, local only)."""
+        conn = connect(db_path)
+        try:
+            items = repo.skipped_for_review(conn, limit=50)
+            for it in items:
+                it["reason_text"] = reason_text(it["filtered_reason"])
+            return {"items": items, "counts": repo.triage_label_counts(conn)}
+        finally:
+            conn.close()
+
+    @app.post("/api/skipped/{raw_item_id}/{verdict}")
+    def api_skipped_label(raw_item_id: int, verdict: str) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Labels are off in the public sandbox.")
+        if verdict not in ("correct", "wrong"):
+            raise HTTPException(status_code=400, detail="verdict must be correct or wrong")
+        conn = connect(db_path)
+        try:
+            try:
+                repo.label_skip(conn, raw_item_id, f"{verdict}_skip", now=_now())
+            except ValueError as exc:
+                missing = conn.execute("SELECT 1 FROM raw_item WHERE id = ?", (raw_item_id,)).fetchone() is None
+                raise HTTPException(status_code=404 if missing else 409, detail=str(exc)) from exc
+            return {"ok": True, "counts": repo.triage_label_counts(conn),
+                    "message": ("Marked as a good skip." if verdict == "correct"
+                                else "Marked as wrongly skipped; it will be read on the next collect.")}
         finally:
             conn.close()
 

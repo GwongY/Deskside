@@ -145,6 +145,58 @@ def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = Non
     ).fetchall()
 
 
+def skipped_for_review(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict]:
+    """Recent skipped mail for the owner's 'why was this skipped?' review (short preview only)."""
+    rows = conn.execute(
+        """SELECT r.id, r.title, r.fetched_at, r.filtered_reason, r.body_text, s.kind AS kind, s.name AS source_name,
+                  t.verdict AS verdict
+           FROM raw_item r JOIN source s ON s.id = r.source_id
+           LEFT JOIN triage_label t ON t.raw_item_id = r.id
+           WHERE r.filtered_reason IS NOT NULL AND r.extracted_at IS NULL
+           ORDER BY r.id DESC LIMIT ?""",
+        (max(1, min(int(limit), 500)),),
+    ).fetchall()
+    return [{"id": int(r["id"]), "title": r["title"], "sender": (r["source_name"].split(":", 1)[-1] if r["kind"] == "outlook" else None),
+             "fetched_at": r["fetched_at"], "kind": r["kind"],
+             "filtered_reason": r["filtered_reason"],
+             "preview": " ".join((r["body_text"] or "").split())[:200],
+             "verdict": r["verdict"]} for r in rows]
+
+
+def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now: datetime) -> None:
+    """Owner's verdict on one skipped mail (a re-label replaces the earlier one).
+
+    wrong_skip also sends the mail back to the queue so the next collect extracts it.
+    """
+    if verdict not in ("correct_skip", "wrong_skip"):
+        raise ValueError("verdict must be correct_skip or wrong_skip")
+    row = conn.execute("SELECT id, filtered_reason FROM raw_item WHERE id = ?", (raw_item_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"no mail #{raw_item_id}")
+    existing = conn.execute("SELECT reason FROM triage_label WHERE raw_item_id = ?", (raw_item_id,)).fetchone()
+    if row["filtered_reason"] is None and existing is None:
+        raise ValueError(f"mail #{raw_item_id} was not skipped")
+    reason = row["filtered_reason"] if row["filtered_reason"] is not None else existing["reason"]
+    conn.execute(
+        """INSERT INTO triage_label(raw_item_id, verdict, reason, labelled_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(raw_item_id) DO UPDATE SET verdict = excluded.verdict,
+             reason = excluded.reason, labelled_at = excluded.labelled_at""",
+        (raw_item_id, verdict, reason, utc_iso(now)),
+    )
+    if verdict == "wrong_skip" and row["filtered_reason"] is not None:
+        conn.execute("UPDATE raw_item SET filtered_reason = NULL WHERE id = ?", (raw_item_id,))
+    audit(conn, "owner", f"triage_{verdict}", {"raw_item_id": raw_item_id, "reason": reason},
+          now=now, commit=False)
+    conn.commit()
+
+
+def triage_label_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    counts = {"correct_skip": 0, "wrong_skip": 0}
+    for r in conn.execute("SELECT verdict, COUNT(*) AS n FROM triage_label GROUP BY verdict"):
+        counts[r["verdict"]] = int(r["n"])
+    return counts
+
+
 def recent_items(conn: sqlite3.Connection, item_type: str, *, since: datetime,
                  limit: int = 50) -> list[sqlite3.Row]:
     """Active, non-suspicious items of one type created since `since`, newest first."""

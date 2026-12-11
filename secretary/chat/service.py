@@ -23,6 +23,7 @@ from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
+from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
     ComplianceReportIntent,
     ExportCalendarIntent,
@@ -264,9 +265,17 @@ def _heuristic_route(text: str) -> IntentEnvelope:
             only_moved=_has(low, "moved", "改期"),
             only_urgent_48h=_has(low, "48h", "48 hours", "urgent", "急")), 0.9)
     if _has(low, "search", "find", "look up", "搵", "搜尋"):
-        return env(SearchMemoryIntent(query=text[:200]), 0.8)
+        sources: list[Literal["mail", "lms", "notes"]] = ["mail", "lms"]
+        if _has(low, "note", "notes", "筆記"):
+            sources.append("notes")
+        return env(SearchMemoryIntent(query=text[:200], sources=sources), 0.8)
     if greet := greeting_reply(text, lang):
         return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=greet), 0.9)
+    # Nothing matched: offer the nearest known phrasings (fixed list, never the student's own text)
+    near = suggest_prompts(text, lang)
+    if near:
+        return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=did_you_mean(near, lang),
+                                     suggestions=near), 0.6)
     return env(GeneralHelpIntent(reply_language=lang), 0.6)
 
 
@@ -699,10 +708,17 @@ class UnifiedChatService:
                      "suspicious": bool(r["suspicious"])}
                     for r in repo.search_items_fts(conn, intent_obj.query, limit=15)
                 ]
+                payload: dict[str, Any] = {"query": intent_obj.query, "hits": hits}
+                summary = f"Found {len(hits)} stored match(es) for '{intent_obj.query}'."
+                if "notes" in intent_obj.sources:
+                    notes = self._note_hits(conn, intent_obj.query)
+                    if notes is not None:
+                        payload["notes"] = notes
+                        summary += f" {len(notes)} match(es) in your notes."
                 return IntentExecutionResult(
-                    summary_text=f"Found {len(hits)} stored match(es) for '{intent_obj.query}'.",
+                    summary_text=summary,
                     card_tool_name="render_search_card",
-                    card_payload={"query": intent_obj.query, "hits": hits},
+                    card_payload=payload,
                 )
 
             if isinstance(intent_obj, ListOpportunitiesIntent):
@@ -846,11 +862,25 @@ class UnifiedChatService:
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,
                     card_tool_name="render_help_card",
-                    card_payload={"message": intent_obj.clarification_prompt},
+                    card_payload={"message": intent_obj.clarification_prompt,
+                                  "suggestions": list(intent_obj.suggestions)},
                 )
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    def _note_hits(self, conn: sqlite3.Connection, query: str) -> list[dict[str, str]] | None:
+        """Notes matches as plain data (title, file name, snippet), or None when notes are not set up.
+
+        Only the file name is returned, never a path. Nothing here goes to a model."""
+        if self.settings.notes_dir is None:
+            return None
+        has = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'note_meta'").fetchone()
+        if not has or not conn.execute("SELECT 1 FROM note_meta LIMIT 1").fetchone():
+            return None
+        from secretary.collectors.notes_cortex import search_notes
+        return [{"title": h.title, "name": Path(h.path).name, "snippet": h.snippet}
+                for h in search_notes(conn, query, limit=5)]
 
     def _block_status(self, conn: sqlite3.Connection, intent: StudyBlockStatusIntent, now: datetime) -> str:
         """Tick off one block: the #number given, else today's open block (for the course, if named)."""
