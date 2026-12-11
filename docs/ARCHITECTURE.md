@@ -20,6 +20,11 @@ flowchart TD
     PC -->|"T2S: one owner-approved email (signed card, COM)"| OL["Classic Outlook (owner's PolyU account)"]
 ```
 
+Discord is a cloud service, so it sits outside the trust zone. Forms, ID numbers, notes text and
+exports never go through it; the bot answers such requests with "open the desktop app". Personal-detail
+values (HKID, passport, bank account and so on) never reach the model: form fill sends it field
+labels only, and code copies the values from the vault.
+
 ---
 
 ## 2. Permission Ladder (T0, T1, T2, T2S, T3)
@@ -31,6 +36,13 @@ flowchart LR
     T2 --> T2S["T2S: One Email via Owner's Outlook (signed exact message, owner-given recipients, daily limit)"]
     T2S -. "No executor; ProposedAction schema rejects T3" .-> T3["T3: Pay / Transfer / Submit Portal / Log In / Delete (Forbidden)"]
 ```
+
+Other actions on the ladder (11 Dec 2026):
+- **T2:** `fill_form` (a new `_FILLED.pdf`, signed over the file hash, plan and a hash of the values) and
+  `forget_data` (delete chosen items, a sender or a contact, signed over the exact ids).
+- **T0 reads:** `show_timeline`, `check_message` and `ask_notes`.
+- Local deletion of the owner's own stored data is not T3. T3 means irreversible external actions; a
+  delete here is a T2 card (or the typed word `DELETE` for a full wipe) and is audited.
 
 T2S exists since 10 Dec 2026 (owner decision). With sending, the agent holds all three
 Rule-of-Two properties (untrusted input, private data, external communication), so each email
@@ -93,6 +105,11 @@ sequenceDiagram
         S->>S: Outlook COM Send (or Drafts); action + audit_chain (tier T2S)
     end
 ```
+
+**Discord plain-words path (`bot/natural.py`):** the owner's DMs and @mentions go through the same
+`UnifiedChatService`. T0/T1 run at once; T2 shows Approve/Cancel buttons over a signed single-use token;
+T2S is redirected to the desktop app; T3 is refused. Replies are `defang`ed (no masked links or pings from
+mail titles) and sent with no allowed mentions. The bot does not use the `message_content` intent.
 
 ## 5. Deployment Modes
 
