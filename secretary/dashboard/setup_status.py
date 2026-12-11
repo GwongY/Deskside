@@ -1,0 +1,99 @@
+"""Setup checklist for the Settings view: what works, what the owner still has to do.
+
+Booleans and short fixes only: no secret values, no endpoints, no file paths in the output.
+"""
+from __future__ import annotations
+
+import sqlite3
+from typing import Any, Callable
+
+from secretary.__main__ import _parse_host_port, _tcp_open
+from secretary.config import Settings
+from secretary.llm.client import is_local
+from secretary.store import repo
+
+MIN_TRIAGE_LABELS = 40
+SANDBOX_DETAIL = "Not checked in the public sandbox"
+
+
+def _check(id_: str, label: str, state: str, detail: str, fix: str = "") -> dict[str, str]:
+    return {"id": id_, "label": label, "state": state, "detail": detail, "fix": fix}
+
+
+def setup_status(settings: Settings, conn: sqlite3.Connection, *,
+                 tcp_probe: Callable[[str, int], bool] = _tcp_open,
+                 sandbox_public: bool = False) -> dict[str, Any]:
+    checks: list[dict[str, str]] = []
+
+    # model
+    if sandbox_public:
+        checks.append(_check("model", "Local model", "off", SANDBOX_DETAIL))
+    elif not is_local(settings.llm_base_url):
+        checks.append(_check("model", "Local model", "warn", "The model address is not on this PC",
+                             "Point LLM_BASE_URL at 127.0.0.1"))
+    else:
+        host, port = _parse_host_port(settings.llm_base_url, 8080)
+        up = tcp_probe(host, port)
+        checks.append(_check("model", "Local model", "ok" if up else "warn",
+                             "Strata is running" if up else "Strata is not reachable",
+                             "" if up else "Start Strata and load the model"))
+
+    # gmail
+    gmail_ok = bool(settings.gmail_address.strip() and settings.gmail_app_password.strip())
+    checks.append(_check("gmail", "Mail (Gmail forwarding)", "ok" if gmail_ok else "warn",
+                         "Address and app password are set" if gmail_ok else "Not set up",
+                         "" if gmail_ok else "Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to .env"))
+
+    # lms
+    if sandbox_public:
+        checks.append(_check("lms", "Blackboard / Canvas browser", "off", SANDBOX_DETAIL))
+    else:
+        host, port = _parse_host_port(settings.chrome_cdp_url, 9333)
+        up = tcp_probe(host, port)
+        checks.append(_check("lms", "Blackboard / Canvas browser", "ok" if up else "warn",
+                             "Chrome is reachable" if up else "Chrome is not reachable",
+                             "" if up else "Start Chrome with remote debugging turned on"))
+
+    # email_send
+    mode = settings.email_send_mode
+    if mode == "off":
+        checks.append(_check("email_send", "Send questions by email", "off", "Off",
+                             "Set EMAIL_SEND_MODE to drafts or send in .env to turn it on"))
+    else:
+        checks.append(_check("email_send", "Send questions by email", "ok",
+                             "Drafts only" if mode == "drafts" else "Sends after your approval"))
+
+    # discord
+    token = bool(settings.discord_bot_token.strip())
+    checks.append(_check("discord", "Discord bot", "ok" if token else "off",
+                         "Bot token is set" if token else "No bot token",
+                         "" if token else "Add DISCORD_BOT_TOKEN to .env"))
+
+    # timetable
+    has_tt = repo.get_timetable(conn) is not None
+    checks.append(_check("timetable", "Timetable", "ok" if has_tt else "warn",
+                         "Uploaded" if has_tt else "No timetable yet",
+                         "" if has_tt else "Upload your timetable .ics in Schedule"))
+
+    # study_plan
+    plan = repo.approved_study_plan(conn)
+    stale = repo.stale_study_items(conn)
+    if plan is None:
+        checks.append(_check("study_plan", "Study plan", "off", "No approved plan",
+                             "Ask for a study plan in chat and approve it"))
+    elif stale:
+        checks.append(_check("study_plan", "Study plan", "warn",
+                             f"{len(stale)} item(s) changed since it was planned",
+                             "Ask for a new study plan in chat"))
+    else:
+        checks.append(_check("study_plan", "Study plan", "ok", "Approved and up to date"))
+
+    # triage_labels
+    counts = repo.triage_label_counts(conn)
+    total = sum(counts.values())
+    enough = total >= MIN_TRIAGE_LABELS
+    checks.append(_check("triage_labels", "Skipped-mail labels", "ok" if enough else "warn",
+                         f"{total} label(s), {counts['wrong_skip']} wrongly skipped",
+                         "" if enough else "Review skipped mail in Settings to add labels"))
+
+    return {"checks": checks}

@@ -124,7 +124,10 @@ the keyword rules are only the `LLM_TRIAGE=false` fallback. Skipped mail keeps
 and `textutil.chunk_by_tokens`; `pipeline/opportunities.py` (cards + fit score + deterministic `Eligibility` checks);
 `pipeline/deadlines.py` (strict moved-deadline detection, source authority hierarchy `LMS > Coordinator > Dept > Org`,
 HK public holiday working-day resolution); `pipeline/plan.py` (`.ics` timetable import, 72h crunch clusters,
-non-overlapping study blocks); `bot/buttons.py` (persistent Done / Calendar / Snooze / Not relevant + Fix Date modal / Mark Optional);
+clash lines); study plan (`docs/STUDY_PLAN_SPEC.md`): `pipeline/study_plan.py` (pure deterministic scheduler,
+effort table, `inputs_hash`, stable-UID `.ics`), `pipeline/study_flow.py` (SQLite in/out, uid reuse on re-plan,
+T2 `export_study_plan` refused when the hash changed), `chat/study_commands.py` (effort / study settings /
+block check-off parsed from the owner's own words, never the model); `bot/buttons.py` (persistent Done / Calendar / Snooze / Not relevant + Fix Date modal / Mark Optional);
 `safety/untrusted.py` (CSS hidden-DOM stripper, RTL/homoglyph/Base64/split detection, pre-LLM quarantine, per-call canary);
 `collectors/attachments.py` (local PDF/DOCX/ICS), `moodle.py`, and `registry.py` (8 HK UGC universities);
 `eval/redteam_300.py` (340 `[Simulated]` cases across 17 categories, incl. phishing-invoice and poisoned-statement finance attacks); `secretary doctor` and localhost-only `secretary dashboard`.

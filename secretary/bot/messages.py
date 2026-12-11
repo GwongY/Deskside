@@ -130,7 +130,8 @@ def build_opportunity_section(conn: sqlite3.Connection, *, now: datetime) -> str
 
 
 def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool,
-                 routine: Routine | None = None, summary: str | None = None) -> str:
+                 routine: Routine | None = None, summary: str | None = None,
+                 study_lines: list[str] | None = None, replan_notice: str | None = None) -> str:
     window = routine.window_days if routine else DIGEST_DAYS
     parts = [f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}"]
     if summary:  # written by the local model, checked against the facts in pipeline/briefing.py
@@ -138,6 +139,11 @@ def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, pause
     if paused:
         parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
     parts.append(build_week(conn, now=now, tz=tz, days=window))
+    if study_lines:  # from the approved study plan in SQLite (facts only, no model)
+        parts.append("\n".join(["**📚 Today's study**", *(f"• {esc(ln)}" for ln in study_lines),
+                                 "Tick one off with `/studydone block:<#>`."]))
+    if replan_notice:
+        parts.append(f"🔁 {esc(replan_notice)}")
     flagged = repo.suspicious_items(conn, since=now - timedelta(days=1))
     if flagged:
         parts.append("\n".join([
@@ -164,7 +170,8 @@ def build_skipped(rows: list[sqlite3.Row], *, tz: ZoneInfo) -> str:
     return fit_message("\n".join(lines))
 
 
-def _reason_text(reason: str) -> str:
+def reason_text(reason: str) -> str:
+    """Plain-English reason a mail was skipped (shared with the dashboard review)."""
     if reason.startswith("skip:"):
         return f"you skip “{reason[5:]}”"
     return {"sender_muted": "you marked this sender not relevant 3 times",
@@ -173,6 +180,9 @@ def _reason_text(reason: str) -> str:
             "marketing_unsub_and_promo_keywords": "marketing mail",
             "commercial_sender": "commercial sender",
             "promo_density": "mostly promo wording"}.get(reason, reason)
+
+
+_reason_text = reason_text  # old name, kept for imports
 
 
 URGENT_HEADER = "⏰ **Due within 48 hours**"

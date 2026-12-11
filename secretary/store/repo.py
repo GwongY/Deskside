@@ -145,6 +145,58 @@ def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = Non
     ).fetchall()
 
 
+def skipped_for_review(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict]:
+    """Recent skipped mail for the owner's 'why was this skipped?' review (short preview only)."""
+    rows = conn.execute(
+        """SELECT r.id, r.title, r.fetched_at, r.filtered_reason, r.body_text, s.kind AS kind, s.name AS source_name,
+                  t.verdict AS verdict
+           FROM raw_item r JOIN source s ON s.id = r.source_id
+           LEFT JOIN triage_label t ON t.raw_item_id = r.id
+           WHERE r.filtered_reason IS NOT NULL AND r.extracted_at IS NULL
+           ORDER BY r.id DESC LIMIT ?""",
+        (max(1, min(int(limit), 500)),),
+    ).fetchall()
+    return [{"id": int(r["id"]), "title": r["title"], "sender": (r["source_name"].split(":", 1)[-1] if r["kind"] == "outlook" else None),
+             "fetched_at": r["fetched_at"], "kind": r["kind"],
+             "filtered_reason": r["filtered_reason"],
+             "preview": " ".join((r["body_text"] or "").split())[:200],
+             "verdict": r["verdict"]} for r in rows]
+
+
+def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now: datetime) -> None:
+    """Owner's verdict on one skipped mail (a re-label replaces the earlier one).
+
+    wrong_skip also sends the mail back to the queue so the next collect extracts it.
+    """
+    if verdict not in ("correct_skip", "wrong_skip"):
+        raise ValueError("verdict must be correct_skip or wrong_skip")
+    row = conn.execute("SELECT id, filtered_reason FROM raw_item WHERE id = ?", (raw_item_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"no mail #{raw_item_id}")
+    existing = conn.execute("SELECT reason FROM triage_label WHERE raw_item_id = ?", (raw_item_id,)).fetchone()
+    if row["filtered_reason"] is None and existing is None:
+        raise ValueError(f"mail #{raw_item_id} was not skipped")
+    reason = row["filtered_reason"] if row["filtered_reason"] is not None else existing["reason"]
+    conn.execute(
+        """INSERT INTO triage_label(raw_item_id, verdict, reason, labelled_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(raw_item_id) DO UPDATE SET verdict = excluded.verdict,
+             reason = excluded.reason, labelled_at = excluded.labelled_at""",
+        (raw_item_id, verdict, reason, utc_iso(now)),
+    )
+    if verdict == "wrong_skip" and row["filtered_reason"] is not None:
+        conn.execute("UPDATE raw_item SET filtered_reason = NULL WHERE id = ?", (raw_item_id,))
+    audit(conn, "owner", f"triage_{verdict}", {"raw_item_id": raw_item_id, "reason": reason},
+          now=now, commit=False)
+    conn.commit()
+
+
+def triage_label_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    counts = {"correct_skip": 0, "wrong_skip": 0}
+    for r in conn.execute("SELECT verdict, COUNT(*) AS n FROM triage_label GROUP BY verdict"):
+        counts[r["verdict"]] = int(r["n"])
+    return counts
+
+
 def recent_items(conn: sqlite3.Connection, item_type: str, *, since: datetime,
                  limit: int = 50) -> list[sqlite3.Row]:
     """Active, non-suspicious items of one type created since `since`, newest first."""
@@ -295,6 +347,7 @@ def mark_deadline_moved(conn: sqlite3.Connection, *, new_item_id: int, old_item_
     conn.execute("UPDATE item SET status = 'superseded' WHERE id = ? AND status = 'active'", (old_item_id,))
     conn.execute("UPDATE item SET previous_due_at = ?, due_changed_at = ? WHERE id = ?",
                  (old_due_iso, utc_iso(now), new_item_id))
+    mark_study_plan_stale(conn, now=now, item_id=old_item_id, commit=False)  # its study blocks no longer fit
 
 
 def recently_moved(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
@@ -367,8 +420,10 @@ def dismiss_item(conn: sqlite3.Connection, item_id: int) -> bool:
     return mark_done(conn, item_id)
 
 
-def mark_done(conn: sqlite3.Connection, item_id: int) -> bool:
+def mark_done(conn: sqlite3.Connection, item_id: int, *, now: datetime | None = None) -> bool:
     cur = conn.execute("UPDATE item SET status = 'done' WHERE id = ? AND status = 'active'", (item_id,))
+    if cur.rowcount == 1:  # its future study blocks are no longer needed: offer a re-plan
+        mark_study_plan_stale(conn, now=now or datetime.now(timezone.utc), item_id=item_id, commit=False)
     conn.commit()
     return cur.rowcount == 1
 
@@ -930,3 +985,150 @@ def list_portfolio_entries(conn: sqlite3.Connection) -> list[dict]:
         }
         for r in rows
     ]
+
+
+# ---------- study plan (docs/STUDY_PLAN_SPEC.md) ----------
+
+TIMETABLE_MAX_BYTES = 512 * 1024
+
+
+def save_timetable(conn: sqlite3.Connection, ics: bytes, *, event_count: int, now: datetime) -> None:
+    conn.execute(
+        """INSERT INTO timetable(id, ics, sha256, event_count, uploaded_at) VALUES (1, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET ics = excluded.ics, sha256 = excluded.sha256,
+             event_count = excluded.event_count, uploaded_at = excluded.uploaded_at""",
+        (ics, hashlib.sha256(ics).hexdigest(), event_count, utc_iso(now)),
+    )
+    conn.commit()
+
+
+def get_timetable(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM timetable WHERE id = 1").fetchone()
+
+
+def set_item_effort(conn: sqlite3.Connection, item_id: int, hours: float | None) -> bool:
+    cur = conn.execute("UPDATE item SET effort_hours = ? WHERE id = ? AND status = 'active'", (hours, item_id))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def item_done_study_hours(conn: sqlite3.Connection) -> dict[int, float]:
+    """item_id -> hours of study blocks marked done (a uid copied into several plans counts once)."""
+    rows = conn.execute(
+        """SELECT item_id, SUM(h) AS hours FROM (
+             SELECT item_id, uid, MAX((julianday(end_at) - julianday(start_at)) * 24.0) AS h
+             FROM study_block WHERE status = 'done' GROUP BY item_id, uid)
+           GROUP BY item_id"""
+    ).fetchall()
+    return {int(r["item_id"]): round(float(r["hours"]), 2) for r in rows}
+
+
+def approved_study_plan(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM study_plan WHERE status = 'approved' ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def get_study_plan(conn: sqlite3.Connection, plan_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM study_plan WHERE id = ?", (plan_id,)).fetchone()
+
+
+def study_blocks(conn: sqlite3.Connection, plan_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT b.*, i.title, i.course, i.due_at, i.time_known FROM study_block b
+           JOIN item i ON i.id = b.item_id WHERE b.plan_id = ? ORDER BY b.start_at, b.item_id, b.seq""",
+        (plan_id,),
+    ).fetchall()
+
+
+def max_study_seq(conn: sqlite3.Connection, item_id: int) -> int:
+    row = conn.execute("SELECT MAX(seq) AS m FROM study_block WHERE item_id = ?", (item_id,)).fetchone()
+    return int(row["m"] or 0)
+
+
+def insert_study_plan(conn: sqlite3.Connection, *, horizon_start: datetime, horizon_end: datetime,
+                      inputs_hash: str, blocks: list[dict], now: datetime) -> int:
+    """A proposed plan and its blocks. `blocks`: item_id, seq, uid, ics_sequence, start, end, status."""
+    cur = conn.execute(
+        """INSERT INTO study_plan(horizon_start, horizon_end, inputs_hash, status, created_at)
+           VALUES (?, ?, ?, 'proposed', ?)""",
+        (horizon_start.isoformat(), horizon_end.isoformat(), inputs_hash, utc_iso(now)),
+    )
+    plan_id = int(cur.lastrowid)
+    conn.executemany(
+        """INSERT INTO study_block(plan_id, item_id, seq, uid, ics_sequence, start_at, end_at, status, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [(plan_id, b["item_id"], b["seq"], b["uid"], b["ics_sequence"], b["start"].isoformat(),
+          b["end"].isoformat(), b.get("status", "planned"), utc_iso(now)) for b in blocks],
+    )
+    conn.commit()
+    return plan_id
+
+
+def approve_study_plan(conn: sqlite3.Connection, plan_id: int, *, action_id: int | None,
+                       now: datetime) -> bool:
+    """Proposed -> approved; the previous approved plan is superseded; stale flags are cleared."""
+    cur = conn.execute(
+        "UPDATE study_plan SET status = 'approved', approved_at = ?, action_id = ? "
+        "WHERE id = ? AND status = 'proposed'",
+        (utc_iso(now), action_id, plan_id),
+    )
+    if cur.rowcount != 1:
+        conn.rollback()
+        return False
+    conn.execute("UPDATE study_plan SET status = 'superseded' WHERE status = 'approved' AND id != ?", (plan_id,))
+    conn.execute("UPDATE item SET plan_stale_at = NULL WHERE plan_stale_at IS NOT NULL")
+    conn.commit()
+    return True
+
+
+def mark_study_plan_stale(conn: sqlite3.Connection, *, now: datetime, item_id: int | None = None,
+                          commit: bool = True) -> int:
+    """Future planned blocks of the approved plan (for one item, or all) become 'stale' and their
+    items get plan_stale_at, so the owner is offered a re-plan. Returns the number of blocks."""
+    plan = approved_study_plan(conn)
+    if plan is None:
+        return 0
+    query = "SELECT id, item_id, end_at FROM study_block WHERE plan_id = ? AND status = 'planned'"
+    args: list = [plan["id"]]
+    if item_id is not None:
+        query += " AND item_id = ?"
+        args.append(item_id)
+    # Stored times are local ISO strings with an offset: compare as datetimes, not as text.
+    future_ids = [(int(r["id"]), int(r["item_id"])) for r in conn.execute(query, args).fetchall()
+                  if datetime.fromisoformat(r["end_at"]) > now]
+    for bid, _ in future_ids:
+        conn.execute("UPDATE study_block SET status = 'stale', updated_at = ? WHERE id = ?", (utc_iso(now), bid))
+    for iid in sorted({i for _, i in future_ids}):
+        conn.execute("UPDATE item SET plan_stale_at = COALESCE(plan_stale_at, ?) WHERE id = ?", (utc_iso(now), iid))
+    if commit:
+        conn.commit()
+    return len(future_ids)
+
+
+def stale_study_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT id, title, course, due_at, plan_stale_at FROM item WHERE plan_stale_at IS NOT NULL "
+        "ORDER BY plan_stale_at, id").fetchall()
+
+
+def get_study_block(conn: sqlite3.Connection, block_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        """SELECT b.*, i.title, i.course FROM study_block b JOIN item i ON i.id = b.item_id
+           WHERE b.id = ?""", (block_id,)).fetchone()
+
+
+def set_study_block_status(conn: sqlite3.Connection, block_id: int, status: str, *, now: datetime) -> bool:
+    """Owner check-off: planned/stale -> done or skipped. A skip makes the item's plan stale."""
+    if status not in ("done", "skipped"):
+        raise ValueError("status must be done or skipped")
+    row = get_study_block(conn, block_id)
+    if row is None or row["status"] not in ("planned", "stale"):
+        return False
+    conn.execute("UPDATE study_block SET status = ?, updated_at = ? WHERE uid = ? AND status IN ('planned','stale')",
+                 (status, utc_iso(now), row["uid"]))
+    if status == "skipped":
+        mark_study_plan_stale(conn, now=now, item_id=int(row["item_id"]), commit=False)
+    audit(conn, "owner", f"study_block_{status}", {"block_id": block_id, "item_id": int(row["item_id"])},
+          now=now, commit=False)
+    conn.commit()
+    return True

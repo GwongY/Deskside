@@ -117,6 +117,36 @@ def _chain_run(conn, run_id: str, base: datetime, *, quarantined: bool = False, 
                             latency_ms=4, status="ok", now=t)
 
 
+def sim_timetable_ics(now: datetime) -> bytes:
+    """A synthetic weekly class timetable for this week (fake SIM courses)."""
+    monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    classes = [("SIM1001 Lecture (synthetic)", 0, "10:30", "12:20", "MO,WE"),
+               ("SIM2002 Lecture (synthetic)", 1, "14:30", "16:20", "TU,TH"),
+               ("SIM3003 Lab (synthetic)", 4, "09:30", "12:20", "FR")]
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//SIM//Timetable//EN"]
+    for title, offset, start, end, days in classes:
+        d = monday + timedelta(days=offset)
+        lines += ["BEGIN:VEVENT", f"SUMMARY:{title}",
+                  f"DTSTART:{d:%Y%m%d}T{start.replace(':', '')}00", f"DTEND:{d:%Y%m%d}T{end.replace(':', '')}00",
+                  f"RRULE:FREQ=WEEKLY;BYDAY={days}", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return ("\r\n".join(lines) + "\r\n").encode("utf-8")
+
+
+def seed_study_plan(conn, now: datetime) -> int:
+    """Timetable + one approved study plan, so the Schedule view and "Today's study" have content."""
+    from secretary.config import Settings
+    from secretary.pipeline import study_flow
+
+    settings = Settings(_env_file=None)
+    study_flow.save_timetable_upload(conn, settings, sim_timetable_ics(now), now=now)
+    plan_id = study_flow.propose(conn, settings, now=now)
+    plan = repo.get_study_plan(conn, plan_id)
+    study_flow.approve(conn, settings, plan_id=plan_id, signed_hash=plan["inputs_hash"], now=now,
+                       approval_token_id="sim-seed")
+    return len(repo.study_blocks(conn, plan_id))
+
+
 def seed(db_path: Path, drop_dir: Path, *, now: datetime | None = None) -> dict[str, int]:
     db_path = check_db_path(db_path)
     drop_dir = check_drop_dir(drop_dir)
@@ -188,6 +218,7 @@ def seed(db_path: Path, drop_dir: Path, *, now: datetime | None = None) -> dict[
         repo.create_action(conn, kind="draft_email", payload={"to": "dr.example@sim.invalid", "synthetic": True},
                            proposed_at=now - timedelta(minutes=45))
         counts["chain"] = conn.execute("SELECT COUNT(*) FROM audit_chain").fetchone()[0]
+        counts["study_blocks"] = seed_study_plan(conn, now)
     finally:
         conn.close()
     files = write_bank_csvs(drop_dir, now)

@@ -22,9 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.smalltalk import chat_reply, greeting_reply
+from secretary.chat.study_commands import detect_study_command
+from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
     ComplianceReportIntent,
     ExportCalendarIntent,
+    ExportStudyPlanIntent,
     FinanceSummaryIntent,
     GeneralHelpIntent,
     IntentEnvelope,
@@ -38,9 +41,12 @@ from secretary.chat.intents import (
     ScoutOpportunityIntent,
     SearchMemoryIntent,
     SendEmailIntent,
+    SetEffortIntent,
     SnoozeItemIntent,
+    StudyBlockStatusIntent,
     StageDraftIntent,
     UpdatePreferencesIntent,
+    UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
     detect_save_contact,
     detect_send_request,
@@ -59,7 +65,8 @@ from secretary.pipeline.send_mail import (
     deliver,
     is_plain_address,
 )
-from secretary.prefs import load_interests
+from secretary.pipeline import study_flow
+from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
 from secretary.safety.allowlist import is_allowed_url, normalize_url
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
 from secretary.store import repo
@@ -243,7 +250,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
     if _has(low, "mark done", "done with", "finished", "completed", "做完", "已完成"):
         return env(MarkDoneIntent(item_id=explicit_id, title_hint=hint))
     if _has(low, "plan", "study plan", "crunch", "schedule", "溫書", "時間表"):
-        return env(PlanStudyIntent(horizon_days=14, focus_course=course))
+        two_weeks = _has(low, "fortnight", "two weeks", "2 weeks", "14 days", "兩個星期", "兩星期")
+        return env(PlanStudyIntent(horizon_days=14 if two_weeks else 7, focus_course=course))
     if _has(low, "opportunity", "opportunities", "opps", "hackathon", "hackathons", "scholarship",
             "scholarships", "exchange", "competition", "competitions", "internship", "internships",
             "比賽", "獎學金", "機會", "實習"):
@@ -257,9 +265,17 @@ def _heuristic_route(text: str) -> IntentEnvelope:
             only_moved=_has(low, "moved", "改期"),
             only_urgent_48h=_has(low, "48h", "48 hours", "urgent", "急")), 0.9)
     if _has(low, "search", "find", "look up", "搵", "搜尋"):
-        return env(SearchMemoryIntent(query=text[:200]), 0.8)
+        sources: list[Literal["mail", "lms", "notes"]] = ["mail", "lms"]
+        if _has(low, "note", "notes", "筆記"):
+            sources.append("notes")
+        return env(SearchMemoryIntent(query=text[:200], sources=sources), 0.8)
     if greet := greeting_reply(text, lang):
         return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=greet), 0.9)
+    # Nothing matched: offer the nearest known phrasings (fixed list, never the student's own text)
+    near = suggest_prompts(text, lang)
+    if near:
+        return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=did_you_mean(near, lang),
+                                     suggestions=near), 0.6)
     return env(GeneralHelpIntent(reply_language=lang), 0.6)
 
 
@@ -361,6 +377,9 @@ class UnifiedChatService:
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        study = detect_study_command(user_text)  # owner's own words; hours and times never model-built
+        if study is not None:
+            return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
         if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
             # A clear "email X ..." request stays a send request whatever the model said; keep the
@@ -406,6 +425,10 @@ class UnifiedChatService:
     def _resolve_t2_sync(self, intent: IntentUnion) -> str | None:
         conn = connect(self.db_path)
         try:
+            if isinstance(intent, ExportStudyPlanIntent):
+                pid = intent.plan_id or study_flow.latest_proposed_plan_id(conn, now=self._now())
+                plan = repo.get_study_plan(conn, pid) if pid else None
+                return str(pid) if plan is not None and plan["status"] == "proposed" else None
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
             elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
@@ -418,9 +441,19 @@ class UnifiedChatService:
 
     async def bind_t2_arguments(self, intent: IntentUnion, target: str) -> dict[str, Any]:
         """Facts signed into the approval token; re-checked before the action runs."""
+        if isinstance(intent, ExportStudyPlanIntent):
+            return await asyncio.to_thread(self._bind_study_plan, target)
         if not isinstance(intent, ScoutOpportunityIntent):
             return {}
         return await asyncio.to_thread(self._bind_scout_url, target)
+
+    def _bind_study_plan(self, target: str) -> dict[str, Any]:
+        conn = connect(self.db_path)
+        try:
+            plan = repo.get_study_plan(conn, int(target))
+            return {"plan_id": int(target), "inputs_hash": plan["inputs_hash"] if plan else ""}
+        finally:
+            conn.close()
 
     def _bind_scout_url(self, target: str) -> dict[str, Any]:
         conn = connect(self.db_path)
@@ -437,6 +470,8 @@ class UnifiedChatService:
         """What the approval card says, so the owner sees WHICH item, not just an id."""
         conn = connect(self.db_path)
         try:
+            if isinstance(intent, ExportStudyPlanIntent):
+                return study_flow.describe_for_approval(conn, self.settings, int(target))
             if isinstance(intent, ScoutOpportunityIntent):
                 opp = repo.get_opportunity(conn, int(target))
                 if opp is None:
@@ -673,10 +708,17 @@ class UnifiedChatService:
                      "suspicious": bool(r["suspicious"])}
                     for r in repo.search_items_fts(conn, intent_obj.query, limit=15)
                 ]
+                payload: dict[str, Any] = {"query": intent_obj.query, "hits": hits}
+                summary = f"Found {len(hits)} stored match(es) for '{intent_obj.query}'."
+                if "notes" in intent_obj.sources:
+                    notes = self._note_hits(conn, intent_obj.query)
+                    if notes is not None:
+                        payload["notes"] = notes
+                        summary += f" {len(notes)} match(es) in your notes."
                 return IntentExecutionResult(
-                    summary_text=f"Found {len(hits)} stored match(es) for '{intent_obj.query}'.",
+                    summary_text=summary,
                     card_tool_name="render_search_card",
-                    card_payload={"query": intent_obj.query, "hits": hits},
+                    card_payload=payload,
                 )
 
             if isinstance(intent_obj, ListOpportunitiesIntent):
@@ -699,12 +741,57 @@ class UnifiedChatService:
                 )
 
             if isinstance(intent_obj, PlanStudyIntent):
-                plan_text = commands.cmd_plan(conn, self.settings, now=now, days=intent_obj.horizon_days)
+                plan_id = study_flow.propose(conn, self.settings, now=now, days=intent_obj.horizon_days)
+                view = study_flow.plan_view(conn, self.settings, plan_id)
+                text = study_flow.plan_text(view)
+                n = sum(1 for b in view["blocks"] if b["status"] == "planned")
+                short = [i for i in view["items"] if i["shortfall_hours"] > 0]
+                if not view["items"]:
+                    summary = f"Nothing is due in the next {view['horizon_days']} days, so there is nothing to plan."
+                else:
+                    summary = (f"Planned {n} study block(s), {view['total_hours']:g} h over the next "
+                               f"{view['horizon_days']} days.")
+                    if short:
+                        summary += f" {len(short)} item(s) don't fully fit; see the card."
+                    if n:
+                        summary += " Tap Add to calendar when it looks right."
                 return IntentExecutionResult(
-                    summary_text=f"Built a {intent_obj.horizon_days}-day study plan.",
+                    summary_text=summary,
                     card_tool_name="render_plan_card",
-                    card_payload={"horizon_days": intent_obj.horizon_days, "markdown": plan_text},
+                    card_payload={**view, "markdown": text},
                 )
+
+            if isinstance(intent_obj, SetEffortIntent):
+                iid = resolve_item_id(conn, intent_obj.item_id, intent_obj.title_hint)
+                if iid is None:
+                    msg = "Which item? Give its course code and title, or its #number."
+                else:
+                    repo.set_item_effort(conn, iid, intent_obj.hours)
+                    repo.mark_study_plan_stale(conn, now=now, item_id=iid)
+                    row = repo.item_with_source(conn, iid)
+                    label = (f"[{row['course']}] " if row and row["course"] else "") + (row["title"] if row else f"#{iid}")
+                    msg = (f"Noted: {label} needs about {intent_obj.hours:g} h of study. "
+                           "Say \"plan my week\" to fit it in.")
+                return IntentExecutionResult(summary_text=msg, card_tool_name="render_status_pill",
+                                             card_payload={"action": "set_effort", "message": msg})
+
+            if isinstance(intent_obj, UpdateStudyPrefsIntent):
+                try:
+                    prefs = update_study_prefs(
+                        conn, window_start=intent_obj.window_start, window_end=intent_obj.window_end,
+                        days=intent_obj.days, max_hours_per_day=intent_obj.max_hours_per_day,
+                        prefer=intent_obj.prefer)
+                    repo.mark_study_plan_stale(conn, now=now)
+                    msg = f"Study settings saved. {describe_study_prefs(prefs)}"
+                except ValueError as exc:
+                    msg = f"Not changed: {exc}."
+                return IntentExecutionResult(summary_text=msg, card_tool_name="render_status_pill",
+                                             card_payload={"action": "update_study_prefs", "message": msg})
+
+            if isinstance(intent_obj, StudyBlockStatusIntent):
+                msg = self._block_status(conn, intent_obj, now)
+                return IntentExecutionResult(summary_text=msg, card_tool_name="render_status_pill",
+                                             card_payload={"action": "study_block", "message": msg})
 
             if isinstance(intent_obj, FinanceSummaryIntent):
                 # aggregate-only panel (same sanitiser as the dashboard): no merchants, rows or quotes
@@ -775,11 +862,48 @@ class UnifiedChatService:
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,
                     card_tool_name="render_help_card",
-                    card_payload={"message": intent_obj.clarification_prompt},
+                    card_payload={"message": intent_obj.clarification_prompt,
+                                  "suggestions": list(intent_obj.suggestions)},
                 )
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    def _note_hits(self, conn: sqlite3.Connection, query: str) -> list[dict[str, str]] | None:
+        """Notes matches as plain data (title, file name, snippet), or None when notes are not set up.
+
+        Only the file name is returned, never a path. Nothing here goes to a model."""
+        if self.settings.notes_dir is None:
+            return None
+        has = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'note_meta'").fetchone()
+        if not has or not conn.execute("SELECT 1 FROM note_meta LIMIT 1").fetchone():
+            return None
+        from secretary.collectors.notes_cortex import search_notes
+        return [{"title": h.title, "name": Path(h.path).name, "snippet": h.snippet}
+                for h in search_notes(conn, query, limit=5)]
+
+    def _block_status(self, conn: sqlite3.Connection, intent: StudyBlockStatusIntent, now: datetime) -> str:
+        """Tick off one block: the #number given, else today's open block (for the course, if named)."""
+        if intent.block_id is not None:
+            block_id = intent.block_id
+        else:
+            open_today = [b for b in study_flow.today_blocks(conn, self.settings, now=now)
+                          if b["status"] in ("planned", "stale")
+                          and (not intent.course_code
+                               or re.sub(r"\s+", "", b["course"] or "").upper() == intent.course_code)]
+            if not open_today:
+                return "No open study block today" + (f" for {intent.course_code}" if intent.course_code else "") + "."
+            started = [b for b in open_today if b["start"] <= now]
+            block_id = (started[-1] if started else open_today[0])["id"]
+        row = repo.get_study_block(conn, block_id)
+        if row is None:
+            return f"No study block #{block_id}."
+        if not repo.set_study_block_status(conn, block_id, intent.status, now=now):
+            return f"Study block #{block_id} is already {row['status']}."
+        label = (f"[{row['course']}] " if row["course"] else "") + row["title"]
+        if intent.status == "done":
+            return f"Nice. Block #{block_id} ({label}) is done."
+        return f"Skipped block #{block_id} ({label}). Say \"plan my week\" to fit the time back in."
 
     # -- T2, after a verified approval token --
 
@@ -803,6 +927,20 @@ class UnifiedChatService:
 
             if action_type == "send_email":
                 return self._execute_send(conn, tid, arguments, now)
+
+            if action_type == "export_study_plan":
+                if arguments.get("plan_id") != tid:
+                    return {"ok": False, "message": "The approval does not match this plan."}
+                try:
+                    filename, ics = study_flow.approve(
+                        conn, self.settings, plan_id=tid, signed_hash=str(arguments.get("inputs_hash") or ""),
+                        now=now, approval_token_id=str(arguments.get("approval_token_id") or ""))
+                except study_flow.StudyPlanError as exc:
+                    return {"ok": False, "message": str(exc)}
+                return {"ok": True, "plan_id": tid, "filename": filename,
+                        "message": "Open the file to add the study blocks to your calendar. "
+                                   "Importing it again later updates the same events.",
+                        "ics_base64": base64.b64encode(ics).decode("ascii")}
 
             if action_type == "export_calendar":
                 msg, filename, ics = commands.cmd_add_to_calendar(conn, tid, now=now)

@@ -15,11 +15,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands
+from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
 from secretary.compliance import build_compliance_report
@@ -28,7 +29,10 @@ from secretary.dashboard import events as ev
 from secretary.dashboard.data import NODE_DEFS, Collector
 from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
+from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
+from secretary.pipeline import study_flow
+from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -115,6 +119,24 @@ class LoopbackGuard:
 class SnoozePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hours: int = Field(default=24, ge=1, le=336)
+
+
+class EffortPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    hours: float | None = Field(default=None, ge=0.5, le=60)  # None = back to the keyword estimate
+
+
+class StudyPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window_start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    window_end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    days: str | None = Field(default=None, max_length=40)
+    max_hours_per_day: float | None = Field(default=None, ge=0.5, le=12)
+    block_minutes: int | None = Field(default=None, ge=30, le=180)
+    gap_minutes: int | None = Field(default=None, ge=0, le=60)
+    prefer: str | None = Field(default=None, max_length=12)
+    finish_buffer_hours: float | None = Field(default=None, ge=0, le=72)
+    skip_public_holidays: bool | None = None
 
 
 class FixDatePayload(BaseModel):
@@ -230,6 +252,45 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/setup-status")
+    def api_setup_status() -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return setup_status(settings, conn, sandbox_public=sandbox_public)
+        finally:
+            conn.close()
+
+    @app.get("/api/skipped")
+    def api_skipped() -> dict[str, Any]:
+        """Skipped mail for the 'why was this skipped?' review (short previews, local only)."""
+        conn = connect(db_path)
+        try:
+            items = repo.skipped_for_review(conn, limit=50)
+            for it in items:
+                it["reason_text"] = reason_text(it["filtered_reason"])
+            return {"items": items, "counts": repo.triage_label_counts(conn)}
+        finally:
+            conn.close()
+
+    @app.post("/api/skipped/{raw_item_id}/{verdict}")
+    def api_skipped_label(raw_item_id: int, verdict: str) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Labels are off in the public sandbox.")
+        if verdict not in ("correct", "wrong"):
+            raise HTTPException(status_code=400, detail="verdict must be correct or wrong")
+        conn = connect(db_path)
+        try:
+            try:
+                repo.label_skip(conn, raw_item_id, f"{verdict}_skip", now=_now())
+            except ValueError as exc:
+                missing = conn.execute("SELECT 1 FROM raw_item WHERE id = ?", (raw_item_id,)).fetchone() is None
+                raise HTTPException(status_code=404 if missing else 409, detail=str(exc)) from exc
+            return {"ok": True, "counts": repo.triage_label_counts(conn),
+                    "message": ("Marked as a good skip." if verdict == "correct"
+                                else "Marked as wrongly skipped; it will be read on the next collect.")}
+        finally:
+            conn.close()
+
     @app.get("/api/opportunities")
     def api_opportunities() -> dict[str, Any]:
         """Open opportunity cards, read-only (same fields as the chat's opportunities card)."""
@@ -269,6 +330,78 @@ def create_dashboard_app(
         try:
             msg = commands.cmd_snooze(conn, item_id, now=datetime.now(settings.tz), tz=settings.tz, hours=body.hours)
             return {"ok": not msg.startswith("No "), "message": msg}
+        finally:
+            conn.close()
+
+    # ---------------- study plan (docs/STUDY_PLAN_SPEC.md) ----------------
+    @app.get("/api/study-plan")
+    def api_study_plan() -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return study_flow.dashboard_state(conn, settings, now=_now())
+        finally:
+            conn.close()
+
+    @app.get("/api/study-plan/{plan_id}")
+    def api_study_plan_view(plan_id: int) -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            return study_flow.plan_view(conn, settings, plan_id)
+        except study_flow.StudyPlanError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        finally:
+            conn.close()
+
+    @app.post("/api/study-plan/blocks/{block_id}/{status}")
+    def api_study_block(block_id: int, status: str) -> dict[str, Any]:
+        if status not in ("done", "skipped"):
+            raise HTTPException(status_code=400, detail="status must be done or skipped")
+        conn = connect(db_path)
+        try:
+            ok = repo.set_study_block_status(conn, block_id, status, now=_now())
+            return {"ok": ok, "message": (f"Block #{block_id} {status}." if ok
+                                          else f"Block #{block_id} is not open.")}
+        finally:
+            conn.close()
+
+    @app.post("/api/student/items/{item_id}/effort")
+    def api_item_effort(item_id: int, body: EffortPayload) -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            ok = repo.set_item_effort(conn, item_id, body.hours)
+            if ok:
+                repo.mark_study_plan_stale(conn, now=_now(), item_id=item_id)
+            return {"ok": ok, "message": "Saved." if ok else f"No active item #{item_id}."}
+        finally:
+            conn.close()
+
+    @app.post("/api/study-prefs")
+    def api_study_prefs(body: StudyPrefsPayload) -> dict[str, Any]:
+        conn = connect(db_path)
+        try:
+            try:
+                prefs = update_study_prefs(conn, **body.model_dump())
+            except ValueError as exc:
+                return {"ok": False, "message": f"Not changed: {exc}."}
+            repo.mark_study_plan_stale(conn, now=_now())
+            return {"ok": True, "message": describe_study_prefs(prefs)}
+        finally:
+            conn.close()
+
+    @app.post("/api/timetable")
+    async def api_timetable(request: Request) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Uploads are off in the public sandbox.")
+        data = await request.body()
+        if len(data) > repo.TIMETABLE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="The file is larger than 512 KB.")
+        conn = connect(db_path)
+        try:
+            try:
+                msg = study_flow.save_timetable_upload(conn, settings, data, now=_now())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Not saved: {exc}.") from exc
+            return {"ok": True, "message": msg}
         finally:
             conn.close()
 

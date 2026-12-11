@@ -29,6 +29,11 @@ from secretary.store.db import connect
 log = logging.getLogger("secretary.bot")
 
 COMMAND_NAMES = (
+    "planexport",
+    "timetable",
+    "studydone",
+    "effort",
+    "studyprefs",
     "today",
     "week",
     "digest",
@@ -193,31 +198,99 @@ class SecretaryBot(discord.Client):
             else:
                 await interaction.followup.send(fit_message(text), view=view, ephemeral=True)
 
-        @self.tree.command(name="plan", description="Show workload plan, clashes, and suggested prep blocks")
-        @app_commands.describe(days="Days into the future to analyze (default 14)",
-                               timetable="Optional .ics class timetable attachment")
+        @self.tree.command(name="plan", description="Plan study blocks around your classes (nothing is exported yet)")
+        @app_commands.describe(days="Days ahead to plan (default 7, max 30)",
+                               timetable="Optional .ics class timetable; it is saved for next time")
         @deco
-        async def plan(interaction: discord.Interaction, days: int = 14,
+        async def plan(interaction: discord.Interaction, days: int = 7,
                        timetable: discord.Attachment | None = None):
-            if timetable is not None:
-                if not commands.is_owner(interaction.user.id, s):
-                    await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
-                    return
-                await interaction.response.defer(ephemeral=True)
-                ics_bytes = await timetable.read()
-                now = self._now()
-
-                def work_plan() -> str:
-                    conn = connect(s.db_path)
-                    try:
-                        return commands.cmd_plan(conn, s, now=now, days=days, timetable_ics=ics_bytes)
-                    finally:
-                        conn.close()
-
-                text = fit_message(await asyncio.to_thread(work_plan))
-                await interaction.followup.send(text, ephemeral=True)
+            if timetable is None:
+                await run(interaction, lambda c, now: commands.cmd_plan(c, s, now=now, days=days))
                 return
-            await run(interaction, lambda c, now: commands.cmd_plan(c, s, now=now, days=days))
+            if not commands.is_owner(interaction.user.id, s):
+                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            ics_bytes = await timetable.read() if timetable.size <= 512 * 1024 else b""
+            now = self._now()
+
+            def work_plan() -> str:
+                conn = connect(s.db_path)
+                try:
+                    return commands.cmd_plan(conn, s, now=now, days=days, timetable_ics=ics_bytes)
+                finally:
+                    conn.close()
+
+            text = fit_message(await asyncio.to_thread(work_plan))
+            await interaction.followup.send(text, ephemeral=True)
+
+        @self.tree.command(name="planexport", description="Approve a study plan and get it as an .ics file")
+        @app_commands.describe(plan="The plan number /plan showed")
+        @deco
+        async def planexport(interaction: discord.Interaction, plan: int):
+            if not commands.is_owner(interaction.user.id, s):
+                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            now = self._now()
+
+            def work() -> tuple[str, str | None, bytes | None]:
+                conn = connect(s.db_path)
+                try:
+                    return commands.cmd_plan_export(conn, s, plan, now=now)
+                finally:
+                    conn.close()
+
+            text, filename, data = await asyncio.to_thread(work)
+            if data is not None:
+                await interaction.followup.send(
+                    fit_message(text), file=discord.File(io.BytesIO(data), filename=filename), ephemeral=True)
+            else:
+                await interaction.followup.send(fit_message(text), ephemeral=True)
+
+        @self.tree.command(name="timetable", description="Save your class timetable (.ics) for study planning")
+        @app_commands.describe(file="Your timetable as an .ics file (512 KB max)")
+        @deco
+        async def timetable_cmd(interaction: discord.Interaction, file: discord.Attachment):
+            if not commands.is_owner(interaction.user.id, s):
+                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            data = await file.read() if file.size <= 512 * 1024 else b"x" * (512 * 1024 + 1)
+            now = self._now()
+
+            def work() -> str:
+                from secretary.pipeline import study_flow
+                conn = connect(s.db_path)
+                try:
+                    return study_flow.save_timetable_upload(conn, s, data, now=now)
+                except ValueError as exc:
+                    return f"Not saved: {exc}."
+                finally:
+                    conn.close()
+
+            await interaction.followup.send(fit_message(await asyncio.to_thread(work)), ephemeral=True)
+
+        @self.tree.command(name="studydone", description="Tick off a study block (done or skipped)")
+        @app_commands.describe(block="Block number from the digest or /plan", skip="Skipped instead of done")
+        @deco
+        async def studydone(interaction: discord.Interaction, block: int, skip: bool = False):
+            await run(interaction, lambda c, now: commands.cmd_study_block(c, block, now=now, skip=skip))
+
+        @self.tree.command(name="effort", description="Set how many hours of study an item needs")
+        @app_commands.describe(item="Item number", hours="Hours (0.5-60); leave empty to use the estimate")
+        @deco
+        async def effort(interaction: discord.Interaction, item: int, hours: float | None = None):
+            await run(interaction, lambda c, now: commands.cmd_effort(c, item, hours, now=now))
+
+        @self.tree.command(name="studyprefs", description="View or change when the study planner may use your time")
+        @app_commands.describe(window="Study hours, e.g. 09:00-22:00", days="mon-fri, daily, mon,wed,fri ...",
+                               max_hours="Most study hours a day", prefer="morning, afternoon or evening")
+        @deco
+        async def studyprefs(interaction: discord.Interaction, window: str | None = None, days: str | None = None,
+                             max_hours: float | None = None, prefer: str | None = None):
+            await run(interaction, lambda c, now: commands.cmd_studyprefs(
+                c, now=now, window=window, days=days, max_hours=max_hours, prefer=prefer))
 
         @self.tree.command(name="profile", description="View or update student profile")
         @app_commands.describe(update="Update fields as key=value, key2=value2")

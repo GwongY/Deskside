@@ -20,6 +20,7 @@ from secretary.llm.factory import make_llm
 from secretary.pipeline.collect import collect_all
 from secretary.store import repo
 from secretary.store.db import connect
+from secretary.store.instance_lock import DatabaseInUse, acquire_db_lock
 
 
 def _now(arg: str | None, settings: Settings) -> datetime:
@@ -69,6 +70,33 @@ def _query_gpu_vram() -> dict[str, Any]:
         return {"available": False, "detail": type(exc).__name__}
 
 
+def _private_cortex_status(settings: Settings, conn: Any) -> dict[str, Any]:
+    """Dev repo and notes folder status; folder names only, never absolute paths."""
+    dev = settings.dev_repo_path
+    dev_exists = bool(dev and Path(dev).is_dir())
+    notes = settings.notes_dir
+    notes_exists = bool(notes and Path(notes).is_dir())
+    indexed = 0
+    try:
+        indexed = int(conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0])
+    except Exception:  # noqa: BLE001 - table missing on an odd database: report 0
+        indexed = 0
+    return {
+        "dev_repo": {
+            "configured": dev is not None,
+            "exists": dev_exists,
+            "is_git_repo": dev_exists and (Path(dev) / ".git").exists(),
+            "name": Path(dev).name if dev else None,
+        },
+        "notes": {
+            "configured": notes is not None,
+            "exists": notes_exists,
+            "indexed_count": indexed,
+            "name": Path(notes).name if notes else None,
+        },
+    }
+
+
 def run_doctor(
     settings: Settings,
     *,
@@ -99,6 +127,7 @@ def run_doctor(
         chain_ok, chain_n = repo.verify_audit_chain(conn)
         has_fts = "item_fts" in tables
         has_revisions = "item_revision" in tables
+        cortex = _private_cortex_status(settings, conn)
     finally:
         conn.close()
 
@@ -120,6 +149,7 @@ def run_doctor(
             "audit_chain_ok": chain_ok,
             "audit_chain_entries": chain_n,
         },
+        "private_cortex": cortex,
     }
 
 
@@ -129,6 +159,7 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
     cdp = rep["chrome_cdp"]
     env = rep["env_safety"]
     sq = rep["sqlite"]
+    pc = rep.get("private_cortex")
     gpu_str = (
         f"{gpu['gpu']} ({gpu['used_mb']}/{gpu['total_mb']} MB)"
         if gpu.get("available")
@@ -144,6 +175,14 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
         f"[{'OK' if sq['schema_ok'] and sq['fts5_ok'] and sq['audit_chain_ok'] else 'FAIL'}] "
         f"SQLite Schema/FTS5/AuditChain: schema={sq['schema_ok']} fts5={sq['fts5_ok']} chain={sq['audit_chain_ok']} ({sq['audit_chain_entries']} rows)",
     ]
+    if pc:
+        dv, nt = pc["dev_repo"], pc["notes"]
+        lines.append(
+            f"[{'OK' if not dv['configured'] or dv['is_git_repo'] else 'WARN'}] Private Cortex dev repo: "
+            f"configured={dv['configured']} exists={dv['exists']} git={dv['is_git_repo']}")
+        lines.append(
+            f"[{'OK' if not nt['configured'] or nt['exists'] else 'WARN'}] Private Cortex notes: "
+            f"configured={nt['configured']} exists={nt['exists']} indexed={nt['indexed_count']}")
     return "\n".join(lines)
 
 
@@ -169,6 +208,13 @@ def main(argv: list[str] | None = None) -> int:
         print(format_doctor_report(rep))
         ok = rep["strata"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
         return 0 if ok else 1
+    if args.command in ("dashboard", "bot"):
+        # One backend per database: a second copy would race the first on the same SQLite file.
+        try:
+            _db_lock = acquire_db_lock(settings.db_path, role=args.command)
+        except DatabaseInUse as exc:
+            print(f"Cannot start the {args.command}: {exc}", file=sys.stderr)
+            return 3
     if args.command == "dashboard":
         from secretary.dashboard.app import serve_dashboard
 

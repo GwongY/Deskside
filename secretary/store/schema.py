@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS item (
   due_changed_at  TEXT,                    -- when that move was detected
   moved_alerted_at TEXT,                   -- when the "deadline moved" DM went out
   snoozed_until TEXT,                      -- no urgent alert before this time (/snooze)
+  effort_hours  REAL,                      -- owner's study-time override; NULL = keyword estimate
+  plan_stale_at TEXT,                      -- an approved study plan no longer fits this item
   weight         TEXT,
   confidence     REAL NOT NULL DEFAULT 1.0,
   evidence_quote TEXT NOT NULL,
@@ -158,6 +160,55 @@ CREATE TABLE IF NOT EXISTS audit_chain (
 );
 CREATE INDEX IF NOT EXISTS ix_audit_chain_run ON audit_chain(run_id);
 
+-- The owner's own class timetable (an .ics he uploaded). One row; replaced on re-upload.
+-- SUMMARY lines are display text only and never reach the model.
+CREATE TABLE IF NOT EXISTS timetable (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  ics         BLOB NOT NULL,
+  sha256      TEXT NOT NULL,
+  event_count INTEGER NOT NULL,
+  uploaded_at TEXT NOT NULL
+);
+
+-- Study plans (docs/STUDY_PLAN_SPEC.md). Proposed by the deterministic scheduler, exported only
+-- after a T2 approval whose token covers inputs_hash.
+CREATE TABLE IF NOT EXISTS study_plan (
+  id            INTEGER PRIMARY KEY,
+  horizon_start TEXT NOT NULL,
+  horizon_end   TEXT NOT NULL,
+  inputs_hash   TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'proposed'
+                CHECK (status IN ('proposed','approved','superseded')),
+  action_id     INTEGER REFERENCES action(id),
+  created_at    TEXT NOT NULL,
+  approved_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS study_block (
+  id           INTEGER PRIMARY KEY,
+  plan_id      INTEGER NOT NULL REFERENCES study_plan(id),
+  item_id      INTEGER NOT NULL REFERENCES item(id),
+  seq          INTEGER NOT NULL,
+  uid          TEXT NOT NULL,             -- study-{item_id}-{seq}@campus-secretary.local, stable
+  ics_sequence INTEGER NOT NULL DEFAULT 0,
+  start_at     TEXT NOT NULL,
+  end_at       TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'planned'
+               CHECK (status IN ('planned','done','skipped','stale','cancelled')),
+  updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_block_plan ON study_block(plan_id);
+CREATE INDEX IF NOT EXISTS ix_block_item ON study_block(item_id, status);
+
+CREATE TABLE IF NOT EXISTS triage_label (
+  id          INTEGER PRIMARY KEY,
+  raw_item_id INTEGER NOT NULL REFERENCES raw_item(id),
+  verdict     TEXT NOT NULL CHECK (verdict IN ('correct_skip','wrong_skip')),
+  reason      TEXT,                        -- the filtered_reason at labelling time
+  labelled_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_triage_label_raw ON triage_label(raw_item_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
 );
@@ -175,6 +226,16 @@ CREATE TRIGGER IF NOT EXISTS item_fts_au AFTER UPDATE ON item BEGIN
   INSERT INTO item_fts(rowid, title, course, evidence_quote)
   VALUES (new.id, new.title, COALESCE(new.course, ''), new.evidence_quote);
 END;
+
+-- Private Cortex notes index (collectors/notes_cortex.py); FTS5 is already required by item_fts
+CREATE TABLE IF NOT EXISTS note_meta (
+  path   TEXT PRIMARY KEY,
+  mtime  REAL NOT NULL,
+  sha256 TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
+  path UNINDEXED, title, body
+);
 """
 
 # Columns added after the first real database was created: (table, column, column definition).
@@ -186,4 +247,6 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("item", "due_changed_at", "TEXT"),
     ("item", "moved_alerted_at", "TEXT"),
     ("item", "snoozed_until", "TEXT"),
+    ("item", "effort_hours", "REAL"),
+    ("item", "plan_stale_at", "TEXT"),
 )

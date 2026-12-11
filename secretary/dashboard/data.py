@@ -252,7 +252,8 @@ class Collector:
             n = conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0] if has else 0
         finally:
             conn.close()
-        return {"indexed_notes": int(n), "index_present": bool(has), "search_endpoint": "/api/notes?q="}
+        # the tables now exist on every database; "present" means notes were actually indexed
+        return {"indexed_notes": int(n), "index_present": int(n) > 0, "search_endpoint": "/api/notes?q="}
 
     def search_notes(self, q: str, limit: int = 5) -> dict[str, Any]:
         q = (q or "").strip()[:200]
