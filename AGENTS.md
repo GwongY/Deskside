@@ -40,6 +40,12 @@ This document provides conventions, operational commands, and architectural guar
 
 # Run the evaluation (needs Strata; ~5 min) and rewrite eval/report.md:
 .venv\Scripts\python -m secretary eval            # --runs N for the stability check, --offline to skip the LLM
+
+# Privacy report (network ledger, outbound paths, static checks; --selftest runs features offline on simulated data):
+.venv\Scripts\python -m secretary privacy-report --selftest
+
+# Restore a My data export into a fresh start (dashboard and bot stopped; type RESTORE):
+.venv\Scripts\python -m secretary restore my-data-YYYYMMDD-HHMM.json
 ```
 
 **Evaluation honesty rule:** every number in `eval/report.md` must be produced by `eval/runner.py`
@@ -83,7 +89,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
 │   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
@@ -98,11 +104,16 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
 │   ├── mydata.py           # My data: inventory, export, delete, wipe (guarded mutation endpoints)
 │   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
+│   ├── requestlog.py       # which owner request caused a change (request_log)
+│   ├── undo.py             # Undo for the owner's own changes (undo_entry, 7 days)
+│   ├── privacy_report.py   # privacy report: network ledger, outbound paths, static checks, offline self-test
 │   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance,
-│   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers)
+│   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers),
+│   │                       #   uncertainty (Check this reasons), model_input (what the model saw)
 │   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist,
 │   │                       #   approval_token (signed single-use T2 approvals), personal_detail (masked vault values),
-│   │                       #   phishing (deterministic message warnings)
+│   │                       #   phishing (deterministic message warnings), egress (network ledger and block),
+│   │                       #   outbound (outbound guard and decoys), outbound_preview (Leaves this device box)
 │   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL),
 │                           #   finance_db.py (separate data/finance.db)
 ├── eval/

@@ -81,6 +81,8 @@ Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the 
 .venv/Scripts/python -m secretary doctor                           # verify Strata, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
 .venv/Scripts/python -m secretary dashboard                        # localhost-only workspace (dashboard + chat API) at http://127.0.0.1:8765/
 .venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)
+.venv/Scripts/python -m secretary privacy-report --selftest        # network ledger, outbound paths, offline self-test -> data/privacy-report-<date>.md
+.venv/Scripts/python -m secretary restore FILE                     # restore a My data export into a fresh start (type RESTORE)
 .venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
 .venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
 .venv/Scripts/python eval/redteam_300.py                           # 340-case bilingual red-team suite [Simulated]
@@ -433,3 +435,5 @@ mail read by the current model (`qwen4-35b-a3b-compact` since 8 Dec).
 - Private text (mail, pages) is only ever sent to the local model; a non-local model URL is refused.
 - The bot is owner-only. The token, email bodies and cookies are never logged.
 - Page text that tries to give instructions is flagged `suspicious` and never changes any state.
+- Every network connection is counted, and destinations the app has no reason to use are blocked
+  (`EGRESS_ENFORCE`). Discord messages, approved emails and link checks pass the outbound guard first.

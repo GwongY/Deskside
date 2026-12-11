@@ -40,6 +40,12 @@ This document provides conventions, operational commands, and architectural guar
 
 # Run the evaluation (needs Strata; ~5 min) and rewrite eval/report.md:
 .venv\Scripts\python -m secretary eval            # --runs N for the stability check, --offline to skip the LLM
+
+# Privacy report (network ledger, outbound paths, static checks; --selftest runs features offline on simulated data):
+.venv\Scripts\python -m secretary privacy-report --selftest
+
+# Restore a My data export into a fresh start (dashboard and bot stopped; type RESTORE):
+.venv\Scripts\python -m secretary restore my-data-YYYYMMDD-HHMM.json
 ```
 
 **Evaluation honesty rule:** every number in `eval/report.md` must be produced by `eval/runner.py`
@@ -83,7 +89,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, Opportunity)
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
@@ -92,7 +98,8 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
 │   ├── chat/               # unified chat: intents, service, agui_stream (POST /api/ag-ui)
 │   ├── compliance.py       # PDPO/PCPD/TC260 self-check, decommission_wipe
-│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist, approval_token
+│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist, approval_token,
+│   │                       #   egress (network ledger), outbound (outbound guard), outbound_preview
 │   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL), finance_db.py
 ├── eval/
 │   ├── personas.py         # 5 simulated personas with answer keys
