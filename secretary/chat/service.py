@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from secretary import mydata, timeline
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat import profile_edit
@@ -32,6 +33,7 @@ from secretary.chat.intents import (
     ExportCalendarIntent,
     ExportStudyPlanIntent,
     FinanceSummaryIntent,
+    ForgetDataIntent,
     GeneralHelpIntent,
     IntentEnvelope,
     IntentUnion,
@@ -55,6 +57,7 @@ from secretary.chat.intents import (
     ShowOpportunityIntent,
     ShowProfileIntent,
     ShowSkippedIntent,
+    ShowTimelineIntent,
     SnoozeItemIntent,
     StudyBlockStatusIntent,
     StageDraftIntent,
@@ -62,10 +65,12 @@ from secretary.chat.intents import (
     UpdateProfileIntent,
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
+    detect_forget_request,
     detect_personal_detail_statement,
     detect_resolve_conflict,
     detect_save_contact,
     detect_send_request,
+    detect_timeline_request,
     normalize_day_string,
     valid_window_days,
     zh_day_string,
@@ -85,6 +90,7 @@ from secretary.pipeline.send_mail import (
     is_plain_address,
 )
 from secretary.pipeline import deadlines, form_fill, study_flow
+from secretary.pipeline.collect import MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
 from secretary.safety import personal_detail
@@ -113,7 +119,7 @@ _IntentName = Literal[
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
-    "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict",
+    "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
 ]
 
 
@@ -147,6 +153,7 @@ class FlatIntentCall(BaseModel):
     paused: bool = True
     digest_kind: Literal["daily", "weekly"] = "daily"
     profile_kind: Literal["profile", "portfolio"] = "profile"
+    timeline_days: int | None = None  # out of range = the default, never an error
     profile_field: str | None = None
     profile_value: str | None = None
     profile_add: bool = False
@@ -206,6 +213,9 @@ class FlatIntentCall(BaseModel):
             parsed = ShowSkippedIntent()
         elif self.intent == "show_audit":
             parsed = ShowAuditIntent(item_id=self.item_id, title_hint=hint)
+        elif self.intent == "show_timeline":
+            parsed = ShowTimelineIntent(days=self.timeline_days if (
+                isinstance(self.timeline_days, int) and 1 <= self.timeline_days <= 90) else 1)
         elif self.intent == "resolve_conflict":
             parsed = ResolveConflictIntent(item_id=self.item_id, keep_item_id=self.keep_item_id,
                                            keep_source=self.keep_source, title_hint=hint)
@@ -431,6 +441,10 @@ def _heuristic_route(text: str) -> IntentEnvelope:
     def env(parsed: IntentUnion, conf: float = 0.85) -> IntentEnvelope:
         return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=conf)
 
+    if (forget := detect_forget_request(text)) is not None:
+        return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
+    if (timeline_req := detect_timeline_request(text)) is not None:
+        return env(timeline_req, 0.9)
     if _has(low, "audit", "查核", "審計") and explicit_id and not _has(low, *_COMPLIANCE_WORDS):
         return env(ShowAuditIntent(item_id=explicit_id), 0.9)  # "audit #12" is one item, not the report
     if _has(low, "pcpd", "pdpo", "compliance", "audit", "privacy", "data protection", "data-protection",
@@ -645,6 +659,12 @@ class UnifiedChatService:
         choice = detect_resolve_conflict(user_text)  # "use the email date": the owner's words, never the model's
         if choice is not None:
             return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
+        forget = detect_forget_request(user_text)  # a delete is asked for in the owner's own words, never the model's
+        if forget is not None:
+            return IntentEnvelope(parsed=forget, reply_language=lang, confidence=1.0)
+        timeline_req = detect_timeline_request(user_text)
+        if timeline_req is not None:
+            return IntentEnvelope(parsed=timeline_req, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
         if isinstance(envelope.parsed, ResolveConflictIntent):
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
@@ -717,6 +737,9 @@ class UnifiedChatService:
                 pid = intent.plan_id or study_flow.latest_proposed_plan_id(conn, now=self._now())
                 plan = repo.get_study_plan(conn, pid) if pid else None
                 return str(pid) if plan is not None and plan["status"] == "proposed" else None
+            if isinstance(intent, ForgetDataIntent):
+                plan = self._forget_plan(conn, intent)
+                return plan.target() if plan is not None else None
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
             elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
@@ -731,9 +754,62 @@ class UnifiedChatService:
         """Facts signed into the approval token; re-checked before the action runs."""
         if isinstance(intent, ExportStudyPlanIntent):
             return await asyncio.to_thread(self._bind_study_plan, target)
+        if isinstance(intent, ForgetDataIntent):
+            return await asyncio.to_thread(self._bind_forget, target)
         if not isinstance(intent, ScoutOpportunityIntent):
             return {}
         return await asyncio.to_thread(self._bind_scout_url, target)
+
+    def _plan_for_target(self, conn: sqlite3.Connection, target: str) -> mydata.DeletePlan | None:
+        scope, _, key = str(target).partition(":")
+        vault = self.open_vault() if scope == "personal_detail" else None
+        try:
+            return mydata.plan_delete(conn, scope, key, vault=vault)
+        finally:
+            if vault is not None:
+                vault.close()
+
+    def _forget_plan(self, conn: sqlite3.Connection, intent: ForgetDataIntent) -> mydata.DeletePlan | None:
+        """Find the ONE thing the owner's words name, or None (the card is then not made). Ids come
+        from the stored rows, never from the model."""
+        if intent.scope == "notes_index":
+            return self._plan_for_target(conn, "notes_index:all")
+        if intent.scope == "personal_detail":
+            return self._plan_for_target(conn, f"personal_detail:{intent.detail_key or ''}")
+        if intent.scope == "item":
+            raw = str(intent.item_id or "").strip().lstrip("#")
+            iid = int(raw) if raw.isdigit() else resolve_item_id(conn, None, intent.title_hint)
+            return self._plan_for_target(conn, f"item:{iid}") if iid is not None else None
+        hint = (intent.source_hint if intent.scope == "source" else intent.contact_hint) or ""
+        if intent.scope == "contact":
+            contacts = repo.list_contacts(conn)
+            if "@" in hint:
+                addr = hint.strip().strip("<>").lower()
+                return self._plan_for_target(conn, f"contact:{addr}") if any(c["address"] == addr for c in contacts) else None
+            exact = [c for c in contacts if c["name"].casefold() == hint.strip().casefold()]
+            if len(exact) == 1:
+                return self._plan_for_target(conn, f"contact:{exact[0]['address']}")
+            tokens = _hint_tokens(hint, None)
+            hits = [c for c in contacts if tokens and all(t in f"{c['name']} {c['address']}".lower() for t in tokens)]
+            return self._plan_for_target(conn, f"contact:{hits[0]['address']}") if len(hits) == 1 else None
+        sources = conn.execute("SELECT id, name FROM source ORDER BY id").fetchall()
+        if "@" in hint:
+            needle = hint.strip().strip("<>").lower()
+            hits = [r for r in sources if needle in r["name"].lower()]
+            sid = int(hits[0]["id"]) if len(hits) == 1 else None
+        else:
+            tokens = _hint_tokens(hint, None)
+            sid = _pick_unique(sources, tokens, lambda r: r["name"].lower()) if tokens else None
+        return self._plan_for_target(conn, f"source:{sid}") if sid is not None else None
+
+    def _bind_forget(self, target: str) -> dict[str, Any]:
+        """The exact ids, signed into the approval token: Approve deletes these and nothing else."""
+        conn = connect(self.db_path)
+        try:
+            plan = self._plan_for_target(conn, target)
+            return {"plan": plan.arguments() if plan is not None else {}}
+        finally:
+            conn.close()
 
     def _bind_study_plan(self, target: str) -> dict[str, Any]:
         conn = connect(self.db_path)
@@ -760,6 +836,8 @@ class UnifiedChatService:
         try:
             if isinstance(intent, ExportStudyPlanIntent):
                 return study_flow.describe_for_approval(conn, self.settings, int(target))
+            if isinstance(intent, ForgetDataIntent):
+                return self._describe_forget(conn, target)
             if isinstance(intent, ScoutOpportunityIntent):
                 opp = repo.get_opportunity(conn, int(target))
                 if opp is None:
@@ -776,6 +854,48 @@ class UnifiedChatService:
             return f"Make a calendar file (.ics) for {label}"
         finally:
             conn.close()
+
+    def _describe_forget(self, conn: sqlite3.Connection, target: str) -> str:
+        """What the approval card says: what goes, how many, and what stays. Mail-derived names are escaped."""
+        plan = self._plan_for_target(conn, target)
+        if plan is None:
+            return "Delete: nothing matches any more."
+        esc = messages.esc
+        lines = [f"Delete {esc(plan.label)}: {plan.counts_line()}. This cannot be undone."]
+        shown = plan.ids.get("item_ids", [])[:5]
+        if plan.scope == "source" and shown:
+            titles = "; ".join(f"#{r['id']} {esc(r['title'])}" for r in conn.execute(
+                f"SELECT id, title FROM item WHERE id IN ({','.join('?' * len(shown))}) ORDER BY id", shown))
+            lines.append(f"Items include: {titles}" + (" ..." if len(plan.ids["item_ids"]) > len(shown) else ""))
+        if plan.mute:
+            lines.append("I will also skip that sender from now on.")
+        if plan.scope == "item":
+            lines.append("The message body is erased; a blank row stays so the same mail is not read again.")
+        if plan.scope == "notes_index":
+            lines.append("Your notes files are not touched; the index is rebuilt on the next collect.")
+        return "\n".join(lines)
+
+    def _execute_forget(self, conn: sqlite3.Connection, target: str, arguments: dict[str, Any],
+                        now: datetime) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval, and deletes exactly the signed ids."""
+        plan_args = arguments.get("plan")
+        if not isinstance(plan_args, dict) or f"{plan_args.get('scope')}:{plan_args.get('key')}" != target:
+            return {"ok": False, "message": "The approval does not match this delete. Nothing was deleted."}
+        token_id = str(arguments.get("approval_token_id") or "")
+        vault = self.open_vault() if plan_args.get("scope") == "personal_detail" else None
+        try:
+            done = mydata.execute_delete(conn, vault, plan_args, now=now, tier="T2", mute_threshold=MUTE_AFTER,
+                                         run_ref=token_id or f"forget-{target}")
+        except mydata.DeleteError as exc:
+            return {"ok": False, "message": str(exc)}
+        finally:
+            if vault is not None:
+                vault.close()
+        action_id = repo.create_action(conn, kind="forget_data", payload={
+            "scope": done["scope"], "counts": done["counts"], "approval_token_id": token_id}, proposed_at=now)
+        repo.decide_action(conn, action_id, "approved", decided_at=now, result="deleted on owner approval")
+        return {"ok": True, "action_id": action_id, "counts": done["counts"],
+                "message": mydata.result_text(done["scope"], done["counts"])}
 
     # -- T2S: one email through the owner's Outlook --
 
@@ -1191,6 +1311,10 @@ class UnifiedChatService:
             if isinstance(intent_obj, ResolveConflictIntent):
                 return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
 
+            if isinstance(intent_obj, ShowTimelineIntent):
+                return self._text_result(
+                    timeline.timeline_text(conn, self.settings, now=now, days=intent_obj.days), "timeline")
+
             if isinstance(intent_obj, SaveContactIntent):
                 if not is_plain_address(intent_obj.address):
                     msg = "That is not a plain email address, so I did not save it."
@@ -1525,6 +1649,12 @@ class UnifiedChatService:
 
     def _execute_t2_sync(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Acts on the signed `target` id only; arguments add wording, never pick the item."""
+        if action_type == "forget_data":  # its target is "scope:key", not a bare id
+            conn = connect(self.db_path)
+            try:
+                return self._execute_forget(conn, str(target), arguments, self._now())
+            finally:
+                conn.close()
         if not str(target).isdigit():
             return {"ok": False, "message": "Approval target is not a stored id."}
         tid = int(target)

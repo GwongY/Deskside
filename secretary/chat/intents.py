@@ -137,6 +137,13 @@ class ResolveConflictIntent(_StrictBase):
     title_hint: str | None = Field(default=None, max_length=120)
 
 
+class ShowTimelineIntent(_StrictBase):
+    """'What did you do today?': the agent timeline for the last `days` days (T0, docs/TRUST_UPGRADES_SPEC.md U2)."""
+
+    intent: Literal["show_timeline"] = "show_timeline"
+    days: int = Field(default=7, ge=1, le=90)
+
+
 class GeneralHelpIntent(_StrictBase):
     intent: Literal["general_help"] = "general_help"
     reply_language: Literal["en", "zh-HK"] = "en"
@@ -291,6 +298,21 @@ class ScoutOpportunityIntent(_StrictBase):
     check_timetable_clash: bool = True
 
 
+class ForgetDataIntent(_StrictBase):
+    """The owner asks to delete stored data: one item, everything from one sender, one contact, one saved
+    personal detail or the notes index. Built only by `detect_forget_request` from the owner's own words,
+    never by the model, and always an Approve card signed over the exact ids (docs/TRUST_UPGRADES_SPEC.md U2).
+    'Delete everything' is not an intent: it needs the typed word DELETE in Settings, My data."""
+
+    intent: Literal["forget_data"] = "forget_data"
+    scope: Literal["item", "source", "contact", "personal_detail", "notes_index"]
+    item_id: str | None = Field(default=None, max_length=64)
+    title_hint: str | None = Field(default=None, max_length=120)
+    source_hint: str | None = Field(default=None, max_length=120)
+    contact_hint: str | None = Field(default=None, max_length=120)
+    detail_key: str | None = Field(default=None, max_length=40)
+
+
 # --- T2S / One Owner-Approved Email ------------------------------------------
 
 
@@ -343,6 +365,7 @@ IntentUnion = Annotated[
     | ShowProfileIntent
     | ShowSkippedIntent
     | ShowAuditIntent
+    | ShowTimelineIntent
     | ResolveConflictIntent
     | SaveContactIntent
     | SavePersonalDetailIntent
@@ -353,6 +376,7 @@ IntentUnion = Annotated[
     | ExportStudyPlanIntent
     | StageDraftIntent
     | ScoutOpportunityIntent
+    | ForgetDataIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -387,6 +411,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_profile": IntentTier.T0_READ,
     "show_skipped": IntentTier.T0_READ,
     "show_audit": IntentTier.T0_READ,
+    "show_timeline": IntentTier.T0_READ,
     "resolve_conflict": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
     "save_personal_detail": IntentTier.T1_STATE,
@@ -397,6 +422,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "export_calendar": IntentTier.T2_APPROVAL,
     "stage_draft": IntentTier.T2_APPROVAL,
     "scout_opportunity": IntentTier.T2_APPROVAL,
+    "forget_data": IntentTier.T2_APPROVAL,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -576,6 +602,114 @@ def detect_resolve_conflict(user_text: str) -> ResolveConflictIntent | None:
     return None
 
 
+# --- "what did you do?" and "forget ..." (docs/TRUST_UPGRADES_SPEC.md U2) ----------------------------
+
+_TIMELINE_EN = re.compile(
+    r"\bwhat\s+(?:did|have|has)\s+(?:you|the\s+agent|the\s+bot|the\s+secretary)\s+(?:do|done|been\s+doing)\b"
+    r"|\b(?:agent|activity)\s+(?:log|timeline|history)\b|\bshow\s+(?:me\s+)?what\s+you\s+(?:did|have\s+done)\b", re.I)
+_TIMELINE_ZH = re.compile(r"(?:做咗|做左|做過|做过|做咗啲|做過啲)(?:咩|乜|啲咩|乜嘢|什麼|什么)")
+_DAYS_N = re.compile(r"(?:last|past|previous)?\s*(\d{1,2})\s*(?:days?|日|天)", re.I)
+
+
+def detect_timeline_request(user_text: str) -> ShowTimelineIntent | None:
+    """'what did you do today?' / '你今日做咗咩?': the agent timeline. Read-only, so a loose match is fine."""
+    t = user_text.strip()
+    if not t or len(t) > 200 or not (_TIMELINE_EN.search(t) or _TIMELINE_ZH.search(t)):
+        return None
+    low = t.lower()
+    days = 1
+    if m := _DAYS_N.search(low):
+        days = max(1, min(int(m.group(1)), 90))
+    elif re.search(r"yesterday|琴日|昨日|昨天", low):
+        days = 2
+    elif re.search(r"this\s+week|last\s+week|\bweek\b|本週|本周|今個星期|今星期|呢個星期|上星期|一星期", low):
+        days = 7
+    elif re.search(r"this\s+month|\bmonth\b|今個月|本月", low):
+        days = 30
+    return ShowTimelineIntent(days=days)
+
+
+_FV_EN = r"(?:forget|delete|remove|erase|wipe|purge)"
+_FV_ZH = r"(?:刪除|删除|刪走|删走|移除|清除|忘記|忘记)"
+_FORGET_ALL_EN = re.compile(
+    _EN_LEAD + _FV_EN + r"\s+(?:absolutely\s+)?(?:everything|all\s+(?:of\s+)?(?:my\s+|the\s+)?(?:data|information|stuff))"
+    r"(?:\s+(?:you\s+)?(?:have|hold|store|know)(?:\s+(?:about|on)\s+me)?)?\s*[.!]?\s*$", re.I)
+_FORGET_ALL_ZH = re.compile(_FV_ZH + r"(?:晒|哂|曬)?(?:我(?:嘅|的))?(?:所有|全部|一切)(?:嘅|的)?(?:資料|數據|数据|記錄|记录)?\s*[。.!！]?\s*$")
+_FORGET_SENDER_EN = re.compile(
+    _EN_LEAD + _FV_EN + r"\s+(?:everything|all(?:\s+(?:of\s+)?(?:the\s+|my\s+)?(?:mail|e-?mails?|messages?|data|items?))?)"
+    r"\s+(?:from|by|sent\s+by)\s+(?P<hint>[^\n]{2,120}?)\s*[.!]?\s*$", re.I)
+_FORGET_SENDER_ZH = re.compile(
+    _FV_ZH + r"\s*(?P<hint>[^\n]{1,60}?)(?:嘅|的)(?:所有|全部)(?:電郵|郵件|邮件|信件|資料|資訊|訊息)\s*[。.!！]?\s*$")
+_FORGET_ITEM_EN = re.compile(
+    _EN_LEAD + _FV_EN + r"\s+(?:the\s+|my\s+)?(?:(?:item|deadline|task|event|entry)\s+)?#(?P<id>\d{1,9})\b\s*[.!]?\s*$", re.I)
+_FORGET_ITEM_HINT_EN = re.compile(
+    _EN_LEAD + _FV_EN + r"\s+(?:the\s+|my\s+)?(?:item|deadline|task|event|entry)\s+(?:for\s+|called\s+|named\s+|about\s+)?"
+    r"(?P<hint>[^\n#]{3,120}?)\s*[.!]?\s*$", re.I)
+_FORGET_ITEM_ZH = re.compile(_FV_ZH + r"\s*(?:項目|项目|死線|功課|第)?\s*#(?P<id>\d{1,9})\s*(?:項|个|個)?\s*[。.!！]?\s*$")
+_FORGET_CONTACT_EN = re.compile(
+    _EN_LEAD + _FV_EN + r"\s+(?:my\s+|the\s+)?contact\s+(?P<hint>[^\n]{2,120}?)\s*[.!]?\s*$", re.I)
+_FORGET_CONTACT_ZH = re.compile(_FV_ZH + r"\s*(?:聯絡人|联络人|聯絡)\s*(?P<hint>[^\n]{1,60}?)\s*[。.!！]?\s*$")
+_FORGET_NOTES = re.compile(
+    r"^\s*(?:(?:please|pls|can\s+you|could\s+you)\s+)*" + _FV_EN + r"\s+(?:my\s+|the\s+)?notes(?:\s+index)?\s*[.!]?\s*$"
+    r"|^\s*" + _FV_ZH + r"\s*(?:我(?:嘅|的))?筆記(?:索引)?\s*[。.!！]?\s*$", re.I)
+_FORGET_DETAIL_EN = re.compile(
+    _EN_LEAD + _FV_EN + r"\s+my\s+(?P<what>[a-z][a-z ]{1,30}?)(?:\s+(?:number|no\.?|details?))?\s*[.!]?\s*$", re.I)
+_FORGET_DETAIL_ZH = re.compile(_FV_ZH + r"\s*(?:我(?:嘅|的))?(?P<what>身份證|身份证|護照|护照|生日|出生日期|電話|电话|手機|手机|地址|銀行戶口|银行户口|銀行帳戶)\s*(?:號碼|号码|資料)?\s*[。.!！]?\s*$")
+_DETAIL_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bank_account", re.compile(r"^(?:bank\s+account|銀行戶口|银行户口|銀行帳戶)$")),
+    ("bank_name", re.compile(r"^bank\s+name$")),
+    ("hkid", re.compile(r"^(?:hk\s*id|hkid|id(?:\s+card)?|identity\s+card|身份證|身份证)$")),
+    ("passport_no", re.compile(r"^(?:passport|護照|护照)$")),
+    ("date_of_birth", re.compile(r"^(?:date\s+of\s+birth|dob|birthday|birth\s*date|生日|出生日期)$")),
+    ("phone", re.compile(r"^(?:phone|mobile|phone\s+number|mobile\s+number|tel|電話|电话|手機|手机)$")),
+    ("address", re.compile(r"^(?:address|home\s+address|地址)$")),
+)
+FORGET_EVERYTHING_REPLY = ("I will not delete everything from chat. Open Settings, then My data, and type DELETE "
+                           "there. That wipes this PC's data and your private vault, and it cannot be undone.")
+FORGET_EVERYTHING_REPLY_ZH = "我唔會喺對話入面刪除全部資料。請打開「設定」入面嘅「我的資料」，輸入 DELETE 先會執行。呢個動作會清走呢部電腦嘅資料同私人保險庫，而且無法還原。"
+_STRIP_HINT = re.compile(r"^(?:the\s+|my\s+|sender\s+|from\s+)+", re.I)
+
+
+def _detail_key(what: str) -> str | None:
+    w = " ".join(what.strip().lower().split())
+    return next((key for key, rx in _DETAIL_WORDS if rx.match(w)), None)
+
+
+def detect_forget_request(user_text: str) -> ForgetDataIntent | GeneralHelpIntent | None:
+    """The owner's own 'forget everything from <sender>' / 'delete #12' / 'forget my HKID', read without the model.
+
+    It only picks WHAT is meant; the service finds the exact ids and the owner approves a card that lists
+    them. 'Delete everything' gets a fixed answer pointing at Settings (typed word), never a card."""
+    t = user_text.strip()
+    if not t or len(t) > 300:
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(t) else "en"
+    if _FORGET_ALL_EN.match(t) or _FORGET_ALL_ZH.match(t):
+        return GeneralHelpIntent(reply_language=lang, clarification_prompt=(
+            FORGET_EVERYTHING_REPLY_ZH if lang == "zh-HK" else FORGET_EVERYTHING_REPLY))
+    for rx in (_FORGET_ITEM_EN, _FORGET_ITEM_ZH):
+        if m := rx.match(t):
+            return ForgetDataIntent(scope="item", item_id=m.group("id"))
+    if _FORGET_NOTES.match(t):
+        return ForgetDataIntent(scope="notes_index")
+    for rx in (_FORGET_SENDER_EN, _FORGET_SENDER_ZH):
+        if m := rx.match(t):
+            hint = _STRIP_HINT.sub("", m.group("hint").strip())[:120]
+            return ForgetDataIntent(scope="source", source_hint=hint) if len(hint) >= 2 else None
+    for rx in (_FORGET_CONTACT_EN, _FORGET_CONTACT_ZH):
+        if m := rx.match(t):
+            hint = m.group("hint").strip()[:120]
+            return ForgetDataIntent(scope="contact", contact_hint=hint) if len(hint) >= 2 else None
+    if m := _FORGET_ITEM_HINT_EN.match(t):
+        return ForgetDataIntent(scope="item", title_hint=m.group("hint").strip()[:120])
+    for rx in (_FORGET_DETAIL_EN, _FORGET_DETAIL_ZH):
+        if m := rx.match(t):
+            key = _detail_key(m.group("what"))
+            if key:
+                return ForgetDataIntent(scope="personal_detail", detail_key=key)
+    return None
+
+
 def detect_personal_detail_statement(user_text: str) -> SavePersonalDetailIntent | None:
     """'my HKID is ...', '我身份證號碼係 ...' and the like, read without the model."""
     hit = detect_personal_details(user_text)
@@ -669,5 +803,6 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- \"audit #12\" / \"查核 #12\" -> show_audit; privacy / PDPO / compliance questions -> compliance_report.\n"
         "- \"why is the ABCT lab due Friday?\" / \"where did you get that date?\" / \"邊度話星期五交?\" -> show_audit "
         "(title_hint = the student's words about the item).\n"
-        "- \"use the email date\" / \"用電郵個日期\" -> resolve_conflict, keep_source='email' (or 'lms' for Blackboard/Canvas)."
+        "- \"use the email date\" / \"用電郵個日期\" -> resolve_conflict, keep_source='email' (or 'lms' for Blackboard/Canvas).\n"
+        "- \"what did you do today?\" / \"你今日做咗咩?\" -> show_timeline, timeline_days=1 (\"this week\" -> 7)."
     )

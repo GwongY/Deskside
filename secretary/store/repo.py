@@ -476,6 +476,19 @@ def muted_senders(conn: sqlite3.Connection, *, threshold: int) -> set[str]:
         "SELECT sender FROM sender_feedback WHERE dismissed_count >= ? AND kept_count = 0", (threshold,))}
 
 
+def mute_sender(conn: sqlite3.Connection, sender: str, *, threshold: int, now: datetime) -> None:
+    """Skip this sender from now on (the same mute three 'Not relevant' taps give): the dismissed count
+    is raised to `threshold` and the kept count cleared. A keep word in the owner's interests still wins."""
+    key = sender.strip().casefold()
+    conn.execute(
+        """INSERT INTO sender_feedback(sender, dismissed_count, kept_count, updated_at) VALUES (?, ?, 0, ?)
+           ON CONFLICT(sender) DO UPDATE SET dismissed_count = MAX(dismissed_count, excluded.dismissed_count),
+             kept_count = 0, updated_at = excluded.updated_at""",
+        (key, threshold, utc_iso(now)),
+    )
+    conn.commit()
+
+
 def dismiss_item(conn: sqlite3.Connection, item_id: int) -> bool:
     """'Not relevant': the item leaves every list (stored as done; the audit log says why)."""
     return mark_done(conn, item_id)
@@ -661,6 +674,36 @@ def update_item_due(
     )
     conn.commit()
     return cur.rowcount == 1
+
+
+ITEM_TEXT_MAX = 120
+
+
+def update_item_text(conn: sqlite3.Connection, item_id: int, *, title: str | None = None,
+                     course: str | None = None, now: datetime) -> list[str]:
+    """Owner-typed correction of an item's title and/or course (one line each, at most 120 characters;
+    an empty course clears it). Returns the names of the fields changed ([] if the item does not exist
+    or nothing differed). The audit row names the fields, never the new text."""
+    row = conn.execute("SELECT title, course FROM item WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        return []
+    changed: list[str] = []
+    sets: list[str] = []
+    params: list[object] = []
+    if title is not None and title != row["title"]:
+        sets.append("title = ?")
+        params.append(title)
+        changed.append("title")
+    if course is not None and (course or None) != row["course"]:
+        sets.append("course = ?")
+        params.append(course or None)
+        changed.append("course")
+    if not sets:
+        return []
+    conn.execute(f"UPDATE item SET {', '.join(sets)} WHERE id = ?", (*params, item_id))
+    audit(conn, "owner", "item_text_fix", {"item_id": item_id, "fields": changed}, now=now, commit=False)
+    conn.commit()
+    return changed
 
 
 def mark_item_optional(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -970,6 +1013,14 @@ def save_contact(conn: sqlite3.Connection, address: str, name: str, *, now: date
 
 def list_contacts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute("SELECT address, name, added_at FROM contact ORDER BY name").fetchall()
+
+
+def delete_contact(conn: sqlite3.Connection, address: str) -> bool:
+    """Remove one saved contact (the owner's own list). Returns False if there was none. No audit here:
+    the caller (`mydata`) records the delete with ids and counts only, never the address."""
+    cur = conn.execute("DELETE FROM contact WHERE address = ?", (address.strip().lower(),))
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def get_contact(conn: sqlite3.Connection, address: str) -> sqlite3.Row | None:

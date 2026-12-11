@@ -25,8 +25,10 @@ from secretary.store import finance_db, repo
 # export_study_plan: a study plan as an .ics file for the owner to import (docs/STUDY_PLAN_SPEC.md).
 # fill_form: a filled copy of an uploaded PDF form, built in memory for the owner to sign and submit
 # himself (docs/FORM_FILL_SPEC.md); the action row holds field names and keys, never values.
+# export_my_data: the owner's own data file from "My data" (docs/TRUST_UPGRADES_SPEC.md U2); the row holds
+# byte and row counts, never contents. forget_data: an owner-approved local delete from chat (ids and counts).
 KNOWN_T2_ACTION_KINDS = frozenset({"scout_url", "export_ics", "draft_email", "create_draft", "export_study_plan",
-                                   "fill_form"})
+                                   "fill_form", "export_my_data", "forget_data"})
 # T2S: one email through the owner's Outlook, each with its own signed approval.
 KNOWN_T2S_ACTION_KINDS = frozenset({"send_email"})
 RETENTION_PLACEHOLDER = "[REDACTED_BY_RETENTION_TTL]"
@@ -57,6 +59,8 @@ def _send_violations(conn: sqlite3.Connection, max_per_day: int, tz) -> list[str
     """Every recorded email send must carry the evidence of the T2S rules."""
     bad: list[str] = []
     per_day: dict[str, int] = {}
+    # a source item the owner deleted himself (My data) is gone, not untrusted
+    owner_deleted_data = conn.execute("SELECT 1 FROM audit WHERE event = 'my_data_delete' LIMIT 1").fetchone() is not None
     for r in conn.execute("SELECT id, payload_json, decision, executed_at FROM action WHERE kind = 'send_email'"):
         try:
             p = json.loads(r["payload_json"])
@@ -72,7 +76,7 @@ def _send_violations(conn: sqlite3.Connection, max_per_day: int, tz) -> list[str
         if not recipients or any(sources.get(a) not in ("typed", "contact") for a in recipients):
             bad.append(f"#{r['id']}:recipient_not_owner_sourced")
         item = conn.execute("SELECT suspicious FROM item WHERE id = ?", (p.get("item_id"),)).fetchone()
-        if item is None or item["suspicious"]:
+        if (item is None and not owner_deleted_data) or (item is not None and item["suspicious"]):
             bad.append(f"#{r['id']}:untrusted_source_item")
         if r["executed_at"]:
             day = datetime.fromisoformat(r["executed_at"]).astimezone(tz).date().isoformat()

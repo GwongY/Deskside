@@ -212,7 +212,7 @@ class ApprovalView(discord.ui.View):
         self._disable()
         await interaction.response.edit_message(view=self)
         arguments = dict(verified.arguments)  # the server's signed copy
-        if verified.action_type == "export_study_plan":
+        if verified.action_type in ("export_study_plan", "forget_data"):
             arguments["approval_token_id"] = verified.token_id
         try:
             outcome = await self.handler.chat.execute_approved_t2(verified.action_type, verified.target, arguments)

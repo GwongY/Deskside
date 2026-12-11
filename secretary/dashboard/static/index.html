@@ -256,6 +256,10 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .pd-row:last-of-type { border-bottom: 0; }
 .pd-row .field { flex: none; width: 100%; height: 44px; }
 .pd-row .pd-btns { display: flex; gap: 8px; }
+.mydata-list { margin-top: 16px; }
+.mydata-list h3 { margin: 0 0 4px; }
+.mydata-confirm { margin: 12px 0; }
+.mydata-confirm .field { margin: 8px 0; }
 .pd-saved { font-variant-numeric: tabular-nums; color: var(--text2); }
 @media (max-width: 700px) { .pd-row { grid-template-columns: 1fr; } }
 
@@ -2311,6 +2315,220 @@ function loadPersonalDetails(host) {
   refresh();
 }
 
+/* My data and What I did (docs/TRUST_UPGRADES_SPEC.md U2). Every export, delete or correct sends the header
+   X-Secretary-Request: 1 and a JSON body, so another web page open in this browser cannot trigger it.
+   Message text (sender names, titles, quotes) enters the page through textContent only. */
+function sendJSON(method, path, body) {
+  return fetch(path, {method: method, headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'}, body: JSON.stringify(body || {})})
+    .then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) {
+        b.httpOk = r.ok;
+        if (!r.ok) b.message = typeof b.detail === 'string' ? b.detail : (b.message || ('Not accepted (HTTP ' + r.status + ')'));
+        return b;
+      });
+    });
+}
+
+/* A confirm panel inside the page: says what will happen, lists counts, optionally wants a typed word. */
+function confirmBox(host, opts) {
+  var old = host.querySelector('.mydata-confirm'); if (old) old.remove();
+  var box = el('div', 'card mydata-confirm'); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', opts.title);
+  box.appendChild(el('h3', null, opts.title));
+  (opts.lines || []).forEach(function (t) { box.appendChild(el('p', 'small', t)); });
+  var typed = null;
+  if (opts.word) {
+    typed = el('input', 'field'); typed.type = 'text'; typed.autocomplete = 'off'; typed.spellcheck = false;
+    typed.setAttribute('aria-label', 'Type ' + opts.word + ' to confirm'); typed.placeholder = 'Type ' + opts.word;
+    box.appendChild(typed);
+  }
+  var row = el('div', 'pd-btns'), go = btn(opts.label || 'Confirm', 'primary'), no = btn('Cancel'), msg = el('div', 'pl-msg');
+  msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  no.onclick = function () { box.remove(); };
+  go.onclick = function () {
+    if (opts.word && typed.value !== opts.word) { msg.textContent = 'Type ' + opts.word + ' exactly (capital letters).'; return; }
+    go.disabled = no.disabled = true; msg.textContent = 'Working...';
+    Promise.resolve(opts.onConfirm(typed ? typed.value : '')).then(function (r) {
+      if (r && r.httpOk === false) { msg.textContent = r.message || 'Not done.'; go.disabled = no.disabled = false; return; }
+      box.remove();
+    }).catch(function (e) { msg.textContent = 'Could not do that: ' + e.message; go.disabled = no.disabled = false; });
+  };
+  row.appendChild(go); row.appendChild(no); box.appendChild(row); box.appendChild(msg);
+  host.insertBefore(box, host.firstChild.nextSibling || null);
+  go.focus();
+  return box;
+}
+
+function loadMyData(host) {
+  var s = sec(host, 'My data', 'On this PC'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function say(t) { status.textContent = t || ''; }
+
+  function askDelete(scope, key, title, extraLine) {
+    say('');
+    sendJSON('POST', '/api/my-data/delete', {scope: scope, key: String(key), confirm: false}).then(function (p) {
+      if (p.httpOk === false) { say(p.message); return; }
+      var lines = ['This will delete ' + p.label + ': ' + p.counts_line + '. It cannot be undone.'];
+      if (p.mutes_sender) lines.push('That sender will be skipped from now on.');
+      if (extraLine) lines.push(extraLine);
+      confirmBox(body, {title: title, lines: lines, label: 'Delete', onConfirm: function () {
+        return sendJSON('POST', '/api/my-data/delete', {scope: scope, key: String(key), confirm: true}).then(function (r) {
+          if (r.httpOk) { say(r.message || 'Deleted.'); render(); }
+          return r;
+        });
+      }});
+    }).catch(function (e) { say('Could not check that: ' + e.message); });
+  }
+
+  function listBlock(title, rows, line) {
+    var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
+    if (!rows.length) b.appendChild(el('div', 'muted small', 'None.'));
+    rows.forEach(function (r) { b.appendChild(line(r)); });
+    return b;
+  }
+  function rowWith(text, buttons) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, text));
+    var bt = el('div', 'pd-btns'); buttons.forEach(function (b) { bt.appendChild(b); }); r.appendChild(bt); return r;
+  }
+
+  function draw(d) {
+    clear(body);
+    body.appendChild(el('div', 'muted small', 'What is stored on this PC about you. Correct it, download it, or delete it. Nothing here leaves this PC.'));
+    body.appendChild(status);
+    var t = d.totals || {};
+    body.appendChild(el('div', 'muted small', plural(t.messages || 0, 'message', 'messages') + ', ' + plural(t.items || 0, 'item', 'items') + ' and ' + plural(t.opportunities || 0, 'opportunity', 'opportunities') + ' stored. ' + (d.groups && d.groups[0] ? d.groups[0].retention : '')));
+
+    (d.groups || []).forEach(function (g) {
+      var r = el('div', 'crow'), left = el('span', null, g.label + ': ' + plural(g.messages, 'message', 'messages') + ', ' + plural(g.items, 'item', 'items') + ', ' + plural(g.opportunities, 'opportunity', 'opportunities'));
+      r.appendChild(left);
+      r.appendChild(el('span', 'muted small num', (g.oldest ? fmtShortDay(g.oldest) : '-') + ' to ' + (g.newest ? fmtShortDay(g.newest) : '-')));
+      body.appendChild(r);
+    });
+    if (d.timetable && d.timetable.uploaded) body.appendChild(el('div', 'muted small', 'Timetable: ' + plural(d.timetable.events, 'class', 'classes') + ' uploaded.'));
+
+    // senders: forget everything from one
+    body.appendChild(listBlock('Forget a sender', d.senders || [], function (x) {
+      var b = btn('Forget'); b.setAttribute('aria-label', 'Forget everything from ' + x.sender);
+      b.onclick = function () { askDelete('source', x.source_id, 'Forget everything from this sender?'); };
+      return rowWith(x.sender + ' (' + plural(x.messages, 'message', 'messages') + ')', [b]);
+    }));
+
+    // items: correct the title or course, or delete one
+    body.appendChild(listBlock('Items (correct or delete)', d.recent_items || [], function (it) {
+      var wrap = el('div'), editBtn = btn('Edit'), delBtn = btn('Delete');
+      var row = rowWith('#' + it.id + ' ' + withCourse(it.course, it.title), [editBtn, delBtn]);
+      var form = el('div', 'pd-row'); form.hidden = true;
+      var ti = el('input', 'field'), co = el('input', 'field'), save = btn('Save', 'primary'), m = el('div', 'pl-msg');
+      ti.value = it.title; co.value = it.course || ''; ti.maxLength = co.maxLength = 120;
+      ti.setAttribute('aria-label', 'Title of item ' + it.id); co.setAttribute('aria-label', 'Course of item ' + it.id);
+      co.placeholder = 'Course code (optional)';
+      form.appendChild(ti); form.appendChild(co); form.appendChild(save);
+      editBtn.onclick = function () { form.hidden = !form.hidden; };
+      save.onclick = function () {
+        save.disabled = true; m.textContent = 'Saving...';
+        sendJSON('PATCH', '/api/items/' + encodeURIComponent(it.id), {title: ti.value, course: co.value}).then(function (r) {
+          m.textContent = r.httpOk ? 'Saved.' : r.message; save.disabled = false; if (r.httpOk) { say('Saved.'); refreshDeadlineViews(); render(); }
+        }).catch(function (e) { m.textContent = 'Could not save: ' + e.message; save.disabled = false; });
+      };
+      delBtn.onclick = function () { askDelete('item', it.id, 'Delete this item?'); };
+      wrap.appendChild(row); wrap.appendChild(form); wrap.appendChild(m); return wrap;
+    }));
+
+    // contacts
+    body.appendChild(listBlock('Saved contacts', d.contacts || [], function (c) {
+      var b = btn('Delete'); b.setAttribute('aria-label', 'Delete contact ' + c.name);
+      b.onclick = function () { askDelete('contact', c.address, 'Delete this contact?'); };
+      return rowWith(c.name + ' <' + c.address + '>', [b]);
+    }));
+
+    // profile, interests, personal details: the existing editors
+    var pk = el('div', 'crow'); pk.appendChild(el('span', null, 'Profile: ' + plural((d.profile_keys || []).length, 'saved field', 'saved fields') + (d.profile_keys && d.profile_keys.length ? ' (' + d.profile_keys.join(', ') + ')' : '')));
+    var pb = btn('Edit in Ask'); pb.onclick = function () { openAsk('show my profile'); }; pk.appendChild(pb); body.appendChild(pk);
+    var ik = el('div', 'crow'); ik.appendChild(el('span', null, 'Interests, skip lists and routine'));
+    var ib = btn('Edit in Ask'); ib.onclick = function () { openAsk('what is my routine'); }; ik.appendChild(ib); body.appendChild(ik);
+    var v = d.vault || {}, pd = v.personal_details || [];
+    var pr = el('div', 'crow'); pr.appendChild(el('span', null, v.available === false ? 'Personal details: the private vault is not open.' : 'Personal details: ' + plural(pd.length, 'saved', 'saved') + (pd.length ? ' (' + pd.map(function (x) { return x.label + ' ' + x.masked; }).join(', ') + ')' : '')));
+    var pdb = btn('Edit above'); pdb.onclick = function () {
+      var h = Array.prototype.filter.call(document.querySelectorAll('#p-settings .sec-head h2'), function (x) { return x.textContent === 'Personal details'; })[0];
+      if (h) h.scrollIntoView({block: 'start'});
+    }; pr.appendChild(pdb); body.appendChild(pr);
+    if (v.statements) body.appendChild(el('div', 'muted small', 'Bank statements in the vault: ' + plural(v.statements.files, 'file', 'files') + ', ' + plural(v.statements.transactions, 'transaction', 'transactions') + ' (aggregates only on screen).'));
+    if (d.study_plans && d.study_plans.length) body.appendChild(el('div', 'muted small', 'Study plans: ' + d.study_plans.length + ' (latest is ' + d.study_plans[0].status + ').'));
+
+    // notes
+    var n = d.notes || {}, nr = el('div', 'crow');
+    nr.appendChild(el('span', null, n.configured ? 'Notes folder "' + (n.folder || '') + '": ' + plural(n.files, 'file', 'files') + ' indexed' : 'Notes: no folder set up'));
+    if (n.files) { var nb = btn('Delete index'); nb.onclick = function () { askDelete('notes_index', 'all', 'Delete the notes index?', 'Your notes files are not touched.'); }; nr.appendChild(nb); }
+    body.appendChild(nr);
+
+    // export and delete everything
+    var act = el('div', 'pd-btns'); act.style.marginTop = '14px';
+    var ex = btn('Download all my data', 'primary');
+    ex.onclick = function () {
+      confirmBox(body, {title: 'Download everything stored about you?', lines: [d.export_warning || 'This file contains your personal details. Keep it safe.'],
+        label: 'Download', onConfirm: function () {
+          return fetch('/api/my-data/export', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'}, body: JSON.stringify({confirm: true})})
+            .then(function (r) {
+              if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) { return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Could not make the file.'}; });
+              var name = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'my-data.json';
+              return r.blob().then(function (blob) {
+                var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+                setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+                say('Saved ' + name + ' to your downloads.'); return {httpOk: true};
+              });
+            });
+        }});
+    };
+    var wp = btn('Delete everything');
+    wp.onclick = function () {
+      confirmBox(body, {title: 'Delete everything?', lines: [
+        'This wipes every message, item, setting and audit row on this PC, and your private vault (personal details and bank statements), and destroys the vault key.',
+        'It cannot be undone. Your notes files and downloads are not touched.'], word: 'DELETE', label: 'Delete everything',
+        onConfirm: function (typedWord) {
+          return sendJSON('POST', '/api/my-data/wipe', {confirm_text: typedWord}).then(function (r) {
+            if (r.httpOk) { say(r.message || 'Everything was deleted.'); render(); }
+            return r;
+          });
+        }});
+    };
+    act.appendChild(ex); act.appendChild(wp); body.appendChild(act);
+  }
+
+  function render() {
+    getJSON('/api/my-data').then(draw).catch(function (e) {
+      clear(body);
+      empty(body, /403/.test(e.message) ? 'My data is off in the public sandbox.' : 'This part could not be loaded (' + e.message + ').');
+    });
+  }
+  render();
+}
+
+var TL_DAYS = 7;
+function loadTimeline(host) {
+  var s = sec(host, 'What I did', null), body = el('div'); s.appendChild(body);
+  var head = s.querySelector('.sec-head'), seg = el('select', 'field'); seg.setAttribute('aria-label', 'How far back');
+  seg.style.maxWidth = '180px'; seg.style.height = '36px';
+  [[1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']].forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; if (o[0] === TL_DAYS) op.selected = true; seg.appendChild(op); });
+  head.appendChild(seg);
+  function render() {
+    getJSON('/api/timeline?days=' + encodeURIComponent(TL_DAYS)).then(function (d) {
+      clear(body);
+      if (!d.days.length) { empty(body, 'Nothing yet for this period.'); return; }
+      body.appendChild(el('div', 'muted small', 'One line per thing the agent or you did, newest first. Model use is shown as a count only.'));
+      d.days.forEach(function (day) {
+        body.appendChild(el('h3', null, day.label));
+        day.events.forEach(function (e) {
+          var r = el('div', 'crow'), tag = el('span', 'tag ' + (e.who === 'you' ? 'ok' : 'quiet'), e.who === 'you' ? 'You' : 'Agent');
+          var t = el('span', 'muted small num', e.time); t.style.marginRight = '10px';
+          var left = el('span'); left.appendChild(t); left.appendChild(el('span', null, e.text.replace(/^(Agent|You) /, '')));
+          r.appendChild(left); r.appendChild(tag); body.appendChild(r);
+        });
+      });
+    }).catch(function (e) { clear(body); loadError(body, e); });
+  }
+  seg.onchange = function () { TL_DAYS = parseInt(seg.value, 10) || 7; render(); };
+  render();
+}
+
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
@@ -2333,6 +2551,7 @@ function loadSettings() {
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
   loadSetupChecklist(host); loadSkippedReview(host); loadPersonalDetails(host);
+  loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';
