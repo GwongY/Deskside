@@ -123,6 +123,20 @@ class ShowAuditIntent(_StrictBase):
     title_hint: str | None = Field(default=None, max_length=120)
 
 
+class ResolveConflictIntent(_StrictBase):
+    """Owner's choice between sources that disagree about one deadline (T1, docs/TRUST_UPGRADES_SPEC.md U1).
+
+    The service keeps `keep_item_id` (or the one item whose source is `keep_source`) only if it is
+    one of the ids that really conflict; the others become `done` (reason superseded_by_owner).
+    Built from the owner's own words by `detect_resolve_conflict`, never from model output."""
+
+    intent: Literal["resolve_conflict"] = "resolve_conflict"
+    item_id: str | None = Field(default=None, max_length=64)
+    keep_item_id: str | None = Field(default=None, max_length=64)
+    keep_source: Literal["email", "lms", "timetable"] | None = None
+    title_hint: str | None = Field(default=None, max_length=120)
+
+
 class GeneralHelpIntent(_StrictBase):
     intent: Literal["general_help"] = "general_help"
     reply_language: Literal["en", "zh-HK"] = "en"
@@ -329,6 +343,7 @@ IntentUnion = Annotated[
     | ShowProfileIntent
     | ShowSkippedIntent
     | ShowAuditIntent
+    | ResolveConflictIntent
     | SaveContactIntent
     | SavePersonalDetailIntent
     | SetEffortIntent
@@ -372,6 +387,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_profile": IntentTier.T0_READ,
     "show_skipped": IntentTier.T0_READ,
     "show_audit": IntentTier.T0_READ,
+    "resolve_conflict": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
     "save_personal_detail": IntentTier.T1_STATE,
     "set_effort": IntentTier.T1_STATE,
@@ -523,6 +539,43 @@ def detect_save_contact(user_text: str) -> SaveContactIntent | None:
         return None
 
 
+_CHOICE_EN = re.compile(r"\b(?:use|keep|go\s+with|take|trust|stick\s+(?:with|to)|prefer|choose|pick)\b", re.I)
+_CHOICE_ZH = re.compile(r"(?:用|揀|跟|以.{0,12}為準|信)")
+_DATE_EN = re.compile(r"\b(?:dates?|deadlines?|due|one|version)\b", re.I)
+_DATE_ZH = re.compile(r"(?:日期|日子|死線|限期|個日|嗰日)")
+_QUESTION_ZH = re.compile(r"[?？]|邊個|邊度|點解|應該|可唔可以")
+_QUESTION_EN = re.compile(r"\b(?:why|where|which|how|what|should|do\s+you|did\s+you|can\s+you)\b|\?\s*$", re.I)
+_SOURCE_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("email", re.compile(r"e-?mail|\bmail\b|電郵|郵件|信件", re.I)),
+    ("lms", re.compile(r"blackboard|canvas|moodle|\blms\b|course\s+page|learn\s+ultra|課程頁|學習平台", re.I)),
+    ("timetable", re.compile(r"timetable|\bcalendar\b|時間表|課表", re.I)),
+)
+_ID_IN_TEXT = re.compile(r"#(\d+)\b")
+
+
+def detect_resolve_conflict(user_text: str) -> ResolveConflictIntent | None:
+    """'use the email date' / '用電郵個日期' / 'keep #14': the owner's choice, read without the model.
+
+    Needs a choice word AND a date word AND exactly one named source or one #id; a question
+    ('which date should I use?') is never a choice. The service still checks the pick against the
+    ids that really conflict before anything is changed."""
+    t = user_text.strip()
+    if not t or len(t) > 300:
+        return None
+    zh = bool(re.search(r"[一-鿿]", t))
+    if not ((_CHOICE_EN.search(t) or (zh and _CHOICE_ZH.search(t))) and (_DATE_EN.search(t) or (zh and _DATE_ZH.search(t)))):
+        return None
+    if _QUESTION_EN.search(t) or (zh and _QUESTION_ZH.search(t)):
+        return None
+    sources = [name for name, rx in _SOURCE_WORDS if rx.search(t)]
+    ids = _ID_IN_TEXT.findall(t)
+    if len(sources) == 1 and not ids:
+        return ResolveConflictIntent(keep_source=sources[0], title_hint=t[:120])  # type: ignore[arg-type]
+    if len(ids) == 1 and not sources:
+        return ResolveConflictIntent(item_id=ids[0], keep_item_id=ids[0], title_hint=t[:120])
+    return None
+
+
 def detect_personal_detail_statement(user_text: str) -> SavePersonalDetailIntent | None:
     """'my HKID is ...', '我身份證號碼係 ...' and the like, read without the model."""
     hit = detect_personal_details(user_text)
@@ -613,5 +666,8 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "interests, role, full_time, institution); never guess a value.\n"
         "- \"my profile\" -> show_profile; \"my portfolio\" / \"作品集\" -> show_profile, profile_kind='portfolio'.\n"
         "- \"what did you skip\" / \"跳過咗啲咩\" -> show_skipped.\n"
-        "- \"audit #12\" / \"查核 #12\" -> show_audit; privacy / PDPO / compliance questions -> compliance_report."
+        "- \"audit #12\" / \"查核 #12\" -> show_audit; privacy / PDPO / compliance questions -> compliance_report.\n"
+        "- \"why is the ABCT lab due Friday?\" / \"where did you get that date?\" / \"邊度話星期五交?\" -> show_audit "
+        "(title_hint = the student's words about the item).\n"
+        "- \"use the email date\" / \"用電郵個日期\" -> resolve_conflict, keep_source='email' (or 'lms' for Blackboard/Canvas)."
     )

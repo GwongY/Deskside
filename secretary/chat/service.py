@@ -43,6 +43,7 @@ from secretary.chat.intents import (
     ProfileEdit,
     ProhibitedT3Intent,
     ReadDeadlinesIntent,
+    ResolveConflictIntent,
     SaveContactIntent,
     SavePersonalDetailIntent,
     ScoutOpportunityIntent,
@@ -62,6 +63,7 @@ from secretary.chat.intents import (
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
     detect_personal_detail_statement,
+    detect_resolve_conflict,
     detect_save_contact,
     detect_send_request,
     normalize_day_string,
@@ -82,7 +84,7 @@ from secretary.pipeline.send_mail import (
     deliver,
     is_plain_address,
 )
-from secretary.pipeline import form_fill, study_flow
+from secretary.pipeline import deadlines, form_fill, study_flow
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
 from secretary.safety import personal_detail
@@ -111,7 +113,7 @@ _IntentName = Literal[
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
-    "show_profile", "show_skipped", "show_audit", "update_profile",
+    "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict",
 ]
 
 
@@ -131,6 +133,8 @@ class FlatIntentCall(BaseModel):
     item_id: str | None = None
     opp_id: str | None = None
     title_hint: str | None = None
+    keep_item_id: str | None = None
+    keep_source: Literal["email", "lms", "timetable"] | None = None
     hours: int = Field(default=24, ge=1, le=336)
     add_keep: list[str] = Field(default_factory=list)
     add_skip: list[str] = Field(default_factory=list)
@@ -202,6 +206,9 @@ class FlatIntentCall(BaseModel):
             parsed = ShowSkippedIntent()
         elif self.intent == "show_audit":
             parsed = ShowAuditIntent(item_id=self.item_id, title_hint=hint)
+        elif self.intent == "resolve_conflict":
+            parsed = ResolveConflictIntent(item_id=self.item_id, keep_item_id=self.keep_item_id,
+                                           keep_source=self.keep_source, title_hint=hint)
         elif self.intent == "export_calendar":
             parsed = ExportCalendarIntent(item_id=self.item_id, title_hint=hint)
         elif self.intent == "stage_draft":
@@ -341,6 +348,23 @@ def _routine_change(text: str, low: str) -> UpdatePreferencesIntent | None:
                                    window_days=valid_window_days(window), opps_days=opps)
 
 
+_PROV_EN = (
+    re.compile(r"\bwhy\b.{0,80}\b(?:due|deadline|date|dated|on\s+(?:mon|tue|wed|thu|fri|sat|sun))", re.I),
+    re.compile(r"\bwhere\b.{0,30}\b(?:get|got|find|found|come|came|see|saw|read|from)\b.{0,50}\b(?:date|deadline|due|that|this|it)\b", re.I),
+    re.compile(r"\b(?:source|sources|provenance)\b.{0,40}\b(?:date|deadline|due)\b", re.I),
+    re.compile(r"\bhow\s+do\s+you\s+know\b.{0,60}\b(?:due|date|deadline)\b", re.I),
+    re.compile(r"\bwhich\s+(?:email|mail|source)\b.{0,40}\b(?:date|deadline|due|say|said)\b", re.I),
+)
+_PROV_ZH = re.compile(r"邊度(?:話|睇到|嚟|來|講|見到|搵到)|點解.{0,40}(?:交|死線|截止|限期|日期)|(?:日期|死線|限期).{0,6}(?:來源|出處)|(?:來源|出處)")
+_PROV_BARE = re.compile(r"^\s*(?:why|why\s+that|why\s+is\s+that|點解|點解呀?)\s*[?？]?\s*$", re.I)
+
+
+def _asks_provenance(text: str, low: str) -> bool:
+    """'why is the ABCT lab due Friday?', 'where did you get that date?', '邊度話星期五交?': a question
+    about where a deadline came from. Questions only; a statement never routes here."""
+    return bool(_PROV_BARE.match(text) or _PROV_ZH.search(text) or any(rx.search(low) for rx in _PROV_EN))
+
+
 def _settings_route(text: str, low: str, *, explicit_id: str | None, hint: str,
                     course: str | None) -> IntentUnion | None:
     """Keyword route for the settings and read-only phrases (pause, status, routine, digest, ...)."""
@@ -382,6 +406,8 @@ def _settings_route(text: str, low: str, *, explicit_id: str | None, hint: str,
             return ShowAuditIntent(item_id=explicit_id)
         if course:
             return ShowAuditIntent(title_hint=hint)
+    if _asks_provenance(text, low):
+        return ShowAuditIntent(item_id=explicit_id, title_hint=hint)  # "why is the lab due Friday?"
     opp_word = _has(low, "opportunity", "opp", "機會")
     if _has(low, "interested", "有興趣", "感興趣") and (
             opp_word or explicit_id or _has(low, "mark", "track", "標記")):
@@ -470,27 +496,42 @@ a an the my me i to for of on in at by and or is it this that please pls can cou
 add put export calendar ics file draft email mail write reply ask asking question about mark done
 finished completed snooze remind later item task deadline due scout check link opportunity opp
 show view details detail card interested track status
+why where did get got source sources come came from which one say says said use keep trust go with take
+date dates email mail blackboard canvas moodle lms timetable page know that
 """.split())
 
 
+# Cantonese filler that says nothing about WHICH item ("用電郵個日期": use the email date)
+_ZH_FILLER = re.compile(r"電郵|郵件|信件|日期|日子|死線|限期|邊度|睇到|點解|點樣|星期[一二三四五六日天]|[用揀跟信個嘅嗰話係交咩呢呀啊]")
+
+
 def _hint_tokens(hint: str, course: str | None) -> list[str]:
+    hint = _ZH_FILLER.sub(" ", hint)
     toks = re.findall(r"[a-z0-9]+|[一-鿿]{2,}", hint.lower())
     course_low = (course or "").lower()
     return [t for t in toks if t not in _HINT_STOPWORDS and len(t) >= 3 and t != course_low
             and not (course_low and t in course_low)]
 
 
-def _pick_unique(rows: list[Any], tokens: list[str], hay) -> int | None:
-    """Best match must cover at least half the content tokens and be the only one at that score."""
+def _rid(r: Any) -> int:
+    return int(r["id"] if isinstance(r, sqlite3.Row) else r.id)
+
+
+def _pick_best(rows: list[Any], tokens: list[str], hay) -> list[Any]:
+    """Every row tied for best match, or [] when the best one covers less than half the content tokens."""
     if not tokens:
-        return int(rows[0]["id"] if isinstance(rows[0], sqlite3.Row) else rows[0].id) if len(rows) == 1 else None
+        return list(rows) if len(rows) == 1 else []
     scored = [(sum(1 for t in tokens if t in hay(r)), r) for r in rows]
     best = max((s for s, _ in scored), default=0)
-    winners = [r for s, r in scored if s == best]
-    if best < max(1, math.ceil(len(tokens) / 2)) or len(winners) != 1:
-        return None
-    w = winners[0]
-    return int(w["id"] if isinstance(w, sqlite3.Row) else w.id)
+    if best < max(1, math.ceil(len(tokens) / 2)):
+        return []
+    return [r for s, r in scored if s == best]
+
+
+def _pick_unique(rows: list[Any], tokens: list[str], hay) -> int | None:
+    """Best match must cover at least half the content tokens and be the only one at that score."""
+    winners = _pick_best(rows, tokens, hay)
+    return _rid(winners[0]) if len(winners) == 1 else None
 
 
 def resolve_item_id(conn: sqlite3.Connection, item_id: str | None, title_hint: str | None) -> int | None:
@@ -514,6 +555,36 @@ def resolve_item_id(conn: sqlite3.Connection, item_id: str | None, title_hint: s
     if not tokens and not course:
         return None
     return _pick_unique(rows, tokens, lambda r: f"{r['course'] or ''} {r['title']}".lower())
+
+
+def resolve_conflict_group(conn: sqlite3.Connection, item_id: str | None, title_hint: str | None) -> list[int]:
+    """The active deadline(s) a "why" / "use the email date" message is about.
+
+    A task whose sources disagree has two active items with the same title, so a plain title hint is
+    ambiguous. Here a tie is accepted only when every tied item is the same task (`same_task`); two
+    different tasks still give []. With no hint at all, the one task that has a conflict, if there is
+    exactly one."""
+    if item_id and str(item_id).strip().lstrip("#").isdigit():
+        iid = int(str(item_id).strip().lstrip("#"))
+        return [iid] if conn.execute("SELECT 1 FROM item WHERE id=? AND suspicious=0", (iid,)).fetchone() else []
+    rows = conn.execute(
+        "SELECT id, title, course, evidence_quote FROM item WHERE status='active' AND suspicious=0 "
+        "AND type='deadline' ORDER BY due_at IS NULL, due_at, id LIMIT 300").fetchall()
+    course_m = _COURSE_RE.search(title_hint or "")
+    course = re.sub(r"\s+", "", course_m.group(1)).upper() if course_m else None
+    if course:
+        rows = [r for r in rows if re.sub(r"\s+", "", (r["course"] or "")).upper() == course]
+    tokens = _hint_tokens(title_hint or "", course)
+    if rows and (tokens or course):
+        winners = _pick_best(rows, tokens, lambda r: f"{r['course'] or ''} {r['title']}".lower())
+        if winners and all(deadlines.same_task(winners[0]["title"], winners[0]["course"], w["title"], w["course"])
+                           for w in winners[1:]):
+            return [int(w["id"]) for w in winners]
+        return []
+    groups = {frozenset({int(r["id"]), *(c.other_item_id for c in deadlines.find_conflicts(conn, int(r["id"])))})
+              for r in rows}
+    groups = {g for g in groups if len(g) > 1}
+    return sorted(next(iter(groups))) if len(groups) == 1 else []
 
 
 def resolve_opp_id(conn: sqlite3.Connection, opp_id: str | None, title_hint: str | None) -> int | None:
@@ -571,7 +642,12 @@ class UnifiedChatService:
         study = detect_study_command(user_text)  # owner's own words; hours and times never model-built
         if study is not None:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
+        choice = detect_resolve_conflict(user_text)  # "use the email date": the owner's words, never the model's
+        if choice is not None:
+            return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
+        if isinstance(envelope.parsed, ResolveConflictIntent):
+            envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
         if isinstance(envelope.parsed, UpdateProfileIntent):
             envelope = self._vet_profile_edit(envelope, user_text)
         if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
@@ -1105,11 +1181,15 @@ class UnifiedChatService:
             if isinstance(intent_obj, ShowAuditIntent):
                 raw = str(intent_obj.item_id or "").strip().lstrip("#")
                 # an explicit #number is audited whatever its status (suspicious items are the point)
-                iid = int(raw) if raw.isdigit() else resolve_item_id(conn, None, intent_obj.title_hint)
+                iid = int(raw) if raw.isdigit() else self._lead_item(conn, intent_obj.title_hint)
                 if iid is None:
                     return self._text_result("Which item should I audit? Give its #number, or its course code and title.",
                                              "audit")
+                # provenance in plain words first, then any disagreeing sources, then the hash chain
                 return self._text_result(commands.cmd_audit(conn, iid, tz=self.settings.tz), "audit")
+
+            if isinstance(intent_obj, ResolveConflictIntent):
+                return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
 
             if isinstance(intent_obj, SaveContactIntent):
                 if not is_plain_address(intent_obj.address):
@@ -1341,6 +1421,41 @@ class UnifiedChatService:
                 "filename": form_fill.output_filename(row["filename"]),
                 "pdf_base64": base64.b64encode(filled).decode("ascii"),
                 "message": form_fill.FILLED_MESSAGE}
+
+    def _lead_item(self, conn: sqlite3.Connection, title_hint: str | None) -> int | None:
+        """The item a "why is this due ...?" question is about. If several sources disagree about the
+        task, the one the agent trusts most (highest authority, then lowest id): the card lists the rest."""
+        group = resolve_conflict_group(conn, None, title_hint)
+        if group:
+            return min(group, key=lambda i: (-(repo.item_provenance(conn, i) or {"authority": 0})["authority"], i))
+        return resolve_item_id(conn, None, title_hint)
+
+    def _resolve_conflict(self, conn: sqlite3.Connection, intent: ResolveConflictIntent, now: datetime) -> str:
+        """T1. Keep one of the ids that really conflict; the rest become done (never deleted)."""
+        tz = self.settings.tz
+        base = resolve_conflict_group(conn, intent.item_id, intent.title_hint)
+        if not base:
+            return "Which deadline do you mean? Give its #number, or its course code and title."
+        ids = set(base)
+        for i in base:
+            ids |= {c.other_item_id for c in deadlines.find_conflicts(conn, i, tz=tz)}
+        if len(ids) < 2:
+            return "No sources disagree about that item, so there is nothing to choose."
+        keep: int | None = None
+        if intent.keep_item_id and str(intent.keep_item_id).strip().lstrip("#").isdigit():
+            keep = int(str(intent.keep_item_id).strip().lstrip("#"))
+            if keep not in ids:
+                return "That is not one of the items whose dates disagree. Say \"why\" to see them."
+        elif intent.keep_source:
+            matches = [i for i in sorted(ids)
+                       if (repo.item_provenance(conn, i) or {}).get("source_group") == intent.keep_source]
+            if len(matches) != 1:
+                return ("I could not tell which date you mean from that. Say \"why\" to see both, "
+                        "then \"use #<number>\".")
+            keep = matches[0]
+        if keep is None:
+            return "Which date should I keep? Say \"use the email date\", or \"use #<number>\"."
+        return commands.cmd_resolve_conflict(conn, keep, keep, now=now, tz=tz)
 
     @staticmethod
     def _text_result(text: str, action: str) -> IntentExecutionResult:

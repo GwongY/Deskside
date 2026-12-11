@@ -397,6 +397,67 @@ def item_with_source(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | No
     ).fetchone()
 
 
+_LMS_LABELS = {"blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle"}
+
+
+def source_display_label(kind: str, name: str) -> tuple[str, str]:
+    """(plain label, group) for a source. Group is lms | email | timetable | other.
+
+    The sender text in an email label comes from the mail itself: untrusted, escape it when shown."""
+    k = (kind or "").strip().lower()
+    if k in _LMS_LABELS:
+        return _LMS_LABELS[k], "lms"
+    if k == "outlook":
+        sender = (name or "").split(":", 1)[-1].strip() or "an unknown sender"
+        return f"Email from {sender}", "email"
+    if k == "ics":
+        return ("Timetable", "timetable") if "timetable" in (name or "").lower() else ("Calendar feed", "timetable")
+    return {"web": "Web page", "pdf": "PDF"}.get(k, "Other source"), "other"
+
+
+def _safe_http_url(url: str | None) -> str | None:
+    u = (url or "").strip()
+    return u[:500] if u.lower().startswith(("http://", "https://")) else None
+
+
+def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
+    """Where an item's date came from, read from SQLite only (no model). None if there is no such item.
+
+    Every text field (subject, quote, sender in the label, url) is untrusted display text."""
+    from secretary.pipeline import deadlines  # lazy: deadlines imports this module
+
+    row = conn.execute(
+        """SELECT i.*, r.title AS subject, r.fetched_at AS received_at, r.url AS url,
+                  s.kind AS source_kind, s.name AS source_name
+           FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
+           WHERE i.id = ?""",
+        (item_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    label, group = source_display_label(row["source_kind"], row["source_name"])
+    auth = deadlines.classify_source_authority(row["source_kind"], row["source_name"])
+    revisions = [{
+        "prev_due_date": rev["prev_due_date"], "prev_due_time": rev["prev_due_time"],
+        "new_due_date": rev["new_due_date"], "new_due_time": rev["new_due_time"],
+        "authority": int(rev["source_authority"]),
+        "authority_name": deadlines.authority_name(int(rev["source_authority"])),
+        "evidence_quote": rev["evidence_quote"], "created_at": rev["created_at"],
+        "source_label": label,  # the revision was recorded from this item's own message
+    } for rev in list_item_revisions(conn, item_id)]
+    return {
+        "item_id": int(row["id"]), "title": row["title"], "course": row["course"], "type": row["type"],
+        "status": row["status"], "suspicious": bool(row["suspicious"]),
+        "due_at": row["due_at"], "time_known": bool(row["time_known"]), "previous_due_at": row["previous_due_at"],
+        "source_kind": row["source_kind"], "source_group": group, "source_label": label,
+        "subject": row["subject"], "received_at": row["received_at"],
+        "evidence_quote": row["evidence_quote"],
+        "url": _safe_http_url(row["url"]) if group == "lms" else None,
+        "authority": auth, "authority_name": deadlines.authority_name(auth),
+        "revisions": revisions,
+    }
+
+
 def record_sender_feedback(conn: sqlite3.Connection, sender: str, *, kept: bool, now: datetime) -> sqlite3.Row:
     key = sender.strip().casefold()
     conn.execute(

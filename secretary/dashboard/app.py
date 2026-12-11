@@ -31,7 +31,7 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary.pipeline import form_fill, study_flow
+from secretary.pipeline import deadlines, form_fill, study_flow
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.safety import personal_detail
 from secretary.safety.approval_token import ApprovalBroker
@@ -120,6 +120,11 @@ class LoopbackGuard:
 class SnoozePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hours: int = Field(default=24, ge=1, le=336)
+
+
+class ResolveConflictPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keep_item_id: int = Field(ge=1)
 
 
 class EffortPayload(BaseModel):
@@ -322,6 +327,31 @@ def create_dashboard_app(
         try:
             msg = commands.cmd_done(conn, item_id, now=datetime.now(settings.tz))
             return {"ok": msg.startswith("Marked"), "message": msg}
+        finally:
+            conn.close()
+
+    @app.get("/api/items/{item_id}/provenance")
+    def api_item_provenance(item_id: int) -> dict[str, Any]:
+        """Where this item's date came from, and any other source that disagrees (SQLite only, no model).
+        Quotes, subjects and sender names are untrusted: the page shows them with textContent."""
+        conn = connect(db_path)
+        try:
+            prov = repo.item_provenance(conn, item_id)
+            if prov is None:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            conflicts = [c.as_dict() for c in deadlines.find_conflicts(conn, item_id, tz=settings.tz)]
+            return {"provenance": prov, "conflicts": conflicts}
+        finally:
+            conn.close()
+
+    @app.post("/api/student/items/{item_id}/resolve-conflict")
+    def api_item_resolve_conflict(item_id: int, body: ResolveConflictPayload) -> dict[str, Any]:
+        """Owner picks one of the disagreeing dates (T1). The other item becomes done, never deleted."""
+        conn = connect(db_path)
+        try:
+            msg = commands.cmd_resolve_conflict(conn, item_id, body.keep_item_id,
+                                                now=datetime.now(settings.tz), tz=settings.tz)
+            return {"ok": msg.startswith("Kept"), "message": msg}
         finally:
             conn.close()
 

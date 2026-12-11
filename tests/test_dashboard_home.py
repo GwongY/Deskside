@@ -85,7 +85,8 @@ def test_home_shape_and_ordering(seeded, bus):
     assert body["now"].endswith("+08:00")
 
     nd = body["next_deadline"]
-    assert set(nd) == {"item_id", "title", "course", "due_at", "quote", "source"}
+    assert set(nd) == {"item_id", "title", "course", "due_at", "quote", "source",
+                       "source_label", "source_group", "received_at", "conflict_count"}
     assert nd["title"] == "SIM1001 Assignment 2 due" and nd["course"] == "SIM1001"
     assert nd["quote"].startswith("Submit by the deadline")
     assert nd["due_at"].endswith("+08:00")
@@ -94,7 +95,8 @@ def test_home_shape_and_ordering(seeded, bus):
     assert week, "the seeded week is not empty"
     starts = [w["start"] for w in week]
     assert starts == sorted(starts)
-    assert all(set(w) == {"item_id", "title", "kind", "start", "moved_from"} for w in week)
+    assert all(set(w) == {"item_id", "title", "kind", "start", "moved_from",
+                          "source_label", "source_group", "received_at", "conflict_count"} for w in week)
     assert all(w["kind"] in {"class", "deadline", "event"} for w in week)
     kinds = {w["title"]: w["kind"] for w in week}
     assert kinds["SIM3003 Lab session"] == "class"

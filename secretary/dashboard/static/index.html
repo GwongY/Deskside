@@ -175,6 +175,22 @@ h2 { font-size: 20px; font-weight: 600; }
 .row .time { font-size: 21px; font-weight: 550; font-variant-numeric: tabular-nums; }
 .row .moved { grid-column: 2 / -1; justify-self: start; }
 .empty { padding: 14px 0; color: var(--text2); }
+.srcline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+.row .srcline, .row .prov { grid-column: 2 / -1; }
+.srcbtn { background: none; border: 0; padding: 4px 0; min-height: 32px; color: var(--text2); font: inherit; font-size: 16px; text-align: left; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.srcbtn:hover { color: var(--text); }
+.srcbtn:focus-visible, button.tag:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
+button.tag { border: 0; font-family: inherit; cursor: pointer; }
+.prov { margin: 6px 0 8px; padding: 12px 14px; border-radius: var(--r); background: var(--field); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.prov .kvl { margin: 0 0 8px; }
+.prov q { quotes: "\201C" "\201D"; color: var(--text); }
+.prov .hist { margin: 4px 0 0; padding-left: 20px; color: var(--text2); }
+.prov .conf { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.prov .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 8px 0; }
+.prov .side { padding: 10px 12px; border-radius: var(--r); border: 1px solid var(--line); }
+.prov .side b { display: block; font-size: 19px; font-weight: 600; margin-bottom: 2px; }
+.prov .side .btn { margin-top: 8px; min-height: 40px; }
+.prov .why { color: var(--notice); font-weight: 500; }
 .foot { margin-top: auto; padding-top: 20px; display: flex; gap: 10px; align-items: center; color: var(--text2); font-size: 16px; }
 .foot svg { color: var(--danger); width: 20px; height: 20px; }
 
@@ -486,6 +502,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
           <div class="when" id="nd-when" hidden><span class="num" id="nd-date"></span><span class="tag quiet num" id="countdown"></span></div>
           <div class="quote" id="nd-quote" hidden></div>
+          <div id="nd-src"></div>
         </div>
         <hr class="divider">
         <div class="week-head"><h2>This week</h2><span class="label num" id="wk-count"></span></div>
@@ -1039,6 +1056,84 @@ function setDataLabel(label) {
   var t = $('data-tag'); t.hidden = false; t.textContent = S.simulated ? 'Simulated data' : 'Real data';
   $$('[data-attack]').forEach(function (b) { b.hidden = !S.simulated; });
 }
+/* ---------------------------------------------------------------- where a date came from (U1) */
+function fmtShortDay(iso) {
+  var d = new Date(iso); if (isNaN(d)) return '';
+  return d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'});
+}
+function refreshDeadlineViews() { loadHome(); if (S.view === 'schedule') loadSchedule(); }
+/* Everything below comes from mail or LMS pages: only textContent, never markup. */
+function renderProvenance(host, data, afterResolve) {
+  clear(host);
+  var p = data.provenance, kv = el('dl', 'kvl');
+  function row(k, v) { if (v === null || v === undefined || v === '') return; kv.appendChild(el('dt', null, k)); kv.appendChild(el('dd', null, v)); }
+  row('Source', p.source_label);
+  row('Standing', p.authority_name);
+  if (p.source_group !== 'lms') row('Subject', p.subject);
+  row('Received', p.received_at ? fmtWhen(p.received_at) : '');
+  row('Page', p.url);
+  host.appendChild(kv);
+  var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
+  if (p.revisions && p.revisions.length) {
+    host.appendChild(el('div', 'muted', 'Date history'));
+    var ul = el('ul', 'hist');
+    p.revisions.forEach(function (r) {
+      ul.appendChild(el('li', null, 'Moved from ' + [r.prev_due_date, r.prev_due_time].join(' ').trim() + ' to ' + [r.new_due_date, r.new_due_time].join(' ').trim() + ' (' + r.authority_name + ' source)'));
+    });
+    host.appendChild(ul);
+  }
+  (data.conflicts || []).forEach(function (c) {
+    var box = el('div', 'conf'), msg = el('div', 'muted small');
+    box.appendChild(el('div', 'why', '\u26A0 ' + plural(2, 'source', 'sources') + ' disagree'));
+    var sides = el('div', 'sides');
+    [[c.item_id, c.this_due_at, c.this_time_known, c.this_source_label, c.this_quote],
+     [c.other_item_id, c.other_due_at, c.other_time_known, c.other_source_label, c.other_quote]].forEach(function (s) {
+      var side = el('div', 'side');
+      side.appendChild(el('b', null, c.this_time_known || c.other_time_known ? fmtWhen(s[1]) : fmtDay(s[1])));
+      side.appendChild(el('div', null, s[3]));
+      var q = el('div', 'muted small'); q.appendChild(el('q', null, s[4] || '(no quote kept)')); side.appendChild(q);
+      var use = btn('Use this date');
+      use.onclick = function () {
+        sides.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+        postJSON('/api/student/items/' + encodeURIComponent(s[0]) + '/resolve-conflict', {keep_item_id: s[0]}).then(function (r) {
+          msg.textContent = (r && r.message) || 'Could not change it.';
+          if (r && r.ok) afterResolve(); else sides.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+        }).catch(function (e) { msg.textContent = 'Could not change it: ' + e.message; sides.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); });
+      };
+      side.appendChild(use); sides.appendChild(side);
+    });
+    box.appendChild(sides);
+    box.appendChild(el('div', 'why', c.sentence));
+    box.appendChild(el('div', 'muted small', 'Nothing is deleted. The other date stays in your log.'));
+    box.appendChild(msg);
+    host.appendChild(box);
+  });
+}
+/* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
+function sourceBlock(rec) {
+  if (!rec || !rec.source_label || !rec.item_id) return [];
+  var line = el('div', 'srcline'), panel = el('div', 'prov'), loaded = false;
+  panel.hidden = true; panel.setAttribute('aria-live', 'polite');
+  var b = el('button', 'srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false');
+  var tags = [b];
+  if (rec.conflict_count > 0) {
+    var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
+    warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
+  }
+  function toggle() {
+    var open = panel.hidden;
+    panel.hidden = !open;
+    tags.forEach(function (t) { t.setAttribute('aria-expanded', open ? 'true' : 'false'); });
+    if (open && !loaded) {
+      panel.textContent = 'Loading...';
+      getJSON('/api/items/' + encodeURIComponent(rec.item_id) + '/provenance').then(function (d) { loaded = true; renderProvenance(panel, d, refreshDeadlineViews); })
+        .catch(function (e) { panel.textContent = 'Could not load where this date came from (' + e.message + ').'; });
+    }
+  }
+  tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
+  return [line, panel];
+}
 function renderHome(h) {
   var now = h && h.now ? Date.parse(h.now) : NaN;
   if (!isNaN(now)) S.skew = now - Date.now();
@@ -1057,7 +1152,10 @@ function renderHome(h) {
       if (nd.source) q.appendChild(document.createTextNode(' ' + nd.source));
       q.hidden = false;
     } else q.hidden = true;
+    var ns = $('nd-src'); clear(ns);
+    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count}).forEach(function (n) { ns.appendChild(n); });
   } else {
+    clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = h ? 'Nothing due soon' : 'Nothing to show yet';
     $('nd-when').hidden = true; $('nd-quote').hidden = true;
   }
@@ -1075,6 +1173,7 @@ function renderHome(h) {
     row.appendChild(el('div', 'meta', cap(w.kind)));
     row.appendChild(el('div', 'time', fmtTime(w.start)));
     if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
+    if (w.kind === 'deadline') sourceBlock(w).forEach(function (n) { row.appendChild(n); });
     rows.appendChild(row);
   });
   if (h) {
@@ -2098,6 +2197,7 @@ function loadSchedule() {
       day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
       row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
+      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count}).forEach(function (n) { row.appendChild(n); });
       rows.appendChild(row);
     });
     calBody.appendChild(rows);

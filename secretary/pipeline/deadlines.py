@@ -10,9 +10,12 @@ Deliberately strict, because a false "moved" hides a real deadline:
 from __future__ import annotations
 
 import functools
+import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import holidays
 
@@ -30,7 +33,7 @@ _STUDENT_ORG_HINT = re.compile(
     re.IGNORECASE,
 )
 _COORDINATOR_HINT = re.compile(
-    r"(?:coordinator|lecturer|instructor|professor|prof\.|dr\.|\bta\b|\bta@|subject\s+leader)",
+    r"(?:coordinator|lecturer|instructor|professor|\bprof\.?(?=\s)|\bdr\.?(?=\s)|\bta\b|\bta@|subject\s+leader)",
     re.IGNORECASE,
 )
 _DEPARTMENT_HINT = re.compile(
@@ -296,3 +299,176 @@ def record_move_if_any(conn: sqlite3.Connection, *, raw_item_id: int, new_item_i
         )
         return True
     return False
+
+
+# --- provenance and disagreeing sources (docs/TRUST_UPGRADES_SPEC.md U1) -------------------------------
+# Pure code over SQLite: no model writes any of this text. Labels and quotes are untrusted display
+# text; the sentences below only use fixed words, dates and counts.
+
+_HK = ZoneInfo("Asia/Hong_Kong")
+_AUTHORITY_NAMES = {AUTHORITY_LMS: "LMS", AUTHORITY_COORDINATOR: "Course coordinator",
+                    AUTHORITY_DEPARTMENT: "Department", AUTHORITY_STUDENT_ORG: "Student organisation"}
+_AUTHORITY_PHRASES = {AUTHORITY_LMS: "the course page", AUTHORITY_COORDINATOR: "a course-coordinator message",
+                      AUTHORITY_DEPARTMENT: "a department notice", AUTHORITY_STUDENT_ORG: "a student-society email"}
+_CONFLICT_SELECT = """SELECT i.*, r.title AS subject, r.fetched_at AS received_at,
+                             s.kind AS source_kind, s.name AS source_name
+                      FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id"""
+
+
+def authority_name(level: int) -> str:
+    return _AUTHORITY_NAMES.get(int(level), "Student organisation")
+
+
+def _plain_date(iso: str, time_known: bool, tz: ZoneInfo) -> str:
+    d = datetime.fromisoformat(iso).astimezone(tz)
+    return f"{d.day} {d:%b}" + (f" {d:%H:%M}" if time_known else "")
+
+
+def _short_source(kind: str, group: str) -> str:
+    """'Blackboard', 'an email', 'the timetable': fixed words, never the sender's own text."""
+    if group == "lms":
+        return repo.source_display_label(kind, "")[0]
+    return {"email": "an email", "timetable": "the timetable"}.get(group, "another source")
+
+
+@dataclass(frozen=True)
+class Conflict:
+    """Two active items for one task with different due dates. `using_item_id` is the one the agent
+    trusts more (None when both have the same standing); the other is never hidden or deleted."""
+    item_id: int
+    other_item_id: int
+    this_title: str
+    this_course: str | None
+    this_due_at: str
+    this_time_known: bool
+    this_source_label: str
+    this_source_group: str
+    this_source_short: str
+    this_authority: int
+    this_quote: str
+    other_title: str
+    other_due_at: str
+    other_time_known: bool
+    other_source_label: str
+    other_source_group: str
+    other_source_short: str
+    other_authority: int
+    other_quote: str
+    other_received_at: str
+    using_item_id: int | None
+    sentence: str
+    via_audit: bool = False
+
+    def as_dict(self) -> dict:
+        return {k: getattr(self, k) for k in self.__dataclass_fields__}
+
+
+def _differs(a_iso: str, a_known: bool, b_iso: str, b_known: bool, tz: ZoneInfo) -> bool:
+    a, b = datetime.fromisoformat(a_iso), datetime.fromisoformat(b_iso)
+    if a_known and b_known:
+        return a != b
+    return a.astimezone(tz).date() != b.astimezone(tz).date()  # an all-day date has no clock to compare
+
+
+def _using_sentence(this: sqlite3.Row, other: sqlite3.Row, this_auth: int, other_auth: int,
+                    this_group: str, other_group: str, tz: ZoneInfo) -> tuple[int | None, str]:
+    """Which date the agent trusts and why, in one fixed-wording sentence (None = no pick)."""
+    if this_auth == other_auth:
+        return None, ("Both sources have the same standing, so I have not picked one. "
+                      "Tell me which date to use.")
+    win, w_group, w_auth, l_auth = ((this, this_group, this_auth, other_auth) if this_auth > other_auth
+                                    else (other, other_group, other_auth, this_auth))
+    who = (f"{_short_source(win['source_kind'], 'lms')}'s" if w_group == "lms"
+           else {"email": "the email's", "timetable": "the timetable's"}.get(w_group, "that source's"))
+    w_phrase = "the official calendar" if w_group == "timetable" else _AUTHORITY_PHRASES[w_auth]
+    when = _plain_date(win["due_at"], bool(win["time_known"]), tz)
+    return int(win["id"]), f"Using {who} date ({when}) because {w_phrase} outranks {_AUTHORITY_PHRASES[l_auth]}."
+
+
+def find_conflicts(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo = _HK) -> list[Conflict]:
+    """Other active deadlines for the same task (`same_task`) with a different due date, plus the
+    partner of any `authority_conflict_with_lms` audit row for this item. Read-only: nothing is
+    resolved, hidden or deleted here."""
+    me = conn.execute(_CONFLICT_SELECT + " WHERE i.id = ?", (item_id,)).fetchone()
+    if me is None or me["type"] != "deadline" or me["due_at"] is None \
+            or me["status"] != "active" or me["suspicious"]:
+        return []
+    found: dict[int, tuple[sqlite3.Row, bool]] = {}
+    course = (me["course"] or "").strip().casefold()
+    for o in conn.execute(
+        _CONFLICT_SELECT + """ WHERE i.type = 'deadline' AND i.due_at IS NOT NULL AND i.status = 'active'
+             AND i.suspicious = 0 AND i.id != ? AND i.raw_item_id != ?
+             AND COALESCE(LOWER(TRIM(i.course)), '') = ? ORDER BY i.id""",
+        (item_id, me["raw_item_id"], course),
+    ):
+        if same_task(me["title"], me["course"], o["title"], o["course"]) and _differs(
+                me["due_at"], bool(me["time_known"]), o["due_at"], bool(o["time_known"]), tz):
+            found[int(o["id"])] = (o, False)
+    for a in conn.execute("SELECT detail FROM audit WHERE event = 'authority_conflict_with_lms' ORDER BY id"):
+        try:
+            d = json.loads(a["detail"])
+            new_id, lms_id = int(d["new_item_id"]), int(d["lms_item_id"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        other_id = lms_id if new_id == item_id else new_id if lms_id == item_id else None
+        if other_id is None or other_id == item_id:
+            continue
+        if other_id in found:
+            found[other_id] = (found[other_id][0], True)
+            continue
+        o = conn.execute(_CONFLICT_SELECT + " WHERE i.id = ?", (other_id,)).fetchone()
+        if (o is not None and o["type"] == "deadline" and o["due_at"] is not None and o["status"] == "active"
+                and not o["suspicious"]
+                and _differs(me["due_at"], bool(me["time_known"]), o["due_at"], bool(o["time_known"]), tz)):
+            found[other_id] = (o, True)
+
+    this_label, this_group = repo.source_display_label(me["source_kind"], me["source_name"])
+    this_auth = classify_source_authority(me["source_kind"], me["source_name"])
+    out: list[Conflict] = []
+    for o, via_audit in found.values():
+        o_label, o_group = repo.source_display_label(o["source_kind"], o["source_name"])
+        o_auth = classify_source_authority(o["source_kind"], o["source_name"])
+        using, sentence = _using_sentence(me, o, this_auth, o_auth, this_group, o_group, tz)
+        out.append(Conflict(
+            item_id=int(me["id"]), other_item_id=int(o["id"]),
+            this_title=me["title"], this_course=me["course"], this_due_at=me["due_at"],
+            this_time_known=bool(me["time_known"]), this_source_label=this_label,
+            this_source_group=this_group, this_source_short=_short_source(me["source_kind"], this_group),
+            this_authority=this_auth, this_quote=me["evidence_quote"],
+            other_title=o["title"], other_due_at=o["due_at"], other_time_known=bool(o["time_known"]),
+            other_source_label=o_label, other_source_group=o_group,
+            other_source_short=_short_source(o["source_kind"], o_group), other_authority=o_auth,
+            other_quote=o["evidence_quote"], other_received_at=o["received_at"],
+            using_item_id=using, sentence=sentence, via_audit=via_audit))
+    return out
+
+
+class ConflictResolutionError(ValueError):
+    """The owner's choice is not one of the items that actually disagree."""
+
+
+def resolve_conflict(conn: sqlite3.Connection, item_id: int, keep_item_id: int, *, now: datetime,
+                     tz: ZoneInfo = _HK) -> tuple[int, list[int]]:
+    """Owner's choice: keep one date. Every other conflicting item becomes `done` (reason
+    `superseded_by_owner`, in the audit log); nothing is deleted. `keep_item_id` must be `item_id`
+    or an id `find_conflicts` returns for it. Returns (kept id, dropped ids)."""
+    others = {c.other_item_id for c in find_conflicts(conn, item_id, tz=tz)}
+    group = others | {item_id}
+    if not others:
+        raise ConflictResolutionError("No sources disagree about that item, so there is nothing to choose.")
+    if keep_item_id not in group:
+        raise ConflictResolutionError("That is not one of the items whose dates disagree.")
+    keep = conn.execute("SELECT due_at, time_known FROM item WHERE id = ?", (keep_item_id,)).fetchone()
+    dropped: list[int] = []
+    for gid in sorted(group - {keep_item_id}):
+        row = conn.execute("SELECT due_at, time_known FROM item WHERE id = ?", (gid,)).fetchone()
+        if row is None or not _differs(keep["due_at"], bool(keep["time_known"]), row["due_at"],
+                                       bool(row["time_known"]), tz):
+            continue  # same date as the kept one: not a disagreement
+        if repo.mark_done(conn, gid, now=now):
+            repo.audit(conn, "owner", "conflict_resolved",
+                       {"item_id": gid, "kept_item_id": keep_item_id, "reason": "superseded_by_owner"}, now=now)
+            dropped.append(gid)
+    if not dropped:
+        raise ConflictResolutionError("Nothing changed: those items are no longer both open.")
+    return keep_item_id, dropped

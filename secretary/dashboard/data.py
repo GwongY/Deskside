@@ -194,6 +194,13 @@ class Collector:
         finally:
             conn.close()
         items = [dict(r) for r in rows]
+        conn = self.conn()
+        try:
+            from secretary.dashboard.home import source_brief  # "from: ..." line and disagreement badge
+            for it in items:
+                it.update(source_brief(conn, int(it["id"]), self.settings))
+        finally:
+            conn.close()
         by_slot: dict[str, list[int]] = {}
         for it in items:
             if it["time_known"]:

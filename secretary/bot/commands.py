@@ -13,7 +13,7 @@ from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import briefing, live_scout, weekly_review
+from secretary.pipeline import briefing, deadlines, live_scout, weekly_review
 from secretary.pipeline.opportunities import (
     evaluate_eligibility,
     parse_eligibility_rules,
@@ -496,7 +496,24 @@ def cmd_audit(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo) -> str:
         chain_count=chain_count,
         revisions=revisions,
         chain_rows=chain_rows,
+        provenance=repo.item_provenance(conn, item_id),  # plain-words source first, chain detail last
+        conflicts=deadlines.find_conflicts(conn, item_id, tz=tz),
     )
+
+
+def cmd_resolve_conflict(conn: sqlite3.Connection, item_id: int, keep_item_id: int, *, now: datetime,
+                         tz: ZoneInfo) -> str:
+    """Owner's choice between disagreeing sources (T1). Keeps one date, hides the others as done."""
+    try:
+        kept, dropped = deadlines.resolve_conflict(conn, item_id, keep_item_id, now=now, tz=tz)
+    except deadlines.ConflictResolutionError as exc:
+        return f"Not changed: {exc}"
+    prov = repo.item_provenance(conn, kept)
+    when = messages._plain_when(prov["due_at"], prov["time_known"], tz) if prov else "that date"
+    src = f" ({messages.esc(prov['source_label'])})" if prov else ""
+    gone = ", ".join(f"#{i}" for i in dropped)
+    return (f"Kept #{kept}: {when}{src}. Marked {gone} as done because you chose the other date. "
+            "Nothing was deleted; the audit log has both.")
 
 
 def cmd_export(
