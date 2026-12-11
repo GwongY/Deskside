@@ -1,6 +1,6 @@
 # Spec — Study Plan v1
 
-**Status:** proposed, 11 Dec 2026. Not built yet. **Owner:** Bosco. **For:** an implementing agent, then a review.
+**Status:** built 11 Dec 2026 (§15 lists where the code differs from this draft). **Owner:** Bosco.
 
 ## 1. Goal
 
@@ -150,8 +150,8 @@ Deterministic keyword table, checked in this order on the lower-cased title (Eng
 |---|---|
 | final exam, 期末考 | 10 |
 | midterm, mid-term, 中期考, test, 測驗 | 6 |
-| project, report, essay, proposal, 報告, 論文 | 6 |
 | lab report, 實驗報告 | 4 |
+| project, report, essay, proposal, thesis, 報告, 論文 | 6 |
 | presentation, 簡報, pre | 3 |
 | assignment, homework, problem set, 功課, 作業 | 3 |
 | quiz, 小測 | 1.5 |
@@ -340,3 +340,30 @@ Do not touch `eval/report.md`.
 1. Default study window 09:00–22:00 and 4 h a day: right for you?
 2. Should exams get blocks on the exam morning too (a short review), or finish the night before as specified?
 3. Is the `.ics` file enough for v1, or do you want direct Google Calendar writing next? That needs a new tier decision, like T2S did.
+
+## 15. As built (11 Dec 2026)
+
+**Open questions (§14), decided with the defaults until Bosco says otherwise:**
+- Study window 09:00–22:00, 4 h a day.
+- Exams finish by 22:00 the night before; there is no exam-morning block.
+- The `.ics` file only; there is no direct calendar writing.
+
+**Where the code differs from the draft above:**
+- **Effort table order:** "lab report" is checked before "report"; with the draft's order, every lab report matched "report" (6 h).
+- **Which items are planned:**
+  - Deadlines due inside the horizon (default 7 days), plus events whose title looks like an exam.
+  - Lectures, labs and tutorials get no study time.
+  - A deadline far beyond the horizon is planned when it comes inside it, so a 10 h exam isn't crammed into this week.
+- **Time grid:** 30 minutes. A 15-minute gap still blocks the whole 30-minute slot it touches.
+- **Time-unknown deadlines:** treated as due at 00:00 that day. This is conservative: work finishes the day before.
+- **Filling leftover time:** when a full block won't fit (e.g. under the daily cap), shorter pieces of at least `min_block_minutes` fill the rest before a shortfall is reported.
+- **Approval-time check:** the stored `horizon_start` is reused when the inputs are recomputed. So approving a minute later, across a :00 or :30 boundary, does not count as a change, while any change to a deadline, effort, done block, timetable, setting or locked block does. The approval token's own 5-minute expiry still applies.
+- **Discord:** `/plan` proposes and `/planexport plan:N` approves (the owner's own command is the T2 approval, as `/export` already was). The other commands are `/timetable`, `/studydone`, `/effort` and `/studyprefs`.
+- **`/export`:** includes the approved plan's future blocks with their stable UIDs, and still includes stale ones because they are still in the calendar. It no longer exports unapproved suggested blocks.
+- **Settings from chat:** a separate T1 intent `update_study_prefs`, parsed by `chat/study_commands.py`. The older `update_preferences` is unchanged.
+- **Check-off by uid:** marking a block done also marks the same uid in older plans, so done hours are never counted twice.
+- **The old code:** `plan.compute_workload_plan` stays for crunch clusters and clash lines. `plan.export_study_blocks_ics` has no callers in the app now, but tests still cover it; its titles are now RFC-escaped.
+
+**Not verified yet:**
+- Importing the file into real Google Calendar or Outlook, and whether a re-import updates events or duplicates them (§12). Some apps ignore `SEQUENCE` on file import.
+- The Discord commands were tested through `commands.py` and the command tree, not against a live Discord server.

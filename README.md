@@ -108,7 +108,8 @@ Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Benchmarks: `eval/model_co
    and put it in `.env` as `DISCORD_OWNER_ID`.
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
    `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
-   `/plan`, `/profile`, `/portfolio`, `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`.
+   `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort`, `/studyprefs`, `/profile`, `/portfolio`,
+   `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`.
    Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 
@@ -168,6 +169,31 @@ is never skipped, so you are still warned; a sender you marked "Not relevant" 3 
 unless a keep word matches. With `LLM_TRIAGE=false` the older keyword rules (bank and shop offers,
 coupons, "unsubscribe" marketing) are used instead.
 `.env`'s `DIGEST_TIME` and `DIGEST_WEEKDAYS_ONLY` are only the starting values.
+
+## Study plan
+
+The agent can plan study time for your deadlines around your classes (spec: `docs/STUDY_PLAN_SPEC.md`).
+
+1. **Save your timetable once:** upload your class `.ics` in the workspace Settings, or `/timetable file:` in
+   Discord (512 KB max). Class names are display text only; they never reach the model.
+2. **Ask for a plan:** "plan my week" (「幫我排下今個星期溫書」) in the chat, or `/plan` in Discord. Each
+   deadline gets study time from a keyword estimate (final exam 10 h, midterm 6 h, project or report 6 h,
+   lab report 4 h, assignment 3 h, quiz 1.5 h; scaled by the assessment weight), in blocks spread over
+   several days, finishing 12 h before the deadline (exams: by 22:00 the night before). Lectures, labs and
+   tutorials get no study time. If time runs out, the plan says how many hours don't fit instead of cramming.
+3. **Check it, then approve it once:** the card's **Add to calendar** (or `/planexport plan:N`) is a T2
+   approval. It gives you an `.ics` file to open; nothing is sent anywhere. The approval covers a hash of
+   everything the plan was built from, so if a deadline moves before you approve, it is refused and you get a
+   new plan.
+4. **Later changes update the same events:** blocks keep their calendar IDs, so importing a newer plan moves
+   or cancels events instead of adding copies.
+
+Tell it about yourself in your own words: "ABCT2326 lab report needs 8 hours", "don't study after 9pm",
+"no more than 3 hours a day", "I prefer to study in the mornings", "don't study on Sundays", 「每日最多3個鐘」.
+Tick blocks off with "block #7 done", "skip today's study", Done / Skip in the Schedule view, or `/studydone`.
+The daily digest lists today's blocks. When a deadline moves, a task is done, a block is skipped, or your
+timetable or settings change, it offers a re-plan; it never changes your calendar by itself.
+The model never picks times: the scheduler (`pipeline/study_plan.py`) is deterministic.
 
 ## Finance Vault (read-only)
 

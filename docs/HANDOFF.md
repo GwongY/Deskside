@@ -1,6 +1,6 @@
 # Handoff — Campus Secretary Agent
 
-**Current state as of 2026-12-10 (HKT).** This file is rewritten after each batch of work, not appended to: it holds the current state and the open work only. For what exists and how it works, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
+**Current state as of 2026-12-11 (HKT).** This file is rewritten after each batch of work, not appended to: it holds the current state and the open work only. For what exists and how it works, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
 
 **Entrant:** Bosco Leung (solo entry `OC-SS-1022`, Year 1 PolyU student).
 **Deadline:** Cyberport HK AI Agents Challenge 2026/27 (Student Stream), **Sun 3 Jan 2027, 23:59 HKT**. Submit to `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`. HKSTP Techathon+ (11 Jan 2027) needs a 2–6 person team, so it is out unless a team forms.
@@ -22,6 +22,20 @@
 **Built on 10 Dec:**
 - **Redesigned workspace page** (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`): WebGL water with shader frost, Home briefing, Ask/Trust switch, live pipeline graph, "Test injection attack" (simulated data only). Backend: `GET /api/home` (`dashboard/home.py`), `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, runs a hidden-text mail through the real graph; caught at Ingest; the mail stays in the simulated DB), `GET /fonts/NotoSansHK.woff2` (3.96 MB Big5 subset; rebuild with `scripts/subset_font.py`, `fonts` extra).
 - **Email sending through classic Outlook, tier T2S** (owner decision 10 Dec: send instead of copy-paste; paying, transferring, submitting and logging in stay impossible). Chat `send_email` intent and `save contact ... as ...`; signed card over From/To/Cc/subject/body; recipients only from the owner's own message or saved contacts; daily limit; Drafts fallback; the Rule-of-Two compliance check verifies every send. Off by default (`EMAIL_SEND_MODE=off`); how to turn it on: `README.md`, "Sending email through Outlook".
+
+**Built on 11 Dec (branch `claude/ecstatic-heisenberg-f49qq9`, PR #2, spec `docs/STUDY_PLAN_SPEC.md`):**
+- **Study plan:**
+  - `pipeline/study_plan.py` is a pure, deterministic scheduler: earliest deadline first, works back from each deadline, spreads the work, keeps to the daily cap, and reports shortfalls.
+  - `pipeline/study_flow.py` stores plans and keeps calendar UIDs stable across re-plans. Changed blocks get `SEQUENCE+1`; removed ones are sent as `STATUS:CANCELLED`.
+  - The plan is exported only after a T2 approval signed over the plan's `inputs_hash`. A change since the plan was shown means a refusal.
+- **Inputs:** timetable `.ics` upload (`POST /api/timetable`, Discord `/timetable`). The owner sets effort, study settings and check-off in chat (EN/Cantonese, `chat/study_commands.py`) or with Discord `/effort`, `/studyprefs`, `/studydone`.
+- **Outputs:**
+  - The chat plan card.
+  - Discord `/plan` → `/planexport`.
+  - The digest shows "Today's study" and a re-plan notice.
+  - `/export` includes the approved blocks.
+  - The workspace Schedule view.
+- **Defaults taken for the spec's open questions (Bosco may change them):** 09:00–22:00, 4 h a day, exams finish the night before, `.ics` export only.
 
 **Verified on 10 Dec:**
 - **Offline suite:** `621 passed, 3 deselected` after the merge (26 email tests use a fake Outlook only).
@@ -65,6 +79,11 @@
   `OUTLOOK_SEND_ACCOUNT`, send one test to yourself and check it lands in Outlook Drafts with the
   right From account (the `SendUsingAccount` COM call is the least certain part); then try `send`.
   Needs classic Outlook, not new Outlook.
+- **Study plan, manual checks still needed:**
+  - Import an exported plan into Google Calendar and Outlook.
+  - Re-plan and re-import, then check that the events move rather than duplicate (some apps ignore `SEQUENCE` on file import).
+  - Try `/plan`, `/planexport` and `/timetable` on the real Discord server.
+  - Look at the Schedule view in the Tauri window.
 - **Sending from Discord** is not built: `/draft` stays a text draft.
 - **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
 - **Desktop app:**
