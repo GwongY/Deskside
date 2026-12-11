@@ -335,7 +335,7 @@ def replan_notice(conn: sqlite3.Connection) -> str | None:
         return None
     names = ", ".join((f"[{r['course']}] " if r["course"] else "") + r["title"] for r in rows[:3])
     more = f" and {len(rows) - 3} more" if len(rows) > 3 else ""
-    return f"Your study plan changed ({names}{more}). Say \"plan my week\" to re-plan."
+    return f"Your study plan changed ({names}{more}). Say \"plan my week\" in the chat, or run /plan, to re-plan."
 
 
 def save_timetable_upload(conn: sqlite3.Connection, settings: Settings, data: bytes, *, now: datetime) -> str:

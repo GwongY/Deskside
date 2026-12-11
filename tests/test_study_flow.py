@@ -229,3 +229,18 @@ def test_timetable_upload_validation(conn, settings):
     msg = study_flow.save_timetable_upload(conn, settings, TIMETABLE, now=NOW)
     assert msg.startswith("Saved 1 class event(s). Next one:") and "ABCT2326 Lecture" in msg
     assert repo.get_timetable(conn)["event_count"] == 1
+
+
+def test_digest_lists_todays_study_and_replan_notice(conn, add_item, settings):
+    from secretary.bot import commands
+    iid = add_item(title="Lab report", course="ABCT2326", due=NOW + timedelta(days=1, hours=12))
+    pid = study_flow.propose(conn, settings, now=NOW)
+    approve(conn, settings, pid)
+    first = datetime.fromisoformat(repo.study_blocks(conn, pid)[0]["start_at"])
+    morning = first.replace(hour=7, minute=0)
+    text = commands.cmd_digest(conn, settings, now=morning)
+    assert "Today's study" in text and "ABCT2326" in text and "/studydone" in text
+    repo.set_item_effort(conn, iid, 1)
+    repo.mark_study_plan_stale(conn, now=morning, item_id=iid)
+    digest = commands.cmd_digest(conn, settings, now=morning)
+    assert "Your study plan changed" in digest and "Lab report" in digest and "/plan" in digest
