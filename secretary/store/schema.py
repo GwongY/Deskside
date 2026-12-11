@@ -255,14 +255,40 @@ END;
 
 -- Private Cortex notes index (collectors/notes_cortex.py); FTS5 is already required by item_fts
 CREATE TABLE IF NOT EXISTS note_meta (
-  path   TEXT PRIMARY KEY,
-  mtime  REAL NOT NULL,
-  sha256 TEXT NOT NULL
+  path    TEXT PRIMARY KEY,
+  mtime   REAL NOT NULL,
+  sha256  TEXT NOT NULL,
+  chunked INTEGER NOT NULL DEFAULT 0
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
   path UNINDEXED, title, body
 );
 """
+
+# Passages of the notes folder (collectors/notes_cortex.py, docs/TRUST_UPGRADES_SPEC.md U4). `path` is the
+# folder-relative name, never an absolute path; for a .pdf loc_start = loc_end = the page, else line numbers.
+# Trigram FTS so Chinese text is searchable without a word segmenter (terms of 3+ characters).
+NOTE_CHUNK_DDL = """
+CREATE TABLE IF NOT EXISTS note_chunk (
+  id        INTEGER PRIMARY KEY,
+  path      TEXT NOT NULL,
+  heading   TEXT NOT NULL DEFAULT '',
+  loc_start INTEGER NOT NULL,
+  loc_end   INTEGER NOT NULL,
+  text      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_note_chunk_path ON note_chunk(path, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS note_chunk_fts USING fts5(
+  heading, text, content='note_chunk', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS note_chunk_ai AFTER INSERT ON note_chunk BEGIN
+  INSERT INTO note_chunk_fts(rowid, heading, text) VALUES (new.id, new.heading, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS note_chunk_ad AFTER DELETE ON note_chunk BEGIN
+  INSERT INTO note_chunk_fts(note_chunk_fts, rowid, heading, text) VALUES ('delete', old.id, old.heading, old.text);
+END;
+"""
+SCHEMA = SCHEMA + NOTE_CHUNK_DDL
 
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
@@ -276,4 +302,5 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("item", "effort_hours", "REAL"),
     ("item", "plan_stale_at", "TEXT"),
     ("raw_item", "meta_json", "TEXT"),
+    ("note_meta", "chunked", "INTEGER NOT NULL DEFAULT 0"),
 )

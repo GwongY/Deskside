@@ -137,6 +137,17 @@ class ResolveConflictIntent(_StrictBase):
     title_hint: str | None = Field(default=None, max_length=120)
 
 
+class AskNotesIntent(_StrictBase):
+    """A question about the owner's own notes and documents (docs/TRUST_UPGRADES_SPEC.md U4, T0).
+
+    Only the question travels; the passages are found by code in the local index and the service
+    shows file name, heading and location with every answer. Discord never answers it (the desktop
+    app does)."""
+
+    intent: Literal["ask_notes"] = "ask_notes"
+    question: str = Field(..., min_length=3, max_length=400)
+
+
 class ShowTimelineIntent(_StrictBase):
     """'What did you do today?': the agent timeline for the last `days` days (T0, docs/TRUST_UPGRADES_SPEC.md U2)."""
 
@@ -378,6 +389,7 @@ IntentUnion = Annotated[
     | ShowSkippedIntent
     | ShowAuditIntent
     | ShowTimelineIntent
+    | AskNotesIntent
     | CheckMessageIntent
     | ResolveConflictIntent
     | SaveContactIntent
@@ -425,6 +437,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_skipped": IntentTier.T0_READ,
     "show_audit": IntentTier.T0_READ,
     "show_timeline": IntentTier.T0_READ,
+    "ask_notes": IntentTier.T0_READ,
     "check_message": IntentTier.T0_READ,
     "resolve_conflict": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
@@ -643,6 +656,47 @@ def detect_timeline_request(user_text: str) -> ShowTimelineIntent | None:
     return ShowTimelineIntent(days=days)
 
 
+# --- "what did my notes say about ...?" (docs/TRUST_UPGRADES_SPEC.md U4) --------------------------------
+
+_NOTES_REF_EN = re.compile(
+    r"\bmy\s+(?:[\w-]+\s+){0,2}?(?:notes?|note\s+files?)\b|\b(?:in|from|through|according\s+to)\s+the\s+notes\b", re.I)
+_NOTES_QUESTION_EN = re.compile(
+    r"^\s*(?:(?:please|pls|hey|ok(?:ay)?|so|and)[,!\s]+)*"
+    r"(?:what|which|who|whom|when|where|how|why|does|did|do|is|are|was|were|has|have|can\s+you\s+(?:tell|find|show|check)"
+    r"|could\s+you\s+(?:tell|find|show|check)|tell\s+me|show\s+me|find|search|look\s+(?:up|in|through|for)|check|any(?:thing)?|"
+    r"according)\b", re.I)
+_NOTES_NOT_QUESTION_EN = re.compile(
+    r"^\s*(?:(?:please|pls|can\s+you|could\s+you)\s+)*(?:send|email|mail|forward|share|upload|delete|remove|forget|clear|"
+    r"wipe|erase|export|print|update|edit|save|add|write|draft)\b", re.I)
+_NOTES_REF_ZH = re.compile(r"筆記|笔记")
+_NOTES_QUESTION_ZH = re.compile(r"講|寫|話|說|说|提|有冇|有没有|有沒有|邊|哪|點|乜|咩|什麼|什么|搜|搵|查|關於|关于|內容|内容")
+_NOTES_NOT_QUESTION_ZH = re.compile(r"刪|删|清除|清走|忘記|忘记|寄|傳送|发送|發送|匯出|导出|匯入")
+_DOC_SAY_EN = re.compile(
+    r"^\s*what\s+(?:did|does|do|has|have)\s+(?:dr|prof|professor|mr|mrs|ms|miss)\.?\s+[\w'-]+\s+"
+    r"(?:say|said|mention(?:ed)?|write|wrote|tell|explain(?:ed)?|cover(?:ed)?)\b", re.I)
+
+
+def detect_ask_notes(user_text: str, *, loose: bool = False) -> AskNotesIntent | None:
+    """'what did Dr Lee say about the midterm in my notes?' / '我筆記入面講咩關於...': a question about the
+    owner's notes. Needs a mention of the owner's notes AND a question or search wording; 'send / delete /
+    update my notes' is never a question. `loose` (keyword router only) also takes 'what did Dr Lee say about ...'
+    without the word notes. Read-only, so a loose match is fine; only the question text is kept."""
+    t = user_text.strip()
+    if len(t) < 3 or len(t) > 400:
+        return None
+    zh = bool(re.search(r"[一-鿿]", t))
+    named = bool(_NOTES_REF_EN.search(t) or (zh and _NOTES_REF_ZH.search(t)))
+    if named:
+        if _NOTES_NOT_QUESTION_EN.search(t) or (zh and _NOTES_NOT_QUESTION_ZH.search(t)):
+            return None
+        if _NOTES_QUESTION_EN.search(t) or t.endswith(("?", "？")) or (zh and _NOTES_QUESTION_ZH.search(t)):
+            return AskNotesIntent(question=t)
+        return None
+    if loose and _DOC_SAY_EN.search(t):
+        return AskNotesIntent(question=t)
+    return None
+
+
 # --- "is this email safe?" (docs/TRUST_UPGRADES_SPEC.md U3) ---------------------------------------------
 
 _MSG_NOUN = r"(?:e-?mails?|mails?|messages?|sms|texts?|links?|letters?|notices?|attachments?|whatsapp|dm)"
@@ -859,6 +913,9 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "(title_hint = the student's words about the item).\n"
         "- \"use the email date\" / \"用電郵個日期\" -> resolve_conflict, keep_source='email' (or 'lms' for Blackboard/Canvas).\n"
         "- \"what did you do today?\" / \"你今日做咗咩?\" -> show_timeline, timeline_days=1 (\"this week\" -> 7).\n"
+        "- \"what did Dr Lee say about the midterm scope?\" / \"what does my note say about ...\" / "
+        "\"我筆記入面講咩關於期中考?\" -> ask_notes, question = the student's words (a question about their own notes "
+        "and documents, answered from the notes folder; not a mail or deadline question).\n"
         "- \"is email #12 safe?\" / \"check email #12\" / \"電郵 #12 安唔安全?\" -> check_message, item_id='12'. "
         "(An email pasted into the message is checked by code before it ever reaches you; never copy it into a field.)"
     )

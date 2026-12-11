@@ -96,4 +96,15 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                          f"{total} label(s), {counts['wrong_skip']} wrongly skipped",
                          "" if enough else "Review skipped mail in Settings to add labels"))
 
+    # notes: counts only, never a path
+    if settings.notes_dir is None:
+        checks.append(_check("notes", "Notes and documents", "off", "No notes folder",
+                             "Set NOTES_DIR in .env to search your notes (Markdown, text, PDF)"))
+    else:
+        files = int(conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0])
+        chunks = int(conn.execute("SELECT COUNT(*) FROM note_chunk").fetchone()[0])
+        checks.append(_check("notes", "Notes and documents", "ok" if files else "warn",
+                             f"{files} file(s), {chunks} passage(s) indexed",
+                             "" if files else "The folder is indexed when the app starts and on every collect"))
+
     return {"checks": checks}

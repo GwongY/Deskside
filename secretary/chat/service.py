@@ -29,6 +29,7 @@ from secretary.chat.study_commands import detect_study_command
 from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
     AgentStatusIntent,
+    AskNotesIntent,
     ComplianceReportIntent,
     CheckMessageIntent,
     ExportCalendarIntent,
@@ -66,6 +67,7 @@ from secretary.chat.intents import (
     UpdateProfileIntent,
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
+    detect_ask_notes,
     detect_check_message_request,
     detect_forget_request,
     detect_personal_detail_statement,
@@ -91,7 +93,8 @@ from secretary.pipeline.send_mail import (
     deliver,
     is_plain_address,
 )
-from secretary.pipeline import deadlines, form_fill, study_flow
+from secretary.collectors import notes_cortex
+from secretary.pipeline import deadlines, form_fill, notes_answer, study_flow
 from secretary.pipeline import mail_warn
 from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
@@ -123,7 +126,7 @@ _IntentName = Literal[
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
-    "check_message",
+    "check_message", "ask_notes",
 ]
 
 
@@ -223,6 +226,8 @@ class FlatIntentCall(BaseModel):
         elif self.intent == "check_message":
             # no text field on purpose: a pasted message is read by code before routing, never by the model
             parsed = CheckMessageIntent(item_id=self.item_id, reply_language=self.reply_language)
+        elif self.intent == "ask_notes":
+            parsed = AskNotesIntent(question=(self.question or self.query or raw_text)[:400])
         elif self.intent == "resolve_conflict":
             parsed = ResolveConflictIntent(item_id=self.item_id, keep_item_id=self.keep_item_id,
                                            keep_source=self.keep_source, title_hint=hint)
@@ -454,6 +459,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
         return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
     if (timeline_req := detect_timeline_request(text)) is not None:
         return env(timeline_req, 0.9)
+    if (ask_notes := detect_ask_notes(text, loose=True)) is not None:
+        return env(ask_notes, 0.9)  # a question about the owner's own notes
     if _has(low, "audit", "查核", "審計") and explicit_id and not _has(low, *_COMPLIANCE_WORDS):
         return env(ShowAuditIntent(item_id=explicit_id), 0.9)  # "audit #12" is one item, not the report
     if _has(low, "pcpd", "pdpo", "compliance", "audit", "privacy", "data protection", "data-protection",
@@ -677,6 +684,9 @@ class UnifiedChatService:
         timeline_req = detect_timeline_request(user_text)
         if timeline_req is not None:
             return IntentEnvelope(parsed=timeline_req, reply_language=lang, confidence=1.0)
+        ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
+        if ask_notes is not None:
+            return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
         if isinstance(envelope.parsed, ResolveConflictIntent):
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
@@ -1360,6 +1370,9 @@ class UnifiedChatService:
             if isinstance(intent_obj, CheckMessageIntent):
                 return self._text_result(self._check_message(conn, intent_obj), "check_message")
 
+            if isinstance(intent_obj, AskNotesIntent):
+                return self._ask_notes(conn, intent_obj)
+
             if isinstance(intent_obj, ShowTimelineIntent):
                 return self._text_result(
                     timeline.timeline_text(conn, self.settings, now=now, days=intent_obj.days), "timeline")
@@ -1654,6 +1667,32 @@ class UnifiedChatService:
             repo.audit(conn, "owner", "profile", {"field": field}, now=now)
         saved = ", ".join(f"{k} = {v}" for k, v in updates.items())
         return f"Saved: {saved}. Opportunity fit scores updated."
+
+    def _ask_notes(self, conn: sqlite3.Connection, intent: AskNotesIntent) -> IntentExecutionResult:
+        """Answer from the notes index: passages found by code, an answer only if the model's text is grounded
+        in the passages it cites (pipeline/notes_answer.py). Locations are file names relative to the notes
+        folder, never absolute paths."""
+        reply = notes_answer.ask_notes(conn, self.settings.notes_dir is not None, self.llm, intent.question)
+        return IntentExecutionResult(
+            summary_text=reply.message, card_tool_name="render_notes_card",
+            card_payload={"question": intent.question, "status": reply.status, "answer": reply.answer,
+                          "passages": reply.passages, "reason": reply.reason},
+            state_snapshot={"note_passages": len(reply.passages)})
+
+    def notes_locations_text(self, question: str) -> str:
+        """Discord with NOTES_IN_DISCORD=true: file name and location only. No snippet, no answer, no model."""
+        conn = connect(self.db_path)
+        try:
+            if self.settings.notes_dir is None:
+                return notes_answer.NOT_SET_UP
+            found = notes_cortex.search_passages(conn, question, notes_answer.TOP_K)
+        finally:
+            conn.close()
+        if not found:
+            return notes_answer.NOTHING_FOUND
+        lines = ["Matches in your notes (open the desktop app to read them):"]
+        lines += [f"\u2022 {messages.esc(p.file_name)} \u2014 {p.location}" for p in found]
+        return "\n".join(lines)
 
     def _note_hits(self, conn: sqlite3.Connection, query: str) -> list[dict[str, str]] | None:
         """Notes matches as plain data (title, file name, snippet), or None when notes are not set up.

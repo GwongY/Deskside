@@ -24,6 +24,7 @@ from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.llm.factory import make_llm
+from secretary.collectors.notes_cortex import sync_notes
 from secretary.pipeline.collect import collect_all
 from secretary.store import repo
 from secretary.store.db import connect
@@ -610,6 +611,9 @@ class SecretaryBot(discord.Client):
         if weekly:
             await self._dm_owner(weekly)
 
+    async def _index_notes(self) -> None:
+        await asyncio.to_thread(sync_notes, self.settings)
+
     async def _guarded(self, name: str, tick: Callable) -> None:
         try:
             await tick()
@@ -619,6 +623,8 @@ class SecretaryBot(discord.Client):
     async def setup_hook(self) -> None:
         self.add_dynamic_items(ItemButton, ActionButton)  # buttons on old messages keep working after a restart
         await self.tree.sync()
+        if self.settings.notes_dir is not None:  # index the notes folder at start without blocking the loop
+            self._notes_task = asyncio.create_task(self._guarded("notes", self._index_notes))
         self.collect_loop.before_loop(self.wait_until_ready)
         self.digest_loop.before_loop(self.wait_until_ready)
         self.collect_loop.start()

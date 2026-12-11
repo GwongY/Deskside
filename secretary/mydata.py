@@ -154,6 +154,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
         "configured": notes_dir is not None,
         "folder": base_name(str(notes_dir)) if notes_dir is not None else None,
         "files": len(notes_rows),
+        "passages": int(conn.execute("SELECT COUNT(*) FROM note_chunk").fetchone()[0]),
         "file_names": [base_name(r["path"]) for r in notes_rows[:100]],
         "retention": "Notes stay in your own folder. The search index is rebuilt from it on the next collect.",
     }
@@ -463,6 +464,7 @@ def execute_delete(conn: sqlite3.Connection, vault: Any | None, args: dict[str, 
     else:  # notes_index
         n = int(conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0])
         conn.execute("DELETE FROM note_fts")
+        conn.execute("DELETE FROM note_chunk")
         conn.execute("DELETE FROM note_meta")
         conn.commit()
         counts = {"notes": n}

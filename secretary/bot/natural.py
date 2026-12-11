@@ -7,6 +7,7 @@ Message text is never logged, only intent names and exception type names.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import io
@@ -25,6 +26,7 @@ from secretary.bot import commands, messages
 from secretary.bot.buttons import item_view
 from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.chat.intents import (
+    AskNotesIntent,
     IntentTier,
     ProhibitedT3Intent,
     detect_explicit_t3_request,
@@ -60,6 +62,7 @@ _TEXT = {
     "guild": ("I replied in your DMs.", "我已經喺私訊回覆你。"),
     "ids": ("Please don't type ID numbers in Discord; it is a cloud service. Add them in the desktop app's Settings.",
             "請唔好喺 Discord 輸入身份證等號碼，因為 Discord 係雲端服務。請喺桌面版嘅「設定」入面加。"),
+    "notes": ("Open the desktop app to search your notes.", "請打開桌面版搜尋你嘅筆記。"),
     "form": ("Forms with personal details are filled in the desktop app's Ask chat, so they never leave your PC.",
              "有個人資料嘅表格要喺桌面版 Ask 對話入面填，咁啲資料就唔會離開你部電腦。"),
 }
@@ -145,6 +148,8 @@ def render_result(result: IntentExecutionResult, settings: Settings) -> tuple[st
         return str(payload.get("markdown") or result.summary_text), []
     if name == "render_finance_card":
         return result.summary_text + " Open the desktop app for the details.", []
+    if name == "render_notes_card":  # never carries note text to Discord (the caller refuses first)
+        return say("notes", "en"), []
     if name == "render_compliance_card":
         return result.summary_text + " Open the desktop app for the full report.", []
     return str(payload.get("message") or result.summary_text), []
@@ -285,6 +290,14 @@ class NaturalChat:
                                            arguments=intent_dict, diff_summary=diff)
             return Reply(f"{say('staged', lang)}\n\n{messages.fit_message(proposal.diff_summary, 1500)}",
                          view=ApprovalView(self, proposal, lang))
+
+        if isinstance(parsed, AskNotesIntent):
+            # Notes can be personal and Discord is a cloud service: no search, no snippet, no answer here by
+            # default. NOTES_IN_DISCORD=true shows file name and location only (found by code, no model).
+            if not self.settings.notes_in_discord:
+                return Reply(say("notes", lang))
+            text = await asyncio.to_thread(self.chat.notes_locations_text, parsed.question)
+            return Reply(messages.fit_message(text))
 
         result = await self.chat.execute_safe_intent(parsed)
         text, ids = render_result(result, self.settings)

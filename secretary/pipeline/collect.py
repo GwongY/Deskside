@@ -306,6 +306,9 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
                 repo.audit(conn, "collector", "cdp_error", {"error": type(e).__name__}, now=now)
 
         stats = ingest(conn, llm, settings, pages, now=now)
+        if settings.notes_dir is not None:  # read-only index of the owner's notes folder; never raises
+            from secretary.collectors.notes_cortex import sync_notes
+            sync_notes(settings, now=now)
         if live and not settings.fixture_pages_dir:
             stats["needs_login"] = needs_login  # the bot turns these into "please sign in" DMs
             stats["chrome_closed"] = chrome_closed

@@ -1558,6 +1558,36 @@ function loadSkippedReview(host) {
   });
 }
 
+/* Answers from the owner's own notes. Every passage (file name, heading, location, snippet) and the answer are
+   untrusted text: textContent only. "Open" fetches the passage with the one before and after it. */
+function notesCard(d) {
+  var c = card('Your notes');
+  if (d.answer) c.appendChild(el('div', 'detail', d.answer));
+  else if (d.status === 'passages_only') c.appendChild(el('div', 'muted small', d.reason === 'no_model' ? 'No local model is running, so these are the matching passages.' : 'I did not write an answer from these passages. They are what your notes say.'));
+  if (!d.passages || !d.passages.length) { if (!d.answer) c.appendChild(el('div', 'muted', 'Nothing to show.')); return c; }
+  var w = el('div', 'items');
+  d.passages.forEach(function (p) {
+    var row = el('div', 'item'), head = el('span', null, p.file_name + (p.heading ? ' \u00b7 ' + p.heading : ''));
+    row.appendChild(head); row.appendChild(el('span', 'num muted', p.location));
+    if (p.flagged) row.appendChild(el('span', 'tag danger', 'Held as suspicious: it contains instructions aimed at the assistant'));
+    row.appendChild(el('span', 'q', '\u201c' + p.snippet + '\u201d'));
+    var open = btn('Open'), view = el('div', 'muted small');
+    open.onclick = function () {
+      clear(view); open.disabled = true;
+      getJSON('/api/notes/passage/' + encodeURIComponent(p.chunk_id)).then(function (r) {
+        [['Before', r.before], ['This passage', r.chunk], ['After', r.after]].forEach(function (pair) {
+          if (!pair[1]) return;
+          view.appendChild(el('div', 'sub', pair[0] + (pair[1].location ? ' (' + pair[1].location + ')' : '')));
+          var pre = el('pre', 'plan', pair[1].text); pre.style.whiteSpace = 'pre-wrap'; view.appendChild(pre);
+        });
+        open.disabled = false;
+      }).catch(function (e) { open.disabled = false; view.textContent = 'Could not open it (' + (e && e.message ? e.message : 'error') + ').'; });
+    };
+    row.appendChild(open); row.appendChild(view); w.appendChild(row);
+  });
+  c.appendChild(w);
+  return c;
+}
 var RENDER = {
   render_deadlines_card: function (d) {
     var c = card('Due in the next ' + d.window_days + ' days');
@@ -1577,6 +1607,7 @@ var RENDER = {
     });
     return c;
   },
+  render_notes_card: notesCard,
   render_opportunities_card: function (d) {
     var c = card('Opportunities');
     list(c, d.opportunities, function (o) {

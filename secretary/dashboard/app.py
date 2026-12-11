@@ -12,6 +12,7 @@ import logging
 import re
 import sys
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -24,6 +25,7 @@ from secretary.bot import commands
 from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
+from secretary.collectors.notes_cortex import passage_view, sync_notes
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
 from secretary.dashboard import events as ev
@@ -259,7 +261,20 @@ def create_dashboard_app(
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
                                       allow_network=not sandbox_public, mail_client=mail_client)
 
-    app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):  # noqa: ANN202
+        # Index the notes folder (read-only) in a worker thread so a big folder never blocks the event loop.
+        task = None
+        if settings.notes_dir is not None and not sandbox_public:
+            task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
+        try:
+            yield
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
+
+    app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)
     if not sandbox_public:
         app.add_middleware(LoopbackGuard)
     app.state.bus = bus
@@ -778,6 +793,21 @@ def create_dashboard_app(
     @app.get("/api/notes")
     def api_notes(q: str = Query("", max_length=200), limit: int = 5) -> dict[str, Any]:
         return collector.search_notes(q, limit)
+
+    @app.get("/api/notes/passage/{chunk_id}")
+    def api_note_passage(chunk_id: int) -> dict[str, Any]:
+        """One note passage with the passage before and after it. File names are relative to the notes folder,
+        never absolute paths; the text is untrusted and the page shows it with textContent only."""
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Not available in the public sandbox.")
+        conn = collector.conn()
+        try:
+            view = passage_view(conn, chunk_id)
+        finally:
+            conn.close()
+        if view is None:
+            raise HTTPException(status_code=404, detail="That passage is no longer in the index.")
+        return view
 
     @app.get("/api/pipeline")
     def api_pipeline() -> dict[str, Any]:

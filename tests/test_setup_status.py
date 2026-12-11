@@ -13,7 +13,7 @@ from secretary.store import repo
 from secretary.store.db import connect
 from test_email_send import _settings
 
-IDS = ["model", "gmail", "lms", "email_send", "discord", "timetable", "study_plan", "triage_labels"]
+IDS = ["model", "gmail", "lms", "email_send", "discord", "timetable", "study_plan", "triage_labels", "notes"]
 NOW = datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)
 
 
