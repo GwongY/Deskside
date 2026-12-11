@@ -23,7 +23,7 @@
 - **Redesigned workspace page** (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`): WebGL water with shader frost, Home briefing, Ask/Trust switch, live pipeline graph, "Test injection attack" (simulated data only). Backend: `GET /api/home` (`dashboard/home.py`), `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, runs a hidden-text mail through the real graph; caught at Ingest; the mail stays in the simulated DB), `GET /fonts/NotoSansHK.woff2` (3.96 MB Big5 subset; rebuild with `scripts/subset_font.py`, `fonts` extra).
 - **Email sending through classic Outlook, tier T2S** (owner decision 10 Dec: send instead of copy-paste; paying, transferring, submitting and logging in stay impossible). Chat `send_email` intent and `save contact ... as ...`; signed card over From/To/Cc/subject/body; recipients only from the owner's own message or saved contacts; daily limit; Drafts fallback; the Rule-of-Two compliance check verifies every send. Off by default (`EMAIL_SEND_MODE=off`); how to turn it on: `README.md`, "Sending email through Outlook".
 
-**Built on 11 Dec (branch `claude/ecstatic-heisenberg-f49qq9`, PR #2, spec `docs/STUDY_PLAN_SPEC.md`):**
+**Built on 11 Dec (merged from PR #2, spec `docs/STUDY_PLAN_SPEC.md`; offline suite 754 passed, 5 skipped):**
 - **Study plan:**
   - `pipeline/study_plan.py` is a pure, deterministic scheduler: earliest deadline first, works back from each deadline, spreads the work, keeps to the daily cap, and reports shortfalls.
   - `pipeline/study_flow.py` stores plans and keeps calendar UIDs stable across re-plans. Changed blocks get `SEQUENCE+1`; removed ones are sent as `STATUS:CANCELLED`.
@@ -85,11 +85,18 @@
   `OUTLOOK_SEND_ACCOUNT`, send one test to yourself and check it lands in Outlook Drafts with the
   right From account (the `SendUsingAccount` COM call is the least certain part); then try `send`.
   Needs classic Outlook, not new Outlook.
-- **Study plan, manual checks still needed:**
-  - Import an exported plan into Google Calendar and Outlook.
-  - Re-plan and re-import, then check that the events move rather than duplicate (some apps ignore `SEQUENCE` on file import).
-  - Try `/plan`, `/planexport` and `/timetable` on the real Discord server.
-  - Look at the Schedule view in the Tauri window.
+- **Study plan, still unfinished or unchecked:**
+  - **Calendar import:** import an exported plan into Google Calendar and Outlook. Then re-plan and re-import, and check that the events move rather than duplicate (some apps ignore `SEQUENCE` on file import).
+  - **Discord:** try `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort` and `/studyprefs` on the real Discord server.
+  - **Schedule view:** click through block Done/Skip, the effort −/+ steppers, the study-settings Save and the timetable `.ics` upload end to end. They are wired to the endpoints, but only their rendering was checked.
+  - **Narrow layout:** class labels clip in the narrow day columns of the chat plan card (16 px minimum font). The full text is in the tooltip and `aria-label`. A layout that wraps them could replace this.
+  - **Plan card:** it has no "Settings" button (spec §8); study settings are only in the Schedule view.
+  - **Tauri window:** look at the Schedule view in it.
+  - **Spec:** once Bosco confirms the defaults (09:00–22:00, 4 h a day, exams end the night before, `.ics` only), `docs/STUDY_PLAN_SPEC.md` can be removed; §15 records the as-built differences.
+- **Skipped-mail review:** checked only with mocked data (the sim DB has no skipped mail). Try it on real skipped mail and confirm that "Should have kept" mail is extracted on the next collect.
+- **Labels into the eval:** `triage_label` labels are not yet read by `eval/`. A triage precision/recall `[Real]` metric from them is still to build in `eval/runner.py`.
+- **Desktop notifications** (a native toast for urgent deadlines) are not built.
+- **One backend per database:** the Windows `msvcrt` lock branch is untested. Start the desktop app twice, or run `secretary dashboard` twice, and expect exit code 3 with a one-line message.
 - **Sending from Discord** is not built: `/draft` stays a text draft.
 - **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
 - **Desktop app:**
