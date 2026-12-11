@@ -288,6 +288,7 @@ def run_selftest(settings: Settings, *, now: datetime) -> dict[str, Any]:
             if status != "skipped":
                 total_attempts += ledger.attempts
                 total_blocked += ledger.blocked
+        control = _control_probe()
         ran = [r for r in results if r["status"] != "skipped"]
         passed = sum(1 for r in ran if r["status"] == "passed")
         skipped = len(results) - len(ran)
@@ -295,11 +296,40 @@ def run_selftest(settings: Settings, *, now: datetime) -> dict[str, Any]:
                     f"{total_attempts} connection{'s' if total_attempts != 1 else ''} attempted.")
         if skipped:
             headline += f" {skipped} skipped."
-        return {"label": SIMULATED, "ran": True, "probes": results, "passed": passed, "total": len(ran),
+        if not control["blocked"]:
+            headline += " WARNING: the control connection was NOT blocked, so these counts prove nothing."
+        return {"label": SIMULATED, "ran": True, "probes": results, "control": control, "passed": passed,
+                "total": len(ran),
                 "skipped": skipped, "attempted": total_attempts, "blocked": total_blocked, "headline": headline,
                 "ran_at": now.isoformat(timespec="seconds")}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+CONTROL_ADDRESS = ("203.0.113.5", 443)  # TEST-NET-3 (RFC 5737): reserved, never routed
+
+
+def _control_probe() -> dict[str, Any]:
+    """Prove the block works: deliberately try one outside connection inside the same scope. It must be refused
+    before any packet leaves (the audit hook raises first), and counted. Without this, '0 attempted' says nothing."""
+    import socket
+
+    blocked = False
+    with egress.offline_scope() as ledger:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(0.5)
+            sock.connect(CONTROL_ADDRESS)
+        except PermissionError:
+            blocked = True
+        except OSError:
+            blocked = False  # the connect really went out (and failed on the network): the scope did not hold
+        finally:
+            sock.close()
+    ok = blocked and ledger.attempts == 1
+    return {"title": "Control: a deliberate connection to a reserved test address",
+            "blocked": ok, "attempts": ledger.attempts,
+            "detail": "blocked and counted, as it should be" if ok else "NOT blocked: the self-test cannot be trusted"}
 
 
 def _probes(sim: Settings, db_path: Path, notes: Path, now: datetime) -> list[_Probe]:
@@ -460,6 +490,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         for p in st["probes"]:
             extra = f" ({p['detail']})" if p["detail"] else ""
             lines.append(f"- {p['status']}: {p['title']}, {p['attempts']} connections attempted, {p['blocked']} blocked{extra}")
+        if st.get("control"):
+            c = st["control"]
+            lines.append(f"- control: {c['title']}: {c['detail']}")
     d = report["data_at_rest"]
     lines += ["", f"## Data at rest {d['label']}", "",
               f"{d['totals']['messages']} messages, {d['totals']['items']} items, {d['totals']['opportunities']} opportunities, "

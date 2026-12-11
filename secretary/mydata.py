@@ -302,12 +302,17 @@ RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, 
 # Parents before children, so the foreign keys hold at every insert.
 _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
-                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning")
-_LOG_TABLES = ("audit", "audit_chain", "run_log")  # history: kept, the file's rows go first
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "request_log",
+                  "undo_entry", "egress_event")
+# history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
+# the restore, the network ledger), so these never make a database "not fresh".
+_LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
+_MERGE_TABLES = frozenset({"egress_event"})
+_DECOY_KIND = "decoy"  # safety/outbound.DECOY_KIND (the hidden privacy-canary message)  # hourly counters: the file's counts are added to this PC's
 _KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback"})  # keyed rows: the file wins
 _VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files")  # must be empty before a restore
 _SEALED = ("transactions", "bills", "anomalies")
-_NO_ID_REINSERT = ("audit", "run_log")
+_NO_ID_REINSERT = ("audit", "run_log", "request_log")
 
 
 class RestoreError(ValueError):
@@ -469,9 +474,14 @@ def _prepare(conn: Any, vault: Any | None, file_bytes: bytes) -> _Prepared:
 
 def _assert_fresh(conn: Any, vault: Any | None, prep: _Prepared) -> None:
     for t in _RESTORE_ORDER:
-        if t in _LOG_TABLES or t in _KEY_TABLES or t == "source":
+        if t in _LOG_TABLES or t in _KEY_TABLES or t in _MERGE_TABLES or t == "source":
             continue
-        if conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() is not None:
+        if t == "raw_item":  # the hidden decoy message (privacy canary) is planted on every database
+            sql = ("SELECT 1 FROM raw_item r JOIN source s ON s.id = r.source_id "
+                   f"WHERE s.kind != '{_DECOY_KIND}' LIMIT 1")
+        else:
+            sql = f"SELECT 1 FROM {t} LIMIT 1"
+        if conn.execute(sql).fetchone() is not None:
             raise RestoreError(RESTORE_NOT_FRESH)
     if vault is not None and prep.vault_rows:
         for t in _VAULT_ROW_TABLES:
@@ -496,6 +506,17 @@ def _insert(conn: Any, table: str, row: dict[str, Any], *, replace: bool = False
                  [row[c] for c in cols])
 
 
+def _merge_egress(conn: Any, row: dict[str, Any]) -> None:
+    row = {k: v for k, v in row.items() if k != "id"}
+    if not {"hour", "process", "category", "host", "attempts"} <= set(row):
+        return
+    conn.execute(
+        "INSERT INTO egress_event(hour, process, category, host, port, attempts, blocked) VALUES (?,?,?,?,?,?,?) "
+        "ON CONFLICT(hour, process, category, host, port, blocked) DO UPDATE SET attempts = attempts + excluded.attempts",
+        (row["hour"], row["process"], row["category"], row["host"], row.get("port"), int(row["attempts"]),
+         int(row.get("blocked") or 0)))
+
+
 def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: bytes, *, expected_sha256: str,
                     now: datetime) -> dict[str, Any]:
     """Put an approved export back into a fresh database, in one transaction (ids kept).
@@ -514,10 +535,16 @@ def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: byt
         old = {t: [dict(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY id")] for t in _LOG_TABLES}
         for t in _LOG_TABLES:
             conn.execute(f"DELETE FROM {t}")
-        conn.execute("DELETE FROM source")  # empty shells only: _assert_fresh found no raw_item
+        # the decoy is planted again after the restore, so restored ids cannot collide with it
+        had_decoy = conn.execute(f"SELECT 1 FROM source WHERE kind = '{_DECOY_KIND}'").fetchone() is not None
+        conn.execute(f"DELETE FROM raw_item WHERE source_id IN (SELECT id FROM source WHERE kind = '{_DECOY_KIND}')")
+        conn.execute("DELETE FROM source")  # empty shells only: _assert_fresh found no other raw_item
         for t in _RESTORE_ORDER:
             for row in prep.campus.get(t, []):
-                _insert(conn, t, row, replace=t in _KEY_TABLES)
+                if t in _MERGE_TABLES:
+                    _merge_egress(conn, row)
+                else:
+                    _insert(conn, t, row, replace=t in _KEY_TABLES)
         # rows made on the fresh database (a wipe receipt, say) go after the restored history
         for t in _NO_ID_REINSERT:
             for row in old[t]:
@@ -558,6 +585,10 @@ def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: byt
         if isinstance(exc, RestoreError):
             raise
         raise RestoreError("The file did not fit this version of the app, so nothing was restored.") from exc
+    if had_decoy:
+        from secretary.safety import outbound  # late: outbound imports this package's neighbours
+
+        outbound.plant_decoy_message(conn, now=now)
     plan = prep.plan
     vault_restored = bool(vault is not None and plan.vault)
     detail = {"rows": sum(plan.counts.values()), "tables": {t: n for t, n in plan.counts.items() if n},

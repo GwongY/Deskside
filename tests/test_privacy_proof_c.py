@@ -292,3 +292,48 @@ def test_cli_restore_needs_the_typed_word(env, tmp_path, capsys):  # noqa: F811
     assert count(env, "item") == 4
     assert run_restore(env.settings, str(f), NOW, ask=lambda _p: "RESTORE") == 1  # not a fresh start any more
     assert run_restore(env.settings, None, NOW) == 2
+
+
+def test_restore_works_on_a_fresh_install_that_already_ran(env):  # noqa: F811
+    """A fresh install has the hidden decoy, network-ledger counts and request-log rows before any restore."""
+    from secretary import requestlog
+    from secretary.safety import outbound
+
+    conn = db(env)
+    conn.execute("INSERT INTO egress_event(hour, process, category, host, port, attempts, blocked) "
+                 "VALUES ('2026-11-01T01','dashboard','loopback','127.0.0.1',8080,3,0)")
+    conn.commit()
+    conn.close()
+    data = _export(env)
+    _wipe(env)
+    conn = db(env)
+    outbound.plant_decoy_message(conn, now=NOW)
+    conn.execute("INSERT INTO egress_event(hour, process, category, host, port, attempts, blocked) "
+                 "VALUES ('2026-11-01T01','dashboard','loopback','127.0.0.1',8080,2,0)")
+    requestlog.log(conn, "dashboard", "", "restore", now=NOW)
+    conn.commit()
+    conn.close()
+    j, r = _restore(env, data)
+    assert r.status_code == 200, r.text
+    conn = db(env)
+    try:
+        assert count(env, "item") == 4
+        decoys = conn.execute("SELECT COUNT(*) FROM raw_item r JOIN source s ON s.id = r.source_id "
+                              "WHERE s.kind = 'decoy'").fetchone()[0]
+        assert decoys == 1  # planted again, once
+        assert conn.execute("SELECT attempts FROM egress_event WHERE hour = '2026-11-01T01'").fetchone()[0] == 5
+        assert conn.execute("SELECT COUNT(*) FROM request_log").fetchone()[0] >= 1
+        assert repo.verify_audit_chain(conn)[0]
+    finally:
+        conn.close()
+
+
+def test_email_preview_carries_the_outbound_guard_warning(mail_env):  # noqa: F811
+    _, lab, _, make = mail_env
+    reply, cards = _chat(make(), f"email tutor.wong@polyu.edu.hk about #{lab}: call me on 9123 4567, can I submit late?")
+    if not cards:
+        pytest.skip("the email intent did not stage a card for this wording")
+    assert "preview" in cards[0], (reply, cards)
+    pv = cards[0]["preview"]
+    assert pv["warnings"], pv
+    assert "9123 4567" not in " ".join(pv["warnings"])  # masked, never the value

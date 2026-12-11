@@ -2750,7 +2750,7 @@ function drawPrivacy(body, d) {
   (n.categories || []).forEach(function (c) {
     var r = el('div', 'crow'), left = el('span', null, c.title + ': ' + plural(c.attempts, 'attempt', 'attempts') + (c.blocked ? ', ' + c.blocked + ' blocked' : ''));
     r.appendChild(left);
-    var hosts = (c.hosts || []).slice(0, 3).map(function (x) { return x.host; }).join(', ');
+    var hosts = (c.hosts || []).slice(0, 3).map(function (x) { return x.port ? x.host + ':' + x.port : x.host; }).join(', ');
     if (hosts) r.appendChild(el('span', 'muted small', hosts));
     body.appendChild(r);
   });
@@ -2783,6 +2783,11 @@ function drawPrivacy(body, d) {
         r.appendChild(el('span', 'tag ' + (p.status === 'passed' ? 'ok' : p.status === 'failed' ? 'danger' : 'quiet'), cap(p.status) + ', ' + p.attempts + ' connections'));
         stBody.appendChild(r);
       });
+      if (st.control) {
+        var c = el('div', 'crow'); c.appendChild(el('span', null, st.control.title));
+        c.appendChild(el('span', 'tag ' + (st.control.blocked ? 'ok' : 'danger'), st.control.blocked ? 'Blocked, as it should be' : 'NOT blocked'));
+        stBody.appendChild(c);
+      }
     }
     var b = btn(st ? 'Run it again' : 'Run the offline self-test'); b.onclick = function () {
       b.disabled = true; stBody.appendChild(el('div', 'muted small', 'Running...'));

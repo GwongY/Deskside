@@ -217,8 +217,27 @@ def test_selftest_runs_offline_with_zero_attempts(tmp_path):
     assert res["label"] == "[Simulated]"
     if res["ran"]:
         assert res["attempted"] == 0 and res["passed"] == res["total"] and res["total"] >= 5
+        # the control proves the zero means something: a deliberate outside connect was refused and counted
+        assert res["control"]["blocked"] is True and res["control"]["attempts"] == 1
+        assert "NOT blocked" not in res["headline"]
     else:
         assert "not run" in res["headline"].lower()
+
+
+def test_control_probe_reports_a_scope_that_does_not_hold(monkeypatch):
+    from secretary.safety import egress
+
+    class Leaky:  # a scope that neither blocks nor counts
+        def __enter__(self):
+            return egress.ScopeLedger()
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(egress, "offline_scope", Leaky)
+    monkeypatch.setattr(privacy_report, "CONTROL_ADDRESS", ("127.0.0.1", 9))  # refused locally, never leaves
+    c = privacy_report._control_probe()
+    assert c["blocked"] is False and "NOT blocked" in c["detail"]
 
 
 def test_privacy_report_endpoint_and_selftest_guard(tmp_path):

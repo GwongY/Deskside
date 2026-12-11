@@ -926,7 +926,12 @@ class UnifiedChatService:
                 if action_type == "export_calendar":
                     row = repo.item_with_source(conn, int(target))
                     if row is not None:
-                        fields = [("Event title", f"{row['title']}"), ("When", str(row["due_at"] or "(no date)"))]
+                        when = "(no date)"
+                        if row["due_at"]:
+                            local = datetime.fromisoformat(row["due_at"]).astimezone(self.settings.tz)
+                            when = local.strftime("%a %d %b %Y, %H:%M") if row["time_known"] else local.strftime(
+                                "%a %d %b %Y (no time given)")
+                        fields = [("Event title", f"{row['title']}"), ("When", when)]
                 else:
                     try:
                         view = study_flow.plan_view(conn, self.settings, int(target))
@@ -936,7 +941,23 @@ class UnifiedChatService:
                               for b in view["blocks"] if b["status"] == "planned"][:50]
             finally:
                 conn.close()
-        return outbound_preview.preview(action_type, arguments, self.settings, fields=fields)
+        prev = outbound_preview.preview(action_type, arguments, self.settings, fields=fields)
+        channel = {"send_email": "email", "scout_url": "scout_url"}.get(action_type)
+        if channel and prev["leaves_device"]:
+            # the outbound guard over exactly what the box shows (masked hits only, never the values)
+            text = "\n".join(f["value"] for f in prev["fields"])
+            conn = connect(self.db_path)
+            vault = self.open_vault()
+            try:
+                verdict = outbound.check_outbound(conn, vault, text, channel=channel)
+            finally:
+                if vault is not None:
+                    vault.close()
+                conn.close()
+            prev["warnings"] = [f"Contains {h}." for h in verdict.hits]
+            if not verdict.ok:
+                prev["warnings"].append("This will be blocked: it holds a value that must never leave this PC.")
+        return prev
 
     async def describe_t2_target(self, intent: IntentUnion, target: str) -> str:
         return await asyncio.to_thread(self._describe_t2_sync, intent, target)

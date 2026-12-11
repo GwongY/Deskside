@@ -6,7 +6,7 @@ not hold the displayed values themselves (the lines of an .ics file, the masked 
 caller passes them as `fields`; they come from stored rows, never from model output.
 
 The result is shown on the dashboard card (textContent only) and in the Discord Approve text.
-`warnings` stays an empty list here: the outbound guard (package A) fills it later.
+`warnings` is empty here; `UnifiedChatService._preview_sync` fills it from the outbound guard (A2).
 """
 from __future__ import annotations
 
