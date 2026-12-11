@@ -84,7 +84,12 @@ it; there is no student-facing view.
    instructions". Built from `audit`, `action`, `item_revision`, `raw_item.filtered_reason`,
    suspicious items and `run_log` counts (number of model calls per hour, no prompts).
    Chat: "what did you do today?" / "你今日做咗咩?" → `ShowTimelineIntent(days)` (T0).
-6. Tests: inventory counts on a seeded DB; export contains the seeded rows and no file paths;
+6. **Cross-site guard (added 11 Dec):** the dashboard listens on localhost, so a web page open in
+   the same browser could try to POST to it. Every export / delete / correct endpoint must (a) refuse a
+   request whose `Origin` header is present and is not the dashboard's own loopback origin, (b) require
+   a custom header `X-Secretary-Request: 1` (forces a CORS preflight, which the app does not allow),
+   and (c) take a JSON body. The page's `fetch` calls send the header. Test all three refusals.
+7. Tests: inventory counts on a seeded DB; export contains the seeded rows and no file paths;
    delete-by-sender removes exactly that sender's rows and mutes it; wipe needs the typed word;
    chat delete makes a T2 card and deletes nothing before Approve; timeline lines for each event kind.
 
