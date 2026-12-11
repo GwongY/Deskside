@@ -30,6 +30,7 @@ from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
     AgentStatusIntent,
     ComplianceReportIntent,
+    CheckMessageIntent,
     ExportCalendarIntent,
     ExportStudyPlanIntent,
     FinanceSummaryIntent,
@@ -65,6 +66,7 @@ from secretary.chat.intents import (
     UpdateProfileIntent,
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
+    detect_check_message_request,
     detect_forget_request,
     detect_personal_detail_statement,
     detect_resolve_conflict,
@@ -90,10 +92,11 @@ from secretary.pipeline.send_mail import (
     is_plain_address,
 )
 from secretary.pipeline import deadlines, form_fill, study_flow
-from secretary.pipeline.collect import MUTE_AFTER
+from secretary.pipeline import mail_warn
+from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
-from secretary.safety import personal_detail
+from secretary.safety import personal_detail, phishing
 from secretary.safety.allowlist import is_allowed_url, normalize_url
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -120,6 +123,7 @@ _IntentName = Literal[
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
+    "check_message",
 ]
 
 
@@ -216,6 +220,9 @@ class FlatIntentCall(BaseModel):
         elif self.intent == "show_timeline":
             parsed = ShowTimelineIntent(days=self.timeline_days if (
                 isinstance(self.timeline_days, int) and 1 <= self.timeline_days <= 90) else 1)
+        elif self.intent == "check_message":
+            # no text field on purpose: a pasted message is read by code before routing, never by the model
+            parsed = CheckMessageIntent(item_id=self.item_id, reply_language=self.reply_language)
         elif self.intent == "resolve_conflict":
             parsed = ResolveConflictIntent(item_id=self.item_id, keep_item_id=self.keep_item_id,
                                            keep_source=self.keep_source, title_hint=hint)
@@ -441,6 +448,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
     def env(parsed: IntentUnion, conf: float = 0.85) -> IntentEnvelope:
         return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=conf)
 
+    if (check := detect_check_message_request(text)) is not None:
+        return env(check, 0.95)  # scanned by code only
     if (forget := detect_forget_request(text)) is not None:
         return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
     if (timeline_req := detect_timeline_request(text)) is not None:
@@ -639,6 +648,9 @@ class UnifiedChatService:
 
     async def parse_intent(self, user_text: str) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
+        if check is not None:
+            return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
         if detect_injection(user_text):
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
@@ -724,6 +736,40 @@ class UnifiedChatService:
                     parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
                     reply_language=lang, confidence=envelope.confidence)
         return envelope
+
+    @staticmethod
+    def _check_message(conn: sqlite3.Connection, intent: CheckMessageIntent) -> str:
+        """'Is this email safe?' Rules only (safety/phishing.py): pasted text or a stored message is scanned by
+        code, nothing is sent to the model, no link is opened. Host names are shown defanged."""
+        lang = intent.reply_language
+        zh = lang == "zh-HK"
+        if intent.text:
+            sender, subject, body, meta = phishing.parse_pasted(intent.text)
+            return phishing.chat_text(phishing.assess_message(sender, subject, body, meta), lang)
+        raw = str(intent.item_id or "").strip().lstrip("#")
+        if not raw.isdigit():
+            return ("請貼上封電郵嘅內容（最好連埋寄件人同主旨），或者話我知電郵項目嘅 #號碼，例如「check email #12」。"
+                    if zh else
+                    "Paste the email text under your question (with the From and Subject lines if you can), or give "
+                    "me the #number of one of its items, for example \"check email #12\".")
+        row = conn.execute("SELECT raw_item_id FROM item WHERE id = ?", (int(raw),)).fetchone()
+        mail = repo.raw_item_mail(conn, int(row["raw_item_id"])) if row else None
+        if mail is None:
+            return f"我搵唔到項目 #{raw}。" if zh else f"I cannot find item #{raw}."
+        if mail["kind"] not in MAIL_KINDS:
+            return (f"#{raw} 唔係來自電郵，所以我冇喺度檢查。" if zh else
+                    f"Item #{raw} did not come from an email, so I did not check it here.")
+        rid = int(mail["id"])
+        warnings = phishing.check_row(mail_warn.sender_of(mail["name"]), mail["title"], mail["body_text"],
+                                      mail["meta_json"])
+        head = f"#{raw} 「{messages.esc(mail['title'])[:80]}」" if zh else f"Email #{raw} \"{messages.esc(mail['title'])[:80]}\""
+        lines = [head, phishing.chat_text(warnings, lang)]
+        if mail["meta_json"] is None:
+            lines.append("呢封係舊郵件，冇儲存連結資料，我只可以睇內容文字。" if zh else
+                         "This email was collected before link checking existed, so I could only read its text, not its links.")
+        if repo.mail_warning_rows(conn, rid, include_dismissed=True) and not repo.mail_warning_rows(conn, rid):
+            lines.append("你之前已經標記呢封「冇問題」。" if zh else "You marked this email as fine earlier.")
+        return "\n".join(lines)
 
     # -- T2 target binding (called by the AG-UI router before signing) --
 
@@ -1310,6 +1356,9 @@ class UnifiedChatService:
 
             if isinstance(intent_obj, ResolveConflictIntent):
                 return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
+
+            if isinstance(intent_obj, CheckMessageIntent):
+                return self._text_result(self._check_message(conn, intent_obj), "check_message")
 
             if isinstance(intent_obj, ShowTimelineIntent):
                 return self._text_result(

@@ -14,6 +14,7 @@ class FetchedPage:
     body_text: str
     url: str | None
     received: datetime  # timezone-aware
+    meta: dict | None = None  # mail only: link hosts, Reply-To domain, attachment names (see safety/phishing.py)
 
     def __post_init__(self) -> None:
         if self.received.tzinfo is None:

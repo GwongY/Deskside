@@ -215,7 +215,7 @@ def prune_expired_raw_bodies(
     """
     cutoff = repo.utc_iso((now or datetime.now(timezone.utc)) - timedelta(days=retention_days))
     cur = conn.execute(
-        "UPDATE raw_item SET body_text = ? WHERE fetched_at < ? AND body_text != ?",
+        "UPDATE raw_item SET body_text = ?, meta_json = NULL WHERE fetched_at < ? AND body_text != ?",
         (RETENTION_PLACEHOLDER, cutoff, RETENTION_PLACEHOLDER),
     )
     conn.commit()

@@ -13,7 +13,7 @@ from secretary import prefs
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import briefing, deadlines, live_scout, weekly_review
+from secretary.pipeline import briefing, deadlines, live_scout, mail_warn, weekly_review
 from secretary.pipeline.opportunities import (
     evaluate_eligibility,
     parse_eligibility_rules,
@@ -314,6 +314,29 @@ def moved_alert_text(conn: sqlite3.Connection, *, tz: ZoneInfo) -> list[tuple[st
     after its message was sent. Items on topics the owner skips stay quiet."""
     rows = messages.visible(repo.unalerted_moves(conn), prefs.load_interests(conn))
     return [(messages.build_moved(r, tz=tz), [r["id"]]) for r in rows]
+
+
+MAIL_WARNING_LOOKBACK = timedelta(days=3)
+
+
+def mail_warning_alert_texts(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> list[tuple[str, list[int]]]:
+    """(DM text, [raw_item id]) for messages with a HIGH warning that no DM covered yet: at most
+    MAIL_WARNING_DMS_PER_DAY a day. The rest wait for the next day and are mentioned on the last DM.
+    The caller marks each one only after its message was sent."""
+    day_start = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    left = max(0, repo.MAIL_WARNING_DMS_PER_DAY - repo.mail_warning_dms_since(conn, since=day_start))
+    pending = repo.unalerted_high_mail_warnings(conn, since=now - MAIL_WARNING_LOOKBACK)
+    send, overflow = pending[:left], max(0, len(pending) - left)
+    out: list[tuple[str, list[int]]] = []
+    for i, rid in enumerate(send):
+        mail = repo.raw_item_mail(conn, rid)
+        warnings = mail_warn.warnings_for_raw(conn, rid)
+        if mail is None or not warnings:
+            continue
+        out.append((messages.build_mail_warning(
+            mail["title"], mail_warn.sender_of(mail["name"]), warnings, mail_warn.link_hosts(mail["meta_json"]),
+            more=overflow if i == len(send) - 1 else 0), [rid]))
+    return out
 
 
 LOGIN_ALERT_EVERY = timedelta(hours=12)

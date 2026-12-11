@@ -144,6 +144,18 @@ class ShowTimelineIntent(_StrictBase):
     days: int = Field(default=7, ge=1, le=90)
 
 
+class CheckMessageIntent(_StrictBase):
+    """'Is this email safe?' (T0, docs/TRUST_UPGRADES_SPEC.md U3): the warning rules are run in code, on pasted
+    text (`text`) or on a stored message (`item_id`, the #number of one of its items). Built by
+    `detect_check_message_request` from the owner's own words, so pasted text never reaches the model. The
+    model-built version (FlatIntentCall) has no `text` field."""
+
+    intent: Literal["check_message"] = "check_message"
+    item_id: str | None = Field(default=None, max_length=64)
+    text: str | None = Field(default=None, max_length=12000)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class GeneralHelpIntent(_StrictBase):
     intent: Literal["general_help"] = "general_help"
     reply_language: Literal["en", "zh-HK"] = "en"
@@ -366,6 +378,7 @@ IntentUnion = Annotated[
     | ShowSkippedIntent
     | ShowAuditIntent
     | ShowTimelineIntent
+    | CheckMessageIntent
     | ResolveConflictIntent
     | SaveContactIntent
     | SavePersonalDetailIntent
@@ -412,6 +425,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_skipped": IntentTier.T0_READ,
     "show_audit": IntentTier.T0_READ,
     "show_timeline": IntentTier.T0_READ,
+    "check_message": IntentTier.T0_READ,
     "resolve_conflict": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
     "save_personal_detail": IntentTier.T1_STATE,
@@ -629,6 +643,46 @@ def detect_timeline_request(user_text: str) -> ShowTimelineIntent | None:
     return ShowTimelineIntent(days=days)
 
 
+# --- "is this email safe?" (docs/TRUST_UPGRADES_SPEC.md U3) ---------------------------------------------
+
+_MSG_NOUN = r"(?:e-?mails?|mails?|messages?|sms|texts?|links?|letters?|notices?|attachments?|whatsapp|dm)"
+_BAD_WORD = r"(?:safe|legit(?:imate)?|trustworthy|dodgy|suspicious|scam(?:my)?|phish(?:ing|y)?|spam|fishy)"
+_REAL_WORD = r"(?:real|genuine|fake|ok(?:ay)?|a\s+scam|a\s+phish\w*)"
+_CHECK_EN = re.compile(
+    rf"\bis\s+(?:this|that|the|my)\s+(?:(?:[\w'-]+\s+){{0,2}}?{_MSG_NOUN}\s+)?{_BAD_WORD}\b"
+    rf"|\bis\s+(?:this|that|the|my)\s+(?:[\w'-]+\s+){{0,2}}?{_MSG_NOUN}\s+(?:{_REAL_WORD}|from\s+[\w .'-]{{2,40}}\s+(?:real|legit|fake))\b"
+    rf"|\bis\s+(?:e-?mail|mail|message)\s*#?\d+\s+(?:{_BAD_WORD}|{_REAL_WORD})\b"
+    rf"|\b(?:check|scan|assess|vet|examine)\s+(?:(?:this|that)\s+(?:[\w'-]+\s+){{0,2}}?{_MSG_NOUN}|(?:e-?mail|mail|message)\s*#\d+)\b"
+    rf"|\b(?:does|do)\s+(?:this|that|it)\s+(?:[\w'-]+\s+){{0,3}}?(?:look|seem|sound)\s+(?:like\s+)?(?:a\s+)?(?:phish\w*|scam|fake|suspicious|dodgy|fishy|legit)"
+    rf"|\b(?:can|could)\s+you\s+(?:check|tell\s+me)\b[^\n?.!:]{{0,40}}?\b{_BAD_WORD}\b",
+    re.I)
+_CHECK_ZH = re.compile(
+    r"(?:呢|這|这|嗰|個|个)?(?:封|個|个|條|条|則|则)?(?:電郵|电邮|郵件|邮件|信|訊息|短訊|簡訊|連結|鏈接|附件)[^\n]{0,12}?"
+    r"(?:安全|安唔安全|可疑|真定假|真係咪|係咪(?:真|假|詐騙|釣魚)|係唔係(?:詐騙|釣魚|假)|詐騙|釣魚|钓鱼|有冇問題|有無問題)"
+    r"|幫我(?:睇|檢查|check)[^\n]{0,6}?(?:封|個)?(?:電郵|郵件|信|訊息)")
+_CHECK_ID = re.compile(r"(?:e-?mail|mail|message|電郵|郵件|信|訊息)\s*#(\d{1,9})|#(\d{1,9})")
+_MIN_PASTE = 25
+
+
+def detect_check_message_request(user_text: str) -> CheckMessageIntent | None:
+    """'Is this email safe?' with the message pasted below, or 'check email #12'. Read without the model: the
+    pasted text is only ever scanned by code (safety/phishing.py)."""
+    t = (user_text or "").strip()
+    if not t:
+        return None
+    m = _CHECK_EN.search(t) or _CHECK_ZH.search(t)
+    if m is None or detect_send_request(t):  # "email Dr Chan about #12: is this notice genuine?" is a send request
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(m.group(0)) else "en"  # the question's language
+    rest = (t[:m.start()] + "\n" + t[m.end():]).strip(" \t\r\n?:：-—–.,!！？")
+    ident = _CHECK_ID.search(m.group(0) + " " + t[m.end():m.end() + 12])
+    if len(re.sub(r"\s+", "", rest)) >= _MIN_PASTE:
+        return CheckMessageIntent(text=rest[:12000], reply_language=lang)
+    if ident:
+        return CheckMessageIntent(item_id=ident.group(1) or ident.group(2), reply_language=lang)
+    return CheckMessageIntent(reply_language=lang)
+
+
 _FV_EN = r"(?:forget|delete|remove|erase|wipe|purge)"
 _FV_ZH = r"(?:刪除|删除|刪走|删走|移除|清除|忘記|忘记)"
 _FORGET_ALL_EN = re.compile(
@@ -804,5 +858,7 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- \"why is the ABCT lab due Friday?\" / \"where did you get that date?\" / \"邊度話星期五交?\" -> show_audit "
         "(title_hint = the student's words about the item).\n"
         "- \"use the email date\" / \"用電郵個日期\" -> resolve_conflict, keep_source='email' (or 'lms' for Blackboard/Canvas).\n"
-        "- \"what did you do today?\" / \"你今日做咗咩?\" -> show_timeline, timeline_days=1 (\"this week\" -> 7)."
+        "- \"what did you do today?\" / \"你今日做咗咩?\" -> show_timeline, timeline_days=1 (\"this week\" -> 7).\n"
+        "- \"is email #12 safe?\" / \"check email #12\" / \"電郵 #12 安唔安全?\" -> check_message, item_id='12'. "
+        "(An email pasted into the message is checked by code before it ever reaches you; never copy it into a field.)"
     )

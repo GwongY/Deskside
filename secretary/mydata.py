@@ -196,7 +196,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
-                  "study_plan", "study_block", "form_upload", "triage_label")
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -411,10 +411,11 @@ def _delete_rows(conn: sqlite3.Connection, scope: str, ids: dict[str, Any], now:
             conn.execute(f"DELETE FROM item WHERE id IN ({_in(item_ids)})", item_ids)  # item_fts trigger follows
         if raw_ids:
             conn.execute(f"DELETE FROM triage_label WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
+            conn.execute(f"DELETE FROM mail_warning WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
             if scope == "item":
                 # keep the (blank) message row: its hash stops the same mail from being read again
                 conn.execute(
-                    f"UPDATE raw_item SET body_text = ?, title = ?, url = NULL WHERE id IN ({_in(raw_ids)})",
+                    f"UPDATE raw_item SET body_text = ?, title = ?, url = NULL, meta_json = NULL WHERE id IN ({_in(raw_ids)})",
                     [RETENTION_PLACEHOLDER, DELETED_TITLE, *raw_ids])
             else:
                 conn.execute(f"DELETE FROM raw_item WHERE id IN ({_in(raw_ids)})", raw_ids)

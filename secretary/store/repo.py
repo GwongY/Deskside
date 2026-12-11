@@ -48,7 +48,8 @@ def list_sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 # ---------- raw items ----------
 
 def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: str, title: str,
-                    body_text: str, url: str | None, fetched_at: datetime, label: str) -> tuple[int, bool]:
+                    body_text: str, url: str | None, fetched_at: datetime, label: str,
+                    meta_json: str | None = None) -> tuple[int, bool]:
     """Store a fetched item. Returns (raw_item_id, is_new).
 
     Dedupe is against the LATEST stored version of the same external_id:
@@ -71,9 +72,9 @@ def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: st
             (source_id, external_id),
         )
     cur = conn.execute(
-        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label),
+        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label, meta_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label, meta_json),
     )
     conn.commit()
     return cur.lastrowid, True
@@ -381,6 +382,93 @@ def snooze_item(conn: sqlite3.Connection, item_id: int, *, until: datetime) -> b
 def mark_alerted(conn: sqlite3.Connection, item_ids: list[int], *, now: datetime) -> None:
     conn.executemany("UPDATE item SET alerted_at = ? WHERE id = ?", [(utc_iso(now), i) for i in item_ids])
     conn.commit()
+
+
+# ---- message warnings (docs/TRUST_UPGRADES_SPEC.md U3) --------------------------------------------------
+
+MAIL_WARNING_DMS_PER_DAY = 5
+
+
+def add_mail_warnings(conn: sqlite3.Connection, raw_item_id: int, warnings: list[tuple[str, str]], *,
+                      now: datetime, commit: bool = True) -> int:
+    """Store (code, severity) pairs for one message; a code already stored for it is left alone."""
+    n = 0
+    for code, severity in warnings:
+        n += conn.execute(
+            "INSERT OR IGNORE INTO mail_warning(raw_item_id, code, severity, created_at) VALUES (?, ?, ?, ?)",
+            (raw_item_id, code, severity, utc_iso(now))).rowcount
+    if commit:
+        conn.commit()
+    return n
+
+
+def mail_warning_rows(conn: sqlite3.Connection, raw_item_id: int, *, include_dismissed: bool = False) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM mail_warning WHERE raw_item_id = ?" + ("" if include_dismissed else " AND dismissed_at IS NULL")
+        + " ORDER BY id", (raw_item_id,)).fetchall()
+
+
+def has_high_mail_warning(conn: sqlite3.Connection, raw_item_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM mail_warning WHERE raw_item_id = ? AND severity = 'high' AND dismissed_at IS NULL LIMIT 1",
+        (raw_item_id,)).fetchone() is not None
+
+
+def mark_items_suspicious_for_raw(conn: sqlite3.Connection, raw_item_id: int, *, commit: bool = True) -> int:
+    """A message with a high warning: every item made from it is held as data."""
+    n = conn.execute("UPDATE item SET suspicious = 1 WHERE raw_item_id = ? AND suspicious = 0",
+                     (raw_item_id,)).rowcount
+    if commit:
+        conn.commit()
+    return n
+
+
+def warned_raw_item_ids(conn: sqlite3.Connection, *, limit: int = 50) -> list[int]:
+    """Messages with an open (not dismissed) warning: high first, then newest."""
+    return [int(r[0]) for r in conn.execute(
+        """SELECT raw_item_id FROM mail_warning WHERE dismissed_at IS NULL
+           GROUP BY raw_item_id
+           ORDER BY MIN(CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END), raw_item_id DESC
+           LIMIT ?""", (limit,))]
+
+
+def raw_item_mail(conn: sqlite3.Connection, raw_item_id: int) -> sqlite3.Row | None:
+    """A stored message with its source: title, body, meta_json, sender (source name) and when it arrived."""
+    return conn.execute(
+        """SELECT r.id, r.title, r.body_text, r.meta_json, r.fetched_at, r.filtered_reason, s.kind AS kind, s.name AS name
+           FROM raw_item r JOIN source s ON s.id = r.source_id WHERE r.id = ?""", (raw_item_id,)).fetchone()
+
+
+def dismiss_mail_warnings(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> tuple[int, int]:
+    """The owner says this message is fine: its warnings stop counting and its items are no longer held.
+    Only this message is touched. Returns (warnings dismissed, items released)."""
+    dismissed = conn.execute(
+        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND dismissed_at IS NULL",
+        (utc_iso(now), raw_item_id)).rowcount
+    released = conn.execute("UPDATE item SET suspicious = 0 WHERE raw_item_id = ? AND suspicious = 1",
+                            (raw_item_id,)).rowcount if dismissed else 0
+    conn.commit()
+    return dismissed, released
+
+
+def unalerted_high_mail_warnings(conn: sqlite3.Connection, *, since: datetime) -> list[int]:
+    """Messages with an open high warning that no Discord DM has covered yet, oldest first."""
+    return [int(r[0]) for r in conn.execute(
+        """SELECT raw_item_id FROM mail_warning
+           WHERE severity = 'high' AND dismissed_at IS NULL AND alerted_at IS NULL AND created_at >= ?
+           GROUP BY raw_item_id ORDER BY raw_item_id""", (utc_iso(since),))]
+
+
+def mark_mail_warnings_alerted(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> None:
+    conn.execute("UPDATE mail_warning SET alerted_at = ? WHERE raw_item_id = ? AND alerted_at IS NULL",
+                 (utc_iso(now), raw_item_id))
+    conn.commit()
+
+
+def mail_warning_dms_since(conn: sqlite3.Connection, *, since: datetime) -> int:
+    """Warning DMs sent since `since` (the day's limit counts these)."""
+    return int(conn.execute("SELECT COUNT(*) FROM audit WHERE event = 'mail_warning_dm' AND ts >= ?",
+                            (utc_iso(since),)).fetchone()[0])
 
 
 def suspicious_items(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:

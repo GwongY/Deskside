@@ -1,0 +1,132 @@
+[
+  {
+    "name": "polyu_its_notice",
+    "from": "PolyU ITS <its.helpdesk@polyu.edu.hk>",
+    "subject": "Scheduled maintenance of campus Wi-Fi",
+    "html": "<p>Dear students, Wi-Fi will be unavailable on Sunday 6 Dec from 02:00 to 05:00.</p><p>More details: <a href=\"https://www.polyu.edu.hk/its/news\">www.polyu.edu.hk/its</a></p>"
+  },
+  {
+    "name": "blackboard_grade_notice",
+    "from": "Blackboard Learn <no-reply@polyu.edu.hk>",
+    "subject": "New grade posted in ABCT2326",
+    "html": "<p>A new grade was posted. Please log in to Blackboard to view it.</p><a href=\"https://learn.polyu.edu.hk/ultra/courses/_123_1/outline\">Open in Blackboard</a>"
+  },
+  {
+    "name": "blackboard_safelinks_wrapped",
+    "from": "ABCT Dept <abct@polyu.edu.hk>",
+    "subject": "Lab 4 materials",
+    "html": "<a href=\"https://apc01.safelinks.protection.outlook.com/?url=https%3A%2F%2Flearn.polyu.edu.hk%2Fultra&data=05%7C01\">https://learn.polyu.edu.hk/ultra</a>"
+  },
+  {
+    "name": "canvas_assignment",
+    "from": "Canvas <notifications@instructure.com>",
+    "subject": "Assignment due: Reflection 2",
+    "html": "<p>Log in to Canvas to see feedback.</p><a href=\"https://polyu.instructure.com/courses/5/assignments/9\">View assignment</a>"
+  },
+  {
+    "name": "hsbc_statement_ready",
+    "from": "HSBC <ebanking@hsbc.com.hk>",
+    "subject": "Your e-statement is ready",
+    "html": "<p>Your e-statement is ready. Log on to HSBC Internet Banking at <a href=\"https://www.hsbc.com.hk/\">www.hsbc.com.hk</a> to view it.</p><p>HSBC will never ask for your password or OTP by email. Do not share your OTP with anyone.</p>"
+  },
+  {
+    "name": "bochk_otp_delivery",
+    "from": "BOCHK <noreply@bochk.com>",
+    "subject": "One-time password",
+    "text": "Your one-time password is 482913. It is valid for 5 minutes. Do not share it with anyone, including bank staff."
+  },
+  {
+    "name": "hsbc_card_alert",
+    "from": "HSBC <alert@hsbc.com.hk>",
+    "subject": "Card alert",
+    "text": "HKD 58.00 was spent at MTR on 2026-12-01 with your card ending 1234."
+  },
+  {
+    "name": "cyberport_newsletter_tracker",
+    "from": "Cyberport <info@cyberport.hk>",
+    "subject": "Cyberport Programmes: applications open",
+    "html": "<p>Applications close on 15 Jan.</p><a href=\"https://cyberport.us12.list-manage.com/track/click?u=1&id=2\">www.cyberport.hk</a> <a href=\"https://cyberport.us12.list-manage.com/track/click?u=1&id=3\">Register now</a>"
+  },
+  {
+    "name": "devpost_hackathon",
+    "from": "Devpost <hello@devpost.com>",
+    "subject": "Join the HK AI Agents Challenge 2026",
+    "html": "<p>Sign in to Devpost to register.</p><a href=\"https://devpost.com/hackathons/hk-ai-agents\">devpost.com/hackathons</a>"
+  },
+  {
+    "name": "polyu_finance_form",
+    "from": "PolyU Finance <finance@polyu.edu.hk>",
+    "subject": "Scholarship payment",
+    "text": "Please send your bank account details using the attached form so that the scholarship can be paid.",
+    "max_severity": "medium"
+  },
+  {
+    "name": "tuition_reminder",
+    "from": "PolyU Registry <registry@polyu.edu.hk>",
+    "subject": "Tuition fee reminder",
+    "html": "<p>Tuition fee is due. Pay within 24 hours otherwise your registration may be cancelled: <a href=\"https://www.polyu.edu.hk/pay\">www.polyu.edu.hk/pay</a></p>",
+    "max_severity": "medium"
+  },
+  {
+    "name": "chinese_notice",
+    "from": "PolyU Teaching <teaching@polyu.edu.hk>",
+    "subject": "功課提交提示",
+    "html": "<p>各位同學：請於 12 月 15 日前登入 Blackboard 提交功課。</p><a href=\"https://learn.polyu.edu.hk/\">learn.polyu.edu.hk</a>"
+  },
+  {
+    "name": "club_newsletter_mailchimp",
+    "from": "Rotaract Club <rotaract@polyu.edu.hk>",
+    "subject": "Rotaract newsletter",
+    "html": "<a href=\"https://polyu.us1.list-manage.com/subscribe?u=1\">Sign up here</a> to join the next volunteering day."
+  },
+  {
+    "name": "forwarded_from_lecturer",
+    "from": "Bosco <bosco@connect.polyu.hk>",
+    "subject": "FW: Lab report 2",
+    "text": "---------- Forwarded message ----------\nFrom: Dr Chan <chan@polyu.edu.hk>\nSubject: Lab report 2\n\nLab report 2 is due on Friday 27 Nov."
+  },
+  {
+    "name": "zoom_invite",
+    "from": "Dr Chan <chan@polyu.edu.hk>",
+    "subject": "Consultation on Thursday",
+    "html": "<p>Sign in to join: <a href=\"https://polyu.zoom.us/j/123456789\">polyu.zoom.us/j/123456789</a></p>"
+  },
+  {
+    "name": "eventbrite_tickets",
+    "from": "Eventbrite <noreply@eventbrite.com>",
+    "subject": "Your tickets for the career fair",
+    "html": "<p>Log in to see your tickets.</p><a href=\"https://www.eventbrite.com/e/123\">View tickets</a>"
+  },
+  {
+    "name": "coursera_course",
+    "from": "Coursera <no-reply@coursera.org>",
+    "subject": "Continue your course",
+    "html": "<p>Log in to continue.</p><a href=\"https://click.mail.coursera.org/abc\">Resume learning</a>"
+  },
+  {
+    "name": "dr_chan_in_text",
+    "from": "Dr Chan <chan@polyu.edu.hk>",
+    "subject": "Meeting",
+    "html": "<p>Please see Dr.Chan or Prof.Lee about the e.g. quiz notes.pdf on Monday.</p><a href=\"https://www.polyu.edu.hk/abct\">Dr.Chan</a>"
+  },
+  {
+    "name": "shop_promo_sendgrid",
+    "from": "Shop <hello@shopdomain.com>",
+    "subject": "10% off this week",
+    "html": "<a href=\"https://u123.ct.sendgrid.net/ls/click?upn=abc\">Sign in to your account to claim 10% off</a>",
+    "max_severity": "medium"
+  },
+  {
+    "name": "pdf_attachment_notice",
+    "from": "ABCT Office <abct@polyu.edu.hk>",
+    "subject": "Timetable",
+    "text": "The timetable is attached.",
+    "attachments": [{"name": "timetable.pdf"}, {"name": "slides.docx"}, {"name": "pack.zip", "inner": ["a.pdf", "b.docx"]}]
+  },
+  {
+    "name": "ieee_hackathon",
+    "from": "IEEE HK <hk@ieee.org>",
+    "subject": "IEEE hackathon registration",
+    "html": "<p>Sign in at <a href=\"https://events.ieee.org/hk\">events.ieee.org</a> to register.</p>"
+  }
+]

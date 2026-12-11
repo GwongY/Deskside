@@ -565,6 +565,7 @@ class SecretaryBot(discord.Client):
                     return []
                 tz = self.settings.tz
                 return ([("login", t, []) for t in commands.login_alert_texts(conn, stats, now=now)]
+                        + [("phish", t, ids) for t, ids in commands.mail_warning_alert_texts(conn, now=now, tz=tz)]
                         + [("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)]
                         + [("urgent", t, ids) for t, ids in commands.urgent_alert_text(conn, now=now, tz=tz)])
             finally:
@@ -575,13 +576,18 @@ class SecretaryBot(discord.Client):
             try:
                 if kind == "moved":
                     repo.mark_move_alerted(conn, ids, now=now)
+                elif kind == "phish":  # ids are message ids here, not item ids; the audit row counts the day's DMs
+                    for rid in ids:
+                        repo.mark_mail_warnings_alerted(conn, rid, now=now)
+                        repo.audit(conn, "bot", "mail_warning_dm", {"raw_item_id": rid}, now=now)
                 else:
                     repo.mark_alerted(conn, ids, now=now)
             finally:
                 conn.close()
 
         for kind, text, ids in await asyncio.to_thread(build):
-            await self._dm_owner(text, item_view(ids))  # mark alerted only after this message was sent
+            # mark alerted only after this message was sent; a phishing DM has no item buttons
+            await self._dm_owner(text, None if kind == "phish" else item_view(ids))
             await asyncio.to_thread(mark, kind, ids)
 
     async def _digest_tick(self) -> None:

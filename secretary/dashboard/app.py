@@ -33,7 +33,7 @@ from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
 from secretary import mydata, timeline
-from secretary.pipeline import deadlines, form_fill, study_flow
+from secretary.pipeline import deadlines, form_fill, mail_warn, study_flow
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.safety import personal_detail
@@ -663,6 +663,33 @@ def create_dashboard_app(
                 raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
             changed = repo.update_item_text(conn, item_id, title=title, course=course, now=_now())
             return {"ok": True, "changed": changed, "message": ("Saved." if changed else "Nothing changed.")}
+        finally:
+            conn.close()
+
+    # ---------------- Message warnings (docs/TRUST_UPGRADES_SPEC.md U3) ----------------
+    @app.get("/api/mail-warnings")
+    def api_mail_warnings() -> dict[str, Any]:
+        """Messages with an open warning, worst first. Sender, subject and evidence lines are untrusted text:
+        the page shows them with textContent only, and no link in them is ever opened."""
+        conn = connect(db_path)
+        try:
+            return {"mails": mail_warn.warned_mails(conn)}
+        finally:
+            conn.close()
+
+    @app.post("/api/mail-warnings/{raw_item_id}/dismiss", dependencies=[Depends(guard_mutation)])
+    def api_mail_warning_dismiss(raw_item_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """'This is fine': owner override for ONE message. Clears its warnings and releases only the items made
+        from it; audited with ids and codes. Nothing else is touched."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            done = mail_warn.dismiss(conn, raw_item_id, now=_now())
+            if done is None:
+                raise HTTPException(status_code=404, detail="No open warning for that message.")
+            return {"ok": True, "message": "Marked as fine. Its items are no longer held back.", **done}
         finally:
             conn.close()
 

@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS raw_item (
   hash        TEXT NOT NULL,
   label       TEXT NOT NULL CHECK (label IN ('real', 'simulated')),
   extracted_at TEXT,                       -- NULL until the extractor has processed this row
-  filtered_reason TEXT                     -- set when the promo filter skipped it (never sent to the LLM)
+  filtered_reason TEXT,                    -- set when the promo filter skipped it (never sent to the LLM)
+  meta_json   TEXT                         -- mail only: link hosts, Reply-To domain, attachment names (no body text)
 );
 CREATE INDEX IF NOT EXISTS ix_raw_item_external ON raw_item(source_id, external_id);
 
@@ -221,6 +222,19 @@ CREATE TABLE IF NOT EXISTS triage_label (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_triage_label_raw ON triage_label(raw_item_id);
 
+-- Warnings about a message (docs/TRUST_UPGRADES_SPEC.md U3). Only the code is stored: the sentence is
+-- rebuilt from the message, so no mail text is kept twice. dismissed_at = the owner pressed "This is fine".
+CREATE TABLE IF NOT EXISTS mail_warning (
+  id           INTEGER PRIMARY KEY,
+  raw_item_id  INTEGER NOT NULL REFERENCES raw_item(id),
+  code         TEXT NOT NULL,
+  severity     TEXT NOT NULL CHECK (severity IN ('low','medium','high')),
+  created_at   TEXT NOT NULL,
+  alerted_at   TEXT,                       -- when the Discord DM about it went out
+  dismissed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_warning ON mail_warning(raw_item_id, code);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
 );
@@ -261,4 +275,5 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("item", "snoozed_until", "TEXT"),
     ("item", "effort_hours", "REAL"),
     ("item", "plan_stale_at", "TEXT"),
+    ("raw_item", "meta_json", "TEXT"),
 )

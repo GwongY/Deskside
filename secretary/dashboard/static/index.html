@@ -260,6 +260,12 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .mydata-list h3 { margin: 0 0 4px; }
 .mydata-confirm { margin: 12px 0; }
 .mydata-confirm .field { margin: 8px 0; }
+.mw-card { margin: 10px 0; padding: 14px 16px; border-radius: var(--r); background: var(--lens-tint); box-shadow: inset 0 0 0 1px var(--line); }
+.mw-card.high { background: var(--danger-bg); box-shadow: inset 0 0 0 1.5px var(--danger); }
+.mw-card h3 { margin: 0 0 6px; overflow-wrap: anywhere; }
+.mw-line { margin: 6px 0 0; overflow-wrap: anywhere; }
+.mw-line .tag { margin-right: 8px; }
+.mw-evidence { margin: 2px 0 0 0; overflow-wrap: anywhere; }
 .pd-saved { font-variant-numeric: tabular-nums; color: var(--text2); }
 @media (max-width: 700px) { .pd-row { grid-template-columns: 1fr; } }
 
@@ -2230,6 +2236,50 @@ function loadSchedule() {
   }).catch(function (e) { loadError(inBody, e); });
 }
 
+/* Message warnings (docs/TRUST_UPGRADES_SPEC.md U3). Sender, subject, reasons and evidence come from the message:
+   textContent only, and nothing here is a link (host names are plain text). "This is fine" is the owner's override
+   for that one message: POST with X-Secretary-Request, audited on the server. */
+function loadMailWarnings(host) {
+  var ws = sec(host, 'Message warnings', null), body = el('div'); ws.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function draw(d) {
+    clear(body); body.appendChild(status);
+    var mails = d.mails || [];
+    var head = ws.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
+    var high = mails.filter(function (m) { return m.severity === 'high'; }).length;
+    head.appendChild(el('span', 'tag ' + (high ? 'danger' : mails.length ? 'notice' : 'ok'),
+      mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
+    if (!mails.length) { empty(body, 'No message has a warning.'); return; }
+    body.appendChild(el('div', 'muted small', 'I never open links or attachments. Host names below are plain text, not links.'));
+    mails.forEach(function (m) {
+      var card = el('div', 'mw-card' + (m.severity === 'high' ? ' high' : ''));
+      card.appendChild(el('h3', null, m.title || '(no subject)'));
+      card.appendChild(el('div', 'muted small', 'From ' + (m.sender || 'unknown sender')));
+      m.warnings.forEach(function (w) {
+        var line = el('div', 'mw-line');
+        line.appendChild(el('span', 'tag ' + (w.severity === 'high' ? 'danger' : 'notice'), '\u26A0 ' + w.headline));
+        line.appendChild(document.createTextNode(w.reason));
+        card.appendChild(line);
+        if (w.evidence) card.appendChild(el('div', 'muted small mw-evidence', w.evidence));
+      });
+      if (m.link_hosts && m.link_hosts.length) card.appendChild(el('div', 'muted small', 'Link hosts (not opened): ' + m.link_hosts.join(', ')));
+      if (m.item_ids && m.item_ids.length && m.severity === 'high') card.appendChild(el('div', 'muted small', plural(m.item_ids.length, 'item', 'items') + ' from it are held as data.'));
+      var row = el('div', 'pd-btns'), fine = btn('This is fine');
+      fine.setAttribute('aria-label', 'This is fine: ' + (m.title || 'this message'));
+      fine.onclick = function () {
+        fine.disabled = true; status.textContent = '';
+        sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/dismiss', {confirm: true}).then(function (r) {
+          if (r.httpOk === false) { status.textContent = r.message || 'Not done.'; fine.disabled = false; return; }
+          status.textContent = r.message || 'Marked as fine.'; refresh();
+        }).catch(function (e) { status.textContent = 'Could not do that: ' + e.message; fine.disabled = false; });
+      };
+      row.appendChild(fine); card.appendChild(row); body.appendChild(card);
+    });
+  }
+  function refresh() { getJSON('/api/mail-warnings').then(draw).catch(function (e) { clear(body); loadError(body, e); }); }
+  refresh();
+}
+
 function loadVault() {
   var host = $('p-vault'); clear(host);
   var fin = sec(host, 'Finance', 'Read-only, aggregates only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
@@ -2239,6 +2289,8 @@ function loadVault() {
     kvl(d.summary || {}, finBody);
     if (d.vault) kvl(d.vault, finBody);
   }).catch(function (e) { loadError(finBody, e); });
+
+  loadMailWarnings(host);
 
   var qs = sec(host, 'Quarantined', null), qBody = el('div'); qs.appendChild(qBody);
   getJSON('/api/quarantine').then(function (d) {

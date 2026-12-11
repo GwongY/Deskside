@@ -89,6 +89,13 @@ class _Items:
                                                                    if group == "email" else "")}
         return self.cache[item_id]
 
+    def mail_title(self, raw_item_id: Any) -> str:
+        """Subject of a stored message ('an email' when it is gone). Untrusted: callers escape it for Discord."""
+        if not isinstance(raw_item_id, int) or isinstance(raw_item_id, bool):
+            return "an email"
+        row = self.conn.execute("SELECT title FROM raw_item WHERE id = ?", (raw_item_id,)).fetchone()
+        return (str(row["title"])[:80] or "an email") if row else "an email"
+
     def name(self, item_id: Any) -> str:
         it = self.get(item_id)
         if it is None:
@@ -148,6 +155,14 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
         elif ev == "authority_conflict_with_lms":
             out.append(_mk(ts, "agent", ev, "Agent noticed that {a} disagrees with the course page about {b}",
                            a=items.name(d.get("new_item_id")), b=items.name(d.get("lms_item_id"))))
+        elif ev == "mail_warning":
+            what = items.mail_title(d.get("raw_item_id"))
+            if d.get("high"):
+                out.append(_mk(ts, "agent", ev, "Agent held back an email as possible phishing: {x}", x=what))
+            else:
+                out.append(_mk(ts, "agent", ev, "Agent noted something to be careful about in an email: {x}", x=what))
+        elif ev == "mail_warning_dismissed":
+            out.append(_mk(ts, "you", ev, "You said a warned email is fine: {x}", x=items.mail_title(d.get("raw_item_id"))))
         elif ev == "scout_done":
             out.append(_mk(ts, "agent", ev, "Agent checked the link for opportunity #{n}", n=d.get("opp_id", "?")))
         elif ev == "action_decision":
@@ -222,11 +237,15 @@ def timeline_events(conn: sqlite3.Connection, tz: Any, *, now: datetime, days: i
 
     # what the agent found (and held back)
     for r in conn.execute(
-            """SELECT i.id, i.type, i.title, i.course, i.suspicious, i.created_at, s.kind AS kind, s.name AS source_name
+            """SELECT i.id, i.type, i.title, i.course, i.suspicious, i.created_at, s.kind AS kind, s.name AS source_name,
+                      EXISTS(SELECT 1 FROM mail_warning w WHERE w.raw_item_id = i.raw_item_id AND w.severity = 'high'
+                             AND w.code != 'hidden_instructions') AS phish
                FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
                WHERE i.created_at >= ? AND i.type != 'noise' ORDER BY i.id""", (since_iso,)):
         ts = _utc(r["created_at"])
         info = items.get(int(r["id"])) or {"group": "other", "label": "a source", "sender": ""}
+        if r["suspicious"] and r["phish"]:
+            continue  # the "held back as possible phishing" line from the warning itself says why
         if r["suspicious"]:
             what = "an email" if info["group"] == "email" else "a page"
             events.append(_mk(ts, "agent", "blocked", f"Agent blocked: {what} tried to give it instructions "

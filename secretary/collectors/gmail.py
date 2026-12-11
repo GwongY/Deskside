@@ -16,7 +16,10 @@ import email
 import email.policy
 import hashlib
 import imaplib
+import io
 import re
+import zipfile
+from html.parser import HTMLParser
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
@@ -24,6 +27,7 @@ from typing import Callable, Protocol
 
 from secretary.collectors.attachments import extract_attachments_from_email
 from secretary.collectors.base import FetchedPage
+from secretary.safety import phishing
 from secretary.textutil import estimate_tokens, longest_prefix_within
 
 IMAP_HOST = "imap.gmail.com"
@@ -114,6 +118,100 @@ def _body_text(msg: EmailMessage) -> str:
     return "\n".join(line.rstrip() for line in content.strip().splitlines())
 
 
+class _AnchorCollector(HTMLParser):
+    """(visible text, href) of every <a> in an HTML body. Nothing is fetched or rendered."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.anchors: list[tuple[str, str]] = []
+        self._open: list[list] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            self._open.append([dict(attrs).get("href") or "", []])
+        elif tag == "img" and self._open:
+            self._open[-1][1].append(dict(attrs).get("alt") or "")
+
+    def handle_data(self, data: str) -> None:
+        if self._open:
+            self._open[-1][1].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._open:
+            href, parts = self._open.pop()
+            self.anchors.append((" ".join(parts), href))
+
+
+MAX_HTML_FOR_LINKS = 2 * 1024 * 1024
+MAX_ZIP_BYTES = 5 * 1024 * 1024
+
+
+def _part_text(part: EmailMessage) -> str:
+    try:
+        return str(part.get_content())
+    except (LookupError, UnicodeError):
+        return (part.get_payload(decode=True) or b"").decode("utf-8", errors="replace")
+
+
+def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
+    """What a warning needs but the body text no longer shows: each link as (visible text, host, scheme),
+    the Reply-To domain and attachment file names (with the file names inside a .zip). Nothing is fetched
+    and no attachment is opened beyond reading a zip's file list."""
+    links: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def keep(rec: dict[str, str] | None) -> None:
+        if rec and (rec["text"], rec["host"]) not in seen and len(links) < phishing.MAX_LINKS:
+            seen.add((rec["text"], rec["host"]))
+            links.append(rec)
+
+    html_part = msg.get_body(preferencelist=("html",))
+    if html_part is not None:
+        collector = _AnchorCollector()
+        try:
+            collector.feed(_part_text(html_part)[:MAX_HTML_FOR_LINKS])
+            collector.close()
+        except Exception:  # noqa: BLE001 - broken HTML: keep the anchors read so far
+            pass
+        for text, href in collector.anchors:
+            keep(phishing.link_record(text, href))
+    else:
+        for rec in phishing.links_from_text(plain_body):
+            keep(rec)
+
+    attachments: list[dict] = []
+    for part in msg.walk():
+        if part.is_multipart() or len(attachments) >= phishing.MAX_ATTACHMENTS:
+            continue
+        try:
+            name = str(part.get_filename() or "").strip()
+        except Exception:  # noqa: BLE001 - a malformed header must not stop the mail from being read
+            name = ""
+        if not name:
+            continue
+        entry: dict = {"name": name[:120], "inner": []}
+        if name.lower().endswith(".zip") or part.get_content_type() == "application/zip":
+            try:
+                data = part.get_payload(decode=True)
+                if isinstance(data, (bytes, bytearray)) and len(data) <= MAX_ZIP_BYTES:
+                    with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
+                        entry["inner"] = [n[:120] for n in zf.namelist()[:50]]
+            except Exception:  # noqa: BLE001 - not a readable zip: the name alone is kept
+                pass
+        attachments.append(entry)
+
+    reply_to = ""
+    try:
+        reply_to = parseaddr(str(msg.get("Reply-To") or ""))[1].rsplit("@", 1)[-1]
+    except Exception:  # noqa: BLE001
+        reply_to = ""
+    from_addr = parseaddr(sender)[1]
+    return {"v": 1,
+            "from_domain": phishing.clean_host(from_addr.rsplit("@", 1)[-1]) if "@" in from_addr else "",
+            "reply_to_domain": phishing.clean_host(reply_to) or None,
+            "links": links, "attachments": attachments}
+
+
 def parse_email_bytes(raw: bytes, *, uid: str, now: datetime) -> FetchedPage:
     """One RFC 822 message -> FetchedPage (kind 'outlook': it was forwarded from PolyU Outlook)."""
     msg = email.message_from_bytes(raw, policy=email.policy.default)
@@ -150,6 +248,7 @@ def parse_email_bytes(raw: bytes, *, uid: str, now: datetime) -> FetchedPage:
         body_text=fit_to_budget(body),
         url=None,
         received=received,
+        meta=_mail_meta(msg, sender, body),
     )
 
 

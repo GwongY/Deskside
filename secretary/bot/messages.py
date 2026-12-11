@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from secretary.domain import Opportunity
 from secretary.pipeline import deadlines
 from secretary.prefs import Interests, Routine, interest_verdict, load_interests
+from secretary.safety import phishing
 from secretary.store import repo
 
 MESSAGE_LIMIT = 1900  # Discord's hard limit is 2000 characters
@@ -226,6 +227,31 @@ _reason_text = reason_text  # old name, kept for imports
 
 
 URGENT_HEADER = "⏰ **Due within 48 hours**"
+
+
+def _plain_defanged(text: str, hosts: list[str] | tuple[str, ...] = ()) -> str:
+    """Untrusted text for Discord: host names bracketed so none becomes a link, markdown and @ neutralised."""
+    return esc(phishing.defang_text(text, hosts))
+
+
+def build_mail_warning(title: str, sender: str, warnings: list[phishing.MailWarning], link_hosts: list[str], *,
+                       more: int = 0) -> str:
+    """One DM for a message with a HIGH warning. Link host names appear as plain text only, never as a link.
+    Nothing was opened; the text says so and says what the owner can do (nothing is clicked or deleted for him)."""
+    hosts = list(link_hosts) + [h for w in warnings for h in w.hosts]
+    lines = ["🚨 **A message looks like phishing. I held it back.**",
+             f"Subject: {_plain_defanged(title, hosts)[:140]}",
+             f"From: {_plain_defanged(sender, hosts)[:100]}"]
+    for w in [w for w in warnings if w.severity == phishing.HIGH][:4] or warnings[:2]:
+        r = phishing.render(w, "en", safe=True)
+        lines.append(f"• {esc(r['reason'])}")
+    if link_hosts:
+        lines.append("Link hosts (not opened): " + ", ".join(esc(phishing.defang_host(h)) for h in link_hosts))
+    lines.append("I did not open any link or attachment, and I did not reply, report or delete anything. "
+                 "If it is a real message, press This is fine in the dashboard (Vault, Message warnings).")
+    if more:
+        lines.append(f"{more} more warned message{'s' if more != 1 else ''} are waiting in the dashboard.")
+    return "\n".join(lines)
 
 
 def build_urgent(rows: list[sqlite3.Row], *, now: datetime, tz: ZoneInfo,
