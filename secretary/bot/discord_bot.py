@@ -15,10 +15,11 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from secretary.bot import commands
+from secretary.bot import commands, messages
+from secretary.bot import send as out
 from secretary.bot.action_buttons import ActionButton, action_view
 from secretary.bot.buttons import FixDateModal, ItemButton, item_view
-from secretary.bot.messages import fit_message
+from secretary.bot.messages import detail_level, fit_message
 from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, say
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
@@ -26,6 +27,7 @@ from secretary.llm.client import JsonLLM
 from secretary.llm.factory import make_llm
 from secretary.collectors.notes_cortex import sync_notes
 from secretary.pipeline.collect import collect_all
+from secretary.safety import egress
 from secretary.store import repo
 from secretary.store.db import connect
 
@@ -101,11 +103,32 @@ class SecretaryBot(discord.Client):
         self.digest_loop = tasks.loop(minutes=1)(digest_body)
 
     # ---- slash commands -------------------------------------------------
-    async def _run_owner_command(self, interaction: discord.Interaction, fn: Callable) -> None:
-        """Owner check, then fn(conn, now) in a worker thread on a fresh connection."""
+    def _minimal_reply(self, conn, now, *, acted: bool) -> str | None:
+        """In minimal mode the counts-only reply that replaces a mail-derived one; None in full mode."""
+        if detail_level(conn, self.settings) != "minimal":
+            return None
+        lead = "Request handled. " if acted else ""
+        return lead + messages.build_minimal_summary(conn, now=now)
+
+    async def _is_minimal(self) -> bool:
+        def check() -> bool:
+            conn = connect(self.settings.db_path)
+            try:
+                return detail_level(conn, self.settings) == "minimal"
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(check)
+
+    async def _run_owner_command(self, interaction: discord.Interaction, fn: Callable, *,
+                                 mail: str | None = None) -> None:
+        """Owner check, then fn(conn, now) in a worker thread on a fresh connection.
+
+        mail: "read" = the reply shows mail-derived text, "act" = it changes something and names an item,
+        "status" = status; in minimal detail mode all three answer with counts only (docs/PRIVACY_PROOF_SPEC.md A3)."""
         if not commands.is_owner(interaction.user.id, self.settings):
             log.warning("Rejected command from non-owner user id %s", interaction.user.id)
-            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)  # the work may outlast Discord's 3 s limit
         now = self._now()
@@ -114,6 +137,12 @@ class SecretaryBot(discord.Client):
         def work() -> str:
             conn = connect(db_path)
             try:
+                if mail is not None and detail_level(conn, self.settings) == "minimal":
+                    if mail == "status":
+                        return messages.build_minimal_status(conn)
+                    if mail == "act":
+                        fn(conn, now)  # the change still happens; only the reply is reduced
+                    return self._minimal_reply(conn, now, acted=mail == "act") or ""
                 return fn(conn, now)
             finally:
                 conn.close()
@@ -123,7 +152,7 @@ class SecretaryBot(discord.Client):
         except Exception as e:  # noqa: BLE001 - log the type only: messages may hold private text
             log.error("command failed: %s", type(e).__name__)
             text = "Something went wrong; check the console."
-        await interaction.followup.send(text, ephemeral=True)
+        await out.followup(self.settings, interaction, text, ephemeral=True)
 
     def _register_commands(self) -> None:
         s = self.settings
@@ -136,28 +165,28 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="today", description="What is due today")
         @deco
         async def today(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_today(c, s, now=now))
+            await run(interaction, lambda c, now: commands.cmd_today(c, s, now=now), mail="read")
 
         @self.tree.command(name="week", description="What is due in the next 7 days")
         @deco
         async def week(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_week(c, s, now=now))
+            await run(interaction, lambda c, now: commands.cmd_week(c, s, now=now), mail="read")
 
         @self.tree.command(name="digest", description="Send the daily digest now")
         @deco
         async def digest(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_digest(c, s, now=now, llm=self.llm))
+            await run(interaction, lambda c, now: commands.cmd_digest(c, s, now=now, llm=self.llm), mail="read")
 
         @self.tree.command(name="weekly", description="Send the Sunday weekly review now")
         @deco
         async def weekly(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_weekly(c, s, now=now, llm=self.llm))
+            await run(interaction, lambda c, now: commands.cmd_weekly(c, s, now=now, llm=self.llm), mail="read")
 
         @self.tree.command(name="done", description="Mark an item as done")
         @app_commands.describe(item_id="The #number shown next to the item")
         @deco
         async def done(interaction: discord.Interaction, item_id: int):
-            await run(interaction, lambda c, now: commands.cmd_done(c, item_id, now=now))
+            await run(interaction, lambda c, now: commands.cmd_done(c, item_id, now=now), mail="act")
 
         @self.tree.command(name="pause", description="Stop collectors and alerts")
         @deco
@@ -172,18 +201,18 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="status", description="Show agent status")
         @deco
         async def status(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_status(c, s))
+            await run(interaction, lambda c, now: commands.cmd_status(c, s), mail="status")
 
         @self.tree.command(name="opps", description="List discovered opportunities")
         @deco
         async def opps(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_opps(c))
+            await run(interaction, lambda c, now: commands.cmd_opps(c), mail="read")
 
         @self.tree.command(name="opp", description="View detailed opportunity card")
         @app_commands.describe(opp_id="The opportunity ID")
         @deco
         async def opp(interaction: discord.Interaction, opp_id: int):
-            await run(interaction, lambda c, now: commands.cmd_opp(c, opp_id))
+            await run(interaction, lambda c, now: commands.cmd_opp(c, opp_id), mail="read")
 
         @self.tree.command(name="scout", description="Read an opportunity link and fill its card")
         @app_commands.describe(opp_id="The opportunity # from /opps")
@@ -191,7 +220,7 @@ class SecretaryBot(discord.Client):
         async def scout(interaction: discord.Interaction, opp_id: int):
             if not commands.is_owner(interaction.user.id, s):
                 log.warning("Rejected command from non-owner user id %s", interaction.user.id)
-                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True)
             now = self._now()
@@ -208,11 +237,15 @@ class SecretaryBot(discord.Client):
             except Exception as e:  # noqa: BLE001
                 log.error("scout command failed: %s", type(e).__name__)
                 text, action_id = "Something went wrong; check the console.", None
+            if await self._is_minimal():  # the card holds text from a web page: counts and the app only
+                await out.followup(self.settings, interaction,
+                                   "Link check handled. Open the desktop app to see it.", ephemeral=True)
+                return
             view = action_view(action_id)
             if view is None:
-                await interaction.followup.send(fit_message(text), ephemeral=True)
+                await out.followup(self.settings, interaction, fit_message(text), ephemeral=True)
             else:
-                await interaction.followup.send(fit_message(text), view=view, ephemeral=True)
+                await out.followup(self.settings, interaction, fit_message(text), view=view, ephemeral=True)
 
         @self.tree.command(name="plan", description="Plan study blocks around your classes (nothing is exported yet)")
         @app_commands.describe(days="Days ahead to plan (default 7, max 30)",
@@ -221,10 +254,10 @@ class SecretaryBot(discord.Client):
         async def plan(interaction: discord.Interaction, days: int = 7,
                        timetable: discord.Attachment | None = None):
             if timetable is None:
-                await run(interaction, lambda c, now: commands.cmd_plan(c, s, now=now, days=days))
+                await run(interaction, lambda c, now: commands.cmd_plan(c, s, now=now, days=days), mail="read")
                 return
             if not commands.is_owner(interaction.user.id, s):
-                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True)
             ics_bytes = await timetable.read() if timetable.size <= 512 * 1024 else b""
@@ -238,14 +271,16 @@ class SecretaryBot(discord.Client):
                     conn.close()
 
             text = fit_message(await asyncio.to_thread(work_plan))
-            await interaction.followup.send(text, ephemeral=True)
+            if await self._is_minimal():
+                text = "Plan updated. Open the desktop app to see it."
+            await out.followup(self.settings, interaction, text, ephemeral=True)
 
         @self.tree.command(name="planexport", description="Approve a study plan and get it as an .ics file")
         @app_commands.describe(plan="The plan number /plan showed")
         @deco
         async def planexport(interaction: discord.Interaction, plan: int):
             if not commands.is_owner(interaction.user.id, s):
-                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True)
             now = self._now()
@@ -258,18 +293,20 @@ class SecretaryBot(discord.Client):
                     conn.close()
 
             text, filename, data = await asyncio.to_thread(work)
+            if await self._is_minimal():  # the file lists item titles: export it from the desktop app instead
+                text, data = "Open the desktop app to get the file.", None
             if data is not None:
-                await interaction.followup.send(
+                await out.followup(self.settings, interaction, 
                     fit_message(text), file=discord.File(io.BytesIO(data), filename=filename), ephemeral=True)
             else:
-                await interaction.followup.send(fit_message(text), ephemeral=True)
+                await out.followup(self.settings, interaction, fit_message(text), ephemeral=True)
 
         @self.tree.command(name="timetable", description="Save your class timetable (.ics) for study planning")
         @app_commands.describe(file="Your timetable as an .ics file (512 KB max)")
         @deco
         async def timetable_cmd(interaction: discord.Interaction, file: discord.Attachment):
             if not commands.is_owner(interaction.user.id, s):
-                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True)
             data = await file.read() if file.size <= 512 * 1024 else b"x" * (512 * 1024 + 1)
@@ -285,19 +322,19 @@ class SecretaryBot(discord.Client):
                 finally:
                     conn.close()
 
-            await interaction.followup.send(fit_message(await asyncio.to_thread(work)), ephemeral=True)
+            await out.followup(self.settings, interaction, fit_message(await asyncio.to_thread(work)), ephemeral=True)
 
         @self.tree.command(name="studydone", description="Tick off a study block (done or skipped)")
         @app_commands.describe(block="Block number from the digest or /plan", skip="Skipped instead of done")
         @deco
         async def studydone(interaction: discord.Interaction, block: int, skip: bool = False):
-            await run(interaction, lambda c, now: commands.cmd_study_block(c, block, now=now, skip=skip))
+            await run(interaction, lambda c, now: commands.cmd_study_block(c, block, now=now, skip=skip), mail="act")
 
         @self.tree.command(name="effort", description="Set how many hours of study an item needs")
         @app_commands.describe(item="Item number", hours="Hours (0.5-60); leave empty to use the estimate")
         @deco
         async def effort(interaction: discord.Interaction, item: int, hours: float | None = None):
-            await run(interaction, lambda c, now: commands.cmd_effort(c, item, hours, now=now))
+            await run(interaction, lambda c, now: commands.cmd_effort(c, item, hours, now=now), mail="act")
 
         @self.tree.command(name="studyprefs", description="View or change when the study planner may use your time")
         @app_commands.describe(window="Study hours, e.g. 09:00-22:00", days="mon-fri, daily, mon,wed,fri ...",
@@ -317,7 +354,7 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="portfolio", description="Show student opportunity portfolio")
         @deco
         async def portfolio(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_portfolio(c))
+            await run(interaction, lambda c, now: commands.cmd_portfolio(c), mail="read")
 
         @self.tree.command(name="routine", description="View or change when the daily digest runs")
         @app_commands.describe(time="Digest time, e.g. 07:30", days="mon-fri, daily, mon,wed,fri ...",
@@ -343,43 +380,43 @@ class SecretaryBot(discord.Client):
         @app_commands.describe(opp_id="The opportunity # from /opps")
         @deco
         async def interested(interaction: discord.Interaction, opp_id: int):
-            await run(interaction, lambda c, now: commands.cmd_interested(c, opp_id, now=now))
+            await run(interaction, lambda c, now: commands.cmd_interested(c, opp_id, now=now), mail="act")
 
         @self.tree.command(name="skipped", description="Mail the promo filter skipped (last 3 days)")
         @deco
         async def skipped(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_skipped(c, s, now=now))
+            await run(interaction, lambda c, now: commands.cmd_skipped(c, s, now=now), mail="read")
 
         @self.tree.command(name="snooze", description="No urgent reminder for an item until later")
         @app_commands.describe(item_id="The item # from an alert or /today", hours="How long (default 24, max 336)")
         @deco
         async def snooze(interaction: discord.Interaction, item_id: int, hours: int = 24):
-            await run(interaction, lambda c, now: commands.cmd_snooze(c, item_id, now=now, tz=s.tz, hours=hours))
+            await run(interaction, lambda c, now: commands.cmd_snooze(c, item_id, now=now, tz=s.tz, hours=hours), mail="act")
 
         @self.tree.command(name="draft", description="Draft a question email about an item (never sent)")
         @app_commands.describe(item_id="The item # from an alert or /today")
         @deco
         async def draft(interaction: discord.Interaction, item_id: int):
-            await run(interaction, lambda c, now: commands.cmd_draft(c, item_id, now=now, tz=s.tz))
+            await run(interaction, lambda c, now: commands.cmd_draft(c, item_id, now=now, tz=s.tz), mail="read")
 
         @self.tree.command(name="search", description="Full-text search stored items (SQLite FTS5)")
         @app_commands.describe(query="Keywords or course code to search")
         @deco
         async def search(interaction: discord.Interaction, query: str):
-            await run(interaction, lambda c, now: commands.cmd_search(c, query, tz=s.tz))
+            await run(interaction, lambda c, now: commands.cmd_search(c, query, tz=s.tz), mail="read")
 
         @self.tree.command(name="audit", description="Show verbatim quote, graph trace, and hash-chain status")
         @app_commands.describe(item_id="The item # to audit")
         @deco
         async def audit(interaction: discord.Interaction, item_id: int):
-            await run(interaction, lambda c, now: commands.cmd_audit(c, item_id, tz=s.tz))
+            await run(interaction, lambda c, now: commands.cmd_audit(c, item_id, tz=s.tz), mail="read")
 
         @self.tree.command(name="export", description="Export 14-day deadlines + study blocks as an .ics file")
         @app_commands.describe(days="Days ahead to export (default 14)")
         @deco
         async def export(interaction: discord.Interaction, days: int = 14):
             if not commands.is_owner(interaction.user.id, s):
-                await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+                await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True)
             now = self._now()
@@ -392,12 +429,14 @@ class SecretaryBot(discord.Client):
                     conn.close()
 
             text, filename, data = await asyncio.to_thread(work)
+            if await self._is_minimal():
+                text, data = "Open the desktop app to get the file.", None
             if data is not None:
-                await interaction.followup.send(
+                await out.followup(self.settings, interaction, 
                     text, file=discord.File(io.BytesIO(data), filename=filename), ephemeral=True
                 )
             else:
-                await interaction.followup.send(text, ephemeral=True)
+                await out.followup(self.settings, interaction, text, ephemeral=True)
 
     # ---- plain-words chat -------------------------------------------------
     def _mention_text(self, message) -> str | None:
@@ -422,7 +461,7 @@ class SecretaryBot(discord.Client):
         if any(_is_pdf_attachment(a) for a in getattr(message, "attachments", None) or ()):
             # A form can hold an HKID and Discord is a cloud service: never read or download it.
             target = message.channel if message.guild is None else message.author
-            await target.send(say("form", "en"), allowed_mentions=NO_MENTIONS)
+            await out.send(self.settings, target, say("form", "en"), fixed=True, allowed_mentions=NO_MENTIONS)
             return
         text = " ".join(text.split())[:MAX_INPUT_CHARS]
         if not text:
@@ -430,7 +469,8 @@ class SecretaryBot(discord.Client):
         if not self._rate.allow():
             if not self._rate_notified:
                 self._rate_notified = True
-                await message.channel.send(say("slow", "zh-HK" if any("一" <= c <= "鿿" for c in text) else "en"))
+                await out.send(self.settings, message.channel,
+                                   say("slow", "zh-HK" if any("一" <= c <= "鿿" for c in text) else "en"), fixed=True)
             return
         self._rate_notified = False
         # a server message is answered in the owner's DMs: private data must not land in a channel
@@ -440,18 +480,18 @@ class SecretaryBot(discord.Client):
                 reply = await self.natural.respond(text)
         except Exception as e:  # noqa: BLE001 - type only: messages may hold private text
             log.error("natural-language message failed: %s", type(e).__name__)
-            await target.send(say("error", "en"))
+            await out.send(self.settings, target, say("error", "en"), fixed=True)
             return
         kwargs: dict = {"allowed_mentions": NO_MENTIONS}
         if reply.view is not None:
             kwargs["view"] = reply.view
         if reply.file is not None:
             kwargs["file"] = discord.File(io.BytesIO(reply.file[0]), filename=reply.file[1])
-        sent = await target.send(reply.text, **kwargs)
+        sent = await out.send(self.settings, target, reply.text, **kwargs)
         if reply.view is not None and hasattr(reply.view, "message"):
             reply.view.message = sent
         if message.guild is not None:
-            await message.channel.send(say("guild", "en"))
+            await out.send(self.settings, message.channel, say("guild", "en"), fixed=True)
 
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
@@ -460,9 +500,9 @@ class SecretaryBot(discord.Client):
         for attempt in range(3):
             try:
                 if view is None:
-                    await user.send(payload)
+                    await out.send(self.settings, user, payload)
                 else:
-                    await user.send(payload, view=view)
+                    await out.send(self.settings, user, payload, view=view)
                 return
             except discord.HTTPException as exc:
                 if getattr(exc, "status", None) != 429 or attempt >= 2:
@@ -474,7 +514,7 @@ class SecretaryBot(discord.Client):
         self, interaction: discord.Interaction, item_id: int, date_str: str, time_str: str
     ) -> None:
         if not commands.is_owner(interaction.user.id, self.settings):
-            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         now = self._now()
@@ -489,13 +529,15 @@ class SecretaryBot(discord.Client):
                 conn.close()
 
         text = await asyncio.to_thread(work)
-        await interaction.followup.send(fit_message(text), ephemeral=True)
+        if await self._is_minimal():
+            text = "Request handled. Open the desktop app to see the details."
+        await out.followup(self.settings, interaction, fit_message(text), ephemeral=True)
 
     async def handle_item_button(self, interaction: discord.Interaction, act: str, item_id: int) -> None:
         """Done / Calendar / Snooze / Not relevant / Fix Date / Mark Optional taps. Owner-only."""
         if not commands.is_owner(interaction.user.id, self.settings):
             log.warning("Rejected button from non-owner user id %s", interaction.user.id)
-            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
             return
         if act == "fix":
             await interaction.response.send_modal(FixDateModal(item_id))
@@ -522,17 +564,20 @@ class SecretaryBot(discord.Client):
         except Exception as e:  # noqa: BLE001 - type only: messages may hold private text
             log.error("button %s failed: %s", act, type(e).__name__)
             text, filename, data = "Something went wrong; check the console.", None, None
+        else:
+            if await self._is_minimal():
+                text, data = "Request handled. Open the desktop app to see the details.", None
         if data is not None:
-            await interaction.followup.send(text, file=discord.File(io.BytesIO(data), filename=filename),
+            await out.followup(self.settings, interaction, text, file=discord.File(io.BytesIO(data), filename=filename),
                                             ephemeral=True)
         else:
-            await interaction.followup.send(text, ephemeral=True)
+            await out.followup(self.settings, interaction, text, ephemeral=True)
 
     async def handle_action_button(self, interaction: discord.Interaction, act: str, action_id: int) -> None:
         """Approve / Reject taps on pending T2 actions (e.g. scout_url). Owner-only."""
         if not commands.is_owner(interaction.user.id, self.settings):
             log.warning("Rejected action button from non-owner user id %s", interaction.user.id)
-            await interaction.response.send_message(NOT_AUTHORISED, ephemeral=True)
+            await out.reply(self.settings, interaction, NOT_AUTHORISED, fixed=True, ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         now = self._now()
@@ -551,7 +596,10 @@ class SecretaryBot(discord.Client):
         except Exception as e:  # noqa: BLE001
             log.error("action button %s failed: %s", act, type(e).__name__)
             text = "Something went wrong; check the console."
-        await interaction.followup.send(text, ephemeral=True)
+        else:
+            if await self._is_minimal():
+                text = "Request handled. Open the desktop app to see the details."
+        await out.followup(self.settings, interaction, text, ephemeral=True)
 
     async def _collect_tick(self) -> None:
         now = self._now()
@@ -586,21 +634,35 @@ class SecretaryBot(discord.Client):
             finally:
                 conn.close()
 
+        minimal = await self._is_minimal()
         for kind, text, ids in await asyncio.to_thread(build):
+            if minimal and kind != "login":  # counts only: no title, sender or quote leaves the PC
+                text = messages.build_minimal_alert(kind, len(ids))
             # mark alerted only after this message was sent; a phishing DM has no item buttons
-            await self._dm_owner(text, None if kind == "phish" else item_view(ids))
+            no_buttons = kind == "phish" or (minimal and kind != "login")
+            await self._dm_owner(text, None if no_buttons else item_view(ids))
             await asyncio.to_thread(mark, kind, ids)
 
     async def _digest_tick(self) -> None:
         now = self._now()
+        try:  # network ledger: write the counts every few minutes (the bot's own timer)
+            await asyncio.to_thread(egress.flush_if_due, self.settings.db_path)
+        except Exception as e:  # noqa: BLE001
+            log.error("ledger flush failed: %s", type(e).__name__)
         if self.settings.discord_owner_id == 0:
             return
 
         def build() -> tuple[str | None, str | None]:
             conn = connect(self.settings.db_path)
             try:
-                daily = commands.scheduled_digest(conn, self.settings, now=now, llm=self.llm)
-                weekly = commands.scheduled_weekly(conn, self.settings, now=now, llm=self.llm)
+                minimal = detail_level(conn, self.settings) == "minimal"
+                llm = None if minimal else self.llm  # a minimal digest has no model-written sentence
+                daily = commands.scheduled_digest(conn, self.settings, now=now, llm=llm)
+                weekly = commands.scheduled_weekly(conn, self.settings, now=now, llm=llm)
+                if minimal:
+                    tz = self.settings.tz
+                    daily = messages.build_minimal_digest(conn, now=now, tz=tz) if daily else None
+                    weekly = messages.build_minimal_weekly(conn, now=now, tz=tz) if weekly else None
                 return daily, weekly
             finally:
                 conn.close()

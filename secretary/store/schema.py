@@ -290,6 +290,16 @@ END;
 """
 SCHEMA = SCHEMA + NOTE_CHUNK_DDL
 
+# Network ledger (secretary/safety/egress.py): one aggregated row per hour, process, category, host, port.
+EGRESS_DDL = """
+CREATE TABLE IF NOT EXISTS egress_event (
+  id INTEGER PRIMARY KEY, hour TEXT NOT NULL,      -- UTC hour bucket, e.g. 2026-12-11T09
+  process TEXT NOT NULL, category TEXT NOT NULL, host TEXT NOT NULL, port INTEGER,
+  attempts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(hour, process, category, host, port, blocked));
+"""
+SCHEMA = SCHEMA + EGRESS_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

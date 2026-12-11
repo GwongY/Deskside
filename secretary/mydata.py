@@ -103,7 +103,8 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
     rows = conn.execute(
         """SELECT s.id, s.kind, s.name, COUNT(r.id) AS messages, MIN(r.fetched_at) AS oldest,
                   MAX(r.fetched_at) AS newest, COALESCE(SUM(r.body_text = ?), 0) AS blanked
-           FROM source s LEFT JOIN raw_item r ON r.source_id = s.id GROUP BY s.id ORDER BY s.id""",
+           FROM source s LEFT JOIN raw_item r ON r.source_id = s.id WHERE s.kind != 'decoy'
+           GROUP BY s.id ORDER BY s.id""",
         (RETENTION_PLACEHOLDER,)).fetchall()
     items_by = {r["sid"]: int(r["n"]) for r in conn.execute(
         "SELECT r.source_id AS sid, COUNT(i.id) AS n FROM item i JOIN raw_item r ON r.id = i.raw_item_id "
@@ -181,7 +182,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
         "timetable": timetable,
         "notes": notes,
         "profile_keys": sorted(repo.get_profile(conn)),
-        "setting_keys": sorted(r["key"] for r in conn.execute("SELECT key FROM setting")),
+        "setting_keys": sorted(r["key"] for r in conn.execute("SELECT key FROM setting WHERE key != 'privacy_decoys'")),
         "contacts": [{"address": c["address"], "name": c["name"], "added_at": c["added_at"]}
                      for c in repo.list_contacts(conn)],
         "study_plans": plans,
@@ -197,7 +198,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
-                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning")
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -217,6 +218,11 @@ def build_export(conn: sqlite3.Connection, settings: Settings, vault: Any | None
     Personal details are written raw because the owner asked for the file; note files appear by name only,
     so the file holds no path from this PC."""
     campus = {t: _rows(conn, t) for t in _CAMPUS_TABLES}
+    # the hidden decoy message and its setting are the privacy canary: never part of the owner's data file
+    decoy_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM source WHERE kind = 'decoy'")}
+    campus["source"] = [r for r in campus["source"] if int(r["id"]) not in decoy_ids]
+    campus["raw_item"] = [r for r in campus["raw_item"] if int(r["source_id"]) not in decoy_ids]
+    campus["setting"] = [r for r in campus["setting"] if r["key"] != "privacy_decoys"]
     notes = [{"name": base_name(r["path"]), "title": r["title"], "body": r["body"]}
              for r in conn.execute("SELECT path, title, body FROM note_fts")]
     out: dict[str, Any] = {

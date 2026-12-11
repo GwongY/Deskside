@@ -68,7 +68,7 @@ def test_sandbox_end_to_end(tmp_path: Path, sandbox_env):
 
     from secretary.store import finance_db
     comp = client.get("/api/compliance", headers=PUBLIC).json()
-    failing = {c["id"] for c in comp["checks"] if not c["passed"]}
+    failing = {c["id"] for c in comp["checks"] if c["passed"] is False}
     # without SQLCipher the vault really is plaintext, and the check must say so
     assert failing == (set() if finance_db.sqlcipher_available() else {"DPP4-VAULT"}), failing
 

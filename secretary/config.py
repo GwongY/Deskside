@@ -50,6 +50,11 @@ class Settings(BaseSettings):
 
     discord_bot_token: str = ""  # SECRET: never log
     discord_owner_id: int = 0
+    # Discord is a cloud service. "minimal": proactive DMs carry counts only, no mail-derived text.
+    # The owner's choice in chat / dashboard Settings (setting `discord_detail`) wins over this value.
+    discord_detail: Literal["full", "minimal"] = "full"
+    # Network ledger: block connections to destinations the app has no reason to use (secretary/safety/egress.py).
+    egress_enforce: bool = True
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
 
