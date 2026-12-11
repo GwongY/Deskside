@@ -39,6 +39,29 @@ Rules for Part A:
    週末 → sat-sun, 每日 → daily.
 5. Every change is written with `repo.audit(...)` (cmd_routine already does).
 
+### A2 — profile edits by chat (added 11 Dec)
+
+`UpdateProfileIntent(field, value)` (T1), e.g. "I'm a year 3 BME student", "my GPA is 3.6",
+"我讀緊 Year 2", "add AI and robotics to my interests". "Show my profile" stays read-only.
+
+1. **Fixed field allowlist** (the keys the code reads): `name`, `programme`, `major`, `department`,
+   `degree_level`, `year`, `gpa`, `interests`, `role`, `full_time`, `institution`. Anything else →
+   "I can't store that field" (no write).
+2. **The value must come from the owner's own words**: after the model picks field + value, accept
+   it only if the normalised value appears in the user text (case-insensitive substring; for
+   `year`, a digit 1–6 present in the text; for `full_time`, true/false from words like
+   "full-time/part-time/全職/兼讀"). Otherwise no write, and ask the owner to say it plainly.
+   This stops the model inventing a GPA or a name.
+3. Validate: `gpa` 0–4.3, `year` 1–6, every value ≤ 80 chars, `detect_injection(value)` → reject.
+   `interests` with "add" appends (deduplicated), otherwise replaces.
+4. Reuse `repo.set_profile` + `rescore_all`, `repo.audit(conn, "owner", "profile", {"field": ...})`
+   (log the field name, not the value). Reply: "Saved: year = 3. Opportunity fit scores updated."
+5. Keyword fallback: "my name is …", "I'm year N", "我讀 Year N", "GPA", "major is …" — same
+   verbatim rule. Up to 3 fields in one message.
+
+Tests: "my GPA is 3.6" → saved; model returns gpa 4.0 for "my GPA is good" → refused;
+"set my bank to X" → field refused; value with an injection phrase → refused; audit has no value.
+
 ## Part B — natural language in Discord
 
 `secretary/bot/discord_bot.py` currently has `Intents.none()` + `guilds`, and no `on_message`.
@@ -87,4 +110,4 @@ New `tests/test_chat_settings_intents.py` and `tests/test_discord_nl.py`:
 
 ## Out of scope
 
-Profile edits by chat, `/timetable` upload by chat (file attachment), sending email from Discord.
+`/timetable` upload by chat (file attachment), sending email from Discord.
