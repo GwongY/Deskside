@@ -1,0 +1,114 @@
+"""What an approval card lets out of this PC (docs/PRIVACY_PROOF_SPEC.md C1).
+
+`preview(kind, args, settings)` is plain code over the SAME arguments the approval token signs, so the
+preview cannot differ from what runs. No model, no network, no database. Where the signed arguments do
+not hold the displayed values themselves (the lines of an .ics file, the masked values of a form), the
+caller passes them as `fields`; they come from stored rows, never from model output.
+
+The result is shown on the dashboard card (textContent only) and in the Discord Approve text.
+`warnings` stays an empty list here: the outbound guard (package A) fills it later.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from secretary.config import Settings
+
+_EXPORT_FILE = ("Downloaded to this PC. It leaves only if you import it into a cloud calendar "
+                "(Google/Outlook).")
+_STAYS_FILE = "Nothing is sent anywhere. The file is made on this PC and given to you."
+
+
+def _field(label: str, value: Any) -> dict[str, str]:
+    return {"label": label, "value": value if isinstance(value, str) else str(value)}
+
+
+def _addrs(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(a) for a in value)
+    return str(value or "")
+
+
+def _normalise_fields(fields: Sequence[Any] | None) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for f in fields or []:
+        if isinstance(f, dict):
+            out.append(_field(str(f.get("label", "")), f.get("value", "")))
+        else:
+            label, value = f
+            out.append(_field(str(label), value))
+    return out
+
+
+def _result(destination: str, leaves: bool, fields: list[dict[str, str]], stays: str) -> dict[str, Any]:
+    return {"destination": destination, "leaves_device": leaves, "fields": fields, "stays": stays,
+            "warnings": []}
+
+
+def preview(kind: str, args: dict[str, Any], settings: Settings, *,
+            fields: Sequence[Any] | None = None) -> dict[str, Any]:
+    """`kind` is the approval's action type. `args` are the signed arguments. `fields` (optional) are
+    display rows for kinds whose arguments carry no values (calendar lines, masked form values)."""
+    args = args if isinstance(args, dict) else {}
+    extra = _normalise_fields(fields)
+
+    if kind in ("export_calendar", "export_ics", "export_study_plan"):
+        return _result(_EXPORT_FILE, False, extra,
+                       "Nothing is uploaded. The agent never writes to a calendar itself.")
+
+    if kind == "send_email":
+        email = args.get("email") if isinstance(args.get("email"), dict) else {}
+        sender = str(email.get("from") or settings.outlook_send_account or "your Outlook account")
+        recipients = _addrs(email.get("to")) + (f" (Cc: {_addrs(email.get('cc'))})" if email.get("cc") else "")
+        mode = str(args.get("mode") or settings.email_send_mode)
+        rows = [_field("From", sender), _field("To", _addrs(email.get("to")))]
+        if email.get("cc"):
+            rows.append(_field("Cc", _addrs(email.get("cc"))))
+        rows += [_field("Subject", email.get("subject") or ""), _field("Body", email.get("body") or "")]
+        if mode == "drafts":
+            return _result(f"Saved to the Drafts folder of {sender} in Outlook. Nothing is sent. "
+                           "Outlook may sync that folder to your mailbox server.", False, rows,
+                           "No recipient receives anything until you send the draft yourself.")
+        return _result(f"Sent from {sender} through Outlook to {recipients}.", True, rows,
+                       "Only the fields above go out. No stored mail, LMS text or personal detail is added.")
+
+    if kind in ("draft_email", "stage_draft"):
+        return _result("Nothing is sent; text for you to copy.", False, extra,
+                       "The draft stays on this PC until you paste it into your own mail program.")
+
+    if kind in ("scout_url", "scout_opportunity"):
+        url = str(args.get("bound_url") or "")
+        shown = url or "(no link)"
+        return _result(f"This PC fetches {shown}. That site sees your IP address and this URL, nothing else.",
+                       bool(url), [_field("URL fetched", shown)],
+                       "No cookies, mail text, profile or personal detail is sent with the request.")
+
+    if kind == "fill_form":
+        return _result("A new PDF is downloaded to this PC; it is not stored by the app.", False, extra,
+                       "The filled copy is never uploaded. The model saw field labels only, never your values.")
+
+    if kind in ("forget_data", "export_my_data", "restore_my_data"):
+        return _result("Stays on this PC.", False, extra, _STAYS_FILE if kind == "export_my_data"
+                       else "This only changes data stored on this PC. Nothing is sent anywhere.")
+
+    # An action type this module does not know is shown as leaving, so a new kind cannot look harmless.
+    return _result(f"Unknown action '{kind}': check the card before approving.", True, extra,
+                   "I could not tell what this action sends.")
+
+
+def preview_text(pv: dict[str, Any], *, max_fields: int = 6, max_value: int = 120) -> str:
+    """The same preview as plain text, for the Discord Approve message (the caller defangs it)."""
+    head = "Leaves this device" if pv.get("leaves_device") else "Stays on this PC"
+    lines = [f"{head}: {pv.get('destination', '')}"]
+    fields = pv.get("fields") or []
+    for f in fields[:max_fields]:
+        value = " ".join(str(f.get("value", "")).split())
+        lines.append(f"- {f.get('label', '')}: {value[:max_value]}{'...' if len(value) > max_value else ''}")
+    if len(fields) > max_fields:
+        lines.append(f"- ... and {len(fields) - max_fields} more")
+    if pv.get("stays"):
+        lines.append(str(pv["stays"]))
+    for w in pv.get("warnings") or []:
+        lines.append(f"Warning: {w}")
+    return "\n".join(lines)

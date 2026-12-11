@@ -218,6 +218,11 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .item .q { grid-column: 1 / -1; font-size: 16px; color: var(--text2); overflow-wrap: anywhere; }
 .item .tag { grid-column: 1 / -1; justify-self: start; margin: 4px 0; }
 .item.bad > span:first-child { color: var(--danger); }
+.leaves { margin: 10px 0 0; padding: 12px 14px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); background: var(--field); }
+.leaves.out { box-shadow: inset 0 0 0 2px var(--warn, #b45309); }
+.leaves-head { font-weight: 600; }
+.leaves-dest { overflow-wrap: anywhere; margin: 2px 0 6px; }
+.leaves .fields dd { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
 .plan { margin: 6px 0 0; padding: 14px 16px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .typing { display: flex; gap: 6px; padding: 8px 2px; }
 .typing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text2); animation: blink 1s infinite; }
@@ -1693,6 +1698,20 @@ function genericCard(name, d) {
   return c;
 }
 
+function leavesBox(pv) {  // "Leaves this device" / "Stays on this PC"; every value is untrusted: textContent only
+  var b = el('div', 'leaves ' + (pv.leaves_device ? 'out' : 'in'));
+  b.appendChild(el('div', 'leaves-head', pv.leaves_device ? 'Leaves this device' : 'Stays on this PC'));
+  b.appendChild(el('div', 'leaves-dest', String(pv.destination || '')));
+  var fs = Array.isArray(pv.fields) ? pv.fields : [];
+  if (fs.length) {
+    var dl = el('dl', 'fields');
+    fs.slice(0, 60).forEach(function (f) { dl.appendChild(el('dt', null, String(f.label || ''))); dl.appendChild(el('dd', null, String(f.value == null ? '' : f.value))); });
+    b.appendChild(dl);
+  }
+  if (pv.stays) b.appendChild(el('div', 'muted small', String(pv.stays)));
+  (Array.isArray(pv.warnings) ? pv.warnings : []).forEach(function (w) { b.appendChild(el('div', 'warnline', String(w))); });
+  return b;
+}
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
   var isForm = d.action_type === 'fill_form';
@@ -1710,6 +1729,7 @@ function approvalCard(d) {
     (d.warnings || []).forEach(function (w) { r.appendChild(el('div', 'warnline', w)); });  // outbound guard notes
     r.appendChild(el('div', 'draft', em.body || ''));
   }
+  if (d.preview && typeof d.preview === 'object') r.appendChild(leavesBox(d.preview));
   var det = [];
   if (d.arguments && d.arguments.bound_url) det.push('Exact link: ' + d.arguments.bound_url);
   if (d.expires_at) det.push('Expires ' + new Date(d.expires_at * 1000).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}));  // Unix seconds from the approval broker
@@ -2616,7 +2636,45 @@ function loadMyData(host) {
           });
         }});
     };
-    act.appendChild(ex); act.appendChild(wp); body.appendChild(act);
+    // restore from an export file: choose a file -> counts card (what it holds, what stays out) -> Approve
+    var rs = btn('Restore from a file'), pick = document.createElement('input');
+    pick.type = 'file'; pick.accept = '.json,.zip,application/json,application/zip'; pick.style.display = 'none';
+    rs.onclick = function () { pick.value = ''; pick.click(); };
+    pick.onchange = function () {
+      var f = pick.files && pick.files[0]; if (!f) return;
+      say('Reading ' + f.name + '...');
+      f.arrayBuffer().then(function (buf) {
+        var OCT = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1'};
+        return fetch('/api/my-data/restore/preview', {method: 'POST', headers: OCT, body: buf}).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            if (!r.ok) { say(typeof j.detail === 'string' ? j.detail : 'That file cannot be restored (HTTP ' + r.status + ').'); return; }
+            say('');
+            var p = j.plan || {}, pv = j.preview || {}, lines = [p.counts_line ? 'This file holds: ' + p.counts_line + '.' : ''];
+            if (p.exported_at) lines.push('Exported at ' + p.exported_at + '.');
+            if (p.notes_skipped) lines.push('The notes index (' + p.notes_skipped + ' entries) is not restored; it is rebuilt from your folder.');
+            if (p.vault && !p.vault_available) lines.push('The private vault is closed, so its rows will be skipped.');
+            if (p.ignored_tables && p.ignored_tables.length) lines.push('Ignored: ' + p.ignored_tables.join(', ') + '.');
+            var cols = Object.keys(p.dropped_columns || {});
+            if (cols.length) lines.push('Ignored columns: ' + cols.map(function (t) { return t + ' (' + p.dropped_columns[t].join(', ') + ')'; }).join('; ') + '.');
+            lines.push((pv.destination || 'Stays on this PC.') + ' Restore works on a fresh start and cannot be undone.');
+            var ack = false;
+            confirmBox(body, {title: 'Restore from ' + f.name + '?', lines: lines.filter(Boolean), label: 'Approve restore',
+              onConfirm: function () {
+                var h = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1', 'X-Restore-Token-Id': j.token_id, 'X-Restore-Signature': j.signature};
+                if (ack) h['X-Diff-Acknowledged'] = '1';
+                return fetch('/api/my-data/restore', {method: 'POST', headers: h, body: buf}).then(function (r2) {
+                  return r2.json().catch(function () { return {}; }).then(function (b) {
+                    if (r2.status === 428) { ack = true; return {httpOk: false, message: 'That was very quick. Read the counts, then press Approve restore again.'}; }
+                    if (!r2.ok) return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Not restored (HTTP ' + r2.status + ').'};
+                    say(b.message || 'Restored.'); render(); return {httpOk: true};
+                  });
+                });
+              }});
+          });
+        });
+      }).catch(function (e) { say('Could not read that file: ' + e.message); });
+    };
+    act.appendChild(ex); act.appendChild(rs); act.appendChild(wp); act.appendChild(pick); body.appendChild(act);
   }
 
   function render() {

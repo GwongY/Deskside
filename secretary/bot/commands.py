@@ -20,8 +20,9 @@ from secretary.pipeline.opportunities import (
     rank_opportunities_with_eligibility,
     rescore_all,
 )
-from secretary.safety import outbound
-from secretary.safety.allowlist import is_allowed_url
+from secretary.safety import outbound, outbound_preview
+from secretary.safety.allowlist import is_allowed_url, normalize_url
+from secretary.safety.outbound_preview import preview_text
 from secretary.store import repo
 
 URGENT_WITHIN = timedelta(hours=48)
@@ -138,7 +139,9 @@ def cmd_scout(
     msg = (
         f"This link came from an email and has not been checked. "
         f"Opening it tells the sender you read the mail.\n"
-        f"Opportunity #{opp_id}: {messages.esc(opp.name)}"
+        f"Opportunity #{opp_id}: {messages.esc(opp.name)}\n\n"
+        + preview_text(outbound_preview.preview(
+            "scout_url", {"bound_url": normalize_url(opp.official_url)}, settings))
     )
     return msg, action_id
 

@@ -35,6 +35,7 @@ from secretary.chat.intents import (
 )
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
+from secretary.safety.outbound_preview import preview_text
 from secretary.safety.personal_detail import contains_hkid_pattern, detect_personal_details
 from secretary.safety.approval_token import (
     ApprovalBroker,
@@ -321,7 +322,9 @@ class NaturalChat:
             diff = await self.chat.describe_t2_target(parsed, target)
             proposal = self.broker.propose(action_type=parsed.intent, target=target,
                                            arguments=intent_dict, diff_summary=diff)
-            return Reply(f"{say('staged', lang)}\n\n{messages.fit_message(proposal.diff_summary, 1500)}",
+            prev = await self.chat.preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+            return Reply(f"{say('staged', lang)}\n\n{messages.fit_message(proposal.diff_summary, 1500)}"
+                         f"\n\n{preview_text(prev)}",
                          view=ApprovalView(self, proposal, lang))
 
         if isinstance(parsed, AskNotesIntent):

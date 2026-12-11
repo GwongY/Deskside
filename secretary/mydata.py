@@ -14,8 +14,12 @@ Rules this module keeps:
 from __future__ import annotations
 
 import base64
+import binascii
+import hashlib
+import hmac
 import io
 import json
+import posixpath
 import re
 import sqlite3
 import zipfile
@@ -284,6 +288,289 @@ def record_export(conn: sqlite3.Connection, *, size: int, zipped: bool, counts: 
     repo.append_audit_chain(conn, run_id=f"export-{action_id}", node_name="export_my_data", tier="T1",
                             status="ok", now=now)
     return action_id
+
+
+# ---------------------------------------------------------------------------------------------------
+# 2b. Restore (docs/PRIVACY_PROOF_SPEC.md C2)
+# ---------------------------------------------------------------------------------------------------
+
+RESTORE_MAX_FILE_BYTES = 200 * 1024 * 1024
+RESTORE_MAX_UNZIPPED_BYTES = 500 * 1024 * 1024
+RESTORE_WORD = "RESTORE"
+RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, then use Delete everything, "
+                     "then restore.")
+# Parents before children, so the foreign keys hold at every insert.
+_RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
+                  "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning")
+_LOG_TABLES = ("audit", "audit_chain", "run_log")  # history: kept, the file's rows go first
+_KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback"})  # keyed rows: the file wins
+_VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files")  # must be empty before a restore
+_SEALED = ("transactions", "bills", "anomalies")
+_NO_ID_REINSERT = ("audit", "run_log")
+
+
+class RestoreError(ValueError):
+    """The restore cannot go ahead. The text is a fixed, owner-facing sentence (never file contents)."""
+
+
+@dataclass
+class RestorePlan:
+    sha256: str
+    size_bytes: int
+    exported_at: str | None
+    data_label: str | None
+    counts: dict[str, int]
+    ignored_tables: list[str] = field(default_factory=list)
+    dropped_columns: dict[str, list[str]] = field(default_factory=dict)
+    vault: dict[str, int] | None = None  # row counts the file holds for the vault, None when it has none
+    vault_available: bool = False
+    notes_skipped: int = 0
+
+    def counts_line(self) -> str:
+        parts = [f"{n} {t.replace('_', ' ')}" for t, n in self.counts.items() if n]
+        if self.vault:
+            parts += [f"{n} vault {t.replace('_', ' ')}" for t, n in self.vault.items() if n]
+        return ", ".join(parts) if parts else "nothing"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"sha256": self.sha256, "size_bytes": self.size_bytes, "exported_at": self.exported_at,
+                "data_label": self.data_label, "counts": self.counts, "counts_line": self.counts_line(),
+                "ignored_tables": self.ignored_tables, "dropped_columns": self.dropped_columns,
+                "vault": self.vault, "vault_available": self.vault_available,
+                "notes_skipped": self.notes_skipped}
+
+
+def _unpack(file_bytes: bytes) -> bytes:
+    if len(file_bytes) > RESTORE_MAX_FILE_BYTES:
+        raise RestoreError("That file is larger than 200 MB, so it is not a file this app made.")
+    if not file_bytes[:4] == b"PK\x03\x04":
+        return file_bytes
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except zipfile.BadZipFile as exc:
+        raise RestoreError("That zip file is damaged, so nothing was restored.") from exc
+    infos = zf.infolist()
+    if len(infos) != 1:
+        raise RestoreError("The zip must hold exactly one .json file, so nothing was restored.")
+    info = infos[0]
+    name = info.filename
+    if (info.is_dir() or name != posixpath.basename(name) or "\\" in name or ".." in name or ":" in name
+            or name.startswith("/") or not name.lower().endswith(".json") or info.flag_bits & 0x1):
+        raise RestoreError("The zip holds a file name this app does not accept, so nothing was restored.")
+    if info.file_size > RESTORE_MAX_UNZIPPED_BYTES:
+        raise RestoreError("The file inside the zip is larger than 500 MB, so nothing was restored.")
+    try:
+        with zf.open(info) as f:
+            raw = f.read(RESTORE_MAX_UNZIPPED_BYTES + 1)
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
+        raise RestoreError("That zip file is damaged, so nothing was restored.") from exc
+    if len(raw) > RESTORE_MAX_UNZIPPED_BYTES:
+        raise RestoreError("The file inside the zip is larger than 500 MB, so nothing was restored.")
+    return raw
+
+
+def _load_export(file_bytes: bytes) -> dict[str, Any]:
+    raw = _unpack(file_bytes)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise RestoreError("That file is not a My data export (it is not valid JSON).") from exc
+    if not isinstance(data, dict) or data.get("format") != "campus-secretary-my-data":
+        raise RestoreError("That file is not a My data export from this app.")
+    if data.get("version") != 1 or isinstance(data.get("version"), bool):
+        raise RestoreError("That export has a version this app cannot restore.")
+    if not isinstance(data.get("campus"), dict):
+        raise RestoreError("That export has no campus data section.")
+    return data
+
+
+def _cell(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, dict) and set(value) == {"base64"} and isinstance(value["base64"], str):
+        try:
+            return base64.b64decode(value["base64"], validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise RestoreError("The file holds a damaged binary value, so nothing was restored.") from exc
+    raise RestoreError("The file holds a value this app does not understand, so nothing was restored.")
+
+
+def _clean_rows(conn: Any, table: str, rows: Any, dropped: dict[str, list[str]]) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        raise RestoreError("The file is malformed, so nothing was restored.")
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}  # table is from a fixed tuple
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            raise RestoreError("The file is malformed, so nothing was restored.")
+        unknown = sorted(str(k) for k in r if k not in cols)
+        if unknown:
+            dropped.setdefault(table, [])
+            dropped[table] = sorted(set(dropped[table]) | set(unknown))
+        out.append({k: _cell(v) for k, v in r.items() if k in cols})
+    return out
+
+
+@dataclass
+class _Prepared:
+    plan: RestorePlan
+    campus: dict[str, list[dict[str, Any]]]
+    vault_rows: dict[str, list[dict[str, Any]]]
+    details: dict[str, str]
+
+
+def _prepare(conn: Any, vault: Any | None, file_bytes: bytes) -> _Prepared:
+    data = _load_export(file_bytes)
+    allowed = set(_CAMPUS_TABLES)
+    ignored = sorted(str(t)[:60] for t in data["campus"] if t not in allowed)
+    dropped: dict[str, list[str]] = {}
+    campus = {t: _clean_rows(conn, t, data["campus"].get(t, []), dropped) for t in _RESTORE_ORDER
+              if t in data["campus"]}
+    vrows: dict[str, list[dict[str, Any]]] = {}
+    details: dict[str, str] = {}
+    vault_counts: dict[str, int] | None = None
+    v = data.get("vault")
+    if v is not None:
+        if not isinstance(v, dict):
+            raise RestoreError("The file is malformed, so nothing was restored.")
+        ignored += sorted(f"vault.{str(t)[:50]}" for t in v if t not in _VAULT_TABLES and t != "personal_details")
+        pd = v.get("personal_details", {})
+        if not isinstance(pd, dict):
+            raise RestoreError("The file is malformed, so nothing was restored.")
+        for k, val in pd.items():
+            if k not in personal_detail.KEYS or not isinstance(val, str):
+                ignored.append("vault.personal_details")
+                continue
+            try:
+                personal_detail.validate(k, val)
+            except personal_detail.PersonalDetailError as exc:
+                raise RestoreError("A personal detail in the file is not valid, so nothing was restored.") from exc
+            details[k] = val
+        for t in _VAULT_TABLES:
+            if t not in v:
+                continue
+            if vault is not None:
+                vrows[t] = _clean_rows(vault, t, v[t], dropped)
+            elif isinstance(v[t], list):
+                vrows[t] = [{k: _cell(x) for k, x in r.items()} for r in v[t] if isinstance(r, dict)]
+            else:
+                raise RestoreError("The file is malformed, so nothing was restored.")
+        vault_counts = {"personal_details": len(details), **{t: len(r) for t, r in vrows.items()}}
+    plan = RestorePlan(
+        sha256=hashlib.sha256(file_bytes).hexdigest(), size_bytes=len(file_bytes),
+        exported_at=str(data.get("exported_at")) if data.get("exported_at") else None,
+        data_label=str(data.get("data_label")) if data.get("data_label") else None,
+        counts={t: len(r) for t, r in campus.items()}, ignored_tables=sorted(set(ignored)),
+        dropped_columns=dropped, vault=vault_counts, vault_available=vault is not None,
+        notes_skipped=len(data["notes_index"]) if isinstance(data.get("notes_index"), list) else 0)
+    return _Prepared(plan, campus, vrows, details)
+
+
+def _assert_fresh(conn: Any, vault: Any | None, prep: _Prepared) -> None:
+    for t in _RESTORE_ORDER:
+        if t in _LOG_TABLES or t in _KEY_TABLES or t == "source":
+            continue
+        if conn.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() is not None:
+            raise RestoreError(RESTORE_NOT_FRESH)
+    if vault is not None and prep.vault_rows:
+        for t in _VAULT_ROW_TABLES:
+            if t in prep.vault_rows and vault.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() is not None:
+                raise RestoreError(RESTORE_NOT_FRESH)
+
+
+def plan_restore(conn: sqlite3.Connection, file_bytes: bytes, *, vault: Any | None = None) -> RestorePlan:
+    """Validate an export file (JSON or zip) and say what restoring it would do. Writes nothing.
+    Raises RestoreError with a fixed sentence when the file or this database cannot take a restore."""
+    prep = _prepare(conn, vault, file_bytes)
+    _assert_fresh(conn, vault, prep)
+    return prep.plan
+
+
+def _insert(conn: Any, table: str, row: dict[str, Any], *, replace: bool = False) -> None:
+    cols = list(row)
+    if not cols:
+        return
+    verb = "INSERT OR REPLACE" if replace else "INSERT"
+    conn.execute(f"{verb} INTO {table} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                 [row[c] for c in cols])
+
+
+def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: bytes, *, expected_sha256: str,
+                    now: datetime) -> dict[str, Any]:
+    """Put an approved export back into a fresh database, in one transaction (ids kept).
+
+    Run only after the signed token over `expected_sha256` was verified. The notes search index is not
+    restored (it is rebuilt from the folder on the next collect). Writes one audit row and one chain row."""
+    if not hmac.compare_digest(hashlib.sha256(file_bytes).hexdigest(), str(expected_sha256)):
+        raise RestoreError("This is not the file you approved, so nothing was restored.")
+    prep = _prepare(conn, vault, file_bytes)
+    _assert_fresh(conn, vault, prep)
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    vault_open = False
+    try:
+        old = {t: [dict(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY id")] for t in _LOG_TABLES}
+        for t in _LOG_TABLES:
+            conn.execute(f"DELETE FROM {t}")
+        conn.execute("DELETE FROM source")  # empty shells only: _assert_fresh found no raw_item
+        for t in _RESTORE_ORDER:
+            for row in prep.campus.get(t, []):
+                _insert(conn, t, row, replace=t in _KEY_TABLES)
+        # rows made on the fresh database (a wipe receipt, say) go after the restored history
+        for t in _NO_ID_REINSERT:
+            for row in old[t]:
+                row.pop("id", None)
+                _insert(conn, t, row)
+        for row in old["audit_chain"]:
+            prev = conn.execute("SELECT entry_hash FROM audit_chain ORDER BY id DESC LIMIT 1").fetchone()
+            prev_hash = str(prev["entry_hash"]) if prev else repo.GENESIS_HASH
+            row.pop("id", None)
+            row["prev_hash"] = prev_hash
+            row["entry_hash"] = repo.compute_audit_entry_hash(
+                prev_hash, run_id=row["run_id"], node_name=row["node_name"], tier=row["tier"],
+                model_id=row["model_id"], latency_ms=int(row["latency_ms"]), status=row["status"],
+                error_type=row["error_type"], created_at=row["created_at"])
+            _insert(conn, "audit_chain", row)
+        if vault is not None and (prep.vault_rows or prep.details):
+            if vault.in_transaction:
+                vault.commit()
+            vault.execute("BEGIN IMMEDIATE")
+            vault_open = True
+            for t in _VAULT_ROW_TABLES:
+                for row in prep.vault_rows.get(t, []):
+                    if t in _SEALED and isinstance(row.get("evidence_quote"), str):
+                        row["evidence_quote"] = finance_db.seal(row["evidence_quote"])  # this PC's key
+                    _insert(vault, t, row)
+            for row in prep.vault_rows.get("finance_audit", []):
+                row.pop("id", None)
+                _insert(vault, "finance_audit", row)
+            for k, val in prep.details.items():
+                finance_db.set_personal_detail(vault, k, val, now)  # validated above; commits the vault
+            vault.commit()
+            vault_open = False
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        if vault_open:
+            vault.rollback()
+        if isinstance(exc, RestoreError):
+            raise
+        raise RestoreError("The file did not fit this version of the app, so nothing was restored.") from exc
+    plan = prep.plan
+    vault_restored = bool(vault is not None and plan.vault)
+    detail = {"rows": sum(plan.counts.values()), "tables": {t: n for t, n in plan.counts.items() if n},
+              "vault_rows": sum(n for t, n in (plan.vault or {}).items()) if vault_restored else 0,
+              "ignored_tables": plan.ignored_tables[:20], "sha256": plan.sha256[:16]}
+    repo.audit(conn, "owner", "my_data_restore", detail, now=now)
+    repo.append_audit_chain(conn, run_id=f"restore-{plan.sha256[:12]}", node_name="my_data_restore", tier="T2",
+                            status="ok", now=now)
+    return {"counts": plan.counts, "vault": plan.vault if vault_restored else None,
+            "vault_skipped": bool(plan.vault) and not vault_restored, "ignored_tables": plan.ignored_tables,
+            "dropped_columns": plan.dropped_columns, "notes_skipped": plan.notes_skipped,
+            "message": f"Restored: {plan.counts_line()}. Your notes index is rebuilt from your folder on the "
+                       "next collect."}
 
 
 # ---------------------------------------------------------------------------------------------------
