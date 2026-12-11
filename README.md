@@ -217,7 +217,47 @@ by typing `DELETE`. Saying "forget everything from X" in chat shows an Approve c
 go. The export is available in the app only, never in Discord.
 
 **What I did** is a timeline, newest first, with each line marked Agent or You ("what did you do
-today?"). It holds counts and ids, not mail text.
+today?"). It holds counts and ids, not mail text. Your lines end with what caused them, e.g. "— you
+said “done with lab 4” (chat)" or "(Discord /done)". Your own changes (done, snooze, date fix, kept
+date, mute, lists, profile, effort, study block, "This is fine") have an **Undo** button for 7 days,
+and "undo that" / "還原" in chat undoes the newest one from the last 10 minutes. Undo refuses if the
+thing changed again since. Files and emails can't be undone, and the line says so.
+
+**Restore from a file** (My data) puts an export back into a fresh start: export, Delete everything,
+then restore. You see the counts first and approve once. `secretary restore FILE` does the same
+from the command line (type `RESTORE`; the dashboard and bot must be stopped).
+
+## Check this, and what the model saw
+
+A deadline the agent is unsure about gets a **Check this** badge with the reasons: the date was worked
+out from words like "next Friday", no time was given, the only source is a student society or unknown
+sender, low model confidence, sources disagree, the mail has a warning, or a lower-ranked source moved
+it. The digest marks those lines "(check)", and chat answers start with "I'm not sure about this one".
+In the source panel, **What the model saw** shows the exact instructions and wrapped message, rebuilt
+with the same code the pipeline uses (the model never saw your vault, contacts or other mail).
+
+## Privacy report and the network ledger
+
+The app counts every network connection it makes, whichever library opens it, and **blocks any
+destination it has no reason to use** (`EGRESS_ENFORCE=true`, the default). Allowed: this PC (the
+model, Chrome, the dashboard), Discord and Gmail only when set up, and a link you approved for a few
+minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--selftest]`) shows:
+
+- the ledger [Real]: connections per destination, and unexpected ones (should be 0);
+- every way data can leave this PC and whether it is on;
+- static checks (local model, loopback-only dashboard, no remote files in the page, vault encrypted);
+- an offline self-test [Simulated]: the main features run on a temporary copy of simulated data with
+  the network blocked, plus a control connection that must be blocked (otherwise the result says the
+  counts prove nothing).
+
+Every Discord message, approved email and link check also passes the **outbound guard**: it holds
+back anything containing one of your saved personal details, an HKID / phone / card number, or a
+planted decoy value (a hidden fake record no real message would quote). For an email you approve,
+your own details are a warning on the card; a decoy always blocks. Approval cards show a **Leaves this
+device / Stays on this PC** box with exactly what goes where.
+
+**Discord minimal mode** ("discord minimal", "Discord 只講數字", or Settings): Discord stores what the
+bot sends, so in minimal mode alerts and replies carry counts only, no titles, senders or quotes.
 
 ## Message warnings
 
