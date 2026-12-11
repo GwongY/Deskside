@@ -70,8 +70,12 @@ def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
     summary = None
     if llm is not None and settings.llm_digest_summary and not repo.is_paused(conn):
         summary = briefing.write_summary(llm, briefing.collect_facts(conn, now=now, tz=settings.tz))
+    from secretary.pipeline import study_flow
+
     return messages.build_digest(conn, now=now, tz=settings.tz, paused=repo.is_paused(conn),
-                                 routine=prefs.load_routine(conn, settings), summary=summary)
+                                 routine=prefs.load_routine(conn, settings), summary=summary,
+                                 study_lines=study_flow.today_lines(conn, settings, now=now),
+                                 replan_notice=study_flow.replan_notice(conn))
 
 
 def cmd_weekly(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
@@ -380,27 +384,93 @@ def cmd_plan(
     settings: Settings,
     *,
     now: datetime,
-    days: int = 14,
+    days: int = 7,
     timetable_ics: bytes | None = None,
 ) -> str:
-    from secretary.pipeline.plan import compute_workload_plan, parse_timetable_ics
+    """Propose a study plan (T0: stored on this PC, nothing exported). An attached timetable is
+    saved first. Export it with /planexport, which is the owner's approval (T2)."""
+    from secretary.pipeline import study_flow
+    from secretary.pipeline.plan import compute_workload_plan
 
-    end = now + timedelta(days=days)
-    rows = repo.items_due_between(conn, start=now, end=end)
-    items = [
-        {
-            "id": r["id"],
-            "title": r["title"],
-            "course": r["course"],
-            "due_at": datetime.fromisoformat(r["due_at"]).astimezone(settings.tz),
-            "weight": r["weight"],
-        }
-        for r in rows
-        if r["type"] == "deadline"
-    ]
-    busy_slots = parse_timetable_ics(timetable_ics, start_dt=now, days=days) if timetable_ics else None
-    plan_report = compute_workload_plan(items, start_dt=now, days=days, busy_slots=busy_slots)
-    return messages.build_plan_report(plan_report, tz=settings.tz)
+    notes: list[str] = []
+    if timetable_ics is not None:
+        try:
+            notes.append(study_flow.save_timetable_upload(conn, settings, timetable_ics, now=now))
+        except ValueError as exc:
+            notes.append(f"Timetable not saved: {exc}.")
+    plan_id = study_flow.propose(conn, settings, now=now, days=days)
+    view = study_flow.plan_view(conn, settings, plan_id)
+    lines = [f"**Study plan #{plan_id}**", *notes, messages.esc(study_flow.plan_text(view))]
+    items = [{"title": i["title"], "course": i["course"],
+              "due_at": datetime.fromisoformat(i["due_at"]).astimezone(settings.tz)} for i in view["items"]]
+    clashes = compute_workload_plan(items, start_dt=now, days=days)["clashes"] if items else []
+    lines += [messages.esc(c) for c in clashes]
+    if any(b["status"] == "planned" for b in view["blocks"]):
+        lines.append(f"Add it to your calendar with `/planexport plan:{plan_id}`.")
+    return "\n".join(lines)
+
+
+def cmd_plan_export(conn: sqlite3.Connection, settings: Settings, plan_id: int, *,
+                    now: datetime) -> tuple[str, str | None, bytes | None]:
+    """T2: the owner's own /planexport command approves the plan he was shown. Refused if anything
+    it was built from changed since."""
+    from secretary.pipeline import study_flow
+
+    plan = repo.get_study_plan(conn, plan_id)
+    if plan is None:
+        return f"No study plan #{plan_id}. Make one with /plan.", None, None
+    try:
+        filename, ics = study_flow.approve(conn, settings, plan_id=plan_id, signed_hash=plan["inputs_hash"],
+                                           now=now, approval_token_id=f"discord-planexport-{plan_id}")
+    except study_flow.StudyPlanError as exc:
+        return str(exc), None, None
+    return ("Open the file to add the study blocks to your calendar. Importing a newer plan later "
+            "updates the same events."), filename, ics
+
+
+def cmd_study_block(conn: sqlite3.Connection, block_id: int, *, now: datetime, skip: bool = False) -> str:
+    row = repo.get_study_block(conn, block_id)
+    if row is None:
+        return f"No study block #{block_id}."
+    status = "skipped" if skip else "done"
+    if not repo.set_study_block_status(conn, block_id, status, now=now):
+        return f"Study block #{block_id} is already {row['status']}."
+    label = messages.esc((f"[{row['course']}] " if row["course"] else "") + row["title"])
+    if skip:
+        return f"Skipped block #{block_id} ({label}). Run /plan to fit the time back in."
+    return f"Block #{block_id} ({label}) is done."
+
+
+def cmd_effort(conn: sqlite3.Connection, item_id: int, hours: float | None, *, now: datetime) -> str:
+    if hours is not None and not 0.5 <= hours <= 60:
+        return "Hours must be 0.5 to 60."
+    if not repo.set_item_effort(conn, item_id, None if hours is None else round(hours * 2) / 2):
+        return f"No active item #{item_id}."
+    repo.mark_study_plan_stale(conn, now=now, item_id=item_id)
+    if hours is None:
+        return f"#{item_id} is back to the estimated study time. Run /plan to re-plan."
+    return f"#{item_id} needs about {round(hours * 2) / 2:g} h of study. Run /plan to re-plan."
+
+
+def cmd_studyprefs(conn: sqlite3.Connection, *, now: datetime, window: str | None = None,
+                   days: str | None = None, max_hours: float | None = None,
+                   prefer: str | None = None) -> str:
+    """View or change the study settings. window looks like 09:00-22:00."""
+    start = end = None
+    if window:
+        parts = window.replace("–", "-").split("-")
+        if len(parts) != 2:
+            return "Window looks like 09:00-22:00."
+        start, end = parts[0].strip(), parts[1].strip()
+    if not any([window, days, max_hours, prefer]):
+        return prefs.describe_study_prefs(prefs.load_study_prefs(conn))
+    try:
+        new = prefs.update_study_prefs(conn, window_start=start, window_end=end, days=days,
+                                       max_hours_per_day=max_hours, prefer=prefer)
+    except ValueError as exc:
+        return f"Not changed: {exc}."
+    repo.mark_study_plan_stale(conn, now=now)
+    return f"Saved. {prefs.describe_study_prefs(new)}"
 
 
 def cmd_search(conn: sqlite3.Connection, query: str, *, tz: ZoneInfo) -> str:
@@ -428,9 +498,10 @@ def cmd_audit(conn: sqlite3.Connection, item_id: int, *, tz: ZoneInfo) -> str:
 def cmd_export(
     conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 14
 ) -> tuple[str, str | None, bytes | None]:
-    """T2 owner-commanded 14-day calendar export pack (.ics)."""
+    """T2 owner-commanded calendar pack: deadlines in the next `days` days, plus the future blocks
+    of the approved study plan. Stable UIDs, so importing it again updates instead of duplicating."""
     from secretary.pipeline.actions import item_ics
-    from secretary.pipeline.plan import compute_workload_plan, export_study_blocks_ics
+    from secretary.pipeline.study_plan import IcsEntry, study_plan_ics
 
     end = now + timedelta(days=days)
     rows = repo.items_due_between(conn, start=now, end=end)
@@ -438,36 +509,32 @@ def cmd_export(
     if not deadlines:
         return f"Nothing due in the next {days} days to export.", None, None
 
-    items_for_plan = [
-        {
-            "id": r["id"],
-            "title": r["title"],
-            "course": r["course"],
-            "due_at": datetime.fromisoformat(r["due_at"]).astimezone(settings.tz),
-            "weight": r["weight"],
-        }
-        for r in deadlines
-    ]
-    plan_report = compute_workload_plan(items_for_plan, start_dt=now, days=days)
-    # Build multi-event ICS combining deadlines + suggested prep blocks
-    study_ics = export_study_blocks_ics(plan_report["suggested_blocks"], now=now).decode("utf-8")
     events: list[str] = []
     for r in deadlines:
         single = item_ics(
-            item_id=int(r["id"]),
-            title=r["title"],
-            course=r["course"],
-            due_at=datetime.fromisoformat(r["due_at"]),
-            time_known=bool(r["time_known"]),
-            evidence_quote=r["evidence_quote"],
-            now=now,
+            item_id=int(r["id"]), title=r["title"], course=r["course"],
+            due_at=datetime.fromisoformat(r["due_at"]), time_known=bool(r["time_known"]),
+            evidence_quote=r["evidence_quote"], now=now,
         ).decode("utf-8")
         if "BEGIN:VEVENT" in single and "END:VEVENT" in single:
             ev = single.split("BEGIN:VEVENT", 1)[1].split("END:VEVENT", 1)[0]
             events.append("BEGIN:VEVENT" + ev + "END:VEVENT")
-    if "BEGIN:VEVENT" in study_ics:
-        ev_block = study_ics.split("BEGIN:VEVENT", 1)[1].rsplit("END:VEVENT", 1)[0]
-        events.append("BEGIN:VEVENT" + ev_block + "END:VEVENT")
+    blocks = 0
+    plan = repo.approved_study_plan(conn)
+    if plan is not None:
+        entries = []
+        for b in repo.study_blocks(conn, int(plan["id"])):
+            start = datetime.fromisoformat(b["start_at"])
+            if b["status"] in ("planned", "stale") and start >= now:  # stale = still in the calendar
+                course = f"[{b['course']}] " if b["course"] else ""
+                entries.append(IcsEntry(uid=b["uid"], sequence=int(b["ics_sequence"]), start=start,
+                                        end=datetime.fromisoformat(b["end_at"]),
+                                        summary=f"Study: {course}{b['title']}"))
+        if entries:
+            blocks = len(entries)
+            text = study_plan_ics(entries, now=now).decode("utf-8")
+            body = text.split("METHOD:PUBLISH\r\n", 1)[1].rsplit("END:VCALENDAR", 1)[0].rstrip("\r\n")
+            events.append(body)
 
     pack = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Campus Secretary Agent//EN\r\nCALSCALE:GREGORIAN\r\n"
@@ -475,10 +542,14 @@ def cmd_export(
         + "\r\nEND:VCALENDAR\r\n"
     ).encode("utf-8")
     action_id = repo.create_action(
-        conn, kind="export_ics", payload={"days": days, "count": len(deadlines)}, proposed_at=now
+        conn, kind="export_ics", payload={"days": days, "count": len(deadlines), "study_blocks": blocks},
+        proposed_at=now,
     )
-    repo.decide_action(conn, action_id, "approved", decided_at=now, result="14-day pack exported")
-    return f"Exported {len(deadlines)} deadline(s) + study blocks for the next {days} days.", f"campus-next-{days}d.ics", pack
+    repo.decide_action(conn, action_id, "approved", decided_at=now, result=f"{days}-day pack exported")
+    text = f"Exported {len(deadlines)} deadline(s) for the next {days} days"
+    text += (f", plus {blocks} study block(s) from your approved plan." if blocks
+             else ". No approved study plan yet: make one with /plan.")
+    return text, f"campus-next-{days}d.ics", pack
 
 
 def cmd_fix_date(

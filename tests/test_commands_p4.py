@@ -94,8 +94,28 @@ def test_cmd_plan(tmp_path):
         )
 
         plan_text = commands.cmd_plan(conn, settings, now=now, days=14)
-        assert "**Workload Plan" in plan_text
-        assert "Clash" in plan_text
-        assert "Prep: Lab Report 2" in plan_text
+        assert "**Study plan #1**" in plan_text
+        assert "Clash" in plan_text                       # deadlines within 36 h are still flagged
+        assert "Lab Report 2" in plan_text and "Anatomy Quiz 3" in plan_text
+        assert "/planexport plan:1" in plan_text
+        assert repo.get_study_plan(conn, 1)["status"] == "proposed"
+
+        msg, fname, data = commands.cmd_plan_export(conn, settings, 1, now=now)
+        assert fname == "study-plan-1.ics" and b"BEGIN:VEVENT" in data
+        assert commands.cmd_plan_export(conn, settings, 1, now=now)[2] is None   # approved once
+        assert "No study plan #99" in commands.cmd_plan_export(conn, settings, 99, now=now)[0]
+
+        block = repo.study_blocks(conn, 1)[0]["id"]
+        assert "is done" in commands.cmd_study_block(conn, block, now=now)
+        assert "already done" in commands.cmd_study_block(conn, block, now=now)
+        assert "needs about 4 h" in commands.cmd_effort(conn, 1, 4, now=now)
+        assert "0.5 to 60" in commands.cmd_effort(conn, 1, 99, now=now)
+        assert "at most 4 h a day" in commands.cmd_studyprefs(conn, now=now)
+        assert "Saved." in commands.cmd_studyprefs(conn, now=now, window="08:00-21:00", max_hours=3)
+        assert "Not changed" in commands.cmd_studyprefs(conn, now=now, window="21:00-08:00")
+
+        export_msg, _, pack = commands.cmd_export(conn, settings, now=now, days=14)
+        assert "study block(s) from your approved plan" in export_msg
+        assert pack.count(b"UID:study-") >= 1
     finally:
         conn.close()

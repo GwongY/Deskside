@@ -130,7 +130,8 @@ def build_opportunity_section(conn: sqlite3.Connection, *, now: datetime) -> str
 
 
 def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, paused: bool,
-                 routine: Routine | None = None, summary: str | None = None) -> str:
+                 routine: Routine | None = None, summary: str | None = None,
+                 study_lines: list[str] | None = None, replan_notice: str | None = None) -> str:
     window = routine.window_days if routine else DIGEST_DAYS
     parts = [f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}"]
     if summary:  # written by the local model, checked against the facts in pipeline/briefing.py
@@ -138,6 +139,11 @@ def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, pause
     if paused:
         parts.append("⏸ Paused: collectors and actions are stopped. Send /resume to restart.")
     parts.append(build_week(conn, now=now, tz=tz, days=window))
+    if study_lines:  # from the approved study plan in SQLite (facts only, no model)
+        parts.append("\n".join(["**📚 Today's study**", *(f"• {esc(ln)}" for ln in study_lines),
+                                 "Tick one off with `/studydone block:<#>`."]))
+    if replan_notice:
+        parts.append(f"🔁 {esc(replan_notice)}")
     flagged = repo.suspicious_items(conn, since=now - timedelta(days=1))
     if flagged:
         parts.append("\n".join([
