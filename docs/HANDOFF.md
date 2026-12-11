@@ -35,6 +35,12 @@
   - The digest shows "Today's study" and a re-plan notice.
   - `/export` includes the approved blocks.
   - The workspace Schedule view.
+- **Other upgrades:**
+  - **Skipped-mail review** in Settings (`/api/skipped`, table `triage_label`): every tap is a label; a "Should have kept" sends the mail back to the queue.
+  - **Setup checklist** in Settings (`/api/setup-status`).
+  - **"Did you mean" chips** when the chat can't match a request and no model is running.
+  - **Private Cortex:** note tables in the schema, `doctor` checks, `cortex_prompt_block` untrusted wrapping, notes search in chat.
+  - **One backend per database:** the dashboard and the bot each take an OS lock. The Windows `msvcrt` branch is untested; start the desktop app twice to check it.
 - **Defaults taken for the spec's open questions (Bosco may change them):** 09:00–22:00, 4 h a day, exams finish the night before, `.ics` export only.
 
 **Verified on 10 Dec:**
@@ -87,6 +93,7 @@
 - **Sending from Discord** is not built: `/draft` stays a text draft.
 - **Hosted sandbox not deployed.** Deploy with `render.yaml`, then check the live URL: health, chat, `/playground`, and per-visitor rate limiting via `True-Client-IP`.
 - **Desktop app:**
+  - Single-instance: the backend now refuses a second copy on the same database (exit code 3), but the Tauri window itself has no guard and would show its own error.
   - Quit from the tray: after the window was closed on 10 Dec its backend was gone, but the Quit menu item itself has not been clicked in a controlled test.
   - No single-instance guard: two copies would run two backends on one database.
   - The CI workflow has never run.
