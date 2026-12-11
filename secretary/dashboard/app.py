@@ -6,6 +6,7 @@ address and the Host/Origin headers are loopback; the page loads nothing from th
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -38,8 +39,8 @@ from secretary import mydata, timeline
 from secretary.pipeline import deadlines, form_fill, mail_warn, study_flow
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
-from secretary.safety import personal_detail
-from secretary.safety.approval_token import ApprovalBroker
+from secretary.safety import outbound_preview, personal_detail
+from secretary.safety.approval_token import ApprovalBroker, ApprovalError, AutomationBiasGuardError
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
 from secretary.store.db import connect
@@ -292,6 +293,7 @@ def create_dashboard_app(
         describe_t2_target=chat_service.describe_t2_target,
         bind_t2_arguments=chat_service.bind_t2_arguments,
         prepare_send_email=chat_service.prepare_send_email,
+        preview_t2=chat_service.preview_t2,
     ))
 
     # ---------------- pages & health ----------------
@@ -617,6 +619,85 @@ def create_dashboard_app(
                 vault.close()
         return Response(content=payload, media_type=media, headers={
             "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+    # ---- restore from an export file (docs/PRIVACY_PROOF_SPEC.md C2). The file is the raw request body
+    # (application/octet-stream; no multipart parser is needed). Two steps: preview signs the file's sha256 into
+    # a single-use token, restore needs that token and the same bytes again.
+    def guard_upload(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
+                                                 allow_tauri=not sandbox_public):
+            raise HTTPException(status_code=403, detail="Cross-site request refused.")
+        if request.headers.get("x-secretary-request") != "1":
+            raise HTTPException(status_code=403, detail="Missing X-Secretary-Request header.")
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/octet-stream":
+            raise HTTPException(status_code=415, detail="Send the file as application/octet-stream.")
+
+    async def _restore_body(request: Request) -> bytes:
+        _no_my_data_in_sandbox()
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > mydata.RESTORE_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="That file is larger than 200 MB.")
+        data = await request.body()
+        if len(data) > mydata.RESTORE_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="That file is larger than 200 MB.")
+        if not data:
+            raise HTTPException(status_code=400, detail="The file is empty.")
+        return data
+
+    @app.post("/api/my-data/restore/preview", dependencies=[Depends(guard_upload)])
+    async def api_my_data_restore_preview(request: Request) -> dict[str, Any]:
+        data = await _restore_body(request)
+
+        def work() -> dict[str, Any]:
+            vault = chat_service.open_vault()
+            conn = connect(db_path)
+            try:
+                try:
+                    plan = mydata.plan_restore(conn, data, vault=vault)
+                except mydata.RestoreError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                proposal = approval_broker.propose(
+                    action_type="restore_my_data", target=plan.sha256, arguments={"sha256": plan.sha256},
+                    diff_summary=f"Restore from a file: {plan.counts_line()}")
+                return {"ok": True, "plan": plan.as_dict(), "token_id": proposal.token_id,
+                        "signature": proposal.signature, "expires_at": proposal.expires_at,
+                        "preview": outbound_preview.preview("restore_my_data", proposal.arguments, settings)}
+            finally:
+                conn.close()
+                if vault is not None:
+                    vault.close()
+        return await asyncio.to_thread(work)
+
+    @app.post("/api/my-data/restore", dependencies=[Depends(guard_upload)])
+    async def api_my_data_restore(request: Request) -> dict[str, Any]:
+        data = await _restore_body(request)
+        sha = hashlib.sha256(data).hexdigest()
+        try:
+            approval_broker.verify_and_consume(
+                token_id=request.headers.get("x-restore-token-id", ""),
+                signature=request.headers.get("x-restore-signature", ""),
+                action_type="restore_my_data", target=sha, arguments={"sha256": sha},
+                diff_acknowledged=request.headers.get("x-diff-acknowledged") == "1")
+        except AutomationBiasGuardError as exc:
+            raise HTTPException(status_code=428, detail=str(exc)) from exc
+        except ApprovalError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        def work() -> dict[str, Any]:
+            vault = chat_service.open_vault()
+            conn = connect(db_path)
+            try:
+                try:
+                    return mydata.execute_restore(conn, vault, data, expected_sha256=sha, now=_now())
+                except mydata.RestoreError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            finally:
+                conn.close()
+                if vault is not None:
+                    vault.close()
+        result = await asyncio.to_thread(work)
+        return {"ok": True, **result}
 
     def _my_data_delete(scope: str, key: str, confirm: bool) -> dict[str, Any]:
         _no_my_data_in_sandbox()

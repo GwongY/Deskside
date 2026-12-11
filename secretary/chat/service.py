@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from secretary import mydata, timeline
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
+from secretary.safety import outbound_preview
 from secretary.chat import profile_edit
 from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
@@ -883,6 +884,31 @@ class UnifiedChatService:
         finally:
             conn.close()
 
+    async def preview_t2(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The "Leaves this device" box for an approval card (docs/PRIVACY_PROOF_SPEC.md C1)."""
+        return await asyncio.to_thread(self._preview_sync, action_type, target, arguments)
+
+    def _preview_sync(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Built from the signed arguments; stored rows only fill in lines the arguments do not carry."""
+        fields: list[tuple[str, str]] = []
+        if action_type in ("export_calendar", "export_study_plan") and str(target).isdigit():
+            conn = connect(self.db_path)
+            try:
+                if action_type == "export_calendar":
+                    row = repo.item_with_source(conn, int(target))
+                    if row is not None:
+                        fields = [("Event title", f"{row['title']}"), ("When", str(row["due_at"] or "(no date)"))]
+                else:
+                    try:
+                        view = study_flow.plan_view(conn, self.settings, int(target))
+                    except study_flow.StudyPlanError:
+                        view = {"blocks": []}
+                    fields = [("Study block", f"{b['title']}: {b['start']} to {b['end']}")
+                              for b in view["blocks"] if b["status"] == "planned"][:50]
+            finally:
+                conn.close()
+        return outbound_preview.preview(action_type, arguments, self.settings, fields=fields)
+
     async def describe_t2_target(self, intent: IntentUnion, target: str) -> str:
         return await asyncio.to_thread(self._describe_t2_sync, intent, target)
 
@@ -1533,12 +1559,15 @@ class UnifiedChatService:
                 action_type="fill_form", target=str(form_id),
                 arguments={"sha256": sha, "plan": plan.args(), "values_hash": form_fill.values_hash(plan.items)},
                 diff_summary=form_fill.card_text(analysis, plan))
+            shown = [(i.label, i.display) for i in plan.items]
+            prev = outbound_preview.preview("fill_form", proposal.arguments, self.settings, fields=shown)
             return {
                 "ok": True, "reason": "staged", "form_id": form_id, "summary": summary,
                 "message": "I staged this form for your approval. Review the card and click Approve to continue.",
                 "card": {"tier": "T2", "token_id": proposal.token_id, "signature": proposal.signature,
                          "action_type": proposal.action_type, "target": proposal.target,
                          "arguments": proposal.arguments, "diff_summary": proposal.diff_summary,
+                         "preview": prev,
                          "expires_at": proposal.expires_at, "require_diff_ack": proposal.require_diff_ack},
             }
         finally:

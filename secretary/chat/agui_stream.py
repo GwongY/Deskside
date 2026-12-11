@@ -73,6 +73,7 @@ class SendPreparation:
 
 # (intent, resolved item id or None, the owner's raw message) -> a card, or a reply explaining
 # why no email can be staged (sending off, no owner-given recipient, daily limit, ...).
+PreviewT2Fn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
 PrepareSendEmailFn = Callable[[IntentUnion, str | None, str], Awaitable["SendPreparation | str"]]
 
 MAX_USER_TEXT_CHARS = 2000
@@ -150,6 +151,7 @@ def create_agui_router(
     describe_t2_target: DescribeT2TargetFn | None = None,
     bind_t2_arguments: BindT2ArgumentsFn | None = None,
     prepare_send_email: PrepareSendEmailFn | None = None,
+    preview_t2: PreviewT2Fn | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["ag-ui"])
     resolve_target = resolve_t2_target or _default_t2_target
@@ -225,10 +227,13 @@ def create_agui_router(
                             arguments=intent_dict,
                             diff_summary=diff_summary,
                         )
+                        preview = (await preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+                                   if preview_t2 is not None else None)
                         cards.append((
                             "render_t2_approval_card",
                             {
                                 "tier": "T2",
+                                "preview": preview,
                                 "token_id": proposal.token_id,
                                 "signature": proposal.signature,
                                 "action_type": proposal.action_type,
@@ -261,10 +266,13 @@ def create_agui_router(
                                 arguments=prep.arguments,
                                 diff_summary=prep.diff_summary,
                             )
+                            preview = (await preview_t2("send_email", proposal.target, proposal.arguments)
+                                       if preview_t2 is not None else None)
                             cards.append((
                                 "render_t2_approval_card",
                                 {
                                     "tier": "T2S",
+                                    "preview": preview,
                                     "token_id": proposal.token_id,
                                     "signature": proposal.signature,
                                     "action_type": proposal.action_type,
