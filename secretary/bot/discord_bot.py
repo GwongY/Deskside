@@ -19,6 +19,8 @@ from secretary.bot import commands
 from secretary.bot.action_buttons import ActionButton, action_view
 from secretary.bot.buttons import FixDateModal, ItemButton, item_view
 from secretary.bot.messages import fit_message
+from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, say
+from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
 from secretary.llm.factory import make_llm
@@ -66,6 +68,8 @@ class SecretaryBot(discord.Client):
                  now_fn: Callable[[], dt.datetime] | None = None) -> None:
         intents = discord.Intents.none()
         intents.guilds = True  # no privileged intents
+        intents.dm_messages = True  # plain-words DMs; message_content stays off (DMs and @mentions still carry text)
+        intents.guild_messages = True  # so an @mention in a server reaches on_message
         super().__init__(intents=intents)
         self.settings = settings
         self.llm = llm
@@ -73,6 +77,10 @@ class SecretaryBot(discord.Client):
         self._sleep = asyncio.sleep
         self.tree = app_commands.CommandTree(self)
         self._register_commands()
+        self.chat = UnifiedChatService(settings.db_path, settings, llm=llm)  # the dashboard's own router
+        self.natural = NaturalChat(settings, self.chat)
+        self._rate = RateLimiter()
+        self._rate_notified = False
 
         async def collect_body() -> None:
             await self._guarded("collect", self._collect_tick)
@@ -382,6 +390,55 @@ class SecretaryBot(discord.Client):
                 )
             else:
                 await interaction.followup.send(text, ephemeral=True)
+
+    # ---- plain-words chat -------------------------------------------------
+    def _mention_text(self, message) -> str | None:
+        """The message text without the bot @mention, or None for a server message not aimed at the bot."""
+        bot_id = self.user.id if self.user is not None else None
+        text = message.content or ""
+        if message.guild is None:
+            return text
+        if bot_id is None or not any(getattr(m, "id", None) == bot_id for m in message.mentions):
+            return None
+        return text.replace(f"<@{bot_id}>", " ").replace(f"<@!{bot_id}>", " ")
+
+    async def on_message(self, message) -> None:
+        if message.author.bot or (self.user is not None and message.author.id == self.user.id):
+            return
+        text = self._mention_text(message)
+        if text is None:
+            return
+        if not commands.is_owner(message.author.id, self.settings):
+            log.warning("Ignored message from non-owner user id %s", message.author.id)
+            return
+        text = " ".join(text.split())[:MAX_INPUT_CHARS]
+        if not text:
+            return
+        if not self._rate.allow():
+            if not self._rate_notified:
+                self._rate_notified = True
+                await message.channel.send(say("slow", "zh-HK" if any("一" <= c <= "鿿" for c in text) else "en"))
+            return
+        self._rate_notified = False
+        # a server message is answered in the owner's DMs: private data must not land in a channel
+        target = message.channel if message.guild is None else message.author
+        try:
+            async with message.channel.typing():
+                reply = await self.natural.respond(text)
+        except Exception as e:  # noqa: BLE001 - type only: messages may hold private text
+            log.error("natural-language message failed: %s", type(e).__name__)
+            await target.send(say("error", "en"))
+            return
+        kwargs: dict = {"allowed_mentions": NO_MENTIONS}
+        if reply.view is not None:
+            kwargs["view"] = reply.view
+        if reply.file is not None:
+            kwargs["file"] = discord.File(io.BytesIO(reply.file[0]), filename=reply.file[1])
+        sent = await target.send(reply.text, **kwargs)
+        if reply.view is not None and hasattr(reply.view, "message"):
+            reply.view.message = sent
+        if message.guild is not None:
+            await message.channel.send(say("guild", "en"))
 
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:

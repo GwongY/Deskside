@@ -26,6 +26,10 @@ from secretary.store import repo
 URGENT_WITHIN = timedelta(hours=48)
 
 
+PLAIN_WORDS_TIP = ("You can just DM me in plain words, e.g. 'what's due this week', "
+                   "'snooze the lab report till Friday', '每日摘要改做平日'.")
+
+
 def is_owner(user_id: int, settings: Settings) -> bool:
     """Nobody is the owner until discord_owner_id is configured (0 = unset)."""
     return settings.discord_owner_id != 0 and user_id == settings.discord_owner_id
@@ -290,7 +294,7 @@ def cmd_resume(conn: sqlite3.Connection, *, now: datetime) -> str:
 
 def cmd_status(conn: sqlite3.Connection, settings: Settings) -> str:
     return messages.build_status(conn, tz=settings.tz, model=settings.llm_model,
-                                 data_label=settings.data_label)
+                                 data_label=settings.data_label) + "\n" + PLAIN_WORDS_TIP
 
 
 def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,

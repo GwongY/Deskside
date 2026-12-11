@@ -1,0 +1,282 @@
+"""Plain-words Discord chat: the owner DMs the bot (or @mentions it) and it answers like the
+dashboard's Ask chat. It uses the same `UnifiedChatService` and mirrors `chat/agui_stream.py`:
+T0/T1 run at once, T2 needs an Approve tap on a signed single-use card, T2S email is never sent
+from here (only chat/service.py may reach the sender) and T3 is refused.
+
+Message text is never logged, only intent names and exception type names.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import io
+import logging
+import re
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import discord
+
+from secretary.bot import commands, messages
+from secretary.bot.buttons import item_view
+from secretary.chat.agui_stream import IntentExecutionResult
+from secretary.chat.intents import (
+    IntentTier,
+    ProhibitedT3Intent,
+    detect_explicit_t3_request,
+    tier_for_intent,
+)
+from secretary.chat.service import UnifiedChatService
+from secretary.config import Settings
+from secretary.safety.approval_token import (
+    ApprovalBroker,
+    ApprovalError,
+    AutomationBiasGuardError,
+    ApprovalProposal,
+)
+
+log = logging.getLogger("secretary.bot")
+
+MAX_INPUT_CHARS = 2000
+RATE_LIMIT_MESSAGES = 10
+RATE_LIMIT_WINDOW_S = 60.0
+
+_TEXT = {
+    "clarify": ("Which item do you mean? Give me the course code or the exact title, and I'll stage it for your approval.",
+                "你指邊一項？請俾我課程編號或準確標題，我再交俾你批准。"),
+    "email": ("Sending email needs the desktop app's Ask chat, so you can check the exact To/Cc/body. "
+              "I can draft it here instead — say 'draft it'.",
+              "寄電郵要喺桌面版 Ask 對話入面做，咁你先可以核對收件人同內容。我可以喺度幫你起草，同我講「draft it」。"),
+    "staged": ("I staged this for your approval. Tap Approve to continue.", "已準備好，請撳 Approve 批准先會執行。"),
+    "slow": ("Too many messages in a minute. Try again shortly.", "一分鐘內訊息太多，請稍後再試。"),
+    "error": ("Something went wrong; check the console.", "出錯了，請查看主控台。"),
+    "cancelled": ("Cancelled. Nothing was done.", "已取消，沒有做任何事。"),
+    "closed": ("This request was cancelled.", "此請求已取消。"),
+    "guild": ("I replied in your DMs.", "我已經喺私訊回覆你。"),
+}
+
+
+_MASKED_LINK = re.compile(r"\]\s*\(")
+
+
+def defang(text: str) -> str:
+    """Chat replies can carry mail titles (approval cards, 'marked X done', model small talk) that
+    were written for the dashboard's textContent. Discord would render them, so break masked links
+    ([text](url)) and @mentions while keeping the bot's own **bold** formatting."""
+    return _MASKED_LINK.sub("]​(", text).replace("@", "@​")
+
+
+NO_MENTIONS = discord.AllowedMentions.none()
+
+
+def say(key: str, lang: str) -> str:
+    en, zh = _TEXT[key]
+    return zh if lang == "zh-HK" else en
+
+
+@dataclass
+class Reply:
+    text: str
+    view: discord.ui.View | None = None
+    file: tuple[bytes, str] | None = None
+
+
+class RateLimiter:
+    """At most `limit` messages per `window_s` seconds, for the one owner."""
+
+    def __init__(self, limit: int = RATE_LIMIT_MESSAGES, window_s: float = RATE_LIMIT_WINDOW_S,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.limit, self.window_s, self.clock = limit, window_s, clock
+        self._stamps: deque[float] = deque()
+
+    def allow(self) -> bool:
+        now = self.clock()
+        while self._stamps and now - self._stamps[0] > self.window_s:
+            self._stamps.popleft()
+        if len(self._stamps) >= self.limit:
+            return False
+        self._stamps.append(now)
+        return True
+
+
+def _local_when(iso: str | None, tz: Any) -> str:
+    if not iso:
+        return "no date"
+    return datetime.fromisoformat(iso).astimezone(tz).strftime("%a %d %b %H:%M")
+
+
+def render_result(result: IntentExecutionResult, settings: Settings) -> tuple[str, list[int]]:
+    """Plain text for a T0/T1 result, plus the item ids it lists (for the Done/Calendar buttons)."""
+    payload = result.card_payload
+    name = result.card_tool_name
+    esc = messages.esc
+    if name == "render_deadlines_card":
+        items = payload.get("items", [])
+        if not items:
+            return result.summary_text, []
+        lines = [result.summary_text]
+        for it in items[:15]:
+            course = f" ({esc(it['course'])})" if it.get("course") else ""
+            moved = " · 🔄 moved" if it.get("previous_due_at") else ""
+            lines.append(f"• **{esc(it['title'])}**{course} — {_local_when(it.get('due_at'), settings.tz)}{moved} · #{it['id']}")
+        return "\n".join(lines), [int(it["id"]) for it in items[:15]]
+    if name == "render_search_card":
+        hits = payload.get("hits", [])
+        lines = [result.summary_text]
+        lines += [f"• **{esc(h['title'])}** · #{h['id']}" for h in hits[:10] if not h.get("suspicious")]
+        return "\n".join(lines), [int(h["id"]) for h in hits[:5] if not h.get("suspicious")]
+    if name == "render_opportunities_card":
+        cards = payload.get("opportunities", [])
+        lines = [result.summary_text]
+        for o in cards:
+            fit = f"[fit {int(o['fit_score'] * 100)}%] " if o.get("fit_score") is not None else ""
+            lines.append(f"• #{o['id']} {fit}**{esc(o['name'])}** (status: {o['status']})")
+        return "\n".join(lines), []
+    if name == "render_plan_card":
+        return str(payload.get("markdown") or result.summary_text), []
+    if name == "render_finance_card":
+        return result.summary_text + " Open the desktop app for the details.", []
+    if name == "render_compliance_card":
+        return result.summary_text + " Open the desktop app for the full report.", []
+    return str(payload.get("message") or result.summary_text), []
+
+
+class ApprovalView(discord.ui.View):
+    """Approve / Cancel for one staged T2 action. Owner-only; expires with the token."""
+
+    def __init__(self, handler: "NaturalChat", proposal: ApprovalProposal, lang: str) -> None:
+        super().__init__(timeout=handler.broker.ttl_seconds)
+        self.handler, self.proposal, self.lang = handler, proposal, lang
+        self.cancelled = False
+        self.ack_next = False  # set after the broker asked for a second, deliberate tap
+        self.message: Any = None
+        approve = discord.ui.Button(label="Approve", style=discord.ButtonStyle.success)
+        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary)
+        approve.callback = self.on_approve  # type: ignore[method-assign]
+        cancel.callback = self.on_cancel  # type: ignore[method-assign]
+        self.add_item(approve)
+        self.add_item(cancel)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if commands.is_owner(interaction.user.id, self.handler.settings):
+            return True
+        log.warning("Rejected approval tap from non-owner user id %s", interaction.user.id)
+        await interaction.response.send_message("Not authorised.", ephemeral=True)
+        return False
+
+    def _disable(self) -> None:
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
+
+    async def on_timeout(self) -> None:
+        self._disable()
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except Exception as exc:  # noqa: BLE001 - best effort
+                log.info("could not disable expired card: %s", type(exc).__name__)
+
+    async def on_cancel(self, interaction: discord.Interaction) -> None:
+        self.cancelled = True
+        self._disable()
+        await interaction.response.edit_message(view=self)
+        await interaction.followup.send(say("cancelled", self.lang))
+
+    async def on_approve(self, interaction: discord.Interaction) -> None:
+        if self.cancelled:
+            await interaction.response.send_message(say("closed", self.lang), ephemeral=True)
+            return
+        p = self.proposal
+        try:
+            verified = self.handler.broker.verify_and_consume(
+                token_id=p.token_id, signature=p.signature, action_type=p.action_type, target=p.target,
+                arguments=p.arguments, diff_acknowledged=self.ack_next)
+        except AutomationBiasGuardError as exc:
+            self.ack_next = True  # the next tap is the deliberate second one
+            await interaction.response.send_message(f"{exc} Tap Approve again to confirm.", ephemeral=True)
+            return
+        except ApprovalError as exc:
+            self._disable()
+            await interaction.response.edit_message(view=self)
+            await interaction.followup.send(f"Not done: {exc}", allowed_mentions=NO_MENTIONS)
+            return
+        self._disable()
+        await interaction.response.edit_message(view=self)
+        arguments = dict(verified.arguments)  # the server's signed copy
+        if verified.action_type == "export_study_plan":
+            arguments["approval_token_id"] = verified.token_id
+        try:
+            outcome = await self.handler.chat.execute_approved_t2(verified.action_type, verified.target, arguments)
+        except Exception as exc:  # noqa: BLE001 - type only: messages may hold private text
+            log.error("approved action failed: %s", type(exc).__name__)
+            await interaction.followup.send(say("error", self.lang))
+            return
+        reply = outcome_reply(outcome)
+        if reply.file is not None:
+            await interaction.followup.send(reply.text, file=discord.File(io.BytesIO(reply.file[0]), filename=reply.file[1]),
+                                            allowed_mentions=NO_MENTIONS)
+        else:
+            await interaction.followup.send(reply.text, allowed_mentions=NO_MENTIONS)
+
+
+def outcome_reply(outcome: dict[str, Any]) -> Reply:
+    """The .ics as a file, a draft as the code block cmd_draft already built, else the message."""
+    # a draft is a code block the owner copies, so it is left byte-exact; everything else is defanged
+    text = str(outcome.get("draft") or defang(str(outcome.get("message") or ("Done." if outcome.get("ok") else "Not done."))))
+    b64 = outcome.get("ics_base64")
+    if b64:
+        try:
+            return Reply(messages.fit_message(text), file=(base64.b64decode(b64), str(outcome.get("filename") or "calendar.ics")))
+        except (binascii.Error, ValueError):
+            pass
+    return Reply(messages.fit_message(text))
+
+
+class NaturalChat:
+    """Turns one owner message into a Reply (text, optional buttons or file)."""
+
+    def __init__(self, settings: Settings, chat: UnifiedChatService) -> None:
+        self.settings = settings
+        self.chat = chat
+        self.broker = ApprovalBroker(policy_version=settings.policy_version)
+
+    async def respond(self, user_text: str) -> Reply:
+        reply = await self._respond(user_text)
+        reply.text = defang(reply.text)
+        return reply
+
+    async def _respond(self, user_text: str) -> Reply:
+        envelope = detect_explicit_t3_request(user_text)
+        if envelope is None:
+            envelope = await self.chat.parse_intent(user_text)
+        parsed, lang = envelope.parsed, envelope.reply_language
+        tier = tier_for_intent(parsed)
+        log.info("natural-language intent: %s", parsed.intent)
+
+        if tier == IntentTier.T3_BLOCKED:
+            if not isinstance(parsed, ProhibitedT3Intent):
+                raise TypeError("T3 tier without a ProhibitedT3Intent")
+            return Reply(f"Blocked ({parsed.attempted_action}): {parsed.safe_t2_alternative}")
+
+        if tier == IntentTier.T2S_SEND:
+            return Reply(say("email", lang))  # never sent from Discord
+
+        if tier == IntentTier.T2_APPROVAL:
+            target = await self.chat.resolve_t2_target(parsed)
+            if not target:
+                return Reply(say("clarify", lang))
+            intent_dict = parsed.model_dump()
+            intent_dict.update(await self.chat.bind_t2_arguments(parsed, target))
+            diff = await self.chat.describe_t2_target(parsed, target)
+            proposal = self.broker.propose(action_type=parsed.intent, target=target,
+                                           arguments=intent_dict, diff_summary=diff)
+            return Reply(f"{say('staged', lang)}\n\n{messages.fit_message(proposal.diff_summary, 1500)}",
+                         view=ApprovalView(self, proposal, lang))
+
+        result = await self.chat.execute_safe_intent(parsed)
+        text, ids = render_result(result, self.settings)
+        return Reply(messages.fit_message(text), view=item_view(ids))

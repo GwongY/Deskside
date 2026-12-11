@@ -21,10 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
+from secretary.chat import profile_edit
 from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
+    AgentStatusIntent,
     ComplianceReportIntent,
     ExportCalendarIntent,
     ExportStudyPlanIntent,
@@ -34,7 +36,10 @@ from secretary.chat.intents import (
     IntentUnion,
     ListOpportunitiesIntent,
     MarkDoneIntent,
+    MarkInterestedIntent,
+    PauseAgentIntent,
     PlanStudyIntent,
+    ProfileEdit,
     ProhibitedT3Intent,
     ReadDeadlinesIntent,
     SaveContactIntent,
@@ -42,14 +47,23 @@ from secretary.chat.intents import (
     SearchMemoryIntent,
     SendEmailIntent,
     SetEffortIntent,
+    ShowAuditIntent,
+    ShowDigestIntent,
+    ShowOpportunityIntent,
+    ShowProfileIntent,
+    ShowSkippedIntent,
     SnoozeItemIntent,
     StudyBlockStatusIntent,
     StageDraftIntent,
     UpdatePreferencesIntent,
+    UpdateProfileIntent,
     UpdateStudyPrefsIntent,
     build_intent_router_system_prompt,
     detect_save_contact,
     detect_send_request,
+    normalize_day_string,
+    valid_window_days,
+    zh_day_string,
 )
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
@@ -66,6 +80,7 @@ from secretary.pipeline.send_mail import (
     is_plain_address,
 )
 from secretary.pipeline import study_flow
+from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
 from secretary.safety.allowlist import is_allowed_url, normalize_url
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -86,6 +101,8 @@ _IntentName = Literal[
     "read_deadlines", "search_memory", "list_opportunities", "plan_study", "finance_summary",
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
+    "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
+    "show_profile", "show_skipped", "show_audit", "update_profile",
 ]
 
 
@@ -110,6 +127,16 @@ class FlatIntentCall(BaseModel):
     add_skip: list[str] = Field(default_factory=list)
     remove_terms: list[str] = Field(default_factory=list)
     digest_time: str | None = None
+    # unconstrained here on purpose (99 must not fail the whole reply); `to_envelope` turns bad values into None
+    digest_days: str | None = None
+    routine_window_days: int | None = None
+    opps_days: str | None = None
+    paused: bool = True
+    digest_kind: Literal["daily", "weekly"] = "daily"
+    profile_kind: Literal["profile", "portfolio"] = "profile"
+    profile_field: str | None = None
+    profile_value: str | None = None
+    profile_add: bool = False
     question: str | None = None
     tone: Literal["polite", "concise", "formal"] = "polite"
     finance_focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = "overview"
@@ -142,7 +169,30 @@ class FlatIntentCall(BaseModel):
             parsed = UpdatePreferencesIntent(
                 add_keep=self.add_keep[:10], add_skip=self.add_skip[:10], remove_terms=self.remove_terms[:10],
                 digest_time=self.digest_time if self.digest_time and _DIGEST_TIME_RE.match(self.digest_time) else None,
+                # invalid values are "no change", exactly like digest_time
+                digest_days=normalize_day_string(self.digest_days),
+                window_days=valid_window_days(self.routine_window_days),
+                opps_days=normalize_day_string(self.opps_days),
             )
+        elif self.intent == "update_profile":
+            parsed = UpdateProfileIntent(field=self.profile_field or "", value=self.profile_value or "",
+                                         add=self.profile_add)
+        elif self.intent == "pause_agent":
+            parsed = PauseAgentIntent(paused=self.paused)
+        elif self.intent == "agent_status":
+            parsed = AgentStatusIntent()
+        elif self.intent == "show_digest":
+            parsed = ShowDigestIntent(kind=self.digest_kind)
+        elif self.intent == "show_opportunity":
+            parsed = ShowOpportunityIntent(opp_id=self.opp_id, title_hint=hint)
+        elif self.intent == "mark_interested":
+            parsed = MarkInterestedIntent(opp_id=self.opp_id, title_hint=hint)
+        elif self.intent == "show_profile":
+            parsed = ShowProfileIntent(kind=self.profile_kind)
+        elif self.intent == "show_skipped":
+            parsed = ShowSkippedIntent()
+        elif self.intent == "show_audit":
+            parsed = ShowAuditIntent(item_id=self.item_id, title_hint=hint)
         elif self.intent == "export_calendar":
             parsed = ExportCalendarIntent(item_id=self.item_id, title_hint=hint)
         elif self.intent == "stage_draft":
@@ -213,6 +263,126 @@ def _one_line(text: str, limit: int) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", re.sub(r"\s+", " ", text or "")).strip()[:limit]
 
 
+# --- settings / read-only phrases for the keyword router (EN + 中文) ----------------------------------
+
+_EN_DAY = (r"(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|"
+           r"sat(?:urday)?|sun(?:day)?)")
+_EN_DAY_RANGE = re.compile(rf"\b({_EN_DAY})s?\s*(?:-|to|through|until)\s*({_EN_DAY})s?\b")
+_EN_DAY_WORD = re.compile(rf"\b({_EN_DAY})s?\b")
+_WINDOW_RES = (
+    re.compile(r"\blook(?:ing)?\s+ahead\s+(?:for\s+|by\s+|to\s+)?(\d{1,3})\s*days?\b"),
+    re.compile(r"\b(\d{1,3})\s*days?\s+(?:ahead|in\s+advance)\b"),
+    re.compile(r"\bwindow\s+(?:of\s+|to\s+)?(\d{1,3})\b"),
+    re.compile(r"(?:睇多|望多|提前|預覽|預先睇)\s*(\d{1,3})\s*[日天]"),
+)
+_TIME_RES = (
+    re.compile(r"(?<![\d:.])([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)"),
+    re.compile(r"\b(1[0-2]|0?[1-9])\s*(am|pm)\b"),
+)
+_CHANGE_EN = ("only", "every", "each", "change", "set", "switch", "make", "send", "move", "update",
+              "instead", "from now")
+_CHANGE_ZH = ("改", "轉", "換", "變", "只", "設", "做", "收", "發", "送")
+_AGENTISH = ("agent", "alerts", "alert", "notifications", "collector", "collectors", "secretary", "bot",
+             "提醒", "通知", "收集", "代理")
+_COMPLIANCE_WORDS = ("pcpd", "pdpo", "compliance", "privacy", "data protection", "data-protection",
+                     "合規", "私隱", "資料保障")
+
+
+def _en_days(low: str) -> str | None:
+    if re.search(r"\bweekdays?\b|\bwork\s*days?\b|\bworking\s+days?\b", low):
+        return "mon-fri"
+    if re.search(r"\bweekends?\b", low):
+        return "sat-sun"
+    if m := _EN_DAY_RANGE.search(low):
+        return f"{m.group(1)[:3]}-{m.group(2)[:3]}"
+    names = list(dict.fromkeys(m.group(1)[:3] for m in _EN_DAY_WORD.finditer(low)))
+    if names:
+        return ",".join(names)
+    if re.search(r"\b(?:daily|every\s*day|everyday|each\s+day)\b", low):
+        return "daily"
+    return None
+
+
+def _clock_from(low: str) -> str | None:
+    if m := _TIME_RES[0].search(low):
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+    if m := _TIME_RES[1].search(low):
+        hour = int(m.group(1)) % 12 + (12 if m.group(2) == "pm" else 0)
+        return f"{hour:02d}:00"
+    return None
+
+
+def _routine_change(text: str, low: str) -> UpdatePreferencesIntent | None:
+    """A /routine change spelled in words, or None. Values are checked like the model's: a bad
+    one is None (no change). Needs a change word, so "show my daily digest" stays a read."""
+    zh = bool(_ZH_RE.search(text))
+    window = next((int(m.group(1)) for r in _WINDOW_RES if (m := r.search(low))), None)
+    mentions_routine = _has(low, "digest", "routine", "摘要", "例行")
+    changing = _has(low, *_CHANGE_EN, *_CHANGE_ZH)
+    days = time_str = None
+    if mentions_routine and changing:
+        days = normalize_day_string(zh_day_string(text) if zh else None) or normalize_day_string(_en_days(low))
+        if days == "daily" and zh and not _has(low, *_CHANGE_ZH[:-3]):
+            days = None  # "每日摘要" is a name, not a request, unless a change word comes with it
+        time_str = _clock_from(low)
+    if window is None and days is None and time_str is None:
+        return None
+    opps = days if days and _has(low, "opportunities", "opportunity", "opps", "機會") else None
+    return UpdatePreferencesIntent(digest_time=time_str, digest_days=None if opps else days,
+                                   window_days=valid_window_days(window), opps_days=opps)
+
+
+def _settings_route(text: str, low: str, *, explicit_id: str | None, hint: str,
+                    course: str | None) -> IntentUnion | None:
+    """Keyword route for the settings and read-only phrases (pause, status, routine, digest, ...)."""
+    if edits := profile_edit.keyword_edits(text):
+        first, rest = edits[0], edits[1:]
+        return UpdateProfileIntent(
+            field=first.field, value=first.value, add=first.add,
+            more=[ProfileEdit(field=e.field, value=e.value, add=e.add) for e in rest])
+    words = len(low.split())
+    agentish = _has(low, *_AGENTISH)
+    if _has(low, "暫停", "暂停") or (_has(low, "pause") and (words <= 3 or agentish)):
+        if not _has(low, "resume", "unpause", "恢復", "恢复", "繼續", "继续"):
+            return PauseAgentIntent(paused=True)
+    if (_has(low, "resume", "unpause") and (words <= 3 or agentish)) or (
+            _has(low, "恢復", "恢复", "繼續", "继续") and (len(text) <= 10 or agentish)):
+        return PauseAgentIntent(paused=False)
+    if _has(low, "status", "狀態", "状态", "狀況") and (
+            words <= 3 or _has(low, "agent", "you", "your", "system", "bot", "secretary", "running",
+                               "你", "系統", "代理")):
+        return AgentStatusIntent()
+    if (change := _routine_change(text, low)) is not None:
+        return change
+    if _has(low, "routine", "例行"):
+        return UpdatePreferencesIntent()  # nothing to change: shows the current routine
+    if _has(low, "weekly", "每週", "每周", "週報", "周報", "周报") and (
+            _has(low, "review", "digest", "summary", "recap", "週報", "周報", "周报", "回顧", "回顾")):
+        return ShowDigestIntent(kind="weekly")
+    if _has(low, "digest", "摘要"):
+        return ShowDigestIntent(kind="daily")
+    if _has(low, "portfolio", "作品集"):
+        return ShowProfileIntent(kind="portfolio")
+    if _has(low, "profile", "個人檔案", "個人資料") and not _has(
+            low, "update", "change", "set", "edit", "改", "更新"):
+        return ShowProfileIntent(kind="profile")
+    if _has(low, "skipped", "what did you skip", "跳過", "被過濾", "過濾咗"):
+        return ShowSkippedIntent()
+    if _has(low, "audit", "查核", "審計") and not _has(low, *_COMPLIANCE_WORDS):
+        if explicit_id:
+            return ShowAuditIntent(item_id=explicit_id)
+        if course:
+            return ShowAuditIntent(title_hint=hint)
+    opp_word = _has(low, "opportunity", "opp", "機會")
+    if _has(low, "interested", "有興趣", "感興趣") and (
+            opp_word or explicit_id or _has(low, "mark", "track", "標記")):
+        return MarkInterestedIntent(opp_id=explicit_id, title_hint=hint)
+    if opp_word and not _has(low, "scout", "clash", "撞期", "calendar", "ics", "draft", "email") and (explicit_id or _has(low, "detail", "details", "card", "more about", "tell me about",
+                                         "詳情", "資料")):
+        return ShowOpportunityIntent(opp_id=explicit_id, title_hint=hint)
+    return None
+
+
 def _heuristic_route(text: str) -> IntentEnvelope:
     """Deterministic bilingual fallback router (no model, or the model call failed)."""
     low = text.lower()
@@ -226,6 +396,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
     def env(parsed: IntentUnion, conf: float = 0.85) -> IntentEnvelope:
         return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=conf)
 
+    if _has(low, "audit", "查核", "審計") and explicit_id and not _has(low, *_COMPLIANCE_WORDS):
+        return env(ShowAuditIntent(item_id=explicit_id), 0.9)  # "audit #12" is one item, not the report
     if _has(low, "pcpd", "pdpo", "compliance", "audit", "privacy", "data protection", "data-protection",
             "合規", "私隱", "審計", "資料保障"):
         return env(ComplianceReportIntent(), 0.9)
@@ -238,6 +410,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
         return env(FinanceSummaryIntent(focus=focus), 0.9)
     if detect_send_request(text):
         return env(_send_intent_from_text(text, explicit_id))
+    if (settings_intent := _settings_route(text, low, explicit_id=explicit_id, hint=hint, course=course)) is not None:
+        return env(settings_intent, 0.9)
     if _has(low, "draft", "寫信", "草稿", "擬"):
         return env(StageDraftIntent(item_id=explicit_id, title_hint=hint, question=text[:400]))
     if _has(low, "calendar", "ics", "日曆", "日历", "行事曆"):
@@ -286,6 +460,7 @@ _HINT_STOPWORDS = frozenset("""
 a an the my me i to for of on in at by and or is it this that please pls can could would you help
 add put export calendar ics file draft email mail write reply ask asking question about mark done
 finished completed snooze remind later item task deadline due scout check link opportunity opp
+show view details detail card interested track status
 """.split())
 
 
@@ -381,6 +556,8 @@ class UnifiedChatService:
         if study is not None:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
+        if isinstance(envelope.parsed, UpdateProfileIntent):
+            envelope = self._vet_profile_edit(envelope, user_text)
         if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
             # A clear "email X ..." request stays a send request whatever the model said; keep the
             # model's item pointer if it found one.
@@ -391,6 +568,25 @@ class UnifiedChatService:
                 title_hint=getattr(p, "title_hint", None) or _send_hint(user_text) or None,
                 question=user_text[:400]), reply_language=lang, confidence=envelope.confidence)
         return envelope
+
+    @staticmethod
+    def _vet_profile_edit(envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
+        """Keep a profile edit only if every field is allowed and every value is in the owner's own
+        words; otherwise answer with a fixed sentence and write nothing."""
+        p = envelope.parsed
+        assert isinstance(p, UpdateProfileIntent)
+        try:
+            raw = [profile_edit.Edit(p.field, p.value, p.add), *(profile_edit.Edit(e.field, e.value, e.add) for e in p.more)]
+            done = [profile_edit.normalize(e, user_text) for e in raw[:profile_edit.MAX_EDITS]]
+        except profile_edit.ProfileEditError as exc:
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=envelope.reply_language,
+                                                           clarification_prompt=str(exc)),
+                                  reply_language=envelope.reply_language, confidence=1.0)
+        first, rest = done[0], done[1:]
+        return IntentEnvelope(
+            parsed=UpdateProfileIntent(field=first.field, value=first.value, add=first.add,
+                                       more=[ProfileEdit(field=e.field, value=e.value, add=e.add) for e in rest]),
+            reply_language=envelope.reply_language, confidence=envelope.confidence)
 
     async def _route(self, user_text: str) -> IntentEnvelope:
         if self.llm is None:
@@ -837,16 +1033,67 @@ class UnifiedChatService:
                         skip=", ".join(intent_obj.add_skip) or None,
                         remove=", ".join(intent_obj.remove_terms) or None,
                         use_model=self.settings.llm_triage))
-                if intent_obj.digest_time:
-                    msgs.append(commands.cmd_routine(conn, self.settings, now=now, time=intent_obj.digest_time))
-                reply = "\n".join(msgs) or "No preference changes detected."
+                routine_args = {"time": intent_obj.digest_time, "days": intent_obj.digest_days,
+                                "window": intent_obj.window_days, "opps_days": intent_obj.opps_days}
+                if any(v is not None for v in routine_args.values()):
+                    # same function and audit as /routine; one validated save for all four fields
+                    msgs.append(commands.cmd_routine(conn, self.settings, now=now, **routine_args))
+                if not msgs:  # nothing to change: show the current routine, like /routine with no options
+                    msgs.append(commands.cmd_routine(conn, self.settings, now=now))
+                reply = "\n".join(msgs)
                 return IntentExecutionResult(
                     summary_text=reply,
                     card_tool_name="render_preferences_diff",
                     card_payload={"add_keep": intent_obj.add_keep, "add_skip": intent_obj.add_skip,
                                   "remove_terms": intent_obj.remove_terms, "digest_time": intent_obj.digest_time,
-                                  "message": reply},
+                                  "digest_days": intent_obj.digest_days, "window_days": intent_obj.window_days,
+                                  "opps_days": intent_obj.opps_days, "message": reply},
                 )
+
+            if isinstance(intent_obj, UpdateProfileIntent):
+                return self._text_result(self._apply_profile_edits(conn, intent_obj, now), "update_profile")
+
+            if isinstance(intent_obj, PauseAgentIntent):
+                msg = (commands.cmd_pause(conn, now=now) if intent_obj.paused
+                       else commands.cmd_resume(conn, now=now))
+                return self._text_result(msg, "pause" if intent_obj.paused else "resume")
+
+            if isinstance(intent_obj, AgentStatusIntent):
+                return self._text_result(commands.cmd_status(conn, self.settings), "status")
+
+            if isinstance(intent_obj, ShowDigestIntent):
+                # the same text as /digest and /weekly; it does not mark the scheduled send as done
+                text = (commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm)
+                        if intent_obj.kind == "weekly"
+                        else commands.cmd_digest(conn, self.settings, now=now, llm=self.llm))
+                return self._text_result(text, f"digest_{intent_obj.kind}")
+
+            if isinstance(intent_obj, (ShowOpportunityIntent, MarkInterestedIntent)):
+                oid = resolve_opp_id(conn, intent_obj.opp_id, intent_obj.title_hint)
+                if oid is None:
+                    return self._text_result(
+                        "Which opportunity do you mean? Give its #number from the opportunities list, or its name.",
+                        "opportunity")
+                if isinstance(intent_obj, ShowOpportunityIntent):
+                    return self._text_result(commands.cmd_opp(conn, oid), "opportunity")
+                return self._text_result(commands.cmd_interested(conn, oid, now=now), "interested")
+
+            if isinstance(intent_obj, ShowProfileIntent):
+                text = (commands.cmd_portfolio(conn) if intent_obj.kind == "portfolio"
+                        else commands.cmd_profile(conn))
+                return self._text_result(text, intent_obj.kind)
+
+            if isinstance(intent_obj, ShowSkippedIntent):
+                return self._text_result(commands.cmd_skipped(conn, self.settings, now=now), "skipped")
+
+            if isinstance(intent_obj, ShowAuditIntent):
+                raw = str(intent_obj.item_id or "").strip().lstrip("#")
+                # an explicit #number is audited whatever its status (suspicious items are the point)
+                iid = int(raw) if raw.isdigit() else resolve_item_id(conn, None, intent_obj.title_hint)
+                if iid is None:
+                    return self._text_result("Which item should I audit? Give its #number, or its course code and title.",
+                                             "audit")
+                return self._text_result(commands.cmd_audit(conn, iid, tz=self.settings.tz), "audit")
 
             if isinstance(intent_obj, SaveContactIntent):
                 if not is_plain_address(intent_obj.address):
@@ -868,6 +1115,31 @@ class UnifiedChatService:
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    @staticmethod
+    def _text_result(text: str, action: str) -> IntentExecutionResult:
+        """A ready-made text answer (the same text the slash command sends)."""
+        return IntentExecutionResult(summary_text=text, card_tool_name="render_status_pill",
+                                     card_payload={"action": action, "message": text})
+
+    def _apply_profile_edits(self, conn: sqlite3.Connection, intent: UpdateProfileIntent, now: datetime) -> str:
+        """Validate every edit first, then write all (or none). The audit row names the fields only."""
+        try:
+            edits = [profile_edit.normalize(profile_edit.Edit(e.field, e.value, e.add), None)
+                     for e in (intent, *intent.more)]
+        except profile_edit.ProfileEditError as exc:
+            return str(exc)
+        current = repo.get_profile(conn)
+        updates: dict[str, str] = {}
+        for e in edits:
+            updates[e.field] = (profile_edit.merge_interests(current.get("interests", ""), e.value, e.add)
+                                if e.field == "interests" else e.value)
+        repo.set_profile(conn, updates)
+        rescore_all(conn)
+        for field in updates:
+            repo.audit(conn, "owner", "profile", {"field": field}, now=now)
+        saved = ", ".join(f"{k} = {v}" for k, v in updates.items())
+        return f"Saved: {saved}. Opportunity fit scores updated."
 
     def _note_hits(self, conn: sqlite3.Connection, query: str) -> list[dict[str, str]] | None:
         """Notes matches as plain data (title, file name, snippet), or None when notes are not set up.
