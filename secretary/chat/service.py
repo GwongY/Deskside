@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary import mydata, timeline
+from secretary import mydata, requestlog, timeline, undo
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat import profile_edit
@@ -61,6 +61,7 @@ from secretary.chat.intents import (
     ShowProfileIntent,
     ShowSkippedIntent,
     ShowTimelineIntent,
+    UndoLastIntent,
     SnoozeItemIntent,
     StudyBlockStatusIntent,
     StageDraftIntent,
@@ -77,6 +78,7 @@ from secretary.chat.intents import (
     detect_save_contact,
     detect_send_request,
     detect_timeline_request,
+    detect_undo_request,
     normalize_day_string,
     valid_window_days,
     zh_day_string,
@@ -655,7 +657,26 @@ class UnifiedChatService:
 
     # -- routing --
 
-    async def parse_intent(self, user_text: str) -> IntentEnvelope:
+    async def parse_intent(self, user_text: str, *, via: str = "chat") -> IntentEnvelope:
+        """Route the owner's message, and write one `request_log` row for it (docs/PRIVACY_PROOF_SPEC.md B1).
+        The row's id becomes the current request, so what this message changes is linked to the owner's words."""
+        envelope = await self._route_intent(user_text)
+        redact = personal_detail.contains_hkid_pattern(user_text)
+        try:
+            rid = await asyncio.to_thread(self._write_request, via, user_text, envelope.parsed.intent, redact)
+            requestlog.CURRENT.set(rid)
+        except sqlite3.Error:
+            requestlog.CURRENT.set(None)  # a log failure never blocks the owner's request
+        return envelope
+
+    def _write_request(self, via: str, text: str, intent: str, redact: bool) -> int:
+        conn = connect(self.db_path)
+        try:
+            return requestlog.write(conn, via, text, intent, now=self._now(), redact=redact)
+        finally:
+            conn.close()
+
+    async def _route_intent(self, user_text: str) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
         check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
         if check is not None:
@@ -664,6 +685,9 @@ class UnifiedChatService:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
+        if undo_req is not None:
+            return IntentEnvelope(parsed=undo_req, reply_language=lang, confidence=1.0)
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
@@ -1264,7 +1288,10 @@ class UnifiedChatService:
                 if iid is None:
                     msg = "Which item? Give its course code and title, or its #number."
                 else:
+                    tr = undo.begin(conn, "effort", {"item_id": iid})
                     repo.set_item_effort(conn, iid, intent_obj.hours)
+                    repo.audit(conn, "owner", "effort", {"item_id": iid}, now=now)
+                    undo.finish(tr, conn, now=now)
                     repo.mark_study_plan_stale(conn, now=now, item_id=iid)
                     row = repo.item_with_source(conn, iid)
                     label = (f"[{row['course']}] " if row and row["course"] else "") + (row["title"] if row else f"#{iid}")
@@ -1414,6 +1441,9 @@ class UnifiedChatService:
                 return self._text_result(
                     timeline.timeline_text(conn, self.settings, now=now, days=intent_obj.days), "timeline")
 
+            if isinstance(intent_obj, UndoLastIntent):
+                return self._text_result(self._undo_last(conn, now), "undo")
+
             if isinstance(intent_obj, SaveContactIntent):
                 if not is_plain_address(intent_obj.address):
                     msg = "That is not a plain email address, so I did not save it."
@@ -1437,6 +1467,14 @@ class UnifiedChatService:
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    @staticmethod
+    def _undo_last(conn: sqlite3.Connection, now: datetime) -> str:
+        """'undo that' (T1): the newest undoable change from the last 10 minutes, if the data still matches."""
+        uid = undo.latest_undoable(conn, now=now)
+        if uid is None:
+            return "There is nothing to undo from the last 10 minutes. Open What I did to undo an older change."
+        return undo.undo(conn, uid, now=now).message
 
     # -- sensitive personal details (docs/FORM_FILL_SPEC.md section 3) --
 
@@ -1569,7 +1607,7 @@ class UnifiedChatService:
             proposal = broker.propose(
                 action_type="fill_form", target=str(form_id),
                 arguments={"sha256": sha, "plan": plan.args(), "values_hash": form_fill.values_hash(plan.items)},
-                diff_summary=form_fill.card_text(analysis, plan))
+                diff_summary=form_fill.card_text(analysis, plan, model_used=self.llm is not None))
             return {
                 "ok": True, "reason": "staged", "form_id": form_id, "summary": summary,
                 "message": "I staged this form for your approval. Review the card and click Approve to continue.",
@@ -1698,10 +1736,12 @@ class UnifiedChatService:
         for e in edits:
             updates[e.field] = (profile_edit.merge_interests(current.get("interests", ""), e.value, e.add)
                                 if e.field == "interests" else e.value)
+        trs = {field: undo.begin(conn, "profile_edit", {"field": field}) for field in updates}
         repo.set_profile(conn, updates)
         rescore_all(conn)
         for field in updates:
             repo.audit(conn, "owner", "profile", {"field": field}, now=now)
+            undo.finish(trs[field], conn, now=now)
         saved = ", ".join(f"{k} = {v}" for k, v in updates.items())
         return f"Saved: {saved}. Opportunity fit scores updated."
 
@@ -1760,8 +1800,10 @@ class UnifiedChatService:
         row = repo.get_study_block(conn, block_id)
         if row is None:
             return f"No study block #{block_id}."
+        tr = undo.begin(conn, "study_block_status", {"block_id": block_id})
         if not repo.set_study_block_status(conn, block_id, intent.status, now=now):
             return f"Study block #{block_id} is already {row['status']}."
+        undo.finish(tr, conn, now=now)
         label = (f"[{row['course']}] " if row["course"] else "") + row["title"]
         if intent.status == "done":
             return f"Nice. Block #{block_id} ({label}) is done."

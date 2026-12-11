@@ -13,7 +13,7 @@ from typing import Any
 
 from secretary.bot.messages import visible
 from secretary.config import Settings
-from secretary.pipeline import briefing, deadlines
+from secretary.pipeline import briefing, deadlines, uncertainty
 from secretary.prefs import load_interests
 from secretary.store import repo
 
@@ -111,11 +111,13 @@ def source_brief(conn: sqlite3.Connection, item_id: int, settings: Settings) -> 
     The label can hold a sender name from a mail: the page shows it with textContent only."""
     prov = repo.item_provenance(conn, item_id)
     if prov is None:
-        return {"source_label": None, "source_group": None, "received_at": None, "conflict_count": 0}
+        return {"source_label": None, "source_group": None, "received_at": None, "conflict_count": 0,
+                "uncertainty": {"level": "sure", "reasons": [], "codes": []}}
     return {
         "source_label": prov["source_label"], "source_group": prov["source_group"],
         "received_at": _local(prov["received_at"], settings).isoformat() if prov["received_at"] else None,
         "conflict_count": len(deadlines.find_conflicts(conn, item_id, tz=settings.tz)),
+        "uncertainty": uncertainty.assess(conn, item_id, tz=settings.tz).as_dict(),  # fixed sentences, no mail text
     }
 
 

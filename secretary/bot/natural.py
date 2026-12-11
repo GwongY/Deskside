@@ -297,7 +297,7 @@ class NaturalChat:
             return Reply(say("ids", lang))
         envelope = detect_explicit_t3_request(user_text)
         if envelope is None:
-            envelope = await self.chat.parse_intent(user_text)
+            envelope = await self.chat.parse_intent(user_text, via="discord_dm")
         parsed, lang = envelope.parsed, envelope.reply_language
         tier = tier_for_intent(parsed)
         log.info("natural-language intent: %s", parsed.intent)

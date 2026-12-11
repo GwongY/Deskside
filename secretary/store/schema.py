@@ -235,6 +235,20 @@ CREATE TABLE IF NOT EXISTS mail_warning (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mail_warning ON mail_warning(raw_item_id, code);
 
+-- The owner's own words that caused a change (docs/PRIVACY_PROOF_SPEC.md B1). Never mail text. Purged after 30 days.
+CREATE TABLE IF NOT EXISTS request_log (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL,
+  via TEXT NOT NULL CHECK (via IN ('chat','discord_dm','discord_command','dashboard','button')),
+  text TEXT NOT NULL,
+  intent TEXT);
+
+-- One undoable owner change (B2): before_json is put back only if the row still equals after_json.
+CREATE TABLE IF NOT EXISTS undo_entry (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL, audit_id INTEGER,
+  before_json TEXT NOT NULL,
+  after_json TEXT NOT NULL,
+  undone_at TEXT);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
 );

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from secretary import requestlog, undo
 from secretary.bot import messages
 from secretary.store import repo
 
@@ -41,10 +42,20 @@ class Event:
     kind: str
     text: str
     safe: str
+    audit_id: int | None = None
+    request_id: int | None = None
+    undo_id: int | None = None
+    why_not: str | None = None  # why there is no Undo button ("the email was sent")
 
-    def as_api(self, tz: Any) -> dict[str, str]:
-        return {"ts": self.ts.isoformat(timespec="seconds"), "time": self.ts.astimezone(tz).strftime("%H:%M"),
-                "who": self.who, "kind": self.kind, "text": self.text}
+    def as_api(self, tz: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"ts": self.ts.isoformat(timespec="seconds"),
+                               "time": self.ts.astimezone(tz).strftime("%H:%M"),
+                               "who": self.who, "kind": self.kind, "text": self.text}
+        if self.undo_id is not None:
+            out["undo_id"] = self.undo_id
+        elif self.why_not:
+            out["undo_note"] = "Can't be undone: " + self.why_not
+        return out
 
 
 def _mk(ts: datetime, who: str, kind: str, template: str, **parts: Any) -> Event:
@@ -113,13 +124,22 @@ def _from_phrase(info: dict[str, Any]) -> tuple[str, dict[str, str]]:
 
 def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> list[Event]:
     out: list[Event] = []
+    mark, prev = 0, (None, None)
+
+    def tag() -> None:  # the events the previous audit row produced carry its id and the request behind it
+        for e in out[mark:]:
+            e.audit_id, e.request_id = prev
+
     for r in conn.execute("SELECT * FROM audit WHERE ts >= ? ORDER BY id", (repo.utc_iso(since),)):
+        tag()
+        mark = len(out)
         try:
             d = json.loads(r["detail"] or "{}")
         except ValueError:
             d = {}
         if not isinstance(d, dict):
             d = {}
+        prev = (int(r["id"]), d.get("request_id") if isinstance(d.get("request_id"), int) else None)
         ts, ev, actor = _utc(r["ts"]), r["event"], r["actor"]
         n = d.get("item_id")
         if ev == "ingest":
@@ -174,6 +194,7 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
             verb = {"approved": "You approved", "rejected": "You declined", "snoozed": "You postponed"}.get(
                 str(d.get("decision")), "You decided on")
             out.append(_mk(ts, "you", ev, verb + ": " + phrase))
+            out[-1].why_not = undo.NOT_UNDOABLE_WHY.get(kind) or "the decision was acted on"
         elif ev == "done":
             out.append(_mk(ts, "you", ev, "You marked {x} as done", x=items.name(n)))
         elif ev == "not_relevant":
@@ -225,7 +246,55 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
             out.append(_mk(ts, "you", ev, f"You deleted {what} ({_plural(total, 'row')})"))
         elif ev == "my_data_wipe":
             out.append(_mk(ts, "you", ev, "You deleted all your data"))
+        elif ev == "effort":
+            out.append(_mk(ts, "you", ev, "You set the study time of {x}", x=items.name(n)))
+        elif ev == "undo":
+            out.append(_mk(ts, "you", ev, "You undid " + undo.describe(str(d.get("kind", "")))))
+    tag()
     return out
+
+
+_VIA_PHRASE = {"chat": "chat", "discord_dm": "Discord message", "dashboard": "dashboard", "button": "button"}
+
+
+def _because(conn: sqlite3.Connection, events: list[Event]) -> None:
+    """Owner lines end with the request that caused them: '— you said “...” (chat)' or '(Discord /done)'."""
+    cache: dict[int, dict[str, Any] | None] = {}
+    for e in events:
+        if e.who != "you" or e.request_id is None:
+            continue
+        if e.request_id not in cache:
+            cache[e.request_id] = requestlog.get(conn, e.request_id)
+        req = cache[e.request_id]
+        if req is None:
+            continue
+        words = req["text"]
+        if req["via"] == "discord_command":
+            raw = safe = f" (Discord {words or 'command'})"
+        elif req["via"] in ("chat", "discord_dm") and words:
+            raw = f" — you said “{words}” ({_VIA_PHRASE[req['via']]})"
+            safe = f" — you said “{messages.esc(words)}” ({_VIA_PHRASE[req['via']]})"
+        else:
+            raw = safe = f" ({_VIA_PHRASE.get(req['via'], req['via'])})"
+        e.text += raw
+        e.safe += safe
+
+
+_AGENT_WHY = "the agent did this by itself"
+
+
+def _undo_marks(conn: sqlite3.Connection, events: list[Event], now: datetime) -> None:
+    live = {aid: uid for aid, uid in undo.by_audit(conn, now=now).items()
+            if undo.status(conn, uid, now=now) == "ok"}
+    for e in events:
+        if e.audit_id is not None and e.audit_id in live and e.who == "you":
+            e.undo_id = live[e.audit_id]
+        elif e.why_not is not None:
+            continue  # already says why (an approved action names its own kind)
+        elif e.kind in undo.NOT_UNDOABLE_WHY:
+            e.why_not = undo.NOT_UNDOABLE_WHY[e.kind]
+        elif e.who == "agent" and e.kind in ("found", "moved", "blocked", "skipped"):
+            e.why_not = _AGENT_WHY
 
 
 def timeline_events(conn: sqlite3.Connection, tz: Any, *, now: datetime, days: int) -> list[Event]:
@@ -233,6 +302,7 @@ def timeline_events(conn: sqlite3.Connection, tz: Any, *, now: datetime, days: i
     since_iso = repo.utc_iso(since)
     items = _Items(conn)
     events = _audit_events(conn, since, items)
+    _because(conn, events)
     ingest_days = {e.ts.astimezone(tz).date() for e in events if e.kind == "ingest"}
 
     # what the agent found (and held back)
@@ -284,6 +354,7 @@ def timeline_events(conn: sqlite3.Connection, tz: Any, *, now: datetime, days: i
         text = f"Agent asked the local model {_plural(calls, 'time')}" + (f" ({failed} failed)" if failed else "")
         events.append(_mk(hour.astimezone(timezone.utc), "agent", "model_calls", text))
 
+    _undo_marks(conn, events, now)
     events.sort(key=lambda e: e.ts, reverse=True)
     return events[:MAX_EVENTS]
 

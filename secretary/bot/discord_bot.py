@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from secretary import requestlog
 from secretary.bot import commands, messages
 from secretary.bot import send as out
 from secretary.bot.action_buttons import ActionButton, action_view
@@ -133,10 +134,12 @@ class SecretaryBot(discord.Client):
         await interaction.response.defer(ephemeral=True)  # the work may outlast Discord's 3 s limit
         now = self._now()
         db_path = self.settings.db_path
+        command_name = getattr(getattr(interaction, "command", None), "name", None) or "command"
 
         def work() -> str:
             conn = connect(db_path)
             try:
+                requestlog.log(conn, "discord_command", f"/{command_name}", command_name, now=now)
                 if mail is not None and detail_level(conn, self.settings) == "minimal":
                     if mail == "status":
                         return messages.build_minimal_status(conn)
@@ -349,7 +352,7 @@ class SecretaryBot(discord.Client):
         @app_commands.describe(update="Update fields as key=value, key2=value2")
         @deco
         async def profile(interaction: discord.Interaction, update: str | None = None):
-            await run(interaction, lambda c, now: commands.cmd_profile(c, update))
+            await run(interaction, lambda c, now: commands.cmd_profile(c, update, now=now))
 
         @self.tree.command(name="portfolio", description="Show student opportunity portfolio")
         @deco
@@ -522,6 +525,7 @@ class SecretaryBot(discord.Client):
         def work() -> str:
             conn = connect(self.settings.db_path)
             try:
+                requestlog.log(conn, "button", "", "fix", now=now)
                 return commands.cmd_fix_date(
                     conn, item_id, date_str=date_str, time_str=time_str, now=now, tz=self.settings.tz
                 )
@@ -548,6 +552,7 @@ class SecretaryBot(discord.Client):
         def work() -> tuple[str, str | None, bytes | None]:
             conn = connect(self.settings.db_path)
             try:
+                requestlog.log(conn, "button", "", act, now=now)
                 if act == "cal":
                     return commands.cmd_add_to_calendar(conn, item_id, now=now)
                 if act == "zz":

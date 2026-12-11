@@ -347,8 +347,8 @@ def map_with_model(llm: JsonLLM, labels: list[str]) -> dict[int, str | None]:
     return out
 
 
-def map_fields(analysis: FormAnalysis, llm: JsonLLM | None) -> dict[str, str | None]:
-    """field_name -> key (or None). Plain rules first, then the model for the rest."""
+def _split_fields(analysis: FormAnalysis) -> tuple[dict[str, str | None], list[FormField]]:
+    """(decided by plain rules, fields left for the model)."""
     result: dict[str, str | None] = {}
     undecided: list[FormField] = []
     for f in analysis.fields:
@@ -360,6 +360,17 @@ def map_fields(analysis: FormAnalysis, llm: JsonLLM | None) -> dict[str, str | N
             result[f.field_name] = key
         else:
             undecided.append(f)
+    return result, undecided
+
+
+def model_labels(analysis: FormAnalysis) -> list[str]:
+    """The only text of the form a model is ever sent: the labels of the fields the plain rules could not place."""
+    return [f.label for f in _split_fields(analysis)[1]]
+
+
+def map_fields(analysis: FormAnalysis, llm: JsonLLM | None) -> dict[str, str | None]:
+    """field_name -> key (or None). Plain rules first, then the model for the rest."""
+    result, undecided = _split_fields(analysis)
     if undecided and llm is not None:
         answers = map_with_model(llm, [f.label for f in undecided])
         for i, f in enumerate(undecided):
@@ -438,7 +449,7 @@ def values_hash(items: list[PlanItem] | list[tuple[str, str]]) -> str:
     return hashlib.sha256(json.dumps(pairs, ensure_ascii=True).encode("utf-8")).hexdigest()
 
 
-def card_text(analysis: FormAnalysis, plan: FillPlan) -> str:
+def card_text(analysis: FormAnalysis, plan: FillPlan, *, model_used: bool | None = None) -> str:
     lines = [f"This form has {analysis.total_fields} fields. I can fill {len(plan.items)} from your details:"]
     lines += [f"{i.label}: {i.display}" for i in plan.items]
     if plan.blank:
@@ -446,6 +457,10 @@ def card_text(analysis: FormAnalysis, plan: FillPlan) -> str:
         lines.append(f"Left blank (you fill these): {shown}")
     if analysis.secret_labels:
         lines.append(SECRET_WARNING)
+    if model_used is not None:  # B4: say exactly what the model was shown
+        labels = model_labels(analysis) if model_used else []
+        lines.append("The model saw only these field labels: " + "; ".join(labels[:25]) + "." if labels
+                     else "The model was not shown any part of this form.")
     return "\n".join(lines)
 
 
