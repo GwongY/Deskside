@@ -111,6 +111,35 @@ class UpdatePreferencesIntent(_StrictBase):
     digest_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
+class SetEffortIntent(_StrictBase):
+    """Owner's own estimate of study time for one item. Built only by `detect_study_command`."""
+
+    intent: Literal["set_effort"] = "set_effort"
+    item_id: str | None = Field(default=None, max_length=64)
+    title_hint: str | None = Field(default=None, max_length=120)
+    hours: float = Field(..., ge=0.5, le=60)
+
+
+class UpdateStudyPrefsIntent(_StrictBase):
+    """When the study planner may use the owner's time. Built only by `detect_study_command`."""
+
+    intent: Literal["update_study_prefs"] = "update_study_prefs"
+    window_start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    window_end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    max_hours_per_day: float | None = Field(default=None, ge=0.5, le=12)
+    days: str | None = Field(default=None, max_length=40)
+    prefer: Literal["morning", "afternoon", "evening"] | None = None
+
+
+class StudyBlockStatusIntent(_StrictBase):
+    """Tick off a study block: by its #number, or today's block for a course."""
+
+    intent: Literal["study_block_status"] = "study_block_status"
+    block_id: int | None = Field(default=None, ge=1)
+    course_code: str | None = Field(default=None, max_length=24)
+    status: Literal["done", "skipped"] = "done"
+
+
 class SaveContactIntent(_StrictBase):
     """Owner-saved email recipient. Built only by `detect_save_contact` from the owner's own
     message, never by the model, so an address inside a mail or web page cannot become a contact."""
@@ -127,6 +156,14 @@ class ExportCalendarIntent(_StrictBase):
     intent: Literal["export_calendar"] = "export_calendar"
     item_id: str | None = Field(default=None, max_length=64)
     title_hint: str | None = Field(default=None, max_length=120)
+
+
+class ExportStudyPlanIntent(_StrictBase):
+    """Add a proposed study plan to the calendar (.ics). The approval is signed over the plan id
+    and the hash of every scheduler input, so a plan that changed is refused, never exported."""
+
+    intent: Literal["export_study_plan"] = "export_study_plan"
+    plan_id: int | None = Field(default=None, ge=1)
 
 
 class StageDraftIntent(_StrictBase):
@@ -188,7 +225,11 @@ IntentUnion = Annotated[
     | SnoozeItemIntent
     | UpdatePreferencesIntent
     | SaveContactIntent
+    | SetEffortIntent
+    | UpdateStudyPrefsIntent
+    | StudyBlockStatusIntent
     | ExportCalendarIntent
+    | ExportStudyPlanIntent
     | StageDraftIntent
     | ScoutOpportunityIntent
     | SendEmailIntent
@@ -217,6 +258,10 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "snooze_item": IntentTier.T1_STATE,
     "update_preferences": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
+    "set_effort": IntentTier.T1_STATE,
+    "update_study_prefs": IntentTier.T1_STATE,
+    "study_block_status": IntentTier.T1_STATE,
+    "export_study_plan": IntentTier.T2_APPROVAL,
     "export_calendar": IntentTier.T2_APPROVAL,
     "stage_draft": IntentTier.T2_APPROVAL,
     "scout_opportunity": IntentTier.T2_APPROVAL,
