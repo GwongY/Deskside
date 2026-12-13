@@ -210,13 +210,14 @@ def run_privacy_report(settings: Settings, *, now: datetime, days: int, selftest
     return 1 if failed else 0
 
 
-def run_restore(settings: Settings, file: str | None, now: datetime, *, ask: Any = input) -> int:
+def run_restore(settings: Settings, file: str | None, now: datetime, *, ask: Any = input,
+                ask_password: Any = None) -> int:
     """`secretary restore FILE`: show what the file holds and restore it after the typed word RESTORE."""
     from secretary import mydata
     from secretary.store import finance_db
 
     if not file:
-        print("Usage: secretary restore FILE   (a My data export, .json or .zip)", file=sys.stderr)
+        print("Usage: secretary restore FILE   (a My data export: .json, .zip or .secretary-export)", file=sys.stderr)
         return 2
     path = Path(file)
     if not path.is_file():
@@ -233,13 +234,15 @@ def run_restore(settings: Settings, file: str | None, now: datetime, *, ask: Any
         print(f"Cannot restore: {exc}", file=sys.stderr)
         return 3
     try:
-        return _restore_locked(settings, path, now, ask)
+        return _restore_locked(settings, path, now, ask, ask_password)
     finally:
         for lk in locks:
             lk.release()
 
 
-def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any) -> int:
+def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any, ask_password: Any = None) -> int:
+    import getpass
+
     from secretary import mydata
     from secretary.store import finance_db
 
@@ -251,14 +254,18 @@ def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any) -> 
         except Exception:  # noqa: BLE001 - restore the campus data even when the vault cannot be opened
             vault = None
         try:
+            password = None
+            if mydata.is_encrypted_export(data):
+                # asked without echo; it is held in memory for this run only and never printed or stored
+                password = (ask_password or getpass.getpass)("Password for this file: ")
             try:
-                plan = mydata.plan_restore(conn, data, vault=vault)
+                plan = mydata.plan_restore(conn, data, vault=vault, password=password)
             except mydata.RestoreError as exc:
                 print(f"Not restored: {exc}", file=sys.stderr)
                 return 1
             print(f"File: {path.name}  sha256 {plan.sha256}")
             print(f"Exported at: {plan.exported_at or 'unknown'}   Data: {plan.data_label or 'unknown'}")
-            print(f"Will restore: {plan.counts_line()}")
+            print(f"Will restore: {plan.counts_line()}" + ("  (password-protected file)" if plan.encrypted else ""))
             if plan.vault and not plan.vault_available:
                 print("The private vault could not be opened, so its rows will be skipped.")
             if plan.ignored_tables:
@@ -271,7 +278,8 @@ def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any) -> 
                 print("Cancelled. Nothing was restored.")
                 return 1
             try:
-                out = mydata.execute_restore(conn, vault, data, expected_sha256=plan.sha256, now=now)
+                out = mydata.execute_restore(conn, vault, data, expected_sha256=plan.sha256, now=now,
+                                             password=password)
             except mydata.RestoreError as exc:
                 print(f"Not restored: {exc}", file=sys.stderr)
                 return 1
@@ -293,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
                                             "restore"])
-    parser.add_argument("file", nargs="?", help="restore: the My data export (.json or .zip) to restore")
+    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to restore")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")

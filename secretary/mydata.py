@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import posixpath
 import re
 import sqlite3
@@ -193,6 +194,10 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
         "recent_items": recent_items,
         "vault": _vault_inventory(vault),
         "export_warning": "This file contains your personal details. Keep it safe.",
+        "export_categories": [{"key": k, "label": v["label"], "requires": list(v.get("requires", ()))}
+                              for k, v in EXPORT_CATEGORIES.items()
+                              if not v.get("optional") or any(_table_exists(conn, t) for t in v["tables"])],
+        "export_password_warning": LOSE_PASSWORD_WARNING,
     }
 
 
@@ -217,29 +222,94 @@ def _rows(conn: Any, table: str) -> list[dict[str, Any]]:
     return [{k: _plain(r[k]) for k in r.keys()} for r in conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
 
 
-def build_export(conn: sqlite3.Connection, settings: Settings, vault: Any | None, *, now: datetime) -> dict[str, Any]:
+class ExportError(ValueError):
+    """The export cannot be made as asked. The text is a fixed, owner-facing sentence."""
+
+
+# What the owner can choose to put in the file. Every campus table is in exactly one category
+# (tests/test_export_encrypted.py checks it), so the full export is every category together.
+# `lessons_corrections` lists tables that may not exist yet (they come with the correction feature):
+# they are included only when the database has them.
+EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
+    "preferences": {"label": "Preferences and settings",
+                    "tables": ("profile", "setting", "contact", "sender_feedback", "timetable")},
+    "mail_items": {"label": "Collected mail and items",
+                   "tables": ("source", "raw_item", "item", "opportunity", "portfolio_entry", "item_revision",
+                              "form_upload", "triage_label", "mail_warning")},
+    "study_plans": {"label": "Study plans", "tables": ("study_plan", "study_block"), "requires": ("mail_items",)},
+    "notes_index": {"label": "Notes index", "tables": (), "notes": True},
+    "finance_vault": {"label": "Finance vault and personal details", "tables": (), "vault": True},
+    "lessons_corrections": {"label": "Lessons and corrections", "tables": ("lesson", "correction"), "optional": True},
+    "history": {"label": "Activity history and logs",
+                "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
+                           "undo_entry")},
+}
+ALL_CATEGORIES = tuple(EXPORT_CATEGORIES)
+
+
+def _table_exists(conn: Any, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
+
+
+def resolve_categories(categories: Any) -> list[str]:
+    """None means everything. Otherwise a list of known category keys whose requirements are also chosen."""
+    if categories is None:
+        return list(ALL_CATEGORIES)
+    if not isinstance(categories, (list, tuple, set)) or not categories:
+        raise ExportError("Choose at least one thing to put in the file.")
+    chosen = {str(c) for c in categories}
+    unknown = sorted(chosen - set(ALL_CATEGORIES))
+    if unknown:
+        raise ExportError("That is not something this app can export: " + ", ".join(u[:40] for u in unknown) + ".")
+    for c in sorted(chosen):
+        for need in EXPORT_CATEGORIES[c].get("requires", ()):
+            if need not in chosen:
+                raise ExportError(f"{EXPORT_CATEGORIES[c]['label']} needs {EXPORT_CATEGORIES[need]['label'].lower()} "
+                                  "in the same file, because the plans point at those items.")
+    return [c for c in ALL_CATEGORIES if c in chosen]
+
+
+def build_export(conn: sqlite3.Connection, settings: Settings, vault: Any | None, *, now: datetime,
+                 categories: Any = None) -> dict[str, Any]:
     """Every stored row about the owner from both databases, as plain data. Built in code, no model.
 
+    `categories` (see EXPORT_CATEGORIES) limits the file to those tables; None is everything.
     Personal details are written raw because the owner asked for the file; note files appear by name only,
     so the file holds no path from this PC."""
-    campus = {t: _rows(conn, t) for t in _CAMPUS_TABLES}
+    chosen = resolve_categories(categories)
+    tables: list[str] = []
+    for c in chosen:
+        for t in EXPORT_CATEGORIES[c]["tables"]:
+            if EXPORT_CATEGORIES[c].get("optional") and not _table_exists(conn, t):
+                continue
+            tables.append(t)
+    campus = {t: _rows(conn, t) for t in tables}
     # the hidden decoy message and its setting are the privacy canary: never part of the owner's data file
     decoy_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM source WHERE kind = 'decoy'")}
-    campus["source"] = [r for r in campus["source"] if int(r["id"]) not in decoy_ids]
-    campus["raw_item"] = [r for r in campus["raw_item"] if int(r["source_id"]) not in decoy_ids]
-    campus["setting"] = [r for r in campus["setting"] if r["key"] != "privacy_decoys"]
+    if "source" in campus:
+        campus["source"] = [r for r in campus["source"] if int(r["id"]) not in decoy_ids]
+    if "raw_item" in campus:
+        campus["raw_item"] = [r for r in campus["raw_item"] if int(r["source_id"]) not in decoy_ids]
+    if "setting" in campus:
+        campus["setting"] = [r for r in campus["setting"] if r["key"] != "privacy_decoys"]
+    if "study_plan" in campus and "action" not in campus:
+        for r in campus["study_plan"]:  # the approval record is not in this file: do not point at it
+            r["action_id"] = None
+    with_notes = "notes_index" in chosen
     notes = [{"name": base_name(r["path"]), "title": r["title"], "body": r["body"]}
-             for r in conn.execute("SELECT path, title, body FROM note_fts")]
+             for r in conn.execute("SELECT path, title, body FROM note_fts")] if with_notes else []
     out: dict[str, Any] = {
         "format": "campus-secretary-my-data", "version": 1,
         "exported_at": now.isoformat(timespec="seconds"), "data_label": settings.data_label,
+        "categories": chosen,
         "contains_personal_details": False,
         "campus": campus,
         "notes_index": notes,
-        "notes_folder_name": base_name(str(settings.notes_dir)) if settings.notes_dir is not None else None,
+        "notes_folder_name": (base_name(str(settings.notes_dir))
+                              if with_notes and settings.notes_dir is not None else None),
         "vault": None,
     }
-    if vault is not None:
+    if vault is not None and "finance_vault" in chosen:
         details = finance_db.get_personal_details(vault)
         v: dict[str, Any] = {"personal_details": details}
         for t in _VAULT_TABLES:
@@ -254,6 +324,18 @@ def build_export(conn: sqlite3.Connection, settings: Settings, vault: Any | None
         out["vault"] = v
         out["contains_personal_details"] = bool(details)
     return out
+
+
+def export_manifest(data: dict[str, Any]) -> dict[str, Any]:
+    """What a file built from `data` would hold, for the preview before the download: counts per table, per
+    category, and whether personal details are in it. Counts only, no row text."""
+    counts = export_row_counts(data)
+    chosen = list(data.get("categories") or ALL_CATEGORIES)
+    return {"categories": [{"key": c, "label": EXPORT_CATEGORIES[c]["label"]} for c in chosen],
+            "tables": {t: n for t, n in counts.items() if n or t in data["campus"]},
+            "rows": sum(counts.values()),
+            "contains_personal_details": bool(data.get("contains_personal_details")),
+            "vault_included": data.get("vault") is not None}
 
 
 def export_row_counts(data: dict[str, Any]) -> dict[str, int]:
@@ -277,14 +359,119 @@ def export_bytes(data: dict[str, Any], *, now: datetime) -> tuple[bytes, str, st
     return buf.getvalue(), f"my-data-{stamp}.zip", "application/zip"
 
 
+# ---- password-protected file (.secretary-export) -----------------------------------------------------------
+# One JSON header line, a newline, then base64 of AES-256-GCM(plain export bytes). The header line is the
+# AES-GCM associated data, so changing any header byte makes decryption fail. The key comes from the owner's
+# password through scrypt. The password is used here and nowhere else: never stored, logged or audited.
+
+ENC_FORMAT = "campus-secretary-my-data-encrypted"
+ENC_VERSION = 1
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 15, 8, 1
+SCRYPT_MAXMEM = 64 * 1024 * 1024
+MIN_PASSWORD_CHARS = 8
+ENC_EXTENSION = ".secretary-export"
+LOSE_PASSWORD_WARNING = "Lose the password and the file cannot be opened. We cannot recover it."
+WRONG_PASSWORD = "Wrong password, or the file was changed after it was made. Nothing was restored."
+PASSWORD_NEEDED = "This file is password-protected. Enter its password to restore it."
+
+
+def _derive_key(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P,
+                          maxmem=SCRYPT_MAXMEM, dklen=32)
+
+
+def check_password(password: Any) -> str:
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_CHARS:
+        raise ExportError(f"Use a password of at least {MIN_PASSWORD_CHARS} characters.")
+    return password
+
+
+def encrypt_export(plain: bytes, password: str, *, categories: list[str], now: datetime) -> bytes:
+    """The `.secretary-export` file for `plain` (the bytes `export_bytes` made)."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    check_password(password)
+    salt, nonce = os.urandom(16), os.urandom(12)
+    header = {"format": ENC_FORMAT, "version": ENC_VERSION, "kdf": "scrypt", "n": SCRYPT_N, "r": SCRYPT_R,
+              "p": SCRYPT_P, "salt": base64.b64encode(salt).decode("ascii"),
+              "nonce": base64.b64encode(nonce).decode("ascii"), "categories": list(categories),
+              "created_at": now.isoformat(timespec="seconds")}
+    line = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ct = AESGCM(_derive_key(password, salt)).encrypt(nonce, plain, line)
+    return line + b"\n" + base64.b64encode(ct)
+
+
+def _enc_header(file_bytes: bytes) -> tuple[dict[str, Any], bytes, bytes] | None:
+    """(header, header line bytes, base64 body) when this is an encrypted export, else None."""
+    if not file_bytes.startswith(b"{"):
+        return None
+    line, sep, body = file_bytes.partition(b"\n")
+    if not sep or len(line) > 4096:
+        return None
+    try:
+        header = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(header, dict) or header.get("format") != ENC_FORMAT:
+        return None
+    return header, line, body
+
+
+def is_encrypted_export(file_bytes: bytes) -> bool:
+    return _enc_header(file_bytes) is not None
+
+
+def decrypt_export(file_bytes: bytes, password: str | None) -> bytes:
+    """The plain export bytes inside an encrypted file. Raises RestoreError with a fixed sentence."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    parsed = _enc_header(file_bytes)
+    if parsed is None:
+        raise RestoreError("That file is not a My data export from this app.")
+    header, line, body = parsed
+    if (header.get("version") != ENC_VERSION or isinstance(header.get("version"), bool)
+            or header.get("kdf") != "scrypt" or (header.get("n"), header.get("r"), header.get("p"))
+            != (SCRYPT_N, SCRYPT_R, SCRYPT_P)):
+        raise RestoreError("That export was made with settings this app cannot open.")
+    if not password:
+        raise PasswordRequired(PASSWORD_NEEDED)
+    try:
+        salt = base64.b64decode(str(header.get("salt")), validate=True)
+        nonce = base64.b64decode(str(header.get("nonce")), validate=True)
+        ct = base64.b64decode(body.strip(), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise RestoreError("That encrypted file is damaged, so nothing was restored.") from exc
+    if len(salt) != 16 or len(nonce) != 12 or len(ct) < 16:
+        raise RestoreError("That encrypted file is damaged, so nothing was restored.")
+    try:
+        return AESGCM(_derive_key(password, salt)).decrypt(nonce, ct, line)
+    except InvalidTag as exc:
+        raise RestoreError(WRONG_PASSWORD) from exc
+
+
+def make_export_file(data: dict[str, Any], *, now: datetime, password: str | None = None) -> tuple[bytes, str, str]:
+    """(file bytes, file name, media type). Without a password this is `export_bytes` unchanged."""
+    payload, name, media = export_bytes(data, now=now)
+    if password is None:
+        return payload, name, media
+    blob = encrypt_export(payload, password, categories=list(data.get("categories") or ALL_CATEGORIES), now=now)
+    return blob, f"my-data-{now.strftime('%Y%m%d-%H%M')}{ENC_EXTENSION}", "application/octet-stream"
+
+
 def record_export(conn: sqlite3.Connection, *, size: int, zipped: bool, counts: dict[str, int],
-                  now: datetime) -> int:
-    """The export as an `action` (kind export_my_data) plus audit and chain rows. No contents, only counts."""
-    action_id = repo.create_action(conn, kind="export_my_data",
-                                   payload={"bytes": size, "zipped": zipped, "tables": counts}, proposed_at=now)
+                  now: datetime, encrypted: bool = False, categories: list[str] | None = None) -> int:
+    """The export as an `action` (kind export_my_data) plus audit and chain rows. No contents, only counts
+    (and whether the file was password-protected, never the password)."""
+    payload: dict[str, Any] = {"bytes": size, "zipped": zipped, "tables": counts}
+    if encrypted:  # only when it differs from the plain full export, so older rows and new ones read the same
+        payload["encrypted"] = True
+    if categories and set(categories) != set(ALL_CATEGORIES):
+        payload["categories"] = list(categories)
+    action_id = repo.create_action(conn, kind="export_my_data", payload=payload, proposed_at=now)
     repo.decide_action(conn, action_id, "approved", decided_at=now, result="file given to owner")
     repo.audit(conn, "owner", "my_data_export", {"action_id": action_id, "bytes": size, "zipped": zipped,
-                                                 "rows": sum(counts.values())}, now=now)
+                                                 "rows": sum(counts.values()), "encrypted": encrypted}, now=now)
     repo.append_audit_chain(conn, run_id=f"export-{action_id}", node_name="export_my_data", tier="T1",
                             status="ok", now=now)
     return action_id
@@ -319,6 +506,10 @@ class RestoreError(ValueError):
     """The restore cannot go ahead. The text is a fixed, owner-facing sentence (never file contents)."""
 
 
+class PasswordRequired(RestoreError):
+    """The file is password-protected and no password was given."""
+
+
 @dataclass
 class RestorePlan:
     sha256: str
@@ -331,6 +522,8 @@ class RestorePlan:
     vault: dict[str, int] | None = None  # row counts the file holds for the vault, None when it has none
     vault_available: bool = False
     notes_skipped: int = 0
+    encrypted: bool = False
+    categories: list[str] | None = None
 
     def counts_line(self) -> str:
         parts = [f"{n} {t.replace('_', ' ')}" for t, n in self.counts.items() if n]
@@ -343,7 +536,8 @@ class RestorePlan:
                 "data_label": self.data_label, "counts": self.counts, "counts_line": self.counts_line(),
                 "ignored_tables": self.ignored_tables, "dropped_columns": self.dropped_columns,
                 "vault": self.vault, "vault_available": self.vault_available,
-                "notes_skipped": self.notes_skipped}
+                "notes_skipped": self.notes_skipped, "encrypted": self.encrypted,
+                "categories": self.categories}
 
 
 def _unpack(file_bytes: bytes) -> bytes:
@@ -375,7 +569,11 @@ def _unpack(file_bytes: bytes) -> bytes:
     return raw
 
 
-def _load_export(file_bytes: bytes) -> dict[str, Any]:
+def _load_export(file_bytes: bytes, password: str | None = None) -> dict[str, Any]:
+    if is_encrypted_export(file_bytes):
+        if len(file_bytes) > RESTORE_MAX_FILE_BYTES:
+            raise RestoreError("That file is larger than 200 MB, so it is not a file this app made.")
+        file_bytes = decrypt_export(file_bytes, password)  # in memory only; the checks below run on the result
     raw = _unpack(file_bytes)
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -425,8 +623,8 @@ class _Prepared:
     details: dict[str, str]
 
 
-def _prepare(conn: Any, vault: Any | None, file_bytes: bytes) -> _Prepared:
-    data = _load_export(file_bytes)
+def _prepare(conn: Any, vault: Any | None, file_bytes: bytes, password: str | None = None) -> _Prepared:
+    data = _load_export(file_bytes, password)
     allowed = set(_CAMPUS_TABLES)
     ignored = sorted(str(t)[:60] for t in data["campus"] if t not in allowed)
     dropped: dict[str, list[str]] = {}
@@ -468,7 +666,9 @@ def _prepare(conn: Any, vault: Any | None, file_bytes: bytes) -> _Prepared:
         data_label=str(data.get("data_label")) if data.get("data_label") else None,
         counts={t: len(r) for t, r in campus.items()}, ignored_tables=sorted(set(ignored)),
         dropped_columns=dropped, vault=vault_counts, vault_available=vault is not None,
-        notes_skipped=len(data["notes_index"]) if isinstance(data.get("notes_index"), list) else 0)
+        notes_skipped=len(data["notes_index"]) if isinstance(data.get("notes_index"), list) else 0,
+        encrypted=is_encrypted_export(file_bytes),
+        categories=[str(c)[:40] for c in data["categories"]] if isinstance(data.get("categories"), list) else None)
     return _Prepared(plan, campus, vrows, details)
 
 
@@ -489,10 +689,12 @@ def _assert_fresh(conn: Any, vault: Any | None, prep: _Prepared) -> None:
                 raise RestoreError(RESTORE_NOT_FRESH)
 
 
-def plan_restore(conn: sqlite3.Connection, file_bytes: bytes, *, vault: Any | None = None) -> RestorePlan:
-    """Validate an export file (JSON or zip) and say what restoring it would do. Writes nothing.
-    Raises RestoreError with a fixed sentence when the file or this database cannot take a restore."""
-    prep = _prepare(conn, vault, file_bytes)
+def plan_restore(conn: sqlite3.Connection, file_bytes: bytes, *, vault: Any | None = None,
+                 password: str | None = None) -> RestorePlan:
+    """Validate an export file (JSON, zip or password-protected) and say what restoring it would do. Writes
+    nothing. Raises RestoreError with a fixed sentence when the file or this database cannot take a restore
+    (PasswordRequired when it is protected and no password was given)."""
+    prep = _prepare(conn, vault, file_bytes, password)
     _assert_fresh(conn, vault, prep)
     return prep.plan
 
@@ -518,14 +720,14 @@ def _merge_egress(conn: Any, row: dict[str, Any]) -> None:
 
 
 def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: bytes, *, expected_sha256: str,
-                    now: datetime) -> dict[str, Any]:
+                    now: datetime, password: str | None = None) -> dict[str, Any]:
     """Put an approved export back into a fresh database, in one transaction (ids kept).
 
     Run only after the signed token over `expected_sha256` was verified. The notes search index is not
     restored (it is rebuilt from the folder on the next collect). Writes one audit row and one chain row."""
     if not hmac.compare_digest(hashlib.sha256(file_bytes).hexdigest(), str(expected_sha256)):
         raise RestoreError("This is not the file you approved, so nothing was restored.")
-    prep = _prepare(conn, vault, file_bytes)
+    prep = _prepare(conn, vault, file_bytes, password)
     _assert_fresh(conn, vault, prep)
     if conn.in_transaction:
         conn.commit()
@@ -593,7 +795,8 @@ def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: byt
     vault_restored = bool(vault is not None and plan.vault)
     detail = {"rows": sum(plan.counts.values()), "tables": {t: n for t, n in plan.counts.items() if n},
               "vault_rows": sum(n for t, n in (plan.vault or {}).items()) if vault_restored else 0,
-              "ignored_tables": plan.ignored_tables[:20], "sha256": plan.sha256[:16]}
+              "ignored_tables": plan.ignored_tables[:20], "sha256": plan.sha256[:16],
+              "encrypted": plan.encrypted}
     repo.audit(conn, "owner", "my_data_restore", detail, now=now)
     repo.append_audit_chain(conn, run_id=f"restore-{plan.sha256[:12]}", node_name="my_data_restore", tier="T2",
                             status="ok", now=now)

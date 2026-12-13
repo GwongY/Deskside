@@ -225,9 +225,16 @@ date, mute, lists, profile, effort, study block, "This is fine") have an **Undo*
 and "undo that" / "還原" in chat undoes the newest one from the last 10 minutes. Undo refuses if the
 thing changed again since. Files and emails can't be undone, and the line says so.
 
+**Download my data** lets you choose what goes in the file (preferences and settings, collected mail and
+items, study plans, notes index, finance vault, lessons and corrections when they exist, activity
+history) and shows the counts, and whether personal details are in it, before you download. The file can
+be locked with a password (on by default): an AES-256-GCM `.secretary-export` file with a scrypt key.
+Lose the password and the file cannot be opened. We cannot recover it.
+
 **Restore from a file** (My data) puts an export back into a fresh start: export, Delete everything,
-then restore. You see the counts first and approve once. `secretary restore FILE` does the same
-from the command line (type `RESTORE`; the dashboard and bot must be stopped).
+then restore. You see the counts first and approve once. A password-protected file asks for its
+password. `secretary restore FILE` does the same from the command line (it asks for the password
+without showing it, then you type `RESTORE`; the dashboard and bot must be stopped).
 
 ## Check this, and what the model saw
 
@@ -250,7 +257,9 @@ minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--sel
 - static checks (local model, loopback-only dashboard, no remote files in the page, vault encrypted);
 - an offline self-test [Simulated]: the main features run on a temporary copy of simulated data with
   the network blocked, plus a control connection that must be blocked (otherwise the result says the
-  counts prove nothing).
+  counts prove nothing);
+- a fixed table of what each feature needs (works offline, needs the local model, needs the internet)
+  with whether this run's self-test exercised it, and the app version and test time in the header.
 
 Every Discord message, approved email and link check also passes the **outbound guard**: it holds
 back anything containing one of your saved personal details, an HKID / phone / card number, or a
