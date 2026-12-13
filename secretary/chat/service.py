@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary import mydata, requestlog, timeline, undo
+from secretary import explain, mydata, requestlog, timeline, undo
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.safety import outbound_preview
@@ -56,6 +56,7 @@ from secretary.chat.intents import (
     SearchMemoryIntent,
     SendEmailIntent,
     SetEffortIntent,
+    ExplainDecisionIntent,
     ShowAuditIntent,
     ShowDigestIntent,
     ShowOpportunityIntent,
@@ -73,6 +74,7 @@ from secretary.chat.intents import (
     detect_ask_notes,
     detect_check_message_request,
     detect_discord_detail,
+    detect_explain_request,
     detect_forget_request,
     detect_personal_detail_statement,
     detect_resolve_conflict,
@@ -131,7 +133,7 @@ _IntentName = Literal[
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
-    "check_message", "ask_notes",
+    "check_message", "ask_notes", "explain_decision",
 ]
 
 
@@ -170,6 +172,7 @@ class FlatIntentCall(BaseModel):
     profile_value: str | None = None
     profile_add: bool = False
     question: str | None = None
+    explain_aspect: Literal["skipped", "type", "urgent", "opportunity", "warning", "suspicious"] | None = None
     tone: Literal["polite", "concise", "formal"] = "polite"
     finance_focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = "overview"
     attempted_t3_action: Literal[
@@ -228,6 +231,9 @@ class FlatIntentCall(BaseModel):
         elif self.intent == "show_timeline":
             parsed = ShowTimelineIntent(days=self.timeline_days if (
                 isinstance(self.timeline_days, int) and 1 <= self.timeline_days <= 90) else 1)
+        elif self.intent == "explain_decision":  # read-only: fixed sentences from stored facts, no state change
+            parsed = ExplainDecisionIntent(item_id=self.item_id, title_hint=hint, aspect=self.explain_aspect,
+                                           reply_language=self.reply_language)
         elif self.intent == "check_message":
             # no text field on purpose: a pasted message is read by code before routing, never by the model
             parsed = CheckMessageIntent(item_id=self.item_id, reply_language=self.reply_language)
@@ -679,6 +685,13 @@ class UnifiedChatService:
 
     async def _route_intent(self, user_text: str) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        if not detect_injection(user_text):
+            # "why did you skip the IAEE mail?": a short question read by code. It runs before the model router and
+            # before the check-message rule (so "why is this mail phishing?" is explained, not re-scanned); a
+            # provenance question ("why is the lab due Friday?") has no explain shape and still goes to show_audit.
+            explain_req = detect_explain_request(user_text)
+            if explain_req is not None:
+                return IntentEnvelope(parsed=explain_req, reply_language=explain_req.reply_language, confidence=1.0)
         check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
         if check is not None:
             return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
@@ -1475,6 +1488,9 @@ class UnifiedChatService:
                 # provenance in plain words first, then any disagreeing sources, then the hash chain
                 return self._text_result(commands.cmd_audit(conn, iid, tz=self.settings.tz), "audit")
 
+            if isinstance(intent_obj, ExplainDecisionIntent):
+                return self._explain_decision(conn, intent_obj, now)
+
             if isinstance(intent_obj, ResolveConflictIntent):
                 return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
 
@@ -1732,6 +1748,43 @@ class UnifiedChatService:
                 "filename": form_fill.output_filename(row["filename"]),
                 "pdf_base64": base64.b64encode(filled).decode("ascii"),
                 "message": form_fill.FILLED_MESSAGE}
+
+    def _explain_decision(self, conn: sqlite3.Connection, intent: ExplainDecisionIntent,
+                          now: datetime) -> IntentExecutionResult:
+        """T0: why the agent decided what it did, from stored facts (secretary/explain.py, no model).
+        Titles and quotes are untrusted: `message` is for the page (textContent); `discord_message` is defanged;
+        `minimal_message` names the rule only (Discord minimal detail)."""
+        lang = intent.reply_language
+        cands = explain.find_candidates(conn, intent.title_hint, intent.item_id, aspect=intent.aspect)
+        zh = lang == "zh-HK"
+        if not cands:
+            text = explain.not_found_text(lang)
+            return self._explain_result(text, text, text)
+        if len(cands) > 1:
+            head = "我搵到幾個，你指邊個？" if zh else "I found several. Which one do you mean?"
+            def line(c: explain.Candidate, safe: bool) -> str:
+                label = ("skipped mail" if c[0] == "skipped_mail" else "item") + f" #{c[1]}"
+                title = phishing.defang_text(c[2]) if safe else c[2]
+                return f"- {label}: “{title}”"
+            tail = ("講「點解 skip 咗 #編號」就得。" if zh else 'Say for example "why did you skip #' + str(cands[0][1]) + '".')
+            minimal = ("有幾個符合，請打開桌面版揀。" if zh else "Several match. Open the desktop app to choose.")
+            return self._explain_result("\n".join([head, *(line(c, False) for c in cands), tail]),
+                                        "\n".join([head, *(line(c, True) for c in cands), tail]), minimal)
+        e = explain.explain_candidate(conn, cands[0], now=now, tz=self.settings.tz, aspect=intent.aspect)
+        if e.target_kind == "not_found" or e.target_id is None:
+            text = explain.not_found_text(lang)
+            return self._explain_result(text, text, text)
+        explain.remember(conn, e.target_kind, e.target_id, now=now)
+        return self._explain_result(explain.explanation_text(e, lang=lang, hint=True),
+                                    explain.explanation_text(e, lang=lang, safe=True, hint=True),
+                                    explain.explanation_text(e, lang=lang, minimal=True))
+
+    @staticmethod
+    def _explain_result(message: str, discord_message: str, minimal_message: str) -> IntentExecutionResult:
+        return IntentExecutionResult(summary_text=message, card_tool_name="render_status_pill",
+                                     card_payload={"action": "explain", "message": message,
+                                                   "discord_message": discord_message,
+                                                   "minimal_message": minimal_message})
 
     def _lead_item(self, conn: sqlite3.Connection, title_hint: str | None) -> int | None:
         """The item a "why is this due ...?" question is about. If several sources disagree about the

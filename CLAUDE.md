@@ -162,6 +162,8 @@ AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` c
 `Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
 The dashboard page (`static/index.html`, vanilla JS, spec `docs/design/ui-redesign/DESIGN_PLAN.md`) has Home/Schedule/Vault/Settings views, an Ask (chat) / Trust switch and a live graph over a WebGL water background. Untrusted data goes through `textContent` only, and the chat has T2 Approve/Cancel cards, `.ics` download and draft copy. Animations come only from real `/ws/graph` / telemetry events, never fake traffic. It reads `GET /api/home` (`dashboard/home.py`, a grounded briefing with no model) and calls `POST /api/sandbox/test-attack` (simulated data only; the real graph names the stage that caught the attack). The bundled font is `GET /fonts/NotoSansHK.woff2`.
 
+**Explain (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package A):** `secretary/explain.py` answers "why did you skip / count / flag X?" from stored facts only (no model); the model's triage reason is stored as untrusted `raw_item.filtered_detail` and shown only as a quote; `detect_explain_request` runs before the model router and leaves "why is the lab due Friday?" to `show_audit`; `GET /api/explain`, `setting.last_explained` for Package B.
+
 **Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
 would skip 3 of them (counts only, no answer key yet). The Gmail
 collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in

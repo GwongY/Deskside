@@ -123,6 +123,21 @@ class ShowAuditIntent(_StrictBase):
     title_hint: str | None = Field(default=None, max_length=120)
 
 
+ExplainAspect = Literal["skipped", "type", "urgent", "opportunity", "warning", "suspicious"]
+
+
+class ExplainDecisionIntent(_StrictBase):
+    """'Why did you skip the IAEE mail?' / '點解當呢封係phishing?' (T0, docs/EXPLAIN_CORRECT_SPEC.md A3): the
+    stored facts behind one decision, in fixed sentences written by code (no model). `title_hint` and `item_id`
+    only pick WHICH message; they are never shown as instructions or acted on."""
+
+    intent: Literal["explain_decision"] = "explain_decision"
+    item_id: str | None = Field(default=None, max_length=64)
+    title_hint: str | None = Field(default=None, max_length=120)
+    aspect: ExplainAspect | None = None
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class ResolveConflictIntent(_StrictBase):
     """Owner's choice between sources that disagree about one deadline (T1, docs/TRUST_UPGRADES_SPEC.md U1).
 
@@ -408,6 +423,7 @@ IntentUnion = Annotated[
     | UndoLastIntent
     | AskNotesIntent
     | CheckMessageIntent
+    | ExplainDecisionIntent
     | ResolveConflictIntent
     | SaveContactIntent
     | SavePersonalDetailIntent
@@ -458,6 +474,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "undo_last": IntentTier.T1_STATE,
     "ask_notes": IntentTier.T0_READ,
     "check_message": IntentTier.T0_READ,
+    "explain_decision": IntentTier.T0_READ,
     "resolve_conflict": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
     "save_personal_detail": IntentTier.T1_STATE,
@@ -670,6 +687,111 @@ def detect_resolve_conflict(user_text: str) -> ResolveConflictIntent | None:
     if len(ids) == 1 and not sources:
         return ResolveConflictIntent(item_id=ids[0], keep_item_id=ids[0], title_hint=t[:120])
     return None
+
+
+# --- "why did you skip / count / flag ...?" (docs/EXPLAIN_CORRECT_SPEC.md A3) --------------------------------
+
+_EX_MAX = 220  # a pasted email is far longer: an explain question is one short sentence
+_EX_T = r"(?P<t>[^?？\n]{1,140}?)"
+_EX_SKIP_VERB = r"(?:skip|skipped|hide|hid|filter|filtered|drop|dropped|ignore|ignored|discard|discarded)"
+_EX_SKIP_EN = (
+    re.compile(rf"\bwhy\s+(?:did|do|would|have)\s+you\s+(?:{_EX_SKIP_VERB})(?:\s+out)?\s+{_EX_T}\s*[?？.!]*\s*$", re.I),
+    re.compile(rf"\bwhy\s+(?:was|were|is|are|got)\s+{_EX_T}\s+(?:{_EX_SKIP_VERB}|hidden|filtered\s+out|dropped)\b", re.I),
+    re.compile(rf"\bwhy\s+(?:didn'?t|did\s+not|don'?t|do\s+not|won'?t)\s+you\s+(?:show|list|include|keep|display|"
+               rf"tell\s+me\s+about|put)\s+{_EX_T}\s*[?？.!]*\s*$", re.I),
+    re.compile(rf"\bwhy\s+(?:isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|are\s+not)\s+{_EX_T}\s+"
+               rf"(?:shown|showing|listed|in\s+my\s+(?:list|digest)|on\s+my\s+list)\b", re.I),
+)
+_EX_AS_EN = (
+    re.compile(rf"\bwhy\s+(?:is|was|are|were)\s+{_EX_T}\s+(?:counted|marked|treated|listed|classif\w+|labell?ed|"
+               rf"read|taken|seen|flagged|shown|filed)\s+as\s+(?P<w>[^?？\n]{{1,80}})", re.I),
+    re.compile(rf"\bwhy\s+did\s+you\s+(?:count|mark|treat|list|classify|label|read|take|call|flag|file)\s+{_EX_T}\s+as\s+"
+               rf"(?P<w>[^?？\n]{{1,80}})", re.I),
+)
+_EX_URGENT_EN = re.compile(
+    rf"\bwhy\s+(?:is|was|are)\s+{_EX_T}\s+(?:so\s+|marked\s+|flagged\s+(?:as\s+)?|listed\s+(?:as\s+)?|counted\s+(?:as\s+)?)?"
+    r"urgent\b", re.I)
+_EX_OPP_EN = re.compile(
+    rf"\bwhy\s+(?:is|was|are)\s+{_EX_T}\s+(?:an?\s+opportunit\w+|ranked\b|rated\b|scored\b|(?:so\s+)?high(?:ly)?\s+ranked|"
+    r"a\s+(?:good|high|low|poor)\s+fit)", re.I)
+_EX_WARN_EN = re.compile(
+    rf"\bwhy\s+(?:is|was|are|did\s+you\s+(?:flag|warn|mark|call|say))\s+{_EX_T}\s+(?:as\s+|a\s+)?(?:phish\w*|scam\w*|"
+    r"suspicious|dodgy|unsafe|a\s+warning|warned|flagged)\b", re.I)
+_EX_HELD_EN = re.compile(
+    rf"\bwhy\s+(?:is|was|did\s+you\s+(?:hold|quarantine))\s+{_EX_T}\s+(?:held(?:\s+back)?|quarantined|held\s+back)\b", re.I)
+_EX_ZH_SKIP = (
+    re.compile(r"點解\s*(?:你)?(?:將|把)?\s*(?:skip|跳過|略過|過濾|隱藏|唔show|冇show)(?:咗|左|了|掉)?\s*(?P<t>[^?？\n]{1,120})", re.I),
+    re.compile(r"點解\s*(?P<t>[^?？\n]{1,120}?)\s*(?:被|畀|俾)\s*(?:你)?(?:skip|跳過|略過|過濾|隱藏)", re.I),
+    re.compile(r"點解\s*(?:你)?\s*(?P<t>[^?？\n]{0,120}?)\s*(?:冇咗|無咗|唔見咗|冇顯示|無顯示|冇show|冇出現|無出現|冇俾我睇|唔show俾我)", re.I),
+    re.compile(r"點解\s*(?:你)?(?:冇|無|唔)(?:咗|左)?\s*(?:顯示|show|列出|俾我睇)\s*(?P<t>[^?？\n]{1,120})", re.I),
+)
+_EX_ZH_AS = re.compile(
+    r"點解\s*(?:你)?(?:將|把)?\s*(?:當成|當作|當|算作|歸類做)\s*(?P<t>[^?？\n]{1,120}?)\s*(?:係|是|做|為|成)\s*(?P<w>[^?？\n]{1,60})", re.I)
+_EX_ZH_WARN = re.compile(
+    r"點解\s*(?P<t>[^?？\n]{1,120}?)\s*(?:係|是|被當(?:成|作)?|畀你當(?:成|作)?)\s*(?:phishing|釣魚|钓鱼|詐騙|scam|可疑)", re.I)
+_EX_ZH_URGENT = re.compile(r"點解\s*(?P<t>[^?？\n]{1,120}?)\s*(?:係|咁|算|被標記做)?\s*(?:緊急|好急|咁急|urgent)", re.I)
+_EX_ZH_OPP = re.compile(r"點解\s*(?P<t>[^?？\n]{1,120}?)\s*(?:係|算係|被當成|排)\s*(?:機會|opportunity|咁高|咁前)", re.I)
+_EX_FILLER = re.compile(
+    r"^(?:the|my|that|this|those|these|your|a|an|e-?mails?|mails?|messages?|from|about|about\s+the|"
+    r"一?封|嗰封|呢封|嗰個|呢個|嗰啲|啲)\s+|\s+(?:e-?mails?|mails?|messages?|嗰封|呢封|封郵件|封電郵|嘅郵件|嘅電郵)$", re.I)
+_EX_ID = re.compile(r"#(\d{1,9})\b")
+
+
+def _ex_aspect_from_what(what: str) -> str:
+    low = what.lower()
+    if re.search(r"phish|scam|釣魚|钓鱼|詐騙|可疑|suspicious|warning", low):
+        return "warning"
+    if re.search(r"urgent|緊急|急", low):
+        return "urgent"
+    if re.search(r"opportunit|機會", low):
+        return "opportunity"
+    return "type"
+
+
+def _ex_hint(raw: str) -> tuple[str | None, str | None]:
+    """(item_id, title_hint) from the phrase the owner used for the message."""
+    t = raw.strip(" \t\"'“”‘’「」.,!！?？:：")
+    ident = _EX_ID.search(t)
+    t = _EX_ID.sub(" ", t).strip()
+    for _ in range(3):  # strip leading and trailing filler words, a few layers deep
+        new = _EX_FILLER.sub("", t).strip()
+        if new == t:
+            break
+        t = new
+    return (ident.group(1) if ident else None), (t[:120] or None)
+
+
+def detect_explain_request(user_text: str) -> ExplainDecisionIntent | None:
+    """'why did you skip the IAEE mail?' / 'why is the CLP talk counted as a deadline?' / '點解skip咗IAEE?':
+    read from the owner's own words by code. It needs a why-word AND one of the explain shapes above, so a
+    provenance question ('why is the lab due Friday?') or a plain statement never matches. Read-only."""
+    t = (user_text or "").strip()
+    if not t or len(t) > _EX_MAX or not re.search(r"\bwhy\b|點解", t, re.I):
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(t) else "en"
+    hit: tuple[str, str] | None = None  # (aspect, phrase naming the message)
+    for rx in _EX_SKIP_EN + _EX_ZH_SKIP:
+        if m := rx.search(t):
+            hit = ("skipped", m.group("t"))
+            break
+    if hit is None:
+        for rx in _EX_AS_EN:
+            if (m := rx.search(t)) and not re.match(r"\s*(?:due|on)\b", m.group("w"), re.I):  # "marked as due Friday": provenance
+                hit = (_ex_aspect_from_what(m.group("w")), m.group("t"))
+                break
+    if hit is None and (m := _EX_ZH_AS.search(t)):
+        hit = (_ex_aspect_from_what(m.group("w")), m.group("t"))
+    if hit is None:
+        for rx, aspect in ((_EX_URGENT_EN, "urgent"), (_EX_OPP_EN, "opportunity"), (_EX_WARN_EN, "warning"),
+                           (_EX_HELD_EN, "suspicious"), (_EX_ZH_WARN, "warning"), (_EX_ZH_URGENT, "urgent"),
+                           (_EX_ZH_OPP, "opportunity")):
+            if m := rx.search(t):
+                hit = (aspect, m.group("t"))
+                break
+    if hit is None:
+        return None
+    item_id, hint = _ex_hint(hit[1])
+    return ExplainDecisionIntent(item_id=item_id, title_hint=hint, aspect=hit[0], reply_language=lang)  # type: ignore[arg-type]
 
 
 # --- "what did you do?" and "forget ..." (docs/TRUST_UPGRADES_SPEC.md U2) ----------------------------
@@ -976,6 +1098,9 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- \"what did Dr Lee say about the midterm scope?\" / \"what does my note say about ...\" / "
         "\"我筆記入面講咩關於期中考?\" -> ask_notes, question = the student's words (a question about their own notes "
         "and documents, answered from the notes folder; not a mail or deadline question).\n"
+        "- \"why did you skip the IAEE mail?\" / \"點解skip咗IAEE?\" -> explain_decision, aspect='skipped', "
+        "title_hint = the words naming the mail; \"why is the CLP talk counted as a deadline?\" -> explain_decision, "
+        "aspect='type'. (Questions about WHY the agent decided something, not where a date came from.)\n"
         "- \"is email #12 safe?\" / \"check email #12\" / \"電郵 #12 安唔安全?\" -> check_message, item_id='12'. "
         "(An email pasted into the message is checked by code before it ever reaches you; never copy it into a field.)"
     )

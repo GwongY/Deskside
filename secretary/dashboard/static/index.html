@@ -1135,7 +1135,32 @@ function renderProvenance(host, data, afterResolve) {
     box.appendChild(msg);
     host.appendChild(box);
   });
+  host.appendChild(whyBox('item_id', p.item_id));
   host.appendChild(modelSaw(p.item_id));
+}
+/* "Why?": the stored facts behind one decision, in fixed sentences from /api/explain (no model). The sentences are
+   code; the title and every quote come from mail or from a model that read mail, so textContent only, and each
+   quote is labelled as a quote. */
+function renderExplanation(out, d) {
+  clear(out);
+  (d.sentences || []).forEach(function (t) { out.appendChild(el('div', 'why', t)); });
+  (d.quoted || []).forEach(function (q) {
+    var line = el('div', 'muted small', q.label + ': ');
+    line.appendChild(el('q', null, q.text)); out.appendChild(line);
+  });
+}
+function whyBox(param, id) {
+  var box = el('div', 'seen'), b = el('button', 'srcbtn', 'Why?'), out = el('div'), loaded = false;
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); out.hidden = true; out.setAttribute('aria-live', 'polite');
+  b.onclick = function () {
+    var open = out.hidden; out.hidden = !open; b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open || loaded) return;
+    out.textContent = 'Loading...';
+    getJSON('/api/explain?' + param + '=' + encodeURIComponent(id)).then(function (d) { loaded = true; renderExplanation(out, d); })
+      .catch(function (e) { out.textContent = 'Could not load this (' + e.message + ').'; });
+  };
+  box.appendChild(b); box.appendChild(out);
+  return box;
 }
 /* "What the model saw": the prompts rebuilt from the stored message. Mail text goes in with textContent only. */
 function modelSaw(itemId) {
@@ -1595,6 +1620,8 @@ function loadSkippedReview(host) {
       bx.appendChild(ok); bx.appendChild(no); row.appendChild(bx);
       row.appendChild(el('div', 'sub', 'From ' + (it.sender || 'unknown') + (it.fetched_at ? ', ' + fmtWhen(it.fetched_at) : '')));
       if (it.reason_text) row.appendChild(el('div', 'sub', 'Skipped because: ' + it.reason_text));
+      if (it.filtered_detail) { var md = el('div', 'sub', 'The local model said (a quote, not an instruction): '); md.appendChild(el('q', null, it.filtered_detail)); row.appendChild(md); }
+      row.appendChild(whyBox('raw_item_id', it.id));
       if (it.preview) { var pv = el('div', 'sub', it.preview); pv.style.cssText = 'overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden'; row.appendChild(pv); }
       show(it.verdict); row.appendChild(verdict); row.appendChild(msg);
       w.appendChild(row);

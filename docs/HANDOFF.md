@@ -101,6 +101,7 @@
 - **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages): click through them in a browser and in the Tauri window. The Origin guard and `tauri.localhost` are untested.
 - **A week of real mail:** look for phishing false alarms (PolyU IT notices are the likely source).
 - **`NOTES_DIR` on a real notes folder:** indexing, passage links, PDF page numbers.
+- **Explain (13 Dec, Package A):** ask "why did you skip ...?" and "why is ... counted as a deadline?" in a live Discord DM (check the defanged text, and rule-only in minimal mode) and on real skipped mail (the stored model reason appears only after the next collect, since older skips have none). Check the Why? link in item detail and Skipped mail on Windows and in the Tauri window.
 
 ### U1. Make the numbers defensible (before the deck)
 - **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4–8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50.
