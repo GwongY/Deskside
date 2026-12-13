@@ -97,6 +97,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   │                       #   natural.py (owner DMs / @mentions -> UnifiedChatService, defanged replies)
 │   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
 │   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
+│   │                       #   sites (site profiles, presets, PolyU defaults), canvas_api (Canvas JSON, GET only)
 │   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui),
 │   │                       #   profile_edit (allowlisted profile fields from the owner's own words)
 │   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe

@@ -1,6 +1,6 @@
 # Handoff — Campus Secretary Agent
 
-**Current state as of 2026-12-11 (HKT).** This file is rewritten after each batch of work, not appended to: it holds the current state and the open work only. For what exists and how it works, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
+**Current state as of 2026-12-13 (HKT).** This file is rewritten after each batch of work, not appended to: it holds the current state and the open work only. For what exists and how it works, read `README.md`, `AGENTS.md` and `docs/ARCHITECTURE.md`.
 
 **Entrant:** Bosco Leung (solo entry `OC-SS-1022`, Year 1 PolyU student).
 **Deadline:** Cyberport HK AI Agents Challenge 2026/27 (Student Stream), **Sun 3 Jan 2027, 23:59 HKT**. Submit to `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`. HKSTP Techathon+ (11 Jan 2027) needs a 2–6 person team, so it is out unless a team forms.
@@ -18,6 +18,17 @@
 - relative-date resolution (EN/TC/Cantonese);
 - the hosted judge sandbox;
 - the Tauri desktop shell and its CI workflow.
+
+**Built on 13 Dec (branch `claude/portal-reader-sites-canvas`, spec `docs/PORTAL_READER_SPEC.md` phases 1 and 2; offline suite 1242 passed, 6 skipped):**
+- **Site profiles** (spec 3): new `site` and `grade` tables (`store/schema.py`, SQL in `store/repo.py`), plain types and validation in `collectors/sites.py`. Presets come from `registry.HK_UGC_UNIVERSITIES` plus PolyU Canvas. When the table is empty, PolyU Canvas and Blackboard are seeded, so an install with no setup reads what it read before (same `needs_login` keys `canvas` / `blackboard`). Adding or toggling a site is T1 (no card), audited.
+- **Per-site hosts:** `safety/allowlist.is_site_url_allowed` (https, own hosts or `*.domain`, no IP literals, no user:pass, no odd port), `normalize_host`, `run_allowlist`. `ALLOWED_PATTERNS` and the SSRF IP block are unchanged; the opportunity scout's allowlist is unchanged (site hosts are not added to it).
+- **Generic sign-in detection** (spec 7, `collectors/cdp.py`): identity hosts (Microsoft, Google, Okta, Auth0) and whole host labels such as `sso`, `cas`, `idp`, `adfs`, `login`, `auth`; a visible password field; sign-in words in the title or `h1`, including 登入 / 登錄 / 登录. A site's own hosts are exempt from the label rule. The host a site bounced through is saved to its `signin_hosts`.
+- **`collect_all` loops enabled sites** (spec 8): adapter by kind through the registry (canvas, blackboard, moodle); `brightspace` and `generic` are stored but skipped with a `site_skipped` audit ("reader not built yet"). Each site gets its base URL, a time limit (default 90 s, checked between requests, not a hard stop), its own report, and its own `needs_login` entry with the site's name in the DM. After ingest: grades stored, submitted assignments closed, `site_run` audited (counts only), `last_run` / `last_status` / `last_stats` saved on the site.
+- **Dashboard Settings, Sites:** list with last run and status, on/off, add by name + start address + kind or preset (`GET/POST /api/sites`, `POST /api/sites/{id}/enabled`; Origin guard; off in the public sandbox). **Discord `/sites`** lists, `/sites action:off|on name:<name>` toggles. **`secretary doctor`** prints one line per site (last collect's result; it does not open pages).
+- **Canvas adapter** (spec 4.1, `collectors/canvas_api.py`): GET only via `context.request.get` on the CDP context (shares the signed-in cookies), every hop checked against the site's hosts, redirects followed by hand (a redirect to a sign-in host raises `SessionExpired`), `Link` pagination, `while(1);` stripped. Reads courses, assignments (upcoming + overdue, with submission), announcements, calendar events, planner items, unread conversations, enrollments (current grade), modules and files (counted only, not sent to the model). One FetchedPage per assignment / announcement / event / planner item / conversation, external ids `canvas_assignment_<id>`, `canvas_topic_<id>` (same as the HTML reader), `canvas_event_<id>`, `canvas_conversation_<id>`. Descriptions go through `strip_hidden_content` and then to plain text. All pages still go through the AgentGraph ingest. A 401/403 on courses or announcements falls back to the old HTML reader (kept as `CanvasHtmlReader`; `collect_canvas(use_api=False)` uses it alone); every failed endpoint is in the site's report.
+- **Submitted closes the deadline:** submission state is kept out of the page text (so a submit does not re-extract the page); after ingest, `repo.close_submitted_items` marks active deadline/event items made from that page done. Grades go to the `grade` table, not triage.
+- **Fixed on the way:** `collect_moodle` passed the page HTML as the title to the sign-in check.
+- **Not tested live:** nothing here has touched a real Canvas, Moodle or Blackboard. Unknowns: whether `context.request` carries PolyU Canvas's session cookie exactly like the tab does (if not, switch `playwright_fetcher` to an in-page `fetch` with `credentials: "include"`), whether PolyU Canvas answers the API with the browser session (some installs require a token; then the 403 fallback keeps announcements working), Canvas's real `bucket=upcoming/overdue` and planner contents, and how long a full read takes against the 90 s limit.
 
 **Built on 10 Dec:**
 - **Redesigned workspace page** (`secretary/dashboard/static/index.html`, spec `docs/design/ui-redesign/DESIGN_PLAN.md`): WebGL water with shader frost, Home briefing, Ask/Trust switch, live pipeline graph, "Test injection attack" (simulated data only). Backend: `GET /api/home` (`dashboard/home.py`), `POST /api/sandbox/test-attack` (`dashboard/test_attack.py`, runs a hidden-text mail through the real graph; caught at Ingest; the mail stays in the simulated DB), `GET /fonts/NotoSansHK.woff2` (3.96 MB Big5 subset; rebuild with `scripts/subset_font.py`, `fonts` extra).
@@ -101,6 +112,15 @@
 - **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages): click through them in a browser and in the Tauri window. The Origin guard and `tauri.localhost` are untested.
 - **A week of real mail:** look for phishing false alarms (PolyU IT notices are the likely source).
 - **`NOTES_DIR` on a real notes folder:** indexing, passage links, PDF page numbers.
+
+### Portal reader, next phases (spec `docs/PORTAL_READER_SPEC.md`, phases 1-2 done on 13 Dec)
+- **Live check of phases 1-2 first:** run a collect with the agent Chrome signed in to PolyU Canvas; read the Canvas line in Settings, Sites (pages, endpoint failures, fallbacks) and `secretary doctor`. Check that a submitted assignment's deadline closes and that signing out produces the DM.
+- **Phase 3:** generic reader (page capture, safe link list, ReadOnlyPage, model-guided reading) and the fake student portal and injection fixtures.
+- **Phase 4:** Teach mode (recipe record, refuse, replay, fallback). The `recipe` column exists and is unused.
+- **Phase 5:** Moodle adapter (AJAX allow-list) and a Blackboard Ultra check on a live account.
+- **Phase 6 (optional):** Dexter-1 hands mode.
+- **Phase 7:** live check on Bosco's own Canvas, Blackboard and eStudent; write pages-opened and items-found per site here.
+- **Left from phases 1-2:** `page_budget` is stored but not enforced (the Canvas adapter is bounded by per-endpoint page caps and the time limit); hosts opened per site are in the `site_run` audit row but not yet in `secretary privacy-report`; grades are stored but not shown anywhere yet (weekly review, dashboard); a mailed reminder for an assignment submitted on Canvas is not closed (only items made from the Canvas page itself); editing a site's hosts, time limit or kind after adding it is only possible in code (`repo.update_site`).
 
 ### U1. Make the numbers defensible (before the deck)
 - **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4–8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50.

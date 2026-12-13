@@ -113,19 +113,35 @@ Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Benchmarks: `eval/model_co
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
    `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
    `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort`, `/studyprefs`, `/profile`, `/portfolio`,
-   `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`.
+   `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`, `/sites`.
    You can just DM me in plain words, e.g. 'what's due this week', 'snooze the lab report till Friday',
    '每日摘要改做平日' (the same chat as the desktop Ask box; staged actions still need an Approve tap, and
    email is only sent from the desktop app).
    Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 
+## Sites (which portals are read)
+
+The collect reads the sites listed under **Settings, Sites** on the dashboard, in the agent Chrome
+window where you signed in yourself. With no setup it reads PolyU Canvas (`canvas.polyu.edu.hk`) and
+PolyU Blackboard (`learn.polyu.edu.hk`), as before. Add a site by name and start address, or pick a
+preset (HKUST Canvas, HKU Moodle, ...); the kind (canvas, moodle, blackboard, brightspace, generic) is
+guessed from the address and can be changed. Adding or switching off a site needs no approval card.
+In Discord, `/sites` lists them and `/sites action:off name:Blackboard` switches one off.
+
+The reader only reads: it opens pages and sends GET requests to the site's own hosts, and never signs
+in, types, submits or uploads. Canvas sites are read through Canvas's own data endpoints with your
+signed-in session (assignments, announcements, calendar, to-do list, unread inbox, grades); an
+assignment you submitted on Canvas closes its deadline here. Moodle and Blackboard use the page
+readers. A `generic` site (eStudent, library, hall portals) is stored but not read yet.
+`secretary doctor` shows each site's last result.
+
 ## Alerts and buttons
 
 The bot DMs you after a collect when:
 - a deadline is due within 48 hours;
 - a deadline **moved** (same course and task, new date; it shows the old and new time);
-- Canvas or Blackboard **logged out**, or the agent Chrome is closed (at most once per 12 hours).
+- one of your sites (Canvas, Blackboard or one you added) **logged out**, or the agent Chrome is closed (at most once per 12 hours).
 
 Deadline alerts carry buttons, which keep working after a bot restart:
 
