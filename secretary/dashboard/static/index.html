@@ -2869,7 +2869,70 @@ function loadSites(host) {
     e.onclick = function () { box.hidden = !box.hidden; if (!box.hidden && !box.firstChild) editForm(x, box); };
     r.appendChild(left); r.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off')); r.appendChild(b); r.appendChild(e);
     wrap.appendChild(r); wrap.appendChild(box);
+    if (x.kind === 'generic') {
+      var t = btn(x.has_recipe ? 'Taught steps' : 'Teach'); t.setAttribute('aria-label', 'Teach mode for ' + x.name);
+      var tbox = el('div'); tbox.hidden = true;
+      t.onclick = function () { tbox.hidden = !tbox.hidden; if (!tbox.hidden) teachPanel(x, tbox); };
+      r.appendChild(t); wrap.appendChild(tbox);
+    }
     return wrap;
+  }
+  /* Teach mode (portal sites): record the owner's own clicks in the agent Chrome, then save them as steps the
+     reader replays read-only. Steps that typed or submitted are refused and listed. A step that opens a new
+     host needs the same signed approval card as adding a host. Site text is shown with textContent only. */
+  function teachPanel(x, box) {
+    clear(box);
+    var out = el('div', 'pl-msg'); out.setAttribute('role', 'status'); out.setAttribute('aria-live', 'polite');
+    var steps = el('div'), row = el('div', 'crow');
+    var start = btn('Start teaching'), done = btn('Done: save steps', 'primary'), cancel = btn('Cancel teaching');
+    var replay = btn('Replay now'), del = btn('Delete steps');
+    var keep = el('input', 'field'); keep.type = 'text'; keep.placeholder = 'Keep only steps (e.g. 1 3), blank = all';
+    keep.setAttribute('aria-label', 'Steps to keep for ' + x.name);
+    [start, done, cancel, replay, del].forEach(function (n) { row.appendChild(n); });
+    box.appendChild(el('div', 'muted small', 'Start, then click through ' + x.name + ' in the agent Chrome to the pages to read. Do not type there: forms are blocked while recording.'));
+    box.appendChild(row); box.appendChild(keep); box.appendChild(steps); box.appendChild(out);
+    function path(id, sub) { return '/api/sites/' + encodeURIComponent(id) + sub; }
+    function show() {
+      getJSON(path(x.id, '/recipe')).then(function (d) {
+        clear(steps);
+        if (!d.has_recipe) steps.appendChild(el('div', 'muted small', 'No taught steps yet.'));
+        else if (!d.valid) steps.appendChild(el('div', 'muted small', 'The taught steps are no longer valid and are not run. Teach again or delete them.'));
+        (d.lines || []).forEach(function (l) { steps.appendChild(el('div', 'small', l)); });
+        done.disabled = cancel.disabled = !d.teaching; start.disabled = !!d.teaching;
+        replay.disabled = del.disabled = !d.has_recipe;
+      }).catch(function (e) { loadError(steps, e); });
+    }
+    function teach(action, extra) {
+      out.textContent = 'Working...';
+      return sendJSON('POST', path(x.id, '/teach'), Object.assign({action: action}, extra || {})).then(function (res) {
+        out.textContent = res.message || res.detail || '';
+        if (res.summary) { var pre = el('pre', 'small', res.summary); box.appendChild(pre); }
+        if (res.approval) { box.appendChild(approvalCard(res.approval)); return; }
+        show(); if (res.saved) refresh();
+      }).catch(function (err) { out.textContent = 'Not done: ' + err.message; });
+    }
+    start.onclick = function () { teach('start'); };
+    cancel.onclick = function () { teach('cancel'); };
+    done.onclick = function () {
+      var nums = (keep.value.match(/\d+/g) || []).map(function (n) { return parseInt(n, 10); }).slice(0, 20);
+      teach('done', {keep: nums});
+    };
+    replay.onclick = function () {
+      replay.disabled = true; out.textContent = 'Replaying (read only)...';
+      sendJSON('POST', path(x.id, '/recipe/replay'), {}).then(function (res) {
+        out.textContent = res.message || ''; replay.disabled = false;
+      }).catch(function (err) { replay.disabled = false; out.textContent = 'Not replayed: ' + err.message; });
+    };
+    del.onclick = function () {
+      confirmBox(box, {title: 'Delete the taught steps for ' + x.name + '?', label: 'Delete',
+        lines: ['The reader then reads ' + x.name + ' from its start page. The site and its hosts stay.'],
+        onConfirm: function () {
+          return sendJSON('POST', path(x.id, '/recipe/delete'), {}).then(function (res) {
+            out.textContent = res.message || ''; if (res.httpOk) { show(); refresh(); } return res;
+          });
+        }});
+    };
+    show();
   }
   /* Edit one site. No new host: saved at once (undo it from What I did). A new host: the same signed
      approval card as chat, shown here; nothing changes before Approve. */

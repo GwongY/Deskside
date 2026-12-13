@@ -17,14 +17,19 @@ from secretary import settings_edit
 from secretary.chat.intents import (
     AddSiteIntent,
     ChangeSettingIntent,
+    DeleteRecipeIntent,
     EditSiteIntent,
     GeneralHelpIntent,
     IntentUnion,
     ListSitesIntent,
     RemoveSiteIntent,
+    ReplayRecipeIntent,
+    SaveRecipeIntent,
     ShowGradesIntent,
     ShowLogsIntent,
+    ShowRecipeIntent,
     ShowSettingsIntent,
+    TeachSiteIntent,
     ToggleSiteIntent,
 )
 
@@ -99,6 +104,70 @@ _FIELD_KEY = {"page limit": "page_budget", "page budget": "page_budget", "reques
               "time limit": "time_limit_s", "start url": "start_url", "start page": "start_url",
               "start address": "start_url", "kind": "kind", "name": "name"}
 
+# ---- teach mode (recipes) ----------------------------------------------------------------------------------
+
+_SITE_ARG = r"(?:the\s+|my\s+)?(?:site\s+)?(?P<site>[^\n]{1,40}?)(?:\s+site)?"
+_TEACH = re.compile(_POLITE + r"(?:start\s+)?teach(?:ing)?\s+(?:you\s+|me\s+)?" + _SITE_ARG + _TAIL, re.I)
+_TEACH_CANCEL = re.compile(_POLITE + r"(?:cancel|stop|abort|quit)\s+teaching(?:\s+" + _SITE_ARG + r")?" + _TAIL, re.I)
+_TEACH_DONE = re.compile(
+    _POLITE + r"(?:i'?m\s+)?(?:done|finish(?:ed)?|save|stop\s+and\s+save)\s+teaching(?:\s+" + _SITE_ARG + r")?"
+    r"(?:[,\s]+keep(?:ing)?\s+(?:only\s+)?(?:steps?\s+)?(?P<keep>\d{1,3}(?:\s*(?:,|and|&)?\s*\d{1,3}){0,19}))?"
+    + _TAIL, re.I)
+_RECIPE_SHOW = re.compile(_POLITE + r"(?:show|see|view|list|what(?:'s|\s+is|\s+are))\s+(?:me\s+)?(?:the\s+)?"
+                          r"(?:recipe|taught\s+steps|steps)\s+(?:for|of|on)\s+" + _SITE_ARG + _TAIL
+                          + r"|" + _POLITE + r"(?:show\s+(?:me\s+)?)?(?P<site2>[^\n]{1,40}?)(?:'s)?\s+recipe" + _TAIL, re.I)
+_RECIPE_DELETE = re.compile(_POLITE + r"(?:delete|remove|forget|clear|drop)\s+(?:the\s+)?(?:recipe|taught\s+steps)\s+"
+                            r"(?:for|of|on)\s+" + _SITE_ARG + _TAIL
+                            + r"|" + _POLITE + r"(?:delete|remove|forget|clear|drop)\s+(?:the\s+)?(?P<site2>[^\n]{1,40}?)"
+                            r"(?:'s)?\s+(?:recipe|taught\s+steps)" + _TAIL, re.I)
+_RECIPE_REPLAY = re.compile(_POLITE + r"(?:replay|test|try|check|run)\s+(?:the\s+)?(?:recipe|taught\s+steps)\s+"
+                            r"(?:for|of|on)\s+" + _SITE_ARG + _TAIL
+                            + r"|" + _POLITE + r"(?:replay|test|try|check|run)\s+(?:the\s+)?(?P<site2>[^\n]{1,40}?)"
+                            r"(?:'s)?\s+(?:recipe|taught\s+steps)" + _TAIL
+                            + r"|" + _POLITE + r"replay\s+" + _SITE_ARG.replace("site>", "site3>") + _TAIL, re.I)
+
+
+def _recipe(text: str, site_names: Collection[str]) -> IntentUnion | None:
+    """Teach mode by chat. Only the owner's own short message; every save still ends in a card."""
+    def site_of(m: re.Match, *groups: str) -> str:
+        for g in groups:
+            try:
+                v = m.group(g)
+            except IndexError:
+                continue
+            if v:
+                return re.sub(r"\s+site$", "", _clean_name(v), flags=re.I)[:60]
+        return ""
+
+    if m := _TEACH_DONE.match(text):
+        site = site_of(m, "site")
+        if not site:
+            return _help("Say which site, for example \"done teaching eStudent\".", bool(_ZH.search(text)))
+        keep = [int(n) for n in re.findall(r"\d{1,3}", m.group("keep") or "")][:20]
+        return SaveRecipeIntent(name=site, keep=keep)
+    if m := _TEACH_CANCEL.match(text):
+        site = site_of(m, "site")
+        if not site and len(site_names) == 1:
+            site = next(iter(site_names))
+        if not site:
+            return _help("Say which site, for example \"cancel teaching eStudent\".", bool(_ZH.search(text)))
+        return TeachSiteIntent(name=site, action="cancel")
+    for rx, cls in ((_RECIPE_DELETE, DeleteRecipeIntent), (_RECIPE_REPLAY, ReplayRecipeIntent),
+                    (_RECIPE_SHOW, ShowRecipeIntent)):
+        if m := rx.match(text):
+            site = site_of(m, "site", "site2", "site3")
+            # "recipe for X" names a site on purpose; "X recipe" or "replay X" only when X is one of the sites,
+            # so "show me a pasta recipe" stays an ordinary question.
+            loose = m.group("site") is None
+            if site and (not loose or _is_site(site, site_names)):
+                return cls(name=site)
+    if m := _TEACH.match(text):
+        site = site_of(m, "site")
+        if site and (_is_site(site, site_names) or re.search(r"\bsite\b", text, re.I)):
+            return TeachSiteIntent(name=site, action="start")
+    return None
+
+
 CAPABILITIES_EN = (
     "Here is what I can do by chat:\n"
     "- Deadlines and plans: \"what's due this week\", \"plan my week\", \"mark #12 done\", \"snooze #12\".\n"
@@ -109,6 +178,9 @@ CAPABILITIES_EN = (
     "\"why didn't the Canvas run work\".\n"
     "- Sites: \"show my sites\", \"add my eStudent https://...\", \"add Canvas for CityU\", \"turn off Blackboard\", "
     "\"change the page limit for eStudent to 60\", \"remove site eStudent\" (adding a site or a host needs your approval).\n"
+    "- Teach a portal: \"teach eStudent\", then click through in the agent Chrome and say \"done teaching eStudent\" "
+    "(you approve the steps); \"show the recipe for eStudent\", \"replay the recipe for eStudent\", "
+    "\"delete the recipe for eStudent\".\n"
     "- Grades: \"what are my grades\".\n"
     "- Undo: \"undo that\" within 10 minutes, or What I did in the dashboard for 7 days.\n"
     "I never pay, submit, sign in or type into a site for you."
@@ -315,7 +387,8 @@ def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentU
     if _CAPABILITIES.match(t):
         return GeneralHelpIntent(reply_language="zh-HK" if zh else "en", topic="capabilities",
                                  clarification_prompt="Here is what I can do by chat.")
-    for fn in (lambda: _add_site(t), lambda: _site_edit(t, site_names), lambda: _site_remove(t, site_names),
+    for fn in (lambda: _recipe(t, site_names), lambda: _add_site(t), lambda: _site_edit(t, site_names),
+               lambda: _site_remove(t, site_names),
                lambda: _site_toggle(t, site_names), lambda: _setting_change(t, site_names)):
         hit = fn()
         if hit is not None:
@@ -329,6 +402,10 @@ def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentU
     return None
 
 
-ADMIN_CHANGE_INTENTS = (ChangeSettingIntent, AddSiteIntent, EditSiteIntent, RemoveSiteIntent, ToggleSiteIntent)
+ADMIN_CHANGE_INTENTS = (ChangeSettingIntent, AddSiteIntent, EditSiteIntent, RemoveSiteIntent, ToggleSiteIntent,
+                        TeachSiteIntent, SaveRecipeIntent, DeleteRecipeIntent, ReplayRecipeIntent)
+# Changes that end in a signed card (checked before the card is made). The others run at once (T1).
+ADMIN_CARD_INTENTS = (ChangeSettingIntent, AddSiteIntent, EditSiteIntent, RemoveSiteIntent, SaveRecipeIntent,
+                      DeleteRecipeIntent)
 MODEL_CHANGE_REFUSAL = ("I change settings and sites only from your exact words. Say it like \"set digest time to "
                         "07:30\" or \"add my eStudent https://...\".")

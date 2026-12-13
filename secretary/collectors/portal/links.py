@@ -194,3 +194,14 @@ def render_link_list(candidates: Iterable[Candidate]) -> str:
         text = " ".join((c.text or "").split())[:MAX_TEXT_SHOWN]
         lines.append(f"[{c.n}] {text}  ({c.path})")
     return "\n".join(lines)
+
+
+def danger_words_from(raw: str | None) -> tuple[str, ...]:
+    """The owner's extra danger words (PORTAL_DANGER_WORDS, comma or line separated). They only add to the list."""
+    return tuple(w.strip() for w in (raw or "").replace("\n", ",").split(",") if w.strip())[:100]
+
+
+def url_path(url: str | None) -> str:
+    """Path and query of a URL, for showing the owner where a step went (never the host's secrets)."""
+    p = urlsplit(url or "")
+    return (p.path or "/") + (f"?{p.query}" if p.query else "")

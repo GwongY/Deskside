@@ -81,7 +81,7 @@ _MAIL_ACTIONS = {"digest_daily", "digest_weekly", "opportunity", "interested", "
                  "logs", "grades"}
 
 # T2 cards about the owner's own settings and sites name no mail items, so minimal detail still shows them
-_ADMIN_T2 = {"change_setting", "add_site", "edit_site", "remove_site"}
+_ADMIN_T2 = {"change_setting", "add_site", "edit_site", "remove_site", "save_recipe", "delete_recipe"}
 
 _MASKED_LINK = re.compile(r"\]\s*\(")
 

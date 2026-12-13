@@ -430,6 +430,45 @@ class RemoveSiteIntent(_StrictBase):
     name: str = Field(..., min_length=1, max_length=60)
 
 
+class TeachSiteIntent(_StrictBase):
+    """'teach eStudent' / 'cancel teaching' (T1): record the owner's own clicks in a new agent Chrome tab
+    (docs/PORTAL_READER_SPEC.md section 6). Built only by `chat/admin_intents.py` from the owner's words."""
+
+    intent: Literal["teach_site"] = "teach_site"
+    name: str = Field(..., min_length=1, max_length=60)
+    action: Literal["start", "cancel"] = "start"
+
+
+class SaveRecipeIntent(_StrictBase):
+    """'done teaching eStudent keep 1 3' (T2: a card listing every step kept and every step refused; marked as
+    a safety change when a step adds a host the reader may open)."""
+
+    intent: Literal["save_recipe"] = "save_recipe"
+    name: str = Field(..., min_length=1, max_length=60)
+    keep: list[Annotated[int, Field(ge=1, le=200)]] = Field(default_factory=list, max_length=20)
+
+
+class ShowRecipeIntent(_StrictBase):
+    """'show the recipe for eStudent' (T0)."""
+
+    intent: Literal["show_recipe"] = "show_recipe"
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+class DeleteRecipeIntent(_StrictBase):
+    """'delete the recipe for eStudent' (T2: a confirm card)."""
+
+    intent: Literal["delete_recipe"] = "delete_recipe"
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+class ReplayRecipeIntent(_StrictBase):
+    """'replay the recipe for eStudent' (T1: a read-only check in the agent Chrome; nothing is stored)."""
+
+    intent: Literal["replay_recipe"] = "replay_recipe"
+    name: str = Field(..., min_length=1, max_length=60)
+
+
 # --- T2S / One Owner-Approved Email ------------------------------------------
 
 
@@ -507,6 +546,11 @@ IntentUnion = Annotated[
     | AddSiteIntent
     | EditSiteIntent
     | RemoveSiteIntent
+    | TeachSiteIntent
+    | SaveRecipeIntent
+    | ShowRecipeIntent
+    | DeleteRecipeIntent
+    | ReplayRecipeIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -566,6 +610,11 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "add_site": IntentTier.T2_APPROVAL,
     "edit_site": IntentTier.T2_APPROVAL,
     "remove_site": IntentTier.T2_APPROVAL,
+    "teach_site": IntentTier.T1_STATE,
+    "save_recipe": IntentTier.T2_APPROVAL,
+    "show_recipe": IntentTier.T0_READ,
+    "delete_recipe": IntentTier.T2_APPROVAL,
+    "replay_recipe": IntentTier.T1_STATE,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }

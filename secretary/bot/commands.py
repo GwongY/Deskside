@@ -395,6 +395,17 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
             continue
         repo.set_setting(conn, key, now.isoformat())
         out.append(text)
+    # A taught recipe that no longer replays: one DM per site until it is taught again (spec section 6).
+    for site in stats.get("sites") or []:
+        if not site.get("needs_reteach") or site.get("site_id") is None:
+            continue
+        key = f"reteach:{site['site_id']}"
+        if repo.get_setting(conn, key):
+            continue
+        repo.set_setting(conn, key, now.isoformat())
+        out.append(f"🧭 **{messages.esc(site.get('name') or 'A site')} needs re-teaching.** The steps you showed me "
+                   "no longer match the site, so I read it from its start page instead. Teach it again from "
+                   "Sites on the dashboard, or say \"teach " + messages.esc(site.get('name') or '') + "\".")
     return out
 
 

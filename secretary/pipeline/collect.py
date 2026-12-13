@@ -28,6 +28,7 @@ from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect
 from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.collectors.moodle import collect_moodle
+from secretary.collectors.portal.links import danger_words_from
 from secretary.collectors.portal.reader import collect_generic
 from secretary.collectors.portal.teach import RecipeError, parse_recipe
 from secretary.collectors.registry import CollectorRegistry, default_registry
@@ -292,8 +293,7 @@ def site_registry() -> CollectorRegistry:
 
 
 def _danger_words(settings: Settings) -> tuple[str, ...]:
-    raw = getattr(settings, "portal_danger_words", "") or ""
-    return tuple(w.strip() for w in raw.replace("\n", ",").split(",") if w.strip())[:100]
+    return danger_words_from(getattr(settings, "portal_danger_words", "") or "")
 
 
 def _site_recipe(site: Site, report: SiteRunReport) -> dict | None:

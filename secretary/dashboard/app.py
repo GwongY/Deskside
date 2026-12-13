@@ -36,11 +36,13 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, privacy_report, requestlog, settings_edit, site_admin, timeline, undo
+from secretary import mydata, privacy_report, recipe_admin, requestlog, settings_edit, site_admin, timeline, undo
 from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.safety import egress, outbound_preview, personal_detail
+from secretary.collectors.portal import teach as recipe_teach
+from secretary.collectors.portal.links import danger_words_from
 from secretary.safety.approval_token import ApprovalBroker, ApprovalError, AutomationBiasGuardError
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
 from secretary.store import repo
@@ -223,6 +225,14 @@ class SiteEditPayload(BaseModel):
 class SiteEnabledPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+
+
+class TeachPayload(BaseModel):
+    """Teach mode on the dashboard (docs/PORTAL_READER_SPEC.md section 6)."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "cancel", "done"]
+    keep: list[int] = Field(default_factory=list, max_length=20)
 
 
 class ItemTextPayload(BaseModel):
@@ -818,6 +828,110 @@ def create_dashboard_app(
                              "target": proposal.target, "arguments": proposal.arguments,
                              "diff_summary": proposal.diff_summary, "expires_at": proposal.expires_at,
                              "require_diff_ack": proposal.require_diff_ack}}
+
+    # ---------------- Teach mode: recipes (docs/PORTAL_READER_SPEC.md section 6) ----------------
+    def _site_or_404(conn: Any, site_id: int) -> Any:
+        site = repo.get_site(conn, site_id)
+        if site is None:
+            raise HTTPException(status_code=404, detail=f"No site #{site_id}.")
+        return site
+
+    def _teach_key() -> str:
+        return str(chat_service.db_path)  # the same key chat uses, so either can finish a recording
+
+    @app.get("/api/sites/{site_id}/recipe")
+    def api_site_recipe(site_id: int) -> dict[str, Any]:
+        """The taught steps, as stored and checked (read only). Never anything typed: recipes hold none."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            site = _site_or_404(conn, site_id)
+            steps: list[dict[str, Any]] = []
+            valid = True
+            if site.recipe:
+                try:
+                    parsed = recipe_teach.parse_recipe(site.recipe, allowed_hosts=site.allowed_hosts)
+                    steps = list(parsed["steps"]) if parsed else []
+                except recipe_teach.RecipeError:
+                    valid = False
+            return {"site_id": site_id, "has_recipe": bool(site.recipe), "valid": valid, "steps": steps,
+                    "lines": recipe_admin.step_lines(steps), "message": recipe_admin.describe_recipe(site),
+                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}/teach", dependencies=[Depends(guard_mutation)])
+    async def api_site_teach(site_id: int, body: TeachPayload) -> dict[str, Any]:
+        """Start or cancel recording the owner's own clicks, or finish and save them. Saving with no new host is
+        applied now (T1, local config); a step that adds a host gets the same signed T2 card as adding hosts to
+        a site, and nothing is stored before it is confirmed."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            site = _site_or_404(conn, site_id)
+            if body.action == "start":
+                try:
+                    text = recipe_admin.teach_start(conn, site, db_key=_teach_key(), cdp_url=settings.chrome_cdp_url,
+                                                    now=_now())
+                except site_profiles.SiteError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                requestlog.log(conn, "dashboard", "", "teach_start", now=_now())
+                started = recipe_teach.teaching(_teach_key(), site_id) is not None
+                return {"ok": started, "teaching": started, "message": text}
+            if body.action == "cancel":
+                text = recipe_admin.teach_cancel(conn, site, db_key=_teach_key(), now=_now())
+                return {"ok": True, "teaching": False, "message": text}
+            try:
+                plan = recipe_admin.plan_save(conn, site, db_key=_teach_key(), keep=body.keep, now=_now(),
+                                              extra_danger=danger_words_from(settings.portal_danger_words))
+            except site_profiles.SiteError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            diff = recipe_admin.describe_save(site, plan)
+            if not plan.new_hosts:
+                requestlog.log(conn, "dashboard", "", "recipe_save", now=_now())
+                out = recipe_admin.apply_save(conn, plan.arguments(), now=_now(), via="dashboard")
+                if out.get("ok"):
+                    recipe_teach.drop_finished(_teach_key(), site_id)
+                return {**out, "saved": out.get("ok", False), "summary": diff, "refused": plan.refused,
+                        "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
+        proposal = approval_broker.propose(action_type="save_recipe", target=plan.target,
+                                           arguments=plan.arguments(), diff_summary=diff)
+        preview = await chat_service.preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+        return {"ok": True, "saved": False, "summary": diff, "refused": plan.refused,
+                "message": "These steps open new hosts: they need your approval.",
+                "approval": {"tier": "T2", "preview": preview, "token_id": proposal.token_id,
+                             "signature": proposal.signature, "action_type": proposal.action_type,
+                             "target": proposal.target, "arguments": proposal.arguments,
+                             "diff_summary": proposal.diff_summary, "expires_at": proposal.expires_at,
+                             "require_diff_ack": proposal.require_diff_ack}}
+
+    @app.post("/api/sites/{site_id}/recipe/delete", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_delete(site_id: int) -> dict[str, Any]:
+        """Delete the taught steps (the dashboard asks the owner to confirm first). The site and its hosts stay."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            site = _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", "recipe_delete", now=_now())
+            out = recipe_admin.apply_delete(conn, recipe_admin.delete_arguments(site), now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}/recipe/replay", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_replay(site_id: int) -> dict[str, Any]:
+        """Replay the taught steps now in the agent Chrome, read only, within the site's budget. Stores nothing."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            site = _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", "recipe_replay", now=_now())
+            return recipe_admin.replay(conn, site, cdp_url=settings.chrome_cdp_url, now=_now(),
+                                       extra_danger=danger_words_from(settings.portal_danger_words))
+        finally:
+            conn.close()
 
     @app.get("/api/grades")
     def api_grades() -> dict[str, Any]:

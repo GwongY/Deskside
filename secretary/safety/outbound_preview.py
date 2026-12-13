@@ -112,6 +112,24 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
     if kind == "remove_site":
         return _result("Stays on this PC.", False, extra, "This only changes data stored on this PC.")
 
+    if kind == "save_recipe":
+        recipe = args.get("recipe") if isinstance(args.get("recipe"), dict) else {}
+        steps = recipe.get("steps") if isinstance(recipe.get("steps"), list) else []
+        new_hosts = args.get("new_hosts") or []
+        rows = [_field(f"Step {i}", (f"click \"{s.get('text', '')}\"" if s.get("role") else "go to")
+                       + (f" -> {s.get('url_after')}" if s.get("url_after") else ""))
+                for i, s in enumerate(steps[:20], start=1) if isinstance(s, dict)]
+        if new_hosts:
+            rows.append(_field("New hosts it may open", _addrs(new_hosts)))
+            return _result("Nothing is opened now. From the next collect the reader replays these clicks (GET "
+                           "only) and may also open: " + _addrs(new_hosts) + ".", True, rows,
+                           "Nothing is typed or submitted: a recipe holds clicks on links and menus only.")
+        return _result("Stays on this PC: the steps are stored here and replayed on the site's own hosts.", False,
+                       rows, "Nothing is typed or submitted: a recipe holds clicks on links and menus only.")
+
+    if kind == "delete_recipe":
+        return _result("Stays on this PC.", False, extra, "This only changes data stored on this PC.")
+
     # An action type this module does not know is shown as leaving, so a new kind cannot look harmless.
     return _result(f"Unknown action '{kind}': check the card before approving.", True, extra,
                    "I could not tell what this action sends.")

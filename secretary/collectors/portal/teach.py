@@ -383,6 +383,7 @@ class LiveRecorder:
 # Running teach sessions, one per (database, site). Tests replace RECORDER_FACTORY with a fake.
 RECORDER_FACTORY: Callable[..., Any] = LiveRecorder
 _SESSIONS: dict[tuple[str, int], Any] = {}
+_FINISHED: dict[tuple[str, int], list[TeachEvent]] = {}  # stopped recordings waiting for the owner's save
 _SESSIONS_LOCK = threading.Lock()
 
 
@@ -390,6 +391,7 @@ def start_teaching(db_key: str, site, *, cdp_url: str) -> Any:
     with _SESSIONS_LOCK:
         key = (str(db_key), int(site.id))
         old = _SESSIONS.pop(key, None)
+        _FINISHED.pop(key, None)
     if old is not None:
         try:
             old.stop()
@@ -413,3 +415,19 @@ def stop_teaching(db_key: str, site_id: int) -> list[TeachEvent] | None:
     if rec is None:
         return None
     return rec.stop()
+
+
+def finish_teaching(db_key: str, site_id: int) -> list[TeachEvent] | None:
+    """Stop recording (once) and keep the events until they are saved or dropped. Asking again returns the
+    same events, so the card can be built, checked and shown from one recording."""
+    key = (str(db_key), int(site_id))
+    events = stop_teaching(db_key, site_id)
+    with _SESSIONS_LOCK:
+        if events is not None:
+            _FINISHED[key] = list(events)
+        return list(_FINISHED[key]) if key in _FINISHED else None
+
+
+def drop_finished(db_key: str, site_id: int) -> None:
+    with _SESSIONS_LOCK:
+        _FINISHED.pop((str(db_key), int(site_id)), None)
