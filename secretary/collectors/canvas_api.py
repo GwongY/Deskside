@@ -12,13 +12,20 @@ Output: one FetchedPage per assignment, announcement, calendar event, planner it
 conversation (deduplicated by external id). Grades and submission states go into the SiteRunReport,
 never to triage: collect_all stores the grades and closes the deadlines of submitted assignments.
 Modules and files are read (names and dates only) and counted; they are not sent to the model.
+
+Limits per run (the site's settings): `page_budget` requests in all (API and the HTML fallback together),
+then the run stops cleanly with report.budget_reached; `deadline` is checked before every request, so a
+request already sent can still overrun by up to its own timeout (REQUEST_TIMEOUT_MS, 15 s).
+Cookie fallback: if nothing has been answered yet and the first read comes back as a sign-in redirect or
+401, the same GETs go through `page_fetcher` (an in-page fetch in an already open tab of the site, same
+origin, GET only, redirects not followed). Source names carry the host, so two Canvas sites never mix.
 """
 from __future__ import annotations
 
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import unescape
 from html.parser import HTMLParser
@@ -67,7 +74,15 @@ class _Denied(Exception):
         self.status = status
 
 
-class _TimeUp(Exception):
+class RunLimit(Exception):
+    """The site's page budget or time limit stopped the run; what was read so far is kept."""
+
+
+class _TimeUp(RunLimit):
+    pass
+
+
+class _BudgetUp(RunLimit):
     pass
 
 
@@ -85,6 +100,56 @@ def playwright_fetcher(context: Any) -> Fetch:
             text = ""
         return FetchResponse(status=int(r.status), text=text,
                              headers={str(k).lower(): str(v) for k, v in (r.headers or {}).items()}, url=r.url)
+
+    return fetch
+
+
+# In-page read: the same GET from inside an open tab of the site, so the tab's own cookies go with it.
+# The URL is an argument (never pasted into the script); the method is fixed; redirects are not followed.
+_PAGE_FETCH_JS = """async (url) => {
+  const r = await fetch(url, {method: 'GET', credentials: 'include', redirect: 'manual',
+                              headers: {'Accept': 'application/json'}});
+  if (r.type === 'opaqueredirect') { return {status: 302, opaque: true, text: '', headers: {}, url: url}; }
+  const headers = {};
+  r.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+  return {status: r.status, opaque: false, text: await r.text(), headers: headers, url: r.url || url};
+}"""
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parts = urlsplit(url or "")
+    return (parts.scheme or "").lower(), (parts.hostname or "").lower()
+
+
+def find_site_tab(context: Any, host: str) -> Any | None:
+    """An already open tab of the site (https, same host) in the agent Chrome, or None. Nothing is opened."""
+    for page in list(getattr(context, "pages", []) or []):
+        try:
+            if _origin(page.url) == ("https", host.lower()):
+                return page
+        except Exception:  # noqa: BLE001 - a closed tab
+            continue
+    return None
+
+
+def page_fetcher(page: Any) -> Fetch:
+    """Cookie fallback (spec section 4.1): GET with `fetch(url, {credentials:'include', method:'GET'})` run
+    by `page.evaluate` in a tab at the site's own origin. Same-origin only: any other host is refused here
+    (the reader also checks the allowed hosts first). A redirect is not followed: it means sign-in."""
+
+    def fetch(url: str) -> FetchResponse:
+        scheme, host = _origin(url)
+        if scheme != "https" or (scheme, host) != _origin(page.url):
+            raise PermissionError("in-page read is same-origin only")
+        r = page.evaluate(_PAGE_FETCH_JS, url)
+        if not isinstance(r, dict):
+            raise ValueError("in-page read returned no response")
+        if r.get("opaque"):
+            raise SessionExpired("Canvas session expired: in-page read was redirected", url=page.url)
+        headers = r.get("headers") if isinstance(r.get("headers"), dict) else {}
+        return FetchResponse(status=int(r.get("status") or 0), text=str(r.get("text") or ""),
+                             headers={str(k).lower(): str(v) for k, v in headers.items()},
+                             url=str(r.get("url") or url))
 
     return fetch
 
@@ -184,7 +249,8 @@ class CanvasApiReader:
     def __init__(self, fetch: Fetch, *, base_url: str, now: datetime, report: SiteRunReport,
                  tz: tzinfo | None = None, allowed_hosts: Iterable[str] = (), signin_hosts: Iterable[str] = (),
                  html_fallback: HtmlFallback | None = None, deadline: float | None = None,
-                 clock: Callable[[], float] = time.monotonic, max_courses: int = 20) -> None:
+                 clock: Callable[[], float] = time.monotonic, max_courses: int = 20,
+                 page_budget: int | None = None, fallback_fetch: Fetch | None = None) -> None:
         parts = urlsplit(base_url)
         self.base = f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}"
         self.host = (parts.hostname or "").lower()
@@ -200,22 +266,62 @@ class CanvasApiReader:
         self.max_courses = max_courses
         self.pages: dict[str, FetchedPage] = {}
         self.courses_by_id: dict[str, dict] = {}
+        self.page_budget = page_budget  # requests per run, API and HTML fallback together
+        self.fallback_fetch = fallback_fetch  # in-page GET (cookie fallback), used only if every read is refused
+        self._answered = 0  # requests that came back 200
+        self.source_prefix = f"canvas:{self.host}:"  # two Canvas sites never share a source
+        report.source_prefix = self.source_prefix
 
     # --- HTTP (GET only, own hosts only) ---
 
     def _check_time(self) -> None:
+        """Before every request. A request already sent can still overrun by up to its own timeout."""
         if self.deadline is not None and self.clock() >= self.deadline:
             self.report.time_limit_hit = True
             raise _TimeUp()
 
+    def charge(self, url: str, *, timed: bool = True) -> None:
+        """Before every request of the run (API or the HTML fallback's page opens): time, then budget."""
+        if timed:
+            self._check_time()
+        if self.page_budget is not None and self.report.requests >= self.page_budget:
+            self.report.budget_reached = True
+            raise _BudgetUp()
+        self.report.requests += 1
+        self.report.hosts.add((urlsplit(url).hostname or "").lower())
+
+    def _can_fall_back(self) -> bool:
+        return self.fallback_fetch is not None and self.fetch is not self.fallback_fetch and self._answered == 0
+
+    def _fall_back(self) -> None:
+        self.fetch = self.fallback_fetch  # type: ignore[assignment]
+        self.report.fallbacks.append("in_page_fetch")
+
     def _request(self, endpoint: str, url: str) -> FetchResponse | None:
+        """GET with the browser context; if nothing has been answered yet and the first reads come back as
+        sign-in or 401, the same GET once more from inside the open site tab (cookie fallback)."""
+        try:
+            resp = self._request_once(endpoint, url)
+        except SessionExpired:
+            if not self._can_fall_back():
+                raise
+            self._fall_back()
+            resp = self._request_once(endpoint, url)
+        else:
+            if resp is not None and resp.status == 401 and self._can_fall_back():
+                self._fall_back()
+                resp = self._request_once(endpoint, url)
+        if resp is not None and resp.status == 200:
+            self._answered += 1
+        return resp
+
+    def _request_once(self, endpoint: str, url: str) -> FetchResponse | None:
         for _hop in range(MAX_REDIRECTS + 1):
             self._check_time()
             if not is_site_url_allowed(url, self.allowed):
                 self.report.fail(endpoint, "refused_host")
                 return None
-            self.report.requests += 1
-            self.report.hosts.add((urlsplit(url).hostname or "").lower())
+            self.charge(url, timed=False)  # the time was checked just above
             try:
                 resp = self.fetch(url)
             except SessionExpired:
@@ -311,10 +417,13 @@ class CanvasApiReader:
         if text:
             body += "\n\n" + text
         self.pages[ext] = FetchedPage(
-            kind="canvas", source_name=f"canvas:{course}", external_id=ext, title=title,
+            kind="canvas", source_name=self.source_name(course), external_id=ext, title=title,
             body_text=body[:MAX_BODY_CHARS], url=self._safe_url(url),
             received=parse_iso(received) or self.now,
         )
+
+    def source_name(self, course: str) -> str:
+        return f"{self.source_prefix}{course}"[:120]
 
     # --- endpoints ---
 
@@ -397,7 +506,8 @@ class CanvasApiReader:
         for c in courses:
             self._check_time()
             for page in self.html.announcements(c):
-                self.pages.setdefault(page.external_id, page)
+                course = page.source_name.removeprefix("canvas:")
+                self.pages.setdefault(page.external_id, replace(page, source_name=self.source_name(course)))
 
     def _calendar(self, courses: list[dict]) -> None:
         start, end = _api_time(self.now - timedelta(days=1)), _api_time(self.now + timedelta(days=120))
@@ -516,7 +626,7 @@ class CanvasApiReader:
             self._enrollments()
             for c in courses:
                 self._course_content(c)
-        except _TimeUp:
-            pass
+        except RunLimit:
+            pass  # budget or time limit: keep what was read (the report says which)
         self.report.count("pages", len(self.pages))
         return list(self.pages.values())

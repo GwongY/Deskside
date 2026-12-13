@@ -1720,9 +1720,11 @@ function leavesBox(pv) {  // "Leaves this device" / "Stays on this PC"; every va
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
   var isForm = d.action_type === 'fill_form';
+  var diffLines = String(d.diff_summary || '').split('\n'), multi = !isMail && !isForm && diffLines.length > 1;
   var r = region('notice live', isForm ? 'file-text' : 'clock', 'Needs your approval',
-                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : cap(d.diff_summary || d.action_type));
+                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : cap(multi ? diffLines[0] : (d.diff_summary || d.action_type)));
   if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
+  if (multi) r.appendChild(el('pre', 'plan', diffLines.slice(1).join('\n')));  // settings / site cards: old and new values
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');
     function addField(k, v) { fl.appendChild(el('dt', null, k)); fl.appendChild(el('dd', null, v)); }
@@ -2805,6 +2807,15 @@ function drawPrivacy(body, d) {
   }
   drawSelftest(PRIVACY.selftest);
 
+  var sih = el('div', 'sec-head'); sih.appendChild(el('h3', null, 'Sites the reader opened')); sih.appendChild(el('span', 'tag quiet', '[Real] last ' + d.days + ' days')); body.appendChild(sih);
+  if (!(d.sites || []).length) body.appendChild(el('div', 'muted small', 'No sites set up.'));
+  (d.sites || []).forEach(function (x) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, x.name + ' (' + x.kind + (x.enabled ? '' : ', off') + ')'));
+    r.appendChild(el('span', 'muted small', x.runs ? plural(x.runs, 'run', 'runs') + ', ' + plural(x.requests || 0, 'request', 'requests') : 'Not run in this window'));
+    body.appendChild(r);
+    body.appendChild(el('div', 'muted small', 'Opened: ' + ((x.hosts || []).join(', ') || 'none') + '. Allowed: ' + ((x.allowed_hosts || []).join(', ') || 'none') + '.'));
+  });
+
   var dr = d.data_at_rest || {}, t = dr.totals || {};
   var dh = el('div', 'sec-head'); dh.appendChild(el('h3', null, 'Stored on this PC')); dh.appendChild(el('span', 'tag quiet', dr.label || '')); body.appendChild(dh);
   body.appendChild(el('div', 'muted small', plural(t.messages || 0, 'message', 'messages') + ', ' + plural(t.items || 0, 'item', 'items') + ', ' + plural(dr.contacts || 0, 'contact', 'contacts') + '. ' + (dr.where || '')));
@@ -2853,8 +2864,51 @@ function loadSites(host) {
         msg.textContent = res.message || ''; refresh();
       }).catch(function (e) { msg.textContent = 'Not changed: ' + e.message; b.disabled = false; });
     };
-    r.appendChild(left); r.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off')); r.appendChild(b);
-    return r;
+    var e = btn('Edit'); e.setAttribute('aria-label', 'Edit ' + x.name);
+    var wrap = el('div'), box = el('div'); box.hidden = true;
+    e.onclick = function () { box.hidden = !box.hidden; if (!box.hidden && !box.firstChild) editForm(x, box); };
+    r.appendChild(left); r.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off')); r.appendChild(b); r.appendChild(e);
+    wrap.appendChild(r); wrap.appendChild(box);
+    return wrap;
+  }
+  /* Edit one site. No new host: saved at once (undo it from What I did). A new host: the same signed
+     approval card as chat, shown here; nothing changes before Approve. */
+  function editForm(x, box) {
+    function field(label, value, type) {
+      var w = el('div', 'crow'), i = el('input', 'field'); i.type = type || 'text'; i.value = value === undefined || value === null ? '' : String(value);
+      i.setAttribute('aria-label', label + ' for ' + x.name); w.appendChild(el('span', 'muted small', label)); w.appendChild(i); box.appendChild(w); return i;
+    }
+    var fName = field('Name', x.name), fUrl = field('Start address', x.start_url, 'url');
+    var kw = el('div', 'crow'), fKind = el('select', 'field'); fKind.setAttribute('aria-label', 'Kind for ' + x.name);
+    ['canvas', 'moodle', 'blackboard', 'brightspace', 'generic'].forEach(function (k) { var o = el('option', null, cap(k)); o.value = k; fKind.appendChild(o); });
+    fKind.value = x.kind; kw.appendChild(el('span', 'muted small', 'Kind')); kw.appendChild(fKind); box.appendChild(kw);
+    var fHosts = field('Allowed hosts (comma separated)', (x.allowed_hosts || []).join(', '));
+    var fSignin = field('Sign-in hosts (comma separated)', (x.signin_hosts || []).join(', '));
+    var fBudget = field('Page budget (requests per run)', x.page_budget, 'number');
+    var fTime = field('Time limit (seconds per run)', x.time_limit_s, 'number');
+    var ew = el('div', 'crow'), fOn = el('input'); fOn.type = 'checkbox'; fOn.checked = !!x.enabled; fOn.setAttribute('aria-label', 'Enabled');
+    ew.appendChild(el('span', 'muted small', 'On')); ew.appendChild(fOn); box.appendChild(ew);
+    var save = btn('Save', 'primary'), out = el('div', 'pl-msg'); out.setAttribute('role', 'status');
+    box.appendChild(save); box.appendChild(out);
+    function hosts(v) { return v.split(',').map(function (h) { return h.trim(); }).filter(Boolean); }
+    save.onclick = function () {
+      var body = {}, same = function (a, b) { return JSON.stringify(a) === JSON.stringify(b); };
+      if (fName.value !== x.name) body.name = fName.value;
+      if (fUrl.value !== x.start_url) body.start_url = fUrl.value;
+      if (fKind.value !== x.kind) body.kind = fKind.value;
+      if (!same(hosts(fHosts.value), x.allowed_hosts || [])) body.allowed_hosts = hosts(fHosts.value);
+      if (!same(hosts(fSignin.value), x.signin_hosts || [])) body.signin_hosts = hosts(fSignin.value);
+      if (String(fBudget.value) !== String(x.page_budget)) body.page_budget = parseInt(fBudget.value, 10);
+      if (String(fTime.value) !== String(x.time_limit_s)) body.time_limit_s = parseInt(fTime.value, 10);
+      if (fOn.checked !== !!x.enabled) body.enabled = fOn.checked;
+      if (!Object.keys(body).length) { out.textContent = 'Nothing to change.'; return; }
+      save.disabled = true; out.textContent = 'Saving...';
+      sendJSON('POST', '/api/sites/' + encodeURIComponent(x.id), body).then(function (res) {
+        save.disabled = false; out.textContent = res.message || '';
+        if (res.approval) { box.appendChild(approvalCard(res.approval)); return; }
+        if (res.httpOk && res.changed) refresh();
+      }).catch(function (err) { save.disabled = false; out.textContent = 'Not changed: ' + err.message; });
+    };
   }
   var form = el('div'); body.appendChild(el('h3', null, 'Add a site')); body.appendChild(form); body.appendChild(msg);
   var preset = el('select', 'field'); preset.setAttribute('aria-label', 'Preset');
@@ -2884,6 +2938,33 @@ function loadSites(host) {
   refresh();
 }
 
+/* Grades the Canvas reader stored (read only). Course and assignment names come from the site: textContent only. */
+function loadGrades(host) {
+  var s = sec(host, 'Grades'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Read from your course sites on each collect. Ask in chat: "what are my grades".'));
+  var list = el('div'); body.appendChild(list);
+  getJSON('/api/grades').then(function (d) {
+    var rows = d.grades || [];
+    if (!rows.length) { list.appendChild(el('div', 'muted small', 'No grades stored yet.')); return; }
+    var groups = {};
+    rows.forEach(function (g) { var k = g.site + ' \u00b7 ' + g.course; (groups[k] = groups[k] || []).push(g); });
+    Object.keys(groups).forEach(function (k) {
+      var gs = groups[k], total = gs.filter(function (g) { return g.is_total; })[0];
+      var h = el('div', 'crow'); h.appendChild(el('span', null, k));
+      if (total) h.appendChild(el('span', 'tag quiet', 'Total ' + score(total)));
+      list.appendChild(h);
+      gs.filter(function (g) { return !g.is_total; }).slice(0, 20).forEach(function (g) {
+        var r = el('div', 'crow'); r.appendChild(el('span', 'muted small', g.title)); r.appendChild(el('span', 'muted small num', score(g))); list.appendChild(r);
+      });
+    });
+  }).catch(function (e) { loadError(list, e); });
+  function score(g) {
+    var t = g.score !== null && g.score !== undefined ? (g.points_possible ? g.score + '/' + g.points_possible : String(g.score)) : '';
+    if (g.grade) t += (t ? ' ' : '') + '(' + g.grade + ')';
+    return t || 'Not graded yet';
+  }
+}
+
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
@@ -2905,7 +2986,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSites(host); loadSkippedReview(host); loadDiscordDetail(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadSkippedReview(host); loadDiscordDetail(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;

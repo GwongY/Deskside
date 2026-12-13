@@ -310,10 +310,12 @@ def _collect_site(conn: sqlite3.Connection, browser, site: Site, settings: Setti
     started = time.monotonic()
     pages = _call_collector(
         fn, browser, now=now, base_url=site.base_url, report=report, tz=settings.tz,
-        deadline=started + site.time_limit_s, signin_hosts=site.signin_hosts, site_hosts=site.allowed_hosts)
+        deadline=started + site.time_limit_s, signin_hosts=site.signin_hosts, site_hosts=site.allowed_hosts,
+        page_budget=site.page_budget)
     if time.monotonic() - started > site.time_limit_s:
         report.time_limit_hit = True
-    return list(pages or []), ("partial" if report.time_limit_hit or report.endpoint_failures else "ok")
+    limited = report.time_limit_hit or report.budget_reached or report.endpoint_failures
+    return list(pages or []), ("partial" if limited else "ok")
 
 
 def _learn_signin_host(conn: sqlite3.Connection, site: Site, exc: SessionExpired) -> None:
@@ -337,7 +339,7 @@ def _after_ingest(conn: sqlite3.Connection, runs: list[tuple[Site, SiteRunReport
             conn.commit()
             if report.closed_external_ids:
                 closed = repo.close_submitted_items(conn, kind=site.kind, external_ids=report.closed_external_ids,
-                                                    now=now)
+                                                    now=now, source_prefix=report.source_prefix or None)
                 if closed:
                     repo.audit(conn, "collector", "submitted_closed",
                                {"site_id": site.id, "items": len(closed)}, now=now)

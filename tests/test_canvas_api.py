@@ -124,7 +124,7 @@ def test_reads_every_endpoint_into_pages_with_typed_external_ids():
             "canvas_assignment_6001", "canvas_assignment_6002", "canvas_topic_7001", "canvas_event_8001",
             "canvas_conversation_4001"} <= set(by_id)
     lab3 = by_id["canvas_assignment_5001"]
-    assert lab3.kind == "canvas" and lab3.source_name == "canvas:Human Anatomy"
+    assert lab3.kind == "canvas" and lab3.source_name == "canvas:canvas.polyu.edu.hk:Human Anatomy"
     assert lab3.title == "Lab Report 3"
     assert lab3.url == f"{BASE}/courses/101/assignments/5001"
     assert "Due: Fri 18 Dec 2026 23:59" in lab3.body_text  # 15:59Z shown in Hong Kong time

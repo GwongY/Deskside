@@ -250,6 +250,8 @@ class SiteRunReport:
     counts: dict[str, int] = field(default_factory=dict)
     hosts: set[str] = field(default_factory=set)
     time_limit_hit: bool = False
+    budget_reached: bool = False  # the site's page budget stopped the run (what was read is kept)
+    source_prefix: str = ""  # the reader's source-name prefix (closes only this site's submitted items)
 
     def fail(self, endpoint: str, status: int | str) -> None:
         """Record an endpoint that did not answer (HTTP status or error type); repeats are counted."""
@@ -269,4 +271,5 @@ class SiteRunReport:
             "fallbacks": sorted(set(self.fallbacks)), "grades": len(self.grades),
             "submitted": len(self.closed_external_ids), "counts": dict(sorted(self.counts.items())),
             "hosts": sorted(self.hosts), "time_limit_hit": self.time_limit_hit,
+            "budget_reached": self.budget_reached,
         }

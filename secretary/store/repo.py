@@ -1492,20 +1492,25 @@ def list_grades(conn: sqlite3.Connection, *, site_id: int | None = None) -> list
                         (site_id,)).fetchall()
 
 
-def close_submitted_items(conn: sqlite3.Connection, *, kind: str, external_ids, now: datetime) -> list[int]:
+def close_submitted_items(conn: sqlite3.Connection, *, kind: str, external_ids, now: datetime,
+                          source_prefix: str | None = None) -> list[int]:
     """A submitted (or graded / excused) assignment closes the deadlines and events made from its own
-    pages, so the bot stops reminding. Matches items whose raw item has this source kind and external id.
+    pages, so the bot stops reminding. Matches items whose raw item has this source kind and external id
+    (and, with source_prefix, only sources of that one site: two Canvas sites can reuse ids).
     Returns the item ids marked done."""
     ids = sorted({str(x) for x in external_ids or ()})
     if not ids:
         return []
     marks = ",".join("?" for _ in ids)
+    scope, extra = "", ()
+    if source_prefix:
+        scope, extra = " AND substr(s.name, 1, ?) = ?", (len(source_prefix), source_prefix)
     rows = conn.execute(
         f"""SELECT i.id FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
-            WHERE s.kind = ? AND r.external_id IN ({marks})
+            WHERE s.kind = ? AND r.external_id IN ({marks}){scope}
               AND i.status = 'active' AND i.type IN ('deadline', 'event')
             ORDER BY i.id""",
-        (kind, *ids),
+        (kind, *ids, *extra),
     ).fetchall()
     closed = [int(r["id"]) for r in rows if mark_done(conn, int(r["id"]), now=now)]
     return closed

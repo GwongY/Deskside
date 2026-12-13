@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from datetime import datetime, timezone, tzinfo
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 from secretary.collectors.base import FetchedPage
-from secretary.collectors.canvas_api import CanvasApiReader, playwright_fetcher
+from secretary.collectors.canvas_api import (
+    CanvasApiReader,
+    RunLimit,
+    find_site_tab,
+    page_fetcher,
+    playwright_fetcher,
+)
 from secretary.collectors.cdp import SessionExpired, is_session_expired
 from secretary.collectors.sites import SiteRunReport
 
@@ -186,8 +193,11 @@ class CanvasHtmlReader:
         self.deadline = deadline
         self.max_courses = max_courses
         self._page = None
+        self.before_open = None  # the API reader's charge(url): page budget, time limit, hosts opened
 
     def _open(self, url: str, timeout: int):
+        if self.before_open is not None:
+            self.before_open(url)  # raises RunLimit when the budget or the time is used up
         if self._page is None:
             self._page = self.context.new_page()
         page = self._page
@@ -211,7 +221,7 @@ class CanvasHtmlReader:
             page = self._open(f"{self.base_url}/courses/{course['id']}/announcements", 15000)
             return parse_canvas_announcements_html(
                 page.content(), course_name=course["name"], base_url=self.base_url, now=self.now)
-        except PermissionError:
+        except (PermissionError, RunLimit):  # SessionExpired is a PermissionError
             raise
         except Exception:
             return []
@@ -232,21 +242,30 @@ class CanvasHtmlReader:
 
 def collect_canvas(browser, *, now: datetime, base_url: str = "https://canvas.polyu.edu.hk",
                    report: SiteRunReport | None = None, tz: tzinfo | None = None, deadline: float | None = None,
-                   signin_hosts=(), site_hosts=(), use_api: bool = True) -> list[FetchedPage]:
+                   signin_hosts=(), site_hosts=(), use_api: bool = True,
+                   page_budget: int | None = None) -> list[FetchedPage]:
     """Read one Canvas site through the agent Chrome (read only).
 
     use_api: Canvas's JSON endpoints in the signed-in browser context (collectors/canvas_api.py), with the
-    HTML reader for any part whose endpoint answers 401/403; False: the HTML announcements reader only."""
+    HTML reader for any part whose endpoint answers 401/403; False: the HTML announcements reader only.
+    page_budget: requests per run (API and HTML together); reaching it stops the run cleanly.
+    Cookie fallback: when every context.request read comes back as sign-in or 401 and a tab of the site is
+    open, the same GETs run inside that tab (canvas_api.page_fetcher); nothing new is opened for it."""
     context = browser.contexts[0] if browser.contexts else browser.new_context()
     hosts = tuple(site_hosts) or ((urlsplit(base_url).hostname or "").lower(),)
     html = CanvasHtmlReader(context, base_url=base_url, now=now, signin_hosts=signin_hosts, site_hosts=hosts,
                             deadline=deadline)
     try:
+        host = (urlsplit(base_url).hostname or "").lower()
         if not use_api:
-            return html.collect()
+            return [replace(p, source_name=f"canvas:{host}:{p.source_name.removeprefix('canvas:')}"[:120])
+                    for p in html.collect()]
+        tab = find_site_tab(context, host)
         reader = CanvasApiReader(playwright_fetcher(context), base_url=base_url, now=now, tz=tz,
                                  report=report or SiteRunReport(site_name="canvas"), allowed_hosts=hosts,
-                                 signin_hosts=signin_hosts, html_fallback=html, deadline=deadline)
+                                 signin_hosts=signin_hosts, html_fallback=html, deadline=deadline,
+                                 page_budget=page_budget, fallback_fetch=page_fetcher(tab) if tab else None)
+        html.before_open = reader.charge
         return reader.read()
     finally:
         html.close()
