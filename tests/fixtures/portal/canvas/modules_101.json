@@ -1,0 +1,16 @@
+[
+ {
+  "id": 1,
+  "name": "Week 1",
+  "items": [
+   {
+    "id": 11,
+    "title": "Slides"
+   },
+   {
+    "id": 12,
+    "title": "Video"
+   }
+  ]
+ }
+]

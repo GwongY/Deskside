@@ -1,13 +1,16 @@
-"""Canvas LMS collector and HTML parser."""
+"""Canvas LMS collector: the JSON adapter (canvas_api.py) with the HTML reader and parsers as fallback."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timezone, tzinfo
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from secretary.collectors.base import FetchedPage
+from secretary.collectors.canvas_api import CanvasApiReader, playwright_fetcher
 from secretary.collectors.cdp import SessionExpired, is_session_expired
+from secretary.collectors.sites import SiteRunReport
 
 
 class CanvasCoursesParser(HTMLParser):
@@ -169,35 +172,81 @@ def parse_canvas_announcements_html(
     return parser.pages
 
 
-def collect_canvas(browser, *, now: datetime, base_url: str = "https://canvas.polyu.edu.hk") -> list[FetchedPage]:
-    """Collect announcements across all active Canvas courses using a Playwright browser."""
-    context = browser.contexts[0] if browser.contexts else browser.new_context()
-    page = context.new_page()
-    try:
-        page.goto(f"{base_url}/courses", wait_until="networkidle", timeout=20000)
-        if is_session_expired(page.url, page.title()):
-            raise SessionExpired("Canvas session expired: login redirect detected")
+class CanvasHtmlReader:
+    """The HTML reader: the /courses page and each course's announcements page in one tab of the agent
+    Chrome. Used when an API endpoint answers 401/403 (spec section 4.1), or alone with use_api=False."""
 
-        courses = parse_canvas_courses_html(page.content(), base_url=base_url)
+    def __init__(self, context, *, base_url: str, now: datetime, signin_hosts=(), site_hosts=(),
+                 deadline: float | None = None, max_courses: int = 8) -> None:
+        self.context = context
+        self.base_url = base_url
+        self.now = now
+        self.signin_hosts = tuple(signin_hosts)
+        self.site_hosts = tuple(site_hosts)
+        self.deadline = deadline
+        self.max_courses = max_courses
+        self._page = None
+
+    def _open(self, url: str, timeout: int):
+        if self._page is None:
+            self._page = self.context.new_page()
+        page = self._page
+        page.goto(url, wait_until="networkidle", timeout=timeout)
+        if is_session_expired(page.url, page.title(), signin_hosts=self.signin_hosts,
+                              site_hosts=self.site_hosts, html=page.content()):
+            raise SessionExpired("Canvas session expired: login redirect detected", url=page.url)
+        return page
+
+    def _time_left(self) -> bool:
+        return self.deadline is None or time.monotonic() < self.deadline
+
+    def courses(self) -> list[dict]:
+        page = self._open(f"{self.base_url}/courses", 20000)
+        return parse_canvas_courses_html(page.content(), base_url=self.base_url)[: self.max_courses]
+
+    def announcements(self, course: dict) -> list[FetchedPage]:
+        if not self._time_left():
+            return []
+        try:
+            page = self._open(f"{self.base_url}/courses/{course['id']}/announcements", 15000)
+            return parse_canvas_announcements_html(
+                page.content(), course_name=course["name"], base_url=self.base_url, now=self.now)
+        except PermissionError:
+            raise
+        except Exception:
+            return []
+
+    def collect(self) -> list[FetchedPage]:
         all_pages: list[FetchedPage] = []
-
-        for course in courses[:8]:  # Limit to active courses to stay fast
-            course_id = course["id"]
-            course_name = course["name"]
-            announcements_url = f"{base_url}/courses/{course_id}/announcements"
-            try:
-                page.goto(announcements_url, wait_until="networkidle", timeout=15000)
-                if is_session_expired(page.url, page.title()):
-                    raise SessionExpired("Canvas session expired while browsing courses")
-                pages = parse_canvas_announcements_html(
-                    page.content(), course_name=course_name, base_url=base_url, now=now
-                )
-                all_pages.extend(pages)
-            except PermissionError:
-                raise
-            except Exception:
-                continue
-
+        for course in self.courses():  # limited to max_courses to stay fast
+            if not self._time_left():
+                break
+            all_pages.extend(self.announcements(course))
         return all_pages
+
+    def close(self) -> None:
+        if self._page is not None:
+            self._page.close()
+            self._page = None
+
+
+def collect_canvas(browser, *, now: datetime, base_url: str = "https://canvas.polyu.edu.hk",
+                   report: SiteRunReport | None = None, tz: tzinfo | None = None, deadline: float | None = None,
+                   signin_hosts=(), site_hosts=(), use_api: bool = True) -> list[FetchedPage]:
+    """Read one Canvas site through the agent Chrome (read only).
+
+    use_api: Canvas's JSON endpoints in the signed-in browser context (collectors/canvas_api.py), with the
+    HTML reader for any part whose endpoint answers 401/403; False: the HTML announcements reader only."""
+    context = browser.contexts[0] if browser.contexts else browser.new_context()
+    hosts = tuple(site_hosts) or ((urlsplit(base_url).hostname or "").lower(),)
+    html = CanvasHtmlReader(context, base_url=base_url, now=now, signin_hosts=signin_hosts, site_hosts=hosts,
+                            deadline=deadline)
+    try:
+        if not use_api:
+            return html.collect()
+        reader = CanvasApiReader(playwright_fetcher(context), base_url=base_url, now=now, tz=tz,
+                                 report=report or SiteRunReport(site_name="canvas"), allowed_hosts=hosts,
+                                 signin_hosts=signin_hosts, html_fallback=html, deadline=deadline)
+        return reader.read()
     finally:
-        page.close()
+        html.close()

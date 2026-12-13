@@ -1,0 +1,13 @@
+[
+ {
+  "id": 6001,
+  "name": "Physiology essay",
+  "due_at": "2026-12-22T15:59:00Z",
+  "points_possible": 30,
+  "description": "<p>1500 words on renal physiology.</p>",
+  "html_url": "https://canvas.polyu.edu.hk/courses/102/assignments/6001",
+  "submission": {
+   "workflow_state": "unsubmitted"
+  }
+ }
+]
