@@ -91,17 +91,26 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
     return skip, reason
 
 
-def triage_skips(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
-                 profile: dict[str, str], *, now: datetime) -> bool:
-    """True when the model calls the mail a mass promo. Any error keeps the mail (fail open)."""
+def triage_outcome(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
+                   profile: dict[str, str], *, now: datetime) -> tuple[bool, str | None]:
+    """(skip, the model's short reason). Any error keeps the mail (fail open).
+    The reason is untrusted text the model wrote after reading the mail: store and show it only as a quote."""
     sender = row["name"].split(":", 1)[-1]
     try:
         decision = triage_mail(llm, sender=sender, title=row["title"], body=row["body_text"],
                                interests=interests, profile=profile)
     except Exception as e:  # noqa: BLE001 - type only: messages may quote mail text
         repo.audit(conn, "collector", "triage_error", {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
-        return False
-    return skip_reason(decision) is not None
+        return False, None
+    if skip_reason(decision) is None:
+        return False, None
+    return True, decision.reason
+
+
+def triage_skips(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
+                 profile: dict[str, str], *, now: datetime) -> bool:
+    """True when the model calls the mail a mass promo. Any error keeps the mail (fail open)."""
+    return triage_outcome(conn, llm, row, interests, profile, now=now)[0]
 
 
 def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime, use_model: bool = False) -> int:

@@ -944,7 +944,7 @@ def _delete_rows(conn: sqlite3.Connection, scope: str, ids: dict[str, Any], now:
             if scope == "item":
                 # keep the (blank) message row: its hash stops the same mail from being read again
                 conn.execute(
-                    f"UPDATE raw_item SET body_text = ?, title = ?, url = NULL, meta_json = NULL WHERE id IN ({_in(raw_ids)})",
+                    f"UPDATE raw_item SET body_text = ?, title = ?, url = NULL, meta_json = NULL, filtered_detail = NULL WHERE id IN ({_in(raw_ids)})",
                     [RETENTION_PLACEHOLDER, DELETED_TITLE, *raw_ids])
             else:
                 conn.execute(f"DELETE FROM raw_item WHERE id IN ({_in(raw_ids)})", raw_ids)

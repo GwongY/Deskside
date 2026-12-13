@@ -236,6 +236,14 @@ then restore. You see the counts first and approve once. A password-protected fi
 password. `secretary restore FILE` does the same from the command line (it asks for the password
 without showing it, then you type `RESTORE`; the dashboard and bot must be stopped).
 
+## Ask why
+
+Ask in plain words, in English or Cantonese: "why did you skip the IAEE mail?", "why is the CLP talk counted as a
+deadline?", "點解當呢封係phishing?". The agent answers from what it stored, with fixed sentences and no model: the
+rule that decided (your skip word, a muted sender, the local model's sort, the 48-hour test, a phishing sign), and
+the line it based it on, shown as a quote. The same answer is behind **Why?** in an item's detail and in Settings, Skipped mail.
+Nothing is changed by asking.
+
 ## Check this, and what the model saw
 
 A deadline the agent is unsure about gets a **Check this** badge with the reasons: the date was worked

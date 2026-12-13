@@ -116,6 +116,7 @@ class PipelinePersonalizationPort:
     now: datetime
     filtered_reason: str | None = None
     triaged_out: bool = False
+    filtered_detail: str | None = None  # the model's triage reason (untrusted), stored as a quote only
 
     def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
         from secretary.pipeline import collect as collect_mod
@@ -124,10 +125,12 @@ class PipelinePersonalizationPort:
             self.row, self.interests, self.muted, use_model=self.settings.llm_triage
         )
         if reason == collect_mod.MODEL:
-            if collect_mod.triage_skips(
+            skipped, detail = collect_mod.triage_outcome(
                 self.conn, self.llm, self.row, self.interests, self.profile, now=self.now
-            ):
+            )
+            if skipped:
                 self.filtered_reason = collect_mod.TRIAGE_REASON
+                self.filtered_detail = detail
                 self.triaged_out = True
                 return 0.0, 0.0
             return 1.0, 1.0
@@ -271,7 +274,9 @@ class PipelineCommitPort:
 
         if state.filtered_reason:
             reason = self.personalization.filtered_reason or state.filtered_reason
-            collect_mod.repo.mark_filtered(self.conn, state.doc.raw_item_id, reason)
+            collect_mod.repo.mark_filtered(
+                self.conn, state.doc.raw_item_id, reason,
+                detail=self.personalization.filtered_detail if self.personalization.triaged_out else None)
             self.stats["filtered"] += 1
             if self.personalization.triaged_out:
                 self.stats["triaged_out"] += 1

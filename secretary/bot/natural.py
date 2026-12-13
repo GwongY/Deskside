@@ -337,6 +337,10 @@ class NaturalChat:
 
         result = await self.chat.execute_safe_intent(parsed)
         pill_action = str(result.card_payload.get("action") or "") if isinstance(result.card_payload, dict) else ""
+        if pill_action == "explain":
+            # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
+            key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"
+            return Reply(messages.fit_message(str(result.card_payload.get(key) or result.summary_text)))
         mail_reply = (result.card_tool_name in _MAIL_CARDS
                       or (result.card_tool_name == "render_status_pill" and pill_action in _MAIL_ACTIONS))
         if mail_reply and await asyncio.to_thread(self._minimal):

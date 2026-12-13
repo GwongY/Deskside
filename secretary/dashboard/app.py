@@ -36,7 +36,7 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, privacy_report, requestlog, timeline, undo
+from secretary import explain, mydata, privacy_report, requestlog, timeline, undo
 from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
@@ -440,6 +440,29 @@ def create_dashboard_app(
             conflicts = [c.as_dict() for c in deadlines.find_conflicts(conn, item_id, tz=settings.tz)]
             return {"provenance": prov, "conflicts": conflicts,
                     "uncertainty": uncertainty.assess(conn, item_id, tz=settings.tz).as_dict()}
+        finally:
+            conn.close()
+
+    @app.get("/api/explain")
+    def api_explain(item_id: int | None = Query(None, ge=1), raw_item_id: int | None = Query(None, ge=1),
+                    aspect: str | None = Query(None, max_length=20),
+                    lang: str = Query("en", pattern="^(en|zh-HK)$")) -> dict[str, Any]:
+        """Why the agent decided what it did about one item or one skipped mail: fixed sentences from stored facts
+        (no model, nothing written). Read-only, so no guard_mutation. Titles and quotes in the answer are
+        untrusted: the page shows them with textContent."""
+        if (item_id is None) == (raw_item_id is None):
+            raise HTTPException(status_code=400, detail="Give item_id or raw_item_id.")
+        if aspect is not None and aspect not in explain.ASPECTS:
+            raise HTTPException(status_code=400, detail="Unknown aspect.")
+        conn = connect(db_path)
+        try:
+            if raw_item_id is not None:
+                e = explain.explain_skipped(conn, raw_item_id)
+            else:
+                e = explain.explain_item(conn, int(item_id or 0), now=_now(), tz=settings.tz, aspect=aspect)
+            if e.target_kind == "not_found":
+                raise HTTPException(status_code=404, detail=explain.not_found_text(lang))
+            return e.as_dict(lang)
         finally:
             conn.close()
 

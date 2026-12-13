@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS raw_item (
   label       TEXT NOT NULL CHECK (label IN ('real', 'simulated')),
   extracted_at TEXT,                       -- NULL until the extractor has processed this row
   filtered_reason TEXT,                    -- set when the promo filter skipped it (never sent to the LLM)
+  filtered_detail TEXT,                    -- the local model's triage reason (untrusted: it read the mail); a quote only
   meta_json   TEXT                         -- mail only: link hosts, Reply-To domain, attachment names (no body text)
 );
 CREATE INDEX IF NOT EXISTS ix_raw_item_external ON raw_item(source_id, external_id);
@@ -327,4 +328,5 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("item", "plan_stale_at", "TEXT"),
     ("raw_item", "meta_json", "TEXT"),
     ("note_meta", "chunked", "INTEGER NOT NULL DEFAULT 0"),
+    ("raw_item", "filtered_detail", "TEXT"),
 )
