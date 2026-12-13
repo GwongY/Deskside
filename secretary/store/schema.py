@@ -314,6 +314,47 @@ CREATE TABLE IF NOT EXISTS egress_event (
 """
 SCHEMA = SCHEMA + EGRESS_DDL
 
+# Site profiles (docs/PORTAL_READER_SPEC.md section 3): the private sites the student chose to have read.
+# Local config (tier T1). Host lists are JSON arrays of lower-case host names or "*.domain" patterns.
+# last_stats holds counts and endpoint names only (no titles or text from the site).
+SITE_DDL = """
+CREATE TABLE IF NOT EXISTS site (
+  id            INTEGER PRIMARY KEY,
+  name          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  start_url     TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN ('canvas','moodle','blackboard','brightspace','generic')),
+  allowed_hosts TEXT NOT NULL DEFAULT '[]',
+  signin_hosts  TEXT NOT NULL DEFAULT '[]',
+  recipe        TEXT,                      -- Teach mode path (phase 4), JSON
+  page_budget   INTEGER NOT NULL DEFAULT 40,
+  time_limit_s  INTEGER NOT NULL DEFAULT 90,
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  last_run      TEXT,
+  last_status   TEXT,                      -- ok | signed_out | chrome_closed | error | not_built | partial
+  last_stats    TEXT,
+  created_at    TEXT NOT NULL
+);
+
+-- Grades read from a learning platform (Canvas adapter). Never sent to triage or the model.
+-- assignment_id '' = the course's current total.
+CREATE TABLE IF NOT EXISTS grade (
+  id              INTEGER PRIMARY KEY,
+  site_id         INTEGER NOT NULL REFERENCES site(id),
+  course_id       TEXT NOT NULL,
+  course_name     TEXT NOT NULL,
+  assignment_id   TEXT NOT NULL DEFAULT '',
+  title           TEXT NOT NULL,
+  score           REAL,
+  points_possible REAL,
+  grade           TEXT,
+  graded_at       TEXT,
+  url             TEXT,
+  fetched_at      TEXT NOT NULL,
+  UNIQUE(site_id, course_id, assignment_id)
+);
+"""
+SCHEMA = SCHEMA + SITE_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

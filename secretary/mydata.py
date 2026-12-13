@@ -203,7 +203,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
-                  "request_log", "undo_entry")
+                  "request_log", "undo_entry", "site", "grade")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -303,13 +303,13 @@ RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, 
 _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "request_log",
-                  "undo_entry", "egress_event")
+                  "undo_entry", "egress_event", "site", "grade")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
 _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
 _MERGE_TABLES = frozenset({"egress_event"})
 _DECOY_KIND = "decoy"  # safety/outbound.DECOY_KIND (the hidden privacy-canary message)  # hourly counters: the file's counts are added to this PC's
-_KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback"})  # keyed rows: the file wins
+_KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback", "site"})  # keyed rows: the file wins
 _VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files")  # must be empty before a restore
 _SEALED = ("transactions", "bills", "anomalies")
 _NO_ID_REINSERT = ("audit", "run_log", "request_log")

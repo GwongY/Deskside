@@ -26,6 +26,7 @@ from secretary.bot import commands, messages
 from secretary.bot.messages import reason_text
 from secretary.chat.agui_stream import create_agui_router
 from secretary.chat.service import UnifiedChatService
+from secretary.collectors import sites as site_profiles
 from secretary.collectors.notes_cortex import passage_view, sync_notes
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
@@ -192,6 +193,22 @@ class MyDataDeletePayload(BaseModel):
 class WipePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     confirm_text: str = Field(default="", max_length=40)
+
+
+class SiteAddPayload(BaseModel):
+    """A site the student adds (docs/PORTAL_READER_SPEC.md section 3): local config, tier T1."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(default="", max_length=60)
+    start_url: str = Field(default="", max_length=500)
+    kind: Literal["", "canvas", "moodle", "blackboard", "brightspace", "generic"] = ""
+    preset: str = Field(default="", max_length=40)
+    allowed_hosts: list[str] = Field(default_factory=list, max_length=10)
+
+
+class SiteEnabledPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
 
 
 class ItemTextPayload(BaseModel):
@@ -681,6 +698,67 @@ def create_dashboard_app(
         try:
             text = commands.cmd_discord_detail(conn, body.level, now=_now())
             return {"ok": True, "level": body.level, "message": text}
+        finally:
+            conn.close()
+
+    # ---------------- Sites (docs/PORTAL_READER_SPEC.md section 3) ----------------
+    def _no_sites_in_sandbox() -> None:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Sites are off in the public sandbox.")
+
+    @app.get("/api/sites")
+    def api_sites() -> dict[str, Any]:
+        """The sites the reader opens, with last run and status, plus presets (suggestions only)."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            repo.ensure_default_sites(conn, now=_now())
+            return {"sites": [s.as_dict() for s in repo.list_sites(conn)], "presets": site_profiles.presets(),
+                    "kinds": list(site_profiles.KINDS)}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites", dependencies=[Depends(guard_mutation)])
+    def api_site_add(body: SiteAddPayload) -> dict[str, Any]:
+        """Add a site. Local config (T1): no approval card. Nothing is opened until the next collect, and
+        the reader only ever reads (no sign-in, no typing, no submitting)."""
+        _no_sites_in_sandbox()
+        name, url, kind = body.name, body.start_url, body.kind or None
+        if body.preset:
+            p = site_profiles.preset(body.preset)
+            if p is None:
+                raise HTTPException(status_code=400, detail="Unknown preset.")
+            url, kind, name = url or p["start_url"], kind or p["kind"], name or p["label"]
+        conn = connect(db_path)
+        try:
+            repo.ensure_default_sites(conn, now=_now())
+            try:
+                site = site_profiles.new_site(name=name, start_url=url, kind=kind, allowed_hosts=body.allowed_hosts)
+                site_id = repo.add_site(conn, site, now=_now())
+            except site_profiles.SiteError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            requestlog.log(conn, "dashboard", "", "site_add", now=_now())
+            repo.audit(conn, "owner", "site_add", {"site_id": site_id, "kind": site.kind, "host": site.host}, now=_now())
+            return {"ok": True, "site": repo.get_site(conn, site_id).as_dict(),
+                    "message": f"Added. {site.name} is read on the next collect."}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}/enabled", dependencies=[Depends(guard_mutation)])
+    def api_site_enabled(site_id: int, body: SiteEnabledPayload) -> dict[str, Any]:
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            site = repo.get_site(conn, site_id)
+            if site is None:
+                raise HTTPException(status_code=404, detail=f"No site #{site_id}.")
+            changed = repo.set_site_enabled(conn, site_id, body.enabled)
+            if changed:
+                requestlog.log(conn, "dashboard", "", "site_enabled", now=_now())
+                repo.audit(conn, "owner", "site_enabled", {"site_id": site_id, "enabled": body.enabled}, now=_now())
+            word = "on" if body.enabled else "off"
+            return {"ok": True, "changed": changed, "site": repo.get_site(conn, site_id).as_dict(),
+                    "message": f"{site.name} is {word}." if changed else f"{site.name} was already {word}."}
         finally:
             conn.close()
 

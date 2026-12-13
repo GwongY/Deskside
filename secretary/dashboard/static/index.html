@@ -2826,6 +2826,59 @@ function loadDiscordDetail(host) {
   getJSON('/api/discord-detail').then(function (d) { mark(d.level); }).catch(function () {});
 }
 
+/* Sites (docs/PORTAL_READER_SPEC.md section 3): the private sites the reader opens, read only. Adding or
+   switching a site is local config (no approval card). Site names and hosts enter through textContent only. */
+var SITE_STATUS = {ok: 'Read fine', partial: 'Read, some parts failed', signed_out: 'Needs you to sign in', chrome_closed: 'Chrome was not open', error: 'Error', not_built: 'Reader not built yet'};
+function loadSites(host) {
+  var s = sec(host, 'Sites'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'The private sites the agent reads in your own signed-in Chrome. It only reads: it never signs in, types, submits or clicks anything that changes a page.'));
+  var list = el('div'); body.appendChild(list);
+  var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  function siteRow(x) {
+    var r = el('div', 'crow'), left = el('div');
+    left.appendChild(el('div', null, x.name + ' (' + x.kind + ', ' + x.host + ')'));
+    var st = x.last_run ? ('Last run ' + new Date(x.last_run).toLocaleString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) + ': ' + (SITE_STATUS[x.last_status] || x.last_status || '-')) : 'Not run yet';
+    var ls = x.last_stats || {};
+    if (x.last_run && ls.pages !== undefined) st += '. ' + plural(ls.pages || 0, 'page', 'pages') + (ls.submitted ? ', ' + ls.submitted + ' submitted' : '') + (ls.grades ? ', ' + plural(ls.grades, 'grade', 'grades') : '');
+    left.appendChild(el('div', 'muted small', st));
+    var b = btn(x.enabled ? 'Turn off' : 'Turn on'); b.setAttribute('aria-label', (x.enabled ? 'Turn off ' : 'Turn on ') + x.name);
+    b.onclick = function () {
+      b.disabled = true;
+      sendJSON('POST', '/api/sites/' + encodeURIComponent(x.id) + '/enabled', {enabled: !x.enabled}).then(function (res) {
+        msg.textContent = res.message || ''; refresh();
+      }).catch(function (e) { msg.textContent = 'Not changed: ' + e.message; b.disabled = false; });
+    };
+    r.appendChild(left); r.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off')); r.appendChild(b);
+    return r;
+  }
+  var form = el('div'); body.appendChild(el('h3', null, 'Add a site')); body.appendChild(form); body.appendChild(msg);
+  var preset = el('select', 'field'); preset.setAttribute('aria-label', 'Preset');
+  var name = el('input', 'field'); name.type = 'text'; name.maxLength = 40; name.placeholder = 'Name, e.g. eStudent'; name.setAttribute('aria-label', 'Site name');
+  var url = el('input', 'field'); url.type = 'url'; url.maxLength = 500; url.placeholder = 'Start address, e.g. canvas.ust.hk/courses'; url.setAttribute('aria-label', 'Start URL');
+  var kind = el('select', 'field'); kind.setAttribute('aria-label', 'Kind');
+  var add = btn('Add site', 'primary');
+  [preset, name, url, kind, add].forEach(function (n) { var w = el('div', 'crow'); w.appendChild(n); form.appendChild(w); });
+  add.onclick = function () {
+    add.disabled = true; msg.textContent = 'Adding...';
+    sendJSON('POST', '/api/sites', {name: name.value, start_url: url.value, kind: kind.value, preset: preset.value}).then(function (res) {
+      add.disabled = false; msg.textContent = res.message || '';
+      if (res.httpOk) { name.value = ''; url.value = ''; preset.value = ''; kind.value = ''; refresh(); }
+    }).catch(function (e) { add.disabled = false; msg.textContent = 'Not added: ' + e.message; });
+  };
+  function refresh() {
+    getJSON('/api/sites').then(function (d) {
+      clear(list); (d.sites || []).forEach(function (x) { list.appendChild(siteRow(x)); });
+      if (!preset.options.length) {
+        var o = el('option', null, 'No preset (type the URL)'); o.value = ''; preset.appendChild(o);
+        (d.presets || []).forEach(function (p) { var op = el('option', null, p.label + ' (' + p.start_url.split('//').pop() + ')'); op.value = p.code; preset.appendChild(op); });
+        var k0 = el('option', null, 'Kind: detect from the URL'); k0.value = ''; kind.appendChild(k0);
+        (d.kinds || []).forEach(function (k) { var op = el('option', null, cap(k)); op.value = k; kind.appendChild(op); });
+      }
+    }).catch(function (e) { clear(list); loadError(list, e); });
+  }
+  refresh();
+}
+
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
@@ -2847,7 +2900,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSkippedReview(host); loadDiscordDetail(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSites(host); loadSkippedReview(host); loadDiscordDetail(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;

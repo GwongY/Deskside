@@ -136,14 +136,21 @@ def collect_moodle(
     *,
     now: datetime,
     dashboard_url: str = "https://moodle.hku.hk/my/",
+    base_url: str | None = None,
+    signin_hosts=(),
+    site_hosts=(),
 ) -> list[FetchedPage]:
-    """Collect upcoming assignments/events from an authenticated Moodle dashboard via CDP."""
+    """Collect upcoming assignments/events from an authenticated Moodle dashboard via CDP (read only).
+    base_url (a site profile's scheme://host) reads {base_url}/my/ instead of dashboard_url."""
+    if base_url:
+        dashboard_url = base_url.rstrip("/") + "/my/"
     context = browser.contexts[0] if browser.contexts else browser.new_context()
     page = context.new_page()
     try:
         page.goto(dashboard_url, wait_until="domcontentloaded", timeout=30_000)
-        if is_session_expired(page.url, page.content()):
-            raise SessionExpired("Moodle session expired")
+        if is_session_expired(page.url, page.title(), signin_hosts=signin_hosts, site_hosts=site_hosts,
+                              html=page.content()):
+            raise SessionExpired("Moodle session expired", url=page.url)
         return parse_moodle_html(page.content(), base_url=page.url, now=now)
     finally:
         page.close()
