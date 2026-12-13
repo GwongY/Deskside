@@ -2481,6 +2481,7 @@ function confirmBox(host, opts) {
   var box = el('div', 'card mydata-confirm'); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', opts.title);
   box.appendChild(el('h3', null, opts.title));
   (opts.lines || []).forEach(function (t) { box.appendChild(el('p', 'small', t)); });
+  if (opts.build) opts.build(box);
   var typed = null;
   if (opts.word) {
     typed = el('input', 'field'); typed.type = 'text'; typed.autocomplete = 'off'; typed.spellcheck = false;
@@ -2608,15 +2609,55 @@ function loadMyData(host) {
 
     // export and delete everything
     var act = el('div', 'pd-btns'); act.style.marginTop = '14px';
-    var ex = btn('Download all my data', 'primary');
+    var ex = btn('Download my data', 'primary');
     ex.onclick = function () {
-      confirmBox(body, {title: 'Download everything stored about you?', lines: [d.export_warning || 'This file contains your personal details. Keep it safe.'],
-        label: 'Download', onConfirm: function () {
-          return fetch('/api/my-data/export', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'}, body: JSON.stringify({confirm: true})})
+      var cats = d.export_categories || [], boxes = {}, encOn = null, pw = null, manifest = el('div', 'muted small');
+      function chosen() { return cats.filter(function (c) { return boxes[c.key].checked; }).map(function (c) { return c.key; }); }
+      confirmBox(body, {title: 'Download your data', lines: [d.export_warning || 'This file contains your personal details. Keep it safe.'],
+        label: 'Download',
+        build: function (box) {
+          box.appendChild(el('p', 'small', 'Choose what goes in the file:'));
+          cats.forEach(function (c) {
+            var lab = el('label', 'small'), cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.checked = true; boxes[c.key] = cb; lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + c.label));
+            lab.style.display = 'block';
+            cb.onchange = function () {
+              if (cb.checked) (c.requires || []).forEach(function (r) { if (boxes[r]) boxes[r].checked = true; });
+              else cats.forEach(function (o) { if ((o.requires || []).indexOf(c.key) >= 0) boxes[o.key].checked = false; });
+              manifest.textContent = '';
+            };
+            box.appendChild(lab);
+          });
+          var pv = btn('Show what is in the file');
+          pv.onclick = function () {
+            manifest.textContent = 'Counting...';
+            sendJSON('POST', '/api/my-data/export/preview', {categories: chosen()}).then(function (m) {
+              if (m.httpOk === false) { manifest.textContent = m.message; return; }
+              var parts = Object.keys(m.tables || {}).filter(function (t) { return m.tables[t]; }).map(function (t) { return m.tables[t] + ' ' + t.replace(/_/g, ' '); });
+              manifest.textContent = 'The file would hold ' + (parts.length ? parts.join(', ') : 'nothing') + '. Personal details included: ' + (m.contains_personal_details ? 'yes' : 'no') +
+                (m.vault_closed ? ' (the private vault is closed, so it is left out)' : '') + '.';
+            }).catch(function (e) { manifest.textContent = 'Could not count: ' + e.message; });
+          };
+          box.appendChild(pv); box.appendChild(manifest);
+          var el1 = el('label', 'small'); encOn = document.createElement('input'); encOn.type = 'checkbox'; encOn.checked = true;
+          el1.appendChild(encOn); el1.appendChild(document.createTextNode(' Lock the file with a password')); el1.style.display = 'block';
+          pw = el('input', 'field'); pw.type = 'password'; pw.autocomplete = 'new-password'; pw.minLength = 8;
+          pw.setAttribute('aria-label', 'Password for the file (at least 8 characters)'); pw.placeholder = 'Password, at least 8 characters';
+          encOn.onchange = function () { pw.hidden = !encOn.checked; warn.hidden = !encOn.checked; };
+          var warn = el('p', 'small', d.export_password_warning || 'Lose the password and the file cannot be opened. We cannot recover it.');
+          box.appendChild(el1); box.appendChild(pw); box.appendChild(warn);
+        },
+        onConfirm: function () {
+          var sel = chosen();
+          if (!sel.length) return {httpOk: false, message: 'Choose at least one thing to put in the file.'};
+          if (encOn.checked && pw.value.length < 8) return {httpOk: false, message: 'Use a password of at least 8 characters.'};
+          return fetch('/api/my-data/export', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'},
+            body: JSON.stringify({confirm: true, categories: sel, encrypt: encOn.checked, password: encOn.checked ? pw.value : null})})
             .then(function (r) {
               if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) { return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Could not make the file.'}; });
               var name = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || 'my-data.json';
               return r.blob().then(function (blob) {
+                pw.value = '';
                 var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
                 setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
                 say('Saved ' + name + ' to your downloads.'); return {httpOk: true};
@@ -2638,42 +2679,59 @@ function loadMyData(host) {
     };
     // restore from an export file: choose a file -> counts card (what it holds, what stays out) -> Approve
     var rs = btn('Restore from a file'), pick = document.createElement('input');
-    pick.type = 'file'; pick.accept = '.json,.zip,application/json,application/zip'; pick.style.display = 'none';
+    pick.type = 'file'; pick.accept = '.json,.zip,.secretary-export,application/json,application/zip,application/octet-stream'; pick.style.display = 'none';
     rs.onclick = function () { pick.value = ''; pick.click(); };
     pick.onchange = function () {
       var f = pick.files && pick.files[0]; if (!f) return;
       say('Reading ' + f.name + '...');
-      f.arrayBuffer().then(function (buf) {
-        var OCT = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1'};
-        return fetch('/api/my-data/restore/preview', {method: 'POST', headers: OCT, body: buf}).then(function (r) {
-          return r.json().catch(function () { return {}; }).then(function (j) {
-            if (!r.ok) { say(typeof j.detail === 'string' ? j.detail : 'That file cannot be restored (HTTP ' + r.status + ').'); return; }
-            say('');
-            var p = j.plan || {}, pv = j.preview || {}, lines = [p.counts_line ? 'This file holds: ' + p.counts_line + '.' : ''];
-            if (p.exported_at) lines.push('Exported at ' + p.exported_at + '.');
-            if (p.notes_skipped) lines.push('The notes index (' + p.notes_skipped + ' entries) is not restored; it is rebuilt from your folder.');
-            if (p.vault && !p.vault_available) lines.push('The private vault is closed, so its rows will be skipped.');
-            if (p.ignored_tables && p.ignored_tables.length) lines.push('Ignored: ' + p.ignored_tables.join(', ') + '.');
-            var cols = Object.keys(p.dropped_columns || {});
-            if (cols.length) lines.push('Ignored columns: ' + cols.map(function (t) { return t + ' (' + p.dropped_columns[t].join(', ') + ')'; }).join('; ') + '.');
-            lines.push((pv.destination || 'Stays on this PC.') + ' Restore works on a fresh start and cannot be undone.');
-            var ack = false;
-            confirmBox(body, {title: 'Restore from ' + f.name + '?', lines: lines.filter(Boolean), label: 'Approve restore',
-              onConfirm: function () {
-                var h = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1', 'X-Restore-Token-Id': j.token_id, 'X-Restore-Signature': j.signature};
-                if (ack) h['X-Diff-Acknowledged'] = '1';
-                return fetch('/api/my-data/restore', {method: 'POST', headers: h, body: buf}).then(function (r2) {
-                  return r2.json().catch(function () { return {}; }).then(function (b) {
-                    if (r2.status === 428) { ack = true; return {httpOk: false, message: 'That was very quick. Read the counts, then press Approve restore again.'}; }
-                    if (!r2.ok) return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Not restored (HTTP ' + r2.status + ').'};
-                    say(b.message || 'Restored.'); render(); return {httpOk: true};
-                  });
-                });
-              }});
-          });
-        });
-      }).catch(function (e) { say('Could not read that file: ' + e.message); });
+      f.arrayBuffer().then(function (buf) { previewRestore(f, buf, ''); })
+        .catch(function (e) { say('Could not read that file: ' + e.message); });
     };
+    function b64utf8(text) { var bytes = new TextEncoder().encode(text), bin = ''; bytes.forEach(function (c) { bin += String.fromCharCode(c); }); return btoa(bin); }
+    function previewRestore(f, buf, password) {
+      var OCT = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1'};
+      if (password) OCT['X-Export-Password-B64'] = b64utf8(password);
+      return fetch('/api/my-data/restore/preview', {method: 'POST', headers: OCT, body: buf}).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (r.status === 409 && typeof j.detail === 'string' && /password/i.test(j.detail)) {
+            say('');
+            var pwIn = null;
+            confirmBox(body, {title: 'Password for ' + f.name, lines: [password ? j.detail : 'This file is password-protected. Enter its password to restore it.'], label: 'Open file',
+              build: function (box) {
+                pwIn = el('input', 'field'); pwIn.type = 'password'; pwIn.autocomplete = 'current-password';
+                pwIn.setAttribute('aria-label', 'Password for the file'); box.appendChild(pwIn);
+              },
+              onConfirm: function () { var v = pwIn.value; pwIn.value = ''; previewRestore(f, buf, v); return {httpOk: true}; }});
+            return;
+          }
+          if (!r.ok) { say(typeof j.detail === 'string' ? j.detail : 'That file cannot be restored (HTTP ' + r.status + ').'); return; }
+          say('');
+          var p = j.plan || {}, pv = j.preview || {}, lines = [p.counts_line ? 'This file holds: ' + p.counts_line + '.' : ''];
+          if (p.exported_at) lines.push('Exported at ' + p.exported_at + '.');
+          if (p.encrypted) lines.push('The file is password-protected; it is opened in memory only.');
+          if (p.notes_skipped) lines.push('The notes index (' + p.notes_skipped + ' entries) is not restored; it is rebuilt from your folder.');
+          if (p.vault && !p.vault_available) lines.push('The private vault is closed, so its rows will be skipped.');
+          if (p.ignored_tables && p.ignored_tables.length) lines.push('Ignored: ' + p.ignored_tables.join(', ') + '.');
+          var cols = Object.keys(p.dropped_columns || {});
+          if (cols.length) lines.push('Ignored columns: ' + cols.map(function (t) { return t + ' (' + p.dropped_columns[t].join(', ') + ')'; }).join('; ') + '.');
+          lines.push((pv.destination || 'Stays on this PC.') + ' Restore works on a fresh start and cannot be undone.');
+          var ack = false;
+          confirmBox(body, {title: 'Restore from ' + f.name + '?', lines: lines.filter(Boolean), label: 'Approve restore',
+            onConfirm: function () {
+              var h = {'Content-Type': 'application/octet-stream', 'X-Secretary-Request': '1', 'X-Restore-Token-Id': j.token_id, 'X-Restore-Signature': j.signature};
+              if (password) h['X-Export-Password-B64'] = b64utf8(password);
+              if (ack) h['X-Diff-Acknowledged'] = '1';
+              return fetch('/api/my-data/restore', {method: 'POST', headers: h, body: buf}).then(function (r2) {
+                return r2.json().catch(function () { return {}; }).then(function (b) {
+                  if (r2.status === 428) { ack = true; return {httpOk: false, message: 'That was very quick. Read the counts, then press Approve restore again.'}; }
+                  if (!r2.ok) return {httpOk: false, message: typeof b.detail === 'string' ? b.detail : 'Not restored (HTTP ' + r2.status + ').'};
+                  say(b.message || 'Restored.'); render(); return {httpOk: true};
+                });
+              });
+            }});
+        });
+      });
+    }
     act.appendChild(ex); act.appendChild(rs); act.appendChild(wp); act.appendChild(pick); body.appendChild(act);
   }
 
@@ -2793,12 +2851,29 @@ function drawPrivacy(body, d) {
       b.disabled = true; stBody.appendChild(el('div', 'muted small', 'Running...'));
       sendJSON('POST', '/api/privacy-report/selftest', {confirm: true}).then(function (r) {
         if (r.httpOk === false) { drawSelftest(PRIVACY.selftest); stBody.appendChild(el('div', 'warnline', r.message)); return; }
-        PRIVACY.selftest = r; drawSelftest(r);
+        PRIVACY.selftest = r; drawSelftest(r); if (PRIVACY.drawFeatures) PRIVACY.drawFeatures(r.features);
       }).catch(function (e) { b.disabled = false; stBody.appendChild(el('div', 'warnline', 'The self-test could not run: ' + e.message)); });
     };
     stBody.appendChild(b);
   }
   drawSelftest(PRIVACY.selftest);
+
+  var fh = el('div', 'sec-head'); fh.appendChild(el('h3', null, 'What each feature needs')); body.appendChild(fh);
+  var fBody = el('div'); body.appendChild(fBody);
+  var RESULT_TEXT = {passed: 'Tested, passed', failed: 'Tested, failed', skipped: 'Not tested (skipped)', not_run: 'Not tested (self-test not run)', no_probe: 'Not tested (no probe)'};
+  function drawFeatures(list) {
+    clear(fBody);
+    (list || []).forEach(function (f) {
+      var r = el('div', 'crow'); r.appendChild(el('span', null, f.title));
+      r.appendChild(el('span', 'tag ' + (f.needs === 'offline' ? 'ok' : 'quiet'), f.needs_label));
+      r.appendChild(el('span', 'tag ' + (f.result === 'passed' ? 'ok' : f.result === 'failed' ? 'danger' : 'quiet'), RESULT_TEXT[f.result] || f.result));
+      fBody.appendChild(r);
+      if (f.covers && f.tested) fBody.appendChild(el('div', 'muted small', f.covers));
+    });
+  }
+  drawFeatures(PRIVACY.selftest ? PRIVACY.selftest.features : d.features);
+  PRIVACY.drawFeatures = drawFeatures;
+  body.insertBefore(el('div', 'muted small', 'App version ' + (d.app_version || 'unknown') + '. Report made ' + (d.generated_at || '') + '. ' + (d.tested_at ? 'Self-test run ' + d.tested_at + '.' : 'Self-test not run.')), body.firstChild);
 
   var dr = d.data_at_rest || {}, t = dr.totals || {};
   var dh = el('div', 'sec-head'); dh.appendChild(el('h3', null, 'Stored on this PC')); dh.appendChild(el('span', 'tag quiet', dr.label || '')); body.appendChild(dh);

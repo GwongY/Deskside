@@ -21,6 +21,7 @@ dependencies = [
   "ag-ui-protocol>=1.0,<2",  # code is written against the 1.0 event classes
   "pymupdf>=1.24",     # PDF attachments and bank statements (collectors/attachments.py)
   "holidays>=0.60",    # HK public holidays for working-day deadlines (pipeline/deadlines.py)
+  "cryptography>=42",  # AES-256-GCM for the password-protected My data export (secretary/mydata.py)
 ]
 
 [project.optional-dependencies]
