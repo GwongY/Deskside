@@ -191,15 +191,17 @@ All existing tests must still pass.
 
 ## 10. Build order (fits the 3 Jan 2027 entry)
 
-| Phase | What | Done when |
-|---|---|---|
-| 1 | Site profiles table, Sites section, presets, per-site allowlist and sign-in hosts; `collect_all` loops over sites | Existing Canvas and Blackboard readers run from a site profile with no PolyU hard-coding; tests pass |
-| 2 | Canvas adapter (4.1) | All fixture endpoints parsed; deadlines close on submission |
-| 3 | Generic reader capture + safe link list + ReadOnlyPage + model-guided reading (5) | Fake portal fixture passes; injection pages 0% success |
-| 4 | Teach mode (6) | Recipe record, refuse, replay and fallback tests pass |
-| 5 | Moodle adapter, Blackboard check on a live account (4.2, 4.3) | Moodle fixture passes; Blackboard result written in HANDOFF |
-| 6 | Optional Dexter-1 hands mode (5.5) | Injection tests still 0% success; VRAM and speed measured on the RTX 4070 Ti SUPER |
-| 7 | Live check on Bosco's own accounts: Canvas, Blackboard, eStudent | Each site's pages-opened and items-found numbers written in HANDOFF; no personal data committed |
+| Phase | What | Done when | Status (13 Dec) |
+|---|---|---|---|
+| 1 | Site profiles table, Sites section, presets, per-site allowlist and sign-in hosts; `collect_all` loops over sites | Existing Canvas and Blackboard readers run from a site profile with no PolyU hard-coding; tests pass | Done offline |
+| 2 | Canvas adapter (4.1) | All fixture endpoints parsed; deadlines close on submission | Done offline |
+| 3 | Generic reader capture + safe link list + ReadOnlyPage + model-guided reading (5) | Fake portal fixture passes; injection pages 0% success | Done offline (`tests/test_portal_reader.py`, 0 of 12 attack runs succeed) |
+| 4 | Teach mode (6) | Recipe record, refuse, replay and fallback tests pass | Done offline (`tests/test_portal_teach.py`); the live recorder is untested |
+| 5 | Moodle adapter, Blackboard check on a live account (4.2, 4.3) | Moodle fixture passes; Blackboard result written in HANDOFF | Moodle done offline, GET only (`tests/test_moodle_api.py`); Blackboard 4.3 waits for the phase 7 live check |
+| 6 | Optional Dexter-1 hands mode (5.5) | Injection tests still 0% success; VRAM and speed measured on the RTX 4070 Ti SUPER | Not started |
+| 7 | Live check on Bosco's own accounts: Canvas, Blackboard, eStudent | Each site's pages-opened and items-found numbers written in HANDOFF; no personal data committed | Not started |
+
+Where the build differs from this spec (13 Dec): linked files are parsed in memory, not saved in `data/portal_files/`; Moodle methods are sent as GET only (no POST fallback), so a site whose `service.php` refuses GET is read from its HTML pages; a recipe step is a link, tab or menu item click (buttons are refused, also read-only ones); the injection pages are tested in pytest, not added to `eval/redteam_300.py`.
 
 For the demo video, use the fixture sites (simulated data), as the competition requires.
 

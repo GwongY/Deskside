@@ -136,9 +136,12 @@ Sites can also be managed by chat (below, "Settings, logs and sites by chat").
 The reader only reads: it opens pages and sends GET requests to the site's own hosts, and never signs
 in, types, submits or uploads. Canvas sites are read through Canvas's own data endpoints with your
 signed-in session (assignments, announcements, calendar, to-do list, unread inbox, grades); an
-assignment you submitted on Canvas closes its deadline here. Moodle and Blackboard use the page
-readers. A `generic` site (eStudent, library, hall portals) is stored but not read yet.
-`secretary doctor` shows each site's last result.
+assignment you submitted on Canvas closes its deadline here. Moodle sites are read through Moodle's own
+read methods (upcoming deadlines, calendar, enrolled courses, notifications; a fixed list of four, sent
+as GET), or from the dashboard timeline and the upcoming-events page when the site does not answer them.
+Blackboard uses the page reader. A `generic` site (eStudent, library, hall portals) is read by the
+portal reader below. A `brightspace` site is stored but not read yet. `secretary doctor` shows each
+site's last result.
 
 Each run stops at the site's **page budget** (requests per run, Canvas API and HTML pages together;
 default 40) or **time limit** (default 90 s, checked before every request: a request already sent can
@@ -147,6 +150,31 @@ limit reached" and keeps what was read. If every Canvas read through the browser
 a sign-in redirect or 401 while a Canvas tab is open and signed in, the same GET requests are made from
 inside that tab (`fetch` with the tab's cookies, same host only, redirects not followed). Source names
 include the site's host (`canvas:<host>:<course>`), so two Canvas sites never mix.
+
+### Portals (generic sites) and teach mode
+
+A `generic` site is read by the portal reader (`secretary/collectors/portal/`), in the agent Chrome,
+through a read-only page wrapper that has no way to type, fill, select, submit or upload. Every request
+that is not a GET, and every page off the site's hosts, is stopped before it leaves Chrome; pop-ups are
+closed. From the start page it reads all frames (tables stay tables), lists the safe links (same hosts,
+https, not in a form, not a button, no sign-out / delete / submit / pay / settings words, no link text
+that reads like an instruction) and lets the local model pick up to five of them by number; without a
+model it picks by keywords (timetable, exam, deadline, notice ...). PDF, Word, Excel and calendar files on
+the site's hosts are read in memory (up to 10 MB). A sign-in page stops the site and you get the usual
+"please sign in" DM. Add more words it must never click with `PORTAL_DANGER_WORDS` in `.env`.
+
+**Teach mode** shows it the way once. On the dashboard (Settings, Sites, **Teach** on a generic site)
+or by chat ("teach eStudent"), it opens the site in a new tab of the agent Chrome and records your
+clicks. Click through to the pages you want read; don't type there (forms are blocked while it
+records). Then press **Done** or say "done teaching eStudent" ("... keep 1 3" reads only those steps'
+pages). Only clicks on links, tabs and menu items become steps; anything typed or submitted, clicks in a
+form, buttons, risky links and sign-in pages are refused and listed. By chat, saving is always a card;
+on the dashboard it is saved at once, unless a step goes to a new host: then the same approval card as
+adding a host. Each run replays the steps first (read only, inside the page budget), then reads as
+usual. If a step no longer matches, it tries the address recorded for it; if that fails too, it reads
+the site from its start page and DMs you once that the site needs re-teaching. "show the recipe for
+eStudent", "replay the recipe for eStudent" (a test run that stores nothing) and "delete the recipe for
+eStudent" work by chat and as buttons.
 
 ## Alerts and buttons
 
@@ -235,9 +263,12 @@ The same words work in the desktop chat and in a Discord DM (owner only). "what 
   eStudent https://...", "add host files.polyu.edu.hk to Canvas", "change the page limit for Canvas to
   60", "remove site Blackboard" (each a card first; adding hosts is marked as a safety change). Start
   addresses must be https on a public host.
+- **Teach mode:** "teach eStudent", "done teaching eStudent" (a card), "cancel teaching", "show the
+  recipe for eStudent", "replay the recipe for eStudent", "delete the recipe for eStudent" (a card).
 
 Only your own typed words can stage these. Text pasted from an email or a page (anything with line
-breaks, or over 300 characters), mail bodies and the model's guesses never change a setting or a site.
+breaks, or over 300 characters), mail bodies and the model's guesses never change a setting, a site or a
+taught recipe.
 
 The agent will never send an email from Discord (it points you to the desktop app), will not accept
 an ID number there, and will not do anything that pays, transfers, submits or logs in. Replies show
