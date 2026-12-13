@@ -124,7 +124,8 @@ Built on branch `claude/portal-reader-sites-canvas`. Same router for the Ask cha
 | "what are my grades" | `ShowGradesIntent(course?)` | T0 |
 | "show my sites" | `ListSitesIntent` | T0 |
 | "turn off Blackboard" | `ToggleSiteIntent(name, enabled)` | T1 (undoable) |
-| "add Canvas for CityU", "add my eStudent https://..." | `AddSiteIntent(name, url, preset, hosts)` | T2 card |
+| "add my eStudent https://..." (exact address typed, site opens only that host) | `AddTypedSiteIntent(name, url)`, built by code only | T1, no card |
+| "add Canvas for CityU" (address worked out from a preset) | `AddSiteIntent(name, url, preset, hosts)` | T2 card |
 | "change the page limit for Canvas to 60", "add host X to Canvas" | `EditSiteIntent(name, field, value)` | T2 card |
 | "remove site Blackboard" | `RemoveSiteIntent(name)` | T2 card |
 | "what can you do" | `GeneralHelpIntent(topic="capabilities")` | T0 |

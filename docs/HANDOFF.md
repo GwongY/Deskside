@@ -139,7 +139,7 @@
 - **Moodle (if any HKU / CUHK / CityU account is available):** check whether `service.php` answers GET; if not, the HTML fallback runs (`moodle_html` in the site's fallbacks).
 - **Phase 6 (optional):** Dexter-1 hands mode; not started.
 - **Left over:** `brightspace` is still a stub (stored, skipped with `site_skipped`); grades are not in the weekly review yet; a mailed reminder for an assignment submitted on Canvas is not closed (only items made from the Canvas page itself); Blackboard opens one page per run.
-- **Decide:** should the dashboard **Add site** form also need the approval card, like chat? It is T1 by the 13 Dec spec and an existing test; chat add, every host change and a recipe that adds a host are T2.
+- **Decided (Bosco, 13 Dec, "middle way"):** adding a site needs no card when the owner typed the exact address: the dashboard **Add site** form, and chat when the owner's own message holds the exact https address and the site opens only that host (`AddTypedSiteIntent`, T1, built by code only, refused if the model returns it). A preset address the code worked out, every host change and a recipe that adds a host stay T2 cards. Text the bot read never adds a site. A typed add is not undoable; "remove site X" (a card) takes it off.
 
 ### U1. Make the numbers defensible (before the deck)
 - **More gold labels.** Only 13 gold deadlines exist, so one item moves F1 by 4–8 points. Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50.

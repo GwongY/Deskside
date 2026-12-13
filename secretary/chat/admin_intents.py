@@ -16,6 +16,7 @@ from typing import Collection
 from secretary import settings_edit
 from secretary.chat.intents import (
     AddSiteIntent,
+    AddTypedSiteIntent,
     ChangeSettingIntent,
     DeleteRecipeIntent,
     EditSiteIntent,
@@ -402,7 +403,7 @@ def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentU
     return None
 
 
-ADMIN_CHANGE_INTENTS = (ChangeSettingIntent, AddSiteIntent, EditSiteIntent, RemoveSiteIntent, ToggleSiteIntent,
+ADMIN_CHANGE_INTENTS = (ChangeSettingIntent, AddSiteIntent, AddTypedSiteIntent, EditSiteIntent, RemoveSiteIntent, ToggleSiteIntent,
                         TeachSiteIntent, SaveRecipeIntent, DeleteRecipeIntent, ReplayRecipeIntent)
 # Changes that end in a signed card (checked before the card is made). The others run at once (T1).
 ADMIN_CARD_INTENTS = (ChangeSettingIntent, AddSiteIntent, EditSiteIntent, RemoveSiteIntent, SaveRecipeIntent,

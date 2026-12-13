@@ -259,10 +259,12 @@ The same words work in the desktop chat and in a Discord DM (owner only). "what 
   report", "why didn't the Canvas run work", "show dead letters", "show the request log". Plain words
   with times, at most 15 lines; never a held or decoy message's text, never a secret.
 - **Grades:** "what are my grades", "my grades for ABCT2326".
-- **Sites:** "show my sites", "turn off Blackboard" (at once, undoable); "add Canvas for CityU", "add my
-  eStudent https://...", "add host files.polyu.edu.hk to Canvas", "change the page limit for Canvas to
-  60", "remove site Blackboard" (each a card first; adding hosts is marked as a safety change). Start
-  addresses must be https on a public host.
+- **Sites:** "show my sites", "turn off Blackboard" (at once, undoable); "add my eStudent https://..."
+  (at once when your message has the exact address: the site opens only that host); "add Canvas for
+  CityU", "add host files.polyu.edu.hk to Canvas", "change the page limit for Canvas to 60", "remove site
+  Blackboard" (each a card first, because the address or host was not typed by you or the change removes
+  something; adding hosts is marked as a safety change). Text the bot read (mail, pages, pasted text)
+  never adds a site. Start addresses must be https on a public host.
 - **Teach mode:** "teach eStudent", "done teaching eStudent" (a card), "cancel teaching", "show the
   recipe for eStudent", "replay the recipe for eStudent", "delete the recipe for eStudent" (a card).
 

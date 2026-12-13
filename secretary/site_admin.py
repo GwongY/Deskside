@@ -4,8 +4,13 @@ The reader stays read-only whatever is changed here: a site only says which page
 never what to type or submit. What needs what:
 
 - list, show, turn on/off: no card (local config, T1; turning off only narrows what is read).
-- add a site, or any change that adds a host the reader may open (start URL on a new host, an allowed host,
-  a sign-in host): a signed approval card that names the site, its kind, its start URL and every host.
+- add a site by chat when the owner typed the exact https address in their own message, and the site's only
+  allowed host is that address's host: added at once, no card (the owner chose this "middle way", 13 Dec 2026).
+- add a site from a preset or any other address the code worked out, or any change that adds a host the reader
+  may open (start URL on a new host, an allowed host, a sign-in host): a signed approval card that names the
+  site, its kind, its start URL and every host.
+- add a site from the dashboard form: saved at once (the owner typed it there).
+- text the bot read (mail, pages, files, pasted text) never adds a site at all (chat/admin_intents.py).
 - other edits (page budget, time limit, name, kind) from chat: a confirm card naming the old and new value.
   From the dashboard form they are saved at once (the owner typed them there).
 - remove a site: a confirm card; its stored grades go with it. Items already collected stay.
@@ -80,6 +85,44 @@ def plan_add(conn: sqlite3.Connection, *, name: str | None, url: str | None, pre
     if repo.get_site_by_name(conn, site.name) is not None:
         raise SiteError(f"A site called {site.name} already exists. Give the new one another name.")
     return site
+
+
+def typed_add_ok(site: Site, typed_url: str, user_text: str) -> bool:
+    """True when the owner's own message holds the exact address and the site opens only that address's host,
+    so the card would show nothing the owner did not type."""
+    url = (typed_url or "").strip()
+    if not url or url not in (user_text or ""):
+        return False
+    host = site_profiles.host_of(site.start_url)
+    return (tuple(site.allowed_hosts) == (host,) and not site.signin_hosts
+            and host == site_profiles.host_of(site_profiles.clean_start_url(url)) and host in user_text.lower())
+
+
+def add_typed(conn: sqlite3.Connection, *, name: str | None, url: str, now: datetime) -> str:
+    """Add a site whose exact address the owner typed (no card). Only chat/service.py builds the intent that calls
+    this, after typed_add_ok() checked the owner's own message. Checked again here: one host, the address's own."""
+    try:
+        repo.ensure_default_sites(conn, now=now)
+        site = plan_add(conn, name=name, url=url, preset_code=None)
+    except SiteError as exc:
+        return str(exc)
+    if not typed_add_ok(site, url, url):
+        return "I add a site without a card only when your message has its exact https address. Nothing was added."
+    try:
+        site_id = repo.add_site(conn, site, now=now)
+    except SiteError as exc:
+        return str(exc)
+    detail: dict[str, Any] = {"site_id": site_id, "kind": site.kind, "host": site.host,
+                              "hosts": list(site.allowed_hosts), "via": "typed"}
+    if (rid := requestlog.current()) is not None:
+        detail["request_id"] = rid
+    repo.audit(conn, "owner", "site_add", detail, now=now)
+    msg = (f"Added {site.name} ({site.kind}). It opens only {site.host}, reads pages and never types, signs in "
+           f"or submits. It is read on the next collect. Say \"remove site {site.name}\" to take it off.")
+    if site.kind in _NOT_READ_YET:
+        msg = (f"Added {site.name}. {site.kind.capitalize()} sites are not read yet; it is stored for later. "
+               f"Say \"remove site {site.name}\" to take it off.")
+    return msg
 
 
 def add_arguments(site: Site) -> dict[str, Any]:

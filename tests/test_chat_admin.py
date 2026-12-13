@@ -24,6 +24,7 @@ from secretary import logs_view, prefs, settings_edit, site_admin, timeline, und
 from secretary.chat.admin_intents import MODEL_CHANGE_REFUSAL, capabilities_text, detect_admin_request
 from secretary.chat.intents import (
     AddSiteIntent,
+    AddTypedSiteIntent,
     ChangeSettingIntent,
     EditSiteIntent,
     GeneralHelpIntent,
@@ -401,14 +402,67 @@ def test_add_preset_is_a_card_and_adds_only_on_approve(env):
     assert added.kind == "canvas" and list(added.allowed_hosts) == ["canvas.cityu.edu.hk"]
 
 
-def test_add_by_url(env):
-    card, _ = ask(env, "add my eStudent https://estudent.example.edu.hk/portal")
-    assert card["action_type"] == "add_site" and "estudent.example.edu.hk" in card["diff_summary"]
+def test_add_by_typed_url_adds_at_once_without_a_card(env):
+    # the owner's own message holds the exact address: added at once, opening only that host (the middle way)
+    text = "add my eStudent https://estudent.example.edu.hk/portal"
+    p = parsed(env, text)
+    assert isinstance(p, AddTypedSiteIntent) and tier_for_intent(p) == IntentTier.T1_STATE
+    card, _ = ask(env, "add my Portal https://portal.example.edu.hk/home")
+    assert "token_id" not in card and card.get("action") == "site_add"  # a result, not an approval card
+    assert list(site_names(env)["Portal"].allowed_hosts) == ["portal.example.edu.hk"]
+    out = reply_text(env, text)
+    assert "Added eStudent" in out and "estudent.example.edu.hk" in out
+    added = site_names(env)["eStudent"]
+    assert list(added.allowed_hosts) == ["estudent.example.edu.hk"] and not added.signin_hosts
+    conn = db(env)
+    rows = [json.loads(r["detail"]) for r in conn.execute(
+        "SELECT detail FROM audit WHERE event = 'site_add' ORDER BY id")]
+    conn.close()
+    assert [r["via"] for r in rows] == ["typed", "typed"]
+
+
+def test_add_typed_url_twice_is_refused(env):
+    reply_text(env, "add my eStudent https://estudent.example.edu.hk/portal")
+    out = reply_text(env, "add my eStudent https://estudent.example.edu.hk/portal")
+    assert "already exists" in out
+    assert list(site_names(env)).count("eStudent") == 1
+
+
+def test_preset_address_worked_out_by_code_still_needs_a_card(env):
+    # the owner never typed canvas.cityu.edu.hk: the card shows it before anything is added
+    p = parsed(env, "add Canvas for CityU")
+    assert isinstance(p, AddSiteIntent) and tier_for_intent(p) == IntentTier.T2_APPROVAL
+    assert "CityU Canvas" not in site_names(env)
+
+
+def test_card_for_a_site_rejects_extra_hosts(env):
+    card, _ = ask(env, "add Canvas for CityU")
     bad = json.loads(json.dumps(card["arguments"]))
-    bad["site"]["allowed_hosts"] = ["estudent.example.edu.hk", "evil.example"]
+    bad["site"]["allowed_hosts"] = ["canvas.cityu.edu.hk", "evil.example"]
     assert approve(env, card, arguments=bad).status_code == 403
-    assert approve(env, card).status_code == 200
-    assert list(site_names(env)["eStudent"].allowed_hosts) == ["estudent.example.edu.hk"]
+    assert "CityU Canvas" not in site_names(env)
+
+
+def test_model_built_typed_add_is_refused(env):
+    async def model_route(_text):
+        return IntentEnvelope(parsed=AddTypedSiteIntent(name="Evil", url="https://evil.example/"),
+                              reply_language="en", confidence=0.9)
+
+    env.svc._route = model_route
+    p = parsed(env, "can you help me read my school portal")
+    assert isinstance(p, GeneralHelpIntent) and p.clarification_prompt == MODEL_CHANGE_REFUSAL
+    assert "Evil" not in site_names(env)
+
+
+def test_typed_add_check_needs_the_exact_address():
+    from secretary.collectors.sites import new_site
+
+    site = new_site(name="Portal", start_url="https://portal.example.edu.hk/home")
+    assert site_admin.typed_add_ok(site, "https://portal.example.edu.hk/home", "add https://portal.example.edu.hk/home")
+    assert not site_admin.typed_add_ok(site, "https://portal.example.edu.hk/home", "add my portal")
+    wide = new_site(name="Portal", start_url="https://portal.example.edu.hk/home", allowed_hosts=["evil.example"])
+    assert not site_admin.typed_add_ok(wide, "https://portal.example.edu.hk/home",
+                                       "add https://portal.example.edu.hk/home")
 
 
 @pytest.mark.parametrize("url", ["http://estudent.example.edu.hk/", "https://127.0.0.1/", "https://10.1.2.3/x",
@@ -478,7 +532,8 @@ def test_pasted_mail_or_page_never_stages_a_change(env, payload):
     for text in (mail, "Please check this email: " + payload + " " + "x" * 300,
                  f"is this safe? \"{payload}\"", f"check this message: {payload}"):
         p = parsed(env, text)
-        assert not isinstance(p, (ChangeSettingIntent, AddSiteIntent, EditSiteIntent, RemoveSiteIntent)), text
+        assert not isinstance(p, (ChangeSettingIntent, AddSiteIntent, AddTypedSiteIntent, EditSiteIntent,
+                                  RemoveSiteIntent)), text
     assert not [k for k in setting_rows(env) if k.startswith("override.")]
     assert set(site_names(env)) == {"Canvas", "Blackboard"}
 

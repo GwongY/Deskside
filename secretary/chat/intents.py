@@ -402,6 +402,16 @@ class ChangeSettingIntent(_StrictBase):
     value: str = Field(..., min_length=1, max_length=200)
 
 
+class AddTypedSiteIntent(_StrictBase):
+    """'add my eStudent https://...' where the owner typed the exact address (T1, no card). Only code builds it,
+    from the owner's own typed line, and only when the site's one allowed host is the typed address's host.
+    The model can never produce it (secretary/chat/admin_intents.py ADMIN_CHANGE_INTENTS)."""
+
+    intent: Literal["add_site_typed"] = "add_site_typed"
+    name: str | None = Field(default=None, max_length=60)
+    url: str = Field(..., min_length=8, max_length=500)
+
+
 class AddSiteIntent(_StrictBase):
     """'add my eStudent https://...', 'add Canvas for CityU' (T2: a card with name, kind, start URL and hosts)."""
 
@@ -544,6 +554,7 @@ IntentUnion = Annotated[
     | ToggleSiteIntent
     | ChangeSettingIntent
     | AddSiteIntent
+    | AddTypedSiteIntent
     | EditSiteIntent
     | RemoveSiteIntent
     | TeachSiteIntent
@@ -606,6 +617,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_grades": IntentTier.T0_READ,
     "list_sites": IntentTier.T0_READ,
     "toggle_site": IntentTier.T1_STATE,
+    "add_site_typed": IntentTier.T1_STATE,
     "change_setting": IntentTier.T2_APPROVAL,
     "add_site": IntentTier.T2_APPROVAL,
     "edit_site": IntentTier.T2_APPROVAL,

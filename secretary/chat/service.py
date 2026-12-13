@@ -49,6 +49,7 @@ from secretary.chat.intents import (
     ForgetDataIntent,
     GeneralHelpIntent,
     AddSiteIntent,
+    AddTypedSiteIntent,
     ChangeSettingIntent,
     DeleteRecipeIntent,
     EditSiteIntent,
@@ -822,6 +823,10 @@ class UnifiedChatService:
             return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
         admin = detect_admin_request(user_text, await asyncio.to_thread(self._site_names))
         if admin is not None:  # settings, logs, grades, sites: the owner's own words, never the model's
+            if (isinstance(admin, AddSiteIntent) and admin.url and not admin.preset and not admin.hosts
+                    and await asyncio.to_thread(self._typed_add_ok, admin, user_text)):
+                # the owner typed the exact address and nothing else would be opened: no card (site_admin.py)
+                admin = AddTypedSiteIntent(name=admin.name, url=admin.url)
             if isinstance(admin, ADMIN_CARD_INTENTS):
                 problem = await asyncio.to_thread(self._admin_problem, admin)
                 if problem is not None:  # refused before any card: say why, sign nothing
@@ -1041,6 +1046,17 @@ class UnifiedChatService:
                                        extra_danger=danger_words_from(self.settings.portal_danger_words))["message"]
         except SiteError as exc:
             return str(exc)
+
+    def _typed_add_ok(self, intent: AddSiteIntent, user_text: str) -> bool:
+        conn = connect(self.db_path)
+        try:
+            repo.ensure_default_sites(conn, now=self._now())
+            site = site_admin.plan_add(conn, name=intent.name, url=intent.url, preset_code=None)
+            return site_admin.typed_add_ok(site, intent.url or "", user_text)
+        except SiteError:
+            return False  # the card path then explains what is wrong
+        finally:
+            conn.close()
 
     def _admin_problem(self, intent: IntentUnion) -> str | None:
         conn = connect(self.db_path)
@@ -1767,6 +1783,10 @@ class UnifiedChatService:
             if isinstance(intent_obj, ListSitesIntent):
                 repo.ensure_default_sites(conn, now=now)
                 return self._text_result(site_admin.list_text(conn, self.settings.tz), "sites")
+            if isinstance(intent_obj, AddTypedSiteIntent):
+                repo.ensure_default_sites(conn, now=now)
+                text = site_admin.add_typed(conn, name=intent_obj.name, url=intent_obj.url, now=now)
+                return self._text_result(text, "site_add")
             if isinstance(intent_obj, ToggleSiteIntent):
                 repo.ensure_default_sites(conn, now=now)
                 site = site_admin.find_site(conn, intent_obj.name)
