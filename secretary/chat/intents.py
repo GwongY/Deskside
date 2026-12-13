@@ -138,6 +138,39 @@ class ExplainDecisionIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+CorrectionKind = Literal["wrong_skip", "correct_skip", "should_skip", "retype", "not_phishing"]
+CorrectionType = Literal["deadline", "event", "announcement", "noise"]
+
+
+class CorrectionIntent(_StrictBase):
+    """'You should have kept it' / 'this is spam' / 'it's optional' (T1, docs/EXPLAIN_CORRECT_SPEC.md B1): the owner
+    corrects ONE decision about ONE message. Built only by `detect_correction` from the owner's own words, never
+    from model output (the flat model schema has no such intent and `_route_intent` drops one that appears).
+    `value` (the new item type of a retype) is read from those same words; with none, the service asks."""
+
+    intent: Literal["correct_decision"] = "correct_decision"
+    kind: CorrectionKind
+    item_id: str | None = Field(default=None, max_length=64)
+    title_hint: str | None = Field(default=None, max_length=120)
+    value: CorrectionType | None = None
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
+class ShowLessonsIntent(_StrictBase):
+    """'What have you learned?' / '你學咗乜?' (T0): the lessons the owner approved. Built from his own words."""
+
+    intent: Literal["show_lessons"] = "show_lessons"
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
+class ForgetLessonIntent(_StrictBase):
+    """'Forget lesson 3' (T1, undoable): switch one approved lesson off. Built from the owner's own words."""
+
+    intent: Literal["forget_lesson"] = "forget_lesson"
+    lesson_id: int = Field(ge=1, le=10_000_000)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class ResolveConflictIntent(_StrictBase):
     """Owner's choice between sources that disagree about one deadline (T1, docs/TRUST_UPGRADES_SPEC.md U1).
 
@@ -424,6 +457,9 @@ IntentUnion = Annotated[
     | AskNotesIntent
     | CheckMessageIntent
     | ExplainDecisionIntent
+    | CorrectionIntent
+    | ShowLessonsIntent
+    | ForgetLessonIntent
     | ResolveConflictIntent
     | SaveContactIntent
     | SavePersonalDetailIntent
@@ -475,6 +511,9 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "ask_notes": IntentTier.T0_READ,
     "check_message": IntentTier.T0_READ,
     "explain_decision": IntentTier.T0_READ,
+    "correct_decision": IntentTier.T1_STATE,
+    "show_lessons": IntentTier.T0_READ,
+    "forget_lesson": IntentTier.T1_STATE,
     "resolve_conflict": IntentTier.T1_STATE,
     "save_contact": IntentTier.T1_STATE,
     "save_personal_detail": IntentTier.T1_STATE,
@@ -792,6 +831,130 @@ def detect_explain_request(user_text: str) -> ExplainDecisionIntent | None:
         return None
     item_id, hint = _ex_hint(hit[1])
     return ExplainDecisionIntent(item_id=item_id, title_hint=hint, aspect=hit[0], reply_language=lang)  # type: ignore[arg-type]
+
+
+# --- corrections: "you should have kept it" / "this is spam" / "it's optional" (docs/EXPLAIN_CORRECT_SPEC.md B1) ---
+# Read from the owner's own words by code. The model never produces a correction, and the new type of a retype is
+# whatever the owner's words name. These phrases are also the ones the Explain reply suggests (`explain.py`).
+
+_CR_MAX = 160
+_CR_QUESTION = re.compile(
+    r"^\s*(?:why|how|what|which|where|when|who|whom|should|shall|can|could|would|will|do|does|did|is|are|was|were|am|"
+    r"have|has)\b", re.I)
+_CR_PATTERNS: list[tuple[str, re.Pattern[str], str | None]] = [
+    # --- retype: (kind, pattern, new type; None = the words say it is not X but not what it is, so ask)
+    ("retype", re.compile(
+        r"\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:just\s+|only\s+)?(?:an?\s+)?(?:optional|voluntary)\b"
+        r"|\b(?:it|this|that)(?:\s+is\s+not|\s+isn'?t|'s\s+not|s\s+not)\s+(?:mandatory|compulsory|required)\b"
+        r"|(?:佢|呢封|嗰封|呢個|嗰個)?\s*(?:係|是)\s*(?:optional|選擇性|自願|自愿)(?:\s*(?:嘅|的|活動|活动))?"
+        r"|(?:佢|呢封|嗰封)?\s*(?:唔係|不是|冇)\s*(?:必須|必须|必修|強制|强制)", re.I), "event"),
+    ("retype", re.compile(
+        r"\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:a\s+)?(?:real|actual|true|hard)\s+deadline\b"
+        r"|\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:mandatory|compulsory|required)\b"
+        r"|(?:佢|呢封|嗰封|呢個|嗰個)?\s*(?:係|是)\s*(?:真|真正|真嘅|必須|必须)\s*(?:死線|deadline|截止)", re.I), "deadline"),
+    ("retype", re.compile(
+        r"\b(?:it|this|that)(?:\s+is\s+not|\s+isn'?t|'s\s+not|s\s+not)\s+(?:an?\s+)?opportunit\w+\b"
+        r"|\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:just\s+)?(?:an?\s+)?(?:announcement|notice)\b"
+        r"|(?:佢|呢封|嗰封|呢個|嗰個)?\s*(?:唔係|不是)\s*(?:機會|机会|opportunity)"
+        r"|(?:佢|呢封|嗰封)?\s*(?:係|是)\s*(?:公告|通知)", re.I), "announcement"),
+    ("retype", re.compile(
+        r"\b(?:it|this|that)(?:\s+is\s+not|\s+isn'?t|'s\s+not|s\s+not)\s+(?:that\s+)?important\b|\bnot\s+important\b"
+        r"|(?:佢|呢封|嗰封)?\s*(?:唔|不)\s*(?:重要|緊要|紧要)", re.I), "noise"),
+    ("retype", re.compile(
+        r"\b(?:it|this|that)(?:\s+is\s+not|\s+isn'?t|'s\s+not|s\s+not)\s+(?:a\s+)?(?:real\s+)?(?:deadline|due\s+date)\b"
+        r"|(?:佢|呢封|嗰封)?\s*(?:唔係|不是)\s*(?:deadline|死線|截止|限期)", re.I), None),
+    # --- not phishing
+    ("not_phishing", re.compile(
+        r"\b(?:it|this|that)(?:\s+is\s+not|\s+isn'?t|'s\s+not|s\s+not)\s+(?:a\s+)?(?:phish\w*|scam\w*|fake|malicious)\b"
+        r"|\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:safe|legit|legitimate|genuine)\b"
+        r"|(?:唔係|不是|并非|並非)\s*(?:phishing|釣魚|钓鱼|詐騙|诈骗|scam)"
+        r"|(?:佢|呢封|嗰封)?\s*(?:係|是)\s*(?:安全|真|可靠)\s*嘅?", re.I), None),
+    # --- the owner wanted it kept
+    ("wrong_skip", re.compile(
+        r"\byou\s+should\s+(?:have|'ve)\s+(?:kept|shown|listed|included)\b"
+        r"|\b(?:you\s+)?should(?:n'?t|\s+not)\s+(?:have\s+)?(?:skipped|hidden|filtered|dropped|ignored)\b"
+        r"|\bI\s+(?:need(?:ed)?|want(?:ed)?)\s+(?:that|this|it|those|these)(?:\s+(?:ones?|mail|email|message))?(?=\s*[.!,]?\s*$)"
+        r"|\bI\s+(?:need(?:ed)?|want(?:ed)?)\s+(?:the|that|this)\s+(?:[\w-]+\s+){1,4}?(?:mail|email|message)\b"
+        r"|\bdon'?t\s+skip\s+(?:that|this|it|those|these)\b"
+        r"|\b(?:that|this|it)\s+was\s+(?:wrongly|incorrectly)\s+skipped\b"
+        r"|唔應該\s*(?:skip|跳過|略過|過濾|隱藏)(?:咗|左|了|掉)?"
+        r"|唔好\s*(?:skip|跳過|略過)"
+        r"|我\s*(?:需要|要)\s*(?:嗰|呢|那|這)\s*(?:封|個|条|條)?", re.I), None),
+    # --- the owner agrees the skip was right
+    ("correct_skip", re.compile(
+        r"^\s*(?:(?:yes|yeah|ok(?:ay)?)[,\s]+)?(?:right|correct|good|fine|exactly)\b[,.!\s-]*(?:you\s+(?:can\s+)?)?skip\s+"
+        r"(?:it|that|this|those|these|them)\b"
+        r"|\byou\s+were\s+(?:right|correct)\s+to\s+(?:skip|hide|filter)\b|\b(?:good|right|correct)\s+skip\b"
+        r"|^\s*(?:啱|對|对|冇錯|正確)\s*[,，]?\s*(?:skip|跳過|略過)(?:佢|咗|左|得啱)?|skip\s*得\s*(?:啱|好|對|对)", re.I), None),
+    # --- the owner does not want this kind of mail
+    ("should_skip", re.compile(
+        r"\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:just\s+)?(?:spam|junk|promo|promotional|an?\s+ad|advertising|mass\s+mail)\b"
+        r"|\b(?:it|this|that)(?:\s+is|'s|s)\s+(?:just\s+)?(?:not\s+relevant|irrelevant)(?:\s+to\s+me)?\b"
+        r"|\bnot\s+relevant(?:\s+to\s+me)?\b|\birrelevant\b"
+        r"|\bI\s+(?:don'?t|do\s+not)\s+care\s+about\s+(?:this|that|it|these|those)\b"
+        r"|唔關我事|唔关我事|無關我事|与我無關|唔使理|唔洗理|垃圾\s*(?:郵件|邮件|電郵|电邮|信)|廣告\s*(?:郵件|電郵)", re.I), None),
+]
+_CR_STOP = frozenset({
+    "it", "this", "that", "those", "these", "them", "one", "ones", "the", "a", "an", "my", "mail", "email", "emails",
+    "mails", "message", "messages", "about", "from", "for", "is", "are", "was", "and", "but", "so", "right", "correct",
+    "yes", "yeah", "ok", "okay", "please", "pls", "also", "thanks", "thank", "you", "i", "sorry", "to", "me", "just",
+    "now", "then", "too", "s", "t", "of", "on", "in", "be", "been", "should", "have", "kept", "skipped", "skip"})
+_CR_ZH_EDGE = re.compile(r"^(?:咗|左|了|掉|佢|嗰封|呢封|嗰個|呢個|封|個|条|條|電郵|郵件|邮件)+|"
+                         r"(?:咗|左|了|掉|佢|嘅|嗰封|呢封|封|個|電郵|郵件|邮件|啦|喇|呀|㗎)+$")
+_CR_TYPE_NAMES = ("deadline", "event", "announcement", "noise")
+
+
+def _cr_hint(text: str, span: tuple[int, int]) -> tuple[str | None, str | None]:
+    """(item_id, title_hint) from what is left of the sentence once the correction phrase is taken out."""
+    rest = (text[:span[0]] + " " + text[span[1]:]).strip()
+    ident = _EX_ID.search(rest)
+    rest = _EX_ID.sub(" ", rest)
+    words = [w for w in re.split(r"[\s,.;:!?\"'“”‘’「」()\[\]]+", rest) if w]
+    kept = [w for w in words if w.casefold() not in _CR_STOP]
+    hint = _CR_ZH_EDGE.sub("", " ".join(kept)).strip()
+    return (ident.group(1) if ident else None), (hint[:120] or None)
+
+
+def detect_correction(user_text: str) -> CorrectionIntent | None:
+    """'you should have kept it' / 'this is spam' / 'it's optional' / 'it's not phishing' / '唔應該skip': a correction
+    read from the owner's own words by code (it needs no model and the model's own output is never one). One short
+    statement, never a question. Which message it is about comes from a #number or a few words in the sentence,
+    else from the message just explained (`last_explained`, decided by the service). A retype's new type is the one
+    the words name; 'it's not a deadline' alone names none, so the service asks what it is."""
+    t = (user_text or "").replace("’", "'").replace("‘", "'").strip()
+    if not t or len(t) > _CR_MAX or "?" in t or "？" in t or _CR_QUESTION.match(t):
+        return None
+    best: tuple[int, int, str, str | None, tuple[int, int]] | None = None
+    for order, (kind, rx, value) in enumerate(_CR_PATTERNS):
+        if (m := rx.search(t)) is not None and (best is None or (m.start(), order) < (best[0], best[1])):
+            best = (m.start(), order, kind, value, m.span())
+    if best is None:
+        return None
+    _, _, kind, value, span = best
+    item_id, hint = _cr_hint(t, span)
+    lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(t) else "en"
+    return CorrectionIntent(kind=kind, item_id=item_id, title_hint=hint, value=value, reply_language=lang)  # type: ignore[arg-type]
+
+
+_LESSONS_SHOW = re.compile(
+    r"\bwhat\s+(?:have|did)\s+you\s+learn(?:ed|t)\b|\b(?:show|list)\s+(?:me\s+)?(?:your\s+|my\s+|the\s+)?lessons?\b"
+    r"|\bwhat\s+(?:do\s+you|have\s+you)\s+remember(?:ed)?\b|你\s*(?:學|学)\s*(?:咗|左|了)\s*(?:乜|咩|什麼|什么)|(?:教訓|教训)\s*(?:清單|列表|有咩)", re.I)
+_LESSONS_FORGET = re.compile(
+    r"^\s*(?:please\s+|pls\s+)?(?:forget|remove|delete|drop|switch\s+off|turn\s+off)\s+lesson\s*#?(?P<id>\d{1,7})\s*[.!]?\s*$"
+    r"|^\s*(?:唔該\s*)?(?:忘記|忘记|刪除|删除|移除|唔好記|唔好记)\s*(?:教訓|教训|lesson)\s*#?(?P<id2>\d{1,7})\s*[。.!！]?\s*$", re.I)
+
+
+def detect_lesson_request(user_text: str) -> ShowLessonsIntent | ForgetLessonIntent | None:
+    """'what have you learned?' / '你學咗乜?' (list) and 'forget lesson 3' / '忘記教訓 3' (switch one off)."""
+    t = (user_text or "").strip()
+    if not t or len(t) > 80:
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(t) else "en"
+    if m := _LESSONS_FORGET.match(t):
+        return ForgetLessonIntent(lesson_id=int(m.group("id") or m.group("id2")), reply_language=lang)
+    if _LESSONS_SHOW.search(t):
+        return ShowLessonsIntent(reply_language=lang)
+    return None
 
 
 # --- "what did you do?" and "forget ..." (docs/TRUST_UPGRADES_SPEC.md U2) ----------------------------

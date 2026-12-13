@@ -208,7 +208,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
-                  "request_log", "undo_entry")
+                  "request_log", "undo_entry", "correction", "lesson")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -228,8 +228,8 @@ class ExportError(ValueError):
 
 # What the owner can choose to put in the file. Every campus table is in exactly one category
 # (tests/test_export_encrypted.py checks it), so the full export is every category together.
-# `lessons_corrections` lists tables that may not exist yet (they come with the correction feature):
-# they are included only when the database has them.
+# `lessons_corrections` (corrections the owner made and lessons he approved) holds the `correction` and `lesson`
+# tables. A table that an older database does not have yet is skipped (`optional`).
 EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "preferences": {"label": "Preferences and settings",
                     "tables": ("profile", "setting", "contact", "sender_feedback", "timetable")},
@@ -239,7 +239,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "study_plans": {"label": "Study plans", "tables": ("study_plan", "study_block"), "requires": ("mail_items",)},
     "notes_index": {"label": "Notes index", "tables": (), "notes": True},
     "finance_vault": {"label": "Finance vault and personal details", "tables": (), "vault": True},
-    "lessons_corrections": {"label": "Lessons and corrections", "tables": ("lesson", "correction"), "optional": True},
+    "lessons_corrections": {"label": "Lessons and corrections", "tables": ("lesson", "correction")},
     "history": {"label": "Activity history and logs",
                 "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
                            "undo_entry")},
@@ -489,8 +489,8 @@ RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, 
 # Parents before children, so the foreign keys hold at every insert.
 _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
-                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "request_log",
-                  "undo_entry", "egress_event")
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "correction", "lesson",
+                  "request_log", "undo_entry", "egress_event")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
 _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
@@ -928,7 +928,13 @@ def _delete_rows(conn: sqlite3.Connection, scope: str, ids: dict[str, Any], now:
         if stray:
             raise DeleteError("That no longer matches what was approved, so nothing was deleted.")
     counts = {"messages": len(raw_ids), "items": len(item_ids), "opportunities": len(opp_ids)}
+    sender_key_gone = ""
+    if scope == "source":  # the sender's name, read before the source row is deleted
+        r = conn.execute("SELECT kind, name FROM source WHERE id = ?", (source_ids[0],)).fetchone()
+        if r is not None and r["kind"] == "outlook":
+            sender_key_gone = " ".join(r["name"].split(":", 1)[-1].split()).casefold()
     try:
+        _delete_corrections(conn, raw_ids, item_ids, sender_key_gone, counts)
         if opp_ids:
             conn.execute(f"DELETE FROM portfolio_entry WHERE opportunity_id IN ({_in(opp_ids)})", opp_ids)
             conn.execute(f"DELETE FROM opportunity WHERE id IN ({_in(opp_ids)})", opp_ids)
@@ -957,6 +963,39 @@ def _delete_rows(conn: sqlite3.Connection, scope: str, ids: dict[str, Any], now:
         raise DeleteError("Something new was linked to that data since you were asked, so nothing was deleted. "
                           "Ask again to see the current list.") from exc
     return counts
+
+
+def _delete_corrections(conn: sqlite3.Connection, raw_ids: list[int], item_ids: list[int], sender: str,
+                        counts: dict[str, int]) -> None:
+    """What the owner taught about a deleted message goes with it: its corrections, and the example lessons made from
+    them (they quote the sender and subject). Sender rules (keep/skip this sender) stay unless the whole source is
+    deleted. Deleting a source also removes that sender's lessons and takes it off the keep and skip lists."""
+    cids: list[int] = []
+    if raw_ids:
+        cids += [int(r[0]) for r in conn.execute(
+            f"SELECT id FROM correction WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)]
+    if item_ids:
+        cids += [int(r[0]) for r in conn.execute(
+            f"SELECT id FROM correction WHERE item_id IN ({_in(item_ids)})", item_ids)]
+    if sender:
+        cids += [int(r[0]) for r in conn.execute("SELECT id FROM correction WHERE sender = ?", (sender,))]
+    cids = sorted(set(cids))
+    n_lessons = 0
+    if cids:
+        marks = _in(cids)
+        n_lessons += conn.execute(
+            f"DELETE FROM lesson WHERE correction_id IN ({marks}) AND kind IN ('triage_example', 'type_example')",
+            cids).rowcount
+        conn.execute(f"UPDATE lesson SET correction_id = NULL WHERE correction_id IN ({marks})", cids)
+        counts["corrections"] = conn.execute(f"DELETE FROM correction WHERE id IN ({marks})", cids).rowcount
+    if sender:
+        n_lessons += conn.execute("DELETE FROM lesson WHERE sender = ?", (sender,)).rowcount
+        from secretary import prefs  # local: prefs imports the store
+
+        if sender in prefs.load_interests(conn).keep_senders + prefs.load_interests(conn).skip_senders:
+            prefs.set_sender_rule(conn, sender, None)
+    if n_lessons:
+        counts["lessons"] = n_lessons
 
 
 def execute_delete(conn: sqlite3.Connection, vault: Any | None, args: dict[str, Any], *, now: datetime,

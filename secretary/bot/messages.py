@@ -223,6 +223,7 @@ def reason_text(reason: str) -> str:
     if reason.startswith("skip:"):
         return f"you skip “{reason[5:]}”"
     return {"sender_muted": "you marked this sender not relevant 3 times",
+            "skip_sender": "you told me to skip mail from this sender",
             "triage:promo": "the local model judged it mass mail with nothing to do",
             "promo_keyword_in_title": "promo words in the subject",
             "marketing_unsub_and_promo_keywords": "marketing mail",

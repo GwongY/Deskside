@@ -117,6 +117,7 @@ class PipelinePersonalizationPort:
     filtered_reason: str | None = None
     triaged_out: bool = False
     filtered_detail: str | None = None  # the model's triage reason (untrusted), stored as a quote only
+    lessons: list = field(default_factory=list)  # approved LessonExample rows, loaded once per ingest
 
     def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
         from secretary.pipeline import collect as collect_mod
@@ -126,7 +127,7 @@ class PipelinePersonalizationPort:
         )
         if reason == collect_mod.MODEL:
             skipped, detail = collect_mod.triage_outcome(
-                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now
+                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now, lessons=self.lessons
             )
             if skipped:
                 self.filtered_reason = collect_mod.TRIAGE_REASON
@@ -153,6 +154,7 @@ class PipelineExtractorPort:
     # (type, title) -> ItemRow, for when a repair pass changed the date; None = title seen on two items
     items_by_title: dict[tuple[str, str], ItemRow | None] = field(default_factory=dict)
     dropped: int = 0
+    lessons: list = field(default_factory=list)  # approved LessonExample rows (type examples go into the user message)
 
     def extract(self, wrapped_untrusted_text: str, sent_at: str,
                 repair_feedback: list[dict[str, str]] | None = None) -> list[ExtractedCandidate]:
@@ -166,6 +168,7 @@ class PipelineExtractorPort:
         source = f"{self.row['kind']}:{self.row['name']}"
         llm = RepairNoteLLM(self.llm, format_repair_note(repair_feedback or []))
 
+        extra = {"lessons": self.lessons} if self.lessons else {}  # only when there are some: old stubs stay valid
         items, dropped = extract_fn(
             llm,
             text=clean_text,
@@ -174,6 +177,7 @@ class PipelineExtractorPort:
             now=self.now,
             tz=self.settings.tz,
             chunk_tokens=self.settings.chunk_tokens,
+            **extra,
         )
         if repair_feedback:
             # Repair pass: the graph keeps the valid first-pass items, so keep their ItemRow metadata too.

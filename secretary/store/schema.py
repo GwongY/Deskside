@@ -250,6 +250,23 @@ CREATE TABLE IF NOT EXISTS undo_entry (
   after_json TEXT NOT NULL,
   undone_at TEXT);
 
+-- The owner's own corrections (docs/EXPLAIN_CORRECT_SPEC.md B1): one row per correction, made only from his own words.
+-- before/after hold short codes (a type, a skip reason), never mail text. undone_at is set when the owner undoes it.
+CREATE TABLE IF NOT EXISTS correction (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL,
+  raw_item_id INTEGER, item_id INTEGER, sender TEXT, before TEXT, after TEXT,
+  request_id INTEGER, lesson_id INTEGER, undone_at TEXT
+);
+
+-- What the owner approved the agent to remember (B2). Saved only after a signed approval card. subject is cut to
+-- 80 characters and was copied from a mail that passed the injection and phishing checks.
+CREATE TABLE IF NOT EXISTS lesson (
+  id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, kind TEXT NOT NULL
+    CHECK (kind IN ('keep_sender','skip_sender','triage_example','type_example')),
+  sender TEXT, subject TEXT, label TEXT, correction_id INTEGER,
+  active INTEGER NOT NULL DEFAULT 1, removed_at TEXT
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, course, evidence_quote, content='item', content_rowid='id'
 );

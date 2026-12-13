@@ -44,6 +44,9 @@ class IntentExecutionResult:
     card_tool_name: str
     card_payload: dict[str, Any]
     state_snapshot: dict[str, Any] | None = None
+    # A lesson the owner may approve after a correction (docs/EXPLAIN_CORRECT_SPEC.md B3): {correction_id, arguments,
+    # question, diff_summary}. The router signs it as a `save_lesson` T2 card; nothing is saved without that approval.
+    offer: dict[str, Any] | None = None
 
 
 ParseIntentFn = Callable[[str], Awaitable[IntentEnvelope]]
@@ -297,6 +300,33 @@ def create_agui_router(
                     cards.append((result.card_tool_name, result.card_payload))
                     state_snapshot = result.state_snapshot
                     reply_text = result.summary_text or "Done."
+                    if result.offer:
+                        lesson = approval_broker.propose(
+                            action_type="save_lesson",
+                            target=str(result.offer["correction_id"]),
+                            arguments=dict(result.offer["arguments"]),
+                            diff_summary=str(result.offer["diff_summary"]),
+                        )
+                        lesson_preview = (await preview_t2(lesson.action_type, lesson.target, lesson.arguments)
+                                          if preview_t2 is not None else None)
+                        cards.append((
+                            "render_t2_approval_card",
+                            {
+                                "tier": "T2",
+                                "preview": lesson_preview,
+                                "token_id": lesson.token_id,
+                                "signature": lesson.signature,
+                                "action_type": lesson.action_type,
+                                "target": lesson.target,
+                                "arguments": lesson.arguments,
+                                "diff_summary": lesson.diff_summary,
+                                "expires_at": lesson.expires_at,
+                                "require_diff_ack": lesson.require_diff_ack,
+                                "title": str(result.offer["question"]),
+                                "approve_label": "Yes, remember",
+                                "cancel_label": "Just this once",
+                            },
+                        ))
 
                 # Assistant text message first (non-empty delta per AG-UI spec), then its cards
                 yield encoder.encode(
@@ -368,7 +398,7 @@ def create_agui_router(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
         arguments = dict(proposal.arguments)  # the server's signed copy, never the client's
-        if proposal.action_type in ("send_email", "export_study_plan", "fill_form", "forget_data"):
+        if proposal.action_type in ("send_email", "export_study_plan", "fill_form", "forget_data", "save_lesson"):
             arguments["approval_token_id"] = proposal.token_id  # recorded with the action
         outcome = await execute_approved_t2(proposal.action_type, proposal.target, arguments)
         return {"status": "approved", "action_type": proposal.action_type, "result": outcome}

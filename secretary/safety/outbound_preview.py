@@ -88,6 +88,11 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("A new PDF is downloaded to this PC; it is not stored by the app.", False, extra,
                        "The filled copy is never uploaded. The model saw field labels only, never your values.")
 
+    if kind == "save_lesson":  # a lesson is only stored here and read by the local model (docs/EXPLAIN_CORRECT_SPEC.md B3)
+        what = str(args.get("kind") or "").replace("_", " ")
+        return _result("Stays on this PC.", False, [_field("Lesson", what), _field("Remembered as", args.get("value") or "")],
+                       "Nothing leaves this device. It is used only by the local model and you can remove it any time.")
+
     if kind in ("forget_data", "export_my_data", "restore_my_data"):
         return _result("Stays on this PC.", False, extra, _STAYS_FILE if kind == "export_my_data"
                        else "This only changes data stored on this PC. Nothing is sent anywhere.")

@@ -211,27 +211,25 @@ def test_bad_category_choices_are_refused(env):
     assert post(env, "/api/my-data/export/preview", {"categories": ["study_plans"]}).status_code == 400
 
 
-def test_lessons_and_corrections_only_when_the_tables_exist(env):
+def test_lessons_and_corrections_are_an_export_category(env):
     d = _tables(env, categories=["lessons_corrections"])
-    assert d["campus"] == {}  # before the correction feature: nothing to include, no error
+    assert d["campus"] == {"lesson": [], "correction": []}  # nothing taught yet: the category exists and is empty
     conn = db(env)
-    conn.execute("CREATE TABLE lesson (id INTEGER PRIMARY KEY, text TEXT)")
-    conn.execute("CREATE TABLE correction (id INTEGER PRIMARY KEY, text TEXT)")
-    conn.execute("INSERT INTO lesson(text) VALUES ('skip IAEE')")
+    conn.execute("INSERT INTO lesson(created_at, kind, sender, active) VALUES ('2026-12-13T00:00:00+00:00', 'keep_sender', 'iaee', 1)")
     conn.commit()
     d = mydata.build_export(conn, env.settings, None, now=NOW, categories=["lessons_corrections"])
     inv = mydata.inventory(conn, env.settings)
     conn.close()
-    assert d["campus"]["lesson"] == [{"id": 1, "text": "skip IAEE"}] and d["campus"]["correction"] == []
+    assert [r["sender"] for r in d["campus"]["lesson"]] == ["iaee"] and d["campus"]["correction"] == []
     assert "lessons_corrections" in [c["key"] for c in inv["export_categories"]]
 
 
-def test_inventory_lists_categories_without_lessons_before_they_exist(env):
+def test_inventory_lists_all_export_categories(env):
     conn = db(env)
     inv = mydata.inventory(conn, env.settings)
     conn.close()
     keys = [c["key"] for c in inv["export_categories"]]
-    assert "lessons_corrections" not in keys and "finance_vault" in keys
+    assert "lessons_corrections" in keys and "finance_vault" in keys
     assert next(c for c in inv["export_categories"] if c["key"] == "study_plans")["requires"] == ["mail_items"]
     assert inv["export_password_warning"] == "Lose the password and the file cannot be opened. We cannot recover it."
 

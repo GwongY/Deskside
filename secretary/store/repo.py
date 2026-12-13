@@ -167,7 +167,8 @@ def skipped_for_review(conn: sqlite3.Connection, *, limit: int = 50) -> list[dic
              "verdict": r["verdict"]} for r in rows]
 
 
-def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now: datetime) -> None:
+def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now: datetime,
+               extra: dict | None = None) -> None:
     """Owner's verdict on one skipped mail (a re-label replaces the earlier one).
 
     wrong_skip also sends the mail back to the queue so the next collect extracts it.
@@ -189,7 +190,7 @@ def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now:
     )
     if verdict == "wrong_skip" and row["filtered_reason"] is not None:
         conn.execute("UPDATE raw_item SET filtered_reason = NULL, filtered_detail = NULL WHERE id = ?", (raw_item_id,))
-    audit(conn, "owner", f"triage_{verdict}", {"raw_item_id": raw_item_id, "reason": reason},
+    audit(conn, "owner", f"triage_{verdict}", {"raw_item_id": raw_item_id, "reason": reason, **(extra or {})},
           now=now, commit=False)
     conn.commit()
 

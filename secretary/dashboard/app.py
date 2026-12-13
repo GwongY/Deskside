@@ -36,7 +36,7 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import explain, mydata, privacy_report, requestlog, timeline, undo
+from secretary import explain, lessons, mydata, privacy_report, requestlog, timeline, undo
 from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
@@ -954,6 +954,36 @@ def create_dashboard_app(
             if done is None:
                 raise HTTPException(status_code=404, detail="No open warning for that message.")
             return {"ok": True, "message": "Marked as fine. Its items are no longer held back.", **done}
+        finally:
+            conn.close()
+
+    @app.get("/api/lessons")
+    def api_lessons() -> dict[str, Any]:
+        """What the agent learned from your corrections (docs/EXPLAIN_CORRECT_SPEC.md B3), one plain line each.
+        The sender and subject came from mail: the page shows them with textContent only."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            return {"lessons": [{"id": r["id"], "kind": r["kind"], "created_at": r["created_at"],
+                                 "text": lessons.describe(r)} for r in lessons.list_lessons(conn)]}
+        finally:
+            conn.close()
+
+    @app.post("/api/lessons/{lesson_id}/remove", dependencies=[Depends(guard_mutation)])
+    def api_lesson_remove(lesson_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """Switch one lesson off. Undoable from the timeline; a sender lesson also leaves the keep or skip list."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "forget_lesson", now=_now())
+            if not lessons.remove(conn, lesson_id, now=_now()):
+                raise HTTPException(status_code=404, detail="That lesson is not active.")
+            from secretary.pipeline.collect import requeue_after_prefs_change
+
+            requeue_after_prefs_change(conn, now=_now(), use_model=settings.llm_triage)
+            return {"ok": True, "message": f"Forgot lesson #{lesson_id}."}
         finally:
             conn.close()
 

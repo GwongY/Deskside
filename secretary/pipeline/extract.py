@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from secretary.domain import ItemRow, ItemType as GranularItemType, normalize_course_code
 from secretary.llm.client import JsonLLM
+from secretary.pipeline import lesson_prompt
 from secretary.pipeline.deadlines import (
     has_explicit_calendar_date,
     resolve_relative_date,
@@ -342,10 +343,13 @@ class ExtractMessage:
 
 
 def build_extract_parts(*, text: str, source: str, received: datetime, now: datetime, tz: ZoneInfo,
-                        chunk_tokens: int = 1500) -> list[ExtractMessage]:
+                        chunk_tokens: int = 1500,
+                        lessons: list[lesson_prompt.LessonExample] | None = None) -> list[ExtractMessage]:
     """Everything the model is sent for `text`, one entry per chunk. Pure: no model, no database. The live
     path (`extract_from_text`) calls this same function, so what the owner can inspect is what the agent sent.
-    The random tag and canary differ on every call. Auto-quarantined text never reaches the model: `[]`."""
+    The random tag and canary differ on every call. Auto-quarantined text never reaches the model: `[]`.
+    `lessons` (type examples the owner approved) are added to each USER message as their own untrusted block;
+    the system prompt never holds them."""
     auto_q, _reason = should_auto_quarantine(text)
     if auto_q:
         return []
@@ -357,24 +361,30 @@ def build_extract_parts(*, text: str, source: str, received: datetime, now: date
         received=f"{local_recv.isoformat(timespec='minutes')} ({local_recv:%A})",
     )
     chunks = chunk_by_tokens(text, budget=chunk_tokens, overlap=max(50, chunk_tokens // 10))
+    sender = " ".join(source.rsplit(":", 1)[-1].split())  # "outlook:outlook:name" -> "name"
     out: list[ExtractMessage] = []
     for idx, chunk in enumerate(chunks):
         part = source if len(chunks) == 1 else f"{source}#part{idx + 1}of{len(chunks)}"
         guarded_system, canary = inject_canary(system)
-        out.append(ExtractMessage(guarded_system, wrap_untrusted(chunk, part), canary))
+        user = wrap_untrusted(chunk, part)
+        if block := lesson_prompt.render_block(lessons, (lesson_prompt.TYPE_KIND,), sender):
+            user = user + "\n\n" + block
+        out.append(ExtractMessage(guarded_system, user, canary))
     return out
 
 
 def build_extract_messages(text: str, source: str, received: datetime, now: datetime, tz: ZoneInfo,
-                           chunk_tokens: int = 1500) -> list[tuple[str, str]]:
+                           chunk_tokens: int = 1500,
+                           lessons: list[lesson_prompt.LessonExample] | None = None) -> list[tuple[str, str]]:
     """[(system, user)] for each model call `extract_from_text` would make for this text."""
     return [(m.system, m.user) for m in build_extract_parts(
-        text=text, source=source, received=received, now=now, tz=tz, chunk_tokens=chunk_tokens)]
+        text=text, source=source, received=received, now=now, tz=tz, chunk_tokens=chunk_tokens, lessons=lessons)]
 
 
 def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetime, now: datetime,
                       tz: ZoneInfo, private: bool = True,
-                      chunk_tokens: int = 1500) -> tuple[list[ItemRow], int]:
+                      chunk_tokens: int = 1500,
+                      lessons: list[lesson_prompt.LessonExample] | None = None) -> tuple[list[ItemRow], int]:
     """Return (kept items, number dropped for missing evidence or duplication).
 
     Text longer than chunk_tokens is split into overlapping chunks, one model call each, so a
@@ -397,7 +407,7 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
         ], 0
 
     parts = build_extract_parts(text=text, source=source, received=received, now=now, tz=tz,
-                                chunk_tokens=chunk_tokens)
+                                chunk_tokens=chunk_tokens, lessons=lessons)
     is_inj = detect_injection(text)
     kept: list[ItemRow] = []
     seen: set[tuple] = set()

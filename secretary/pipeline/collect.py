@@ -28,12 +28,14 @@ from secretary.config import Settings
 from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.deadlines import record_move_if_any
+from secretary import lessons as lessons_mod
 from secretary.pipeline import mail_warn
 from secretary.pipeline.extract import extract_from_text
 from secretary.pipeline.filter import decide_mail
+from secretary.pipeline.lesson_prompt import LessonExample
 from secretary.pipeline.opportunities import sync_opportunity_cards
 from secretary.pipeline.triage import should_triage, skip_reason, triage_mail
-from secretary.prefs import Interests, load_interests
+from secretary.prefs import Interests, load_interests, sender_key
 from secretary.safety import phishing
 from secretary.safety.untrusted import detect_injection
 from secretary.store import repo
@@ -83,7 +85,12 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
     if not should_triage(row["title"], row["body_text"]):
         return False, "course_code"
     sender = row["name"].split(":", 1)[-1]
+    sender_k = sender_key(sender)
+    if sender_k and sender_k in interests.keep_senders:
+        return False, "keep_sender"  # the owner approved "always keep mail from this sender": no model call
     skip, reason = decide_mail(row["title"], row["body_text"], sender, interests)
+    if sender_k and sender_k in interests.skip_senders and not reason.startswith("keep:"):
+        return True, "skip_sender"  # a keep word still wins
     if sender.strip().casefold() in muted and not reason.startswith("keep:"):
         return True, "sender_muted"
     if use_model:
@@ -92,13 +99,14 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
 
 
 def triage_outcome(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
-                   profile: dict[str, str], *, now: datetime) -> tuple[bool, str | None]:
+                   profile: dict[str, str], *, now: datetime,
+                   lessons: list[LessonExample] | None = None) -> tuple[bool, str | None]:
     """(skip, the model's short reason). Any error keeps the mail (fail open).
     The reason is untrusted text the model wrote after reading the mail: store and show it only as a quote."""
     sender = row["name"].split(":", 1)[-1]
     try:
         decision = triage_mail(llm, sender=sender, title=row["title"], body=row["body_text"],
-                               interests=interests, profile=profile)
+                               interests=interests, profile=profile, lessons=lessons)
     except Exception as e:  # noqa: BLE001 - type only: messages may quote mail text
         repo.audit(conn, "collector", "triage_error", {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
         return False, None
@@ -183,6 +191,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
     profile = repo.get_profile(conn)
+    lessons = lessons_mod.active_examples(conn)  # the examples the owner approved, loaded once per ingest
     audit_port = SqliteAuditPort(conn=conn, now=now, model_id=settings.llm_model)
     dead_letter_port = SqliteDeadLetterPort(conn=conn, now=now)
     lms_lookup_port = SqliteLmsLookupPort(conn=conn, tz=settings.tz)
@@ -232,6 +241,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 muted=muted,
                 profile=profile,
                 now=now,
+                lessons=lessons,
             )
             extractor_port = PipelineExtractorPort(
                 llm=llm,
@@ -239,6 +249,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 row=row,
                 received=received,
                 now=now,
+                lessons=lessons,
             )
             commit_port = PipelineCommitPort(
                 conn=conn,

@@ -34,8 +34,9 @@ LAST_EXPLAINED_MINUTES = 15
 URGENT_HOURS = 48
 MAX_CHOICES = 3
 
-# Package B turns this on: until corrections exist the reply must not offer them.
-CORRECTION_HINTS = False
+# On since Package B: a reply offers only corrections the chat really handles (`chat.intents.detect_correction`
+# accepts every phrase in `_correction_hint`; tests/test_corrections_lessons.py checks it).
+CORRECTION_HINTS = True
 
 Aspect = str  # 'skipped' | 'type' | 'urgent' | 'opportunity' | 'warning' | 'suspicious'
 ASPECTS = ("skipped", "type", "urgent", "opportunity", "warning", "suspicious")
@@ -244,14 +245,16 @@ def explanation_text(e: Explanation, *, lang: str = "en", safe: bool = False, mi
 
 def _correction_hint(e: Explanation, zh: bool) -> str:
     said = {"wrong_skip": ("you should have kept it", "唔應該 skip"),
+            "correct_skip": ("right, skip those", "啱，skip佢"),
             "should_skip": ("this is spam", "唔使理"),
             "retype": ("it's optional", "佢係 optional"),
             "not_phishing": ("it's not phishing", "唔係 phishing")}
     ex = [said[k] for k in e.can_correct if k in said][:2]
     if not ex:
         return ""
-    return ("如果唔啱，你可以講：" + "、".join(f"「{z}」" for _, z in ex)) if zh else (
-        "If that's wrong, say " + " or ".join(f'"{en}"' for en, _ in ex) + ".")
+    sure = "correct_skip" in e.can_correct  # a skipped mail: the owner may say it was right too
+    return (("你可以講：" if sure else "如果唔啱，你可以講：") + "、".join(f"「{z}」" for _, z in ex)) if zh else (
+        ("You can say " if sure else "If that's wrong, say ") + " or ".join(f'"{en}"' for en, _ in ex) + ".")
 
 
 def minimal_text(e: Explanation, *, lang: str = "en") -> str:

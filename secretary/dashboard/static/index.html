@@ -1632,6 +1632,36 @@ function loadSkippedReview(host) {
   });
 }
 
+/* "What I've learned": the lessons the owner approved after a correction. Sender and subject came from mail, so they
+   are shown with textContent only. Remove switches one off (undoable from the timeline); nothing is deleted here. */
+function loadLessons(host) {
+  var s = sec(host, 'What I\u2019ve learned', 'Saved only on this PC', 'quiet'), body = el('div'); s.appendChild(body);
+  function draw() {
+    clear(body);
+    getJSON('/api/lessons').then(function (d) {
+      var its = d.lessons || [];
+      if (!its.length) { empty(body, 'Nothing yet. When you correct me I will ask if you want me to remember it.'); return; }
+      var w = el('div', 'items');
+      its.forEach(function (it) {
+        var row = el('div', 'pl-item'), msg = el('div', 'sub'), rm = btn('Remove');
+        row.appendChild(el('div', 't', '#' + it.id + ' ' + it.text));
+        row.appendChild(el('div', 'sub', 'Learned ' + fmtWhen(it.created_at)));
+        rm.onclick = function () {
+          rm.disabled = true;
+          sendJSON('POST', '/api/lessons/' + encodeURIComponent(it.id) + '/remove', {confirm: true}).then(function (r) {
+            if (r && r.ok) draw(); else { rm.disabled = false; msg.textContent = (r && r.message) || 'Could not remove it.'; }
+          }).catch(function (e) { rm.disabled = false; msg.textContent = 'Could not remove it: ' + e.message; });
+        };
+        row.appendChild(rm); row.appendChild(msg); w.appendChild(row);
+      });
+      body.appendChild(w);
+    }).catch(function (e) {
+      if (e && e.message === 'HTTP 403') empty(body, 'Not available in the public sandbox.'); else loadError(body, e);
+    });
+  }
+  draw();
+}
+
 /* Answers from the owner's own notes. Every passage (file name, heading, location, snippet) and the answer are
    untrusted text: textContent only. "Open" fetches the passage with the one before and after it. */
 function notesCard(d) {
@@ -1742,8 +1772,9 @@ function leavesBox(pv) {  // "Leaves this device" / "Stays on this PC"; every va
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
   var isForm = d.action_type === 'fill_form';
-  var r = region('notice live', isForm ? 'file-text' : 'clock', 'Needs your approval',
-                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : cap(d.diff_summary || d.action_type));
+  var isLesson = d.action_type === 'save_lesson';  // "remember this?": a local lesson, shown only after a correction
+  var r = region('notice live', isForm ? 'file-text' : 'clock', isLesson ? 'Remember this?' : 'Needs your approval',
+                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : isLesson ? (d.title || d.diff_summary) : cap(d.diff_summary || d.action_type));
   if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');
@@ -1761,9 +1792,9 @@ function approvalCard(d) {
   if (d.arguments && d.arguments.bound_url) det.push('Exact link: ' + d.arguments.bound_url);
   if (d.expires_at) det.push('Expires ' + new Date(d.expires_at * 1000).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}));  // Unix seconds from the approval broker
   if (det.length) r.appendChild(el('div', 'detail num', det.join('. ') + '.'));
-  var row = el('div', 'btns'), ok = el('button', 'btn primary'), no = el('button', 'btn', 'Cancel');
+  var row = el('div', 'btns'), ok = el('button', 'btn primary'), no = el('button', 'btn', isLesson ? (d.cancel_label || 'Just this once') : 'Cancel');
   ok.type = no.type = 'button';
-  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = isForm ? 'Fill it in' : 'Approve';
+  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = isLesson ? (d.approve_label || 'Yes, remember') : isForm ? 'Fill it in' : 'Approve';
   row.appendChild(ok); row.appendChild(no); r.appendChild(row);
   var warn = null;
 
@@ -1794,13 +1825,13 @@ function approvalCard(d) {
       }
       if (res.status !== 200) { resolve('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'danger'); return; }
       var result = res.body.result || {}, failed = result.ok === false;
-      resolve(failed ? 'Finished with a problem' : (isMail && result.message ? result.message : 'Approved and done'), failed ? 'notice' : 'ok',
-        function (wrap) { showResult(wrap, result, isMail && !failed); });
+      resolve(failed ? 'Finished with a problem' : ((isMail || isLesson) && result.message ? result.message : 'Approved and done'), failed ? 'notice' : 'ok',
+        function (wrap) { showResult(wrap, result, (isMail || isLesson) && !failed); });
       refreshHomeSoon();
     }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); });
   }
   ok.onclick = function () { confirm(false); };
-  no.onclick = function () { ok.disabled = no.disabled = true; resolve('Nothing was done', 'quiet'); };
+  no.onclick = function () { ok.disabled = no.disabled = true; resolve(isLesson ? 'Only this once. Nothing was saved.' : 'Nothing was done', 'quiet'); };
   return r;
 }
 function showResult(wrap, r, skipMessage) {
@@ -2949,7 +2980,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSkippedReview(host); loadDiscordDetail(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;

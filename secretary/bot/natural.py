@@ -169,14 +169,15 @@ def render_result(result: IntentExecutionResult, settings: Settings) -> tuple[st
 class ApprovalView(discord.ui.View):
     """Approve / Cancel for one staged T2 action. Owner-only; expires with the token."""
 
-    def __init__(self, handler: "NaturalChat", proposal: ApprovalProposal, lang: str) -> None:
+    def __init__(self, handler: "NaturalChat", proposal: ApprovalProposal, lang: str,
+                 labels: tuple[str, str] = ("Approve", "Cancel")) -> None:
         super().__init__(timeout=handler.broker.ttl_seconds)
         self.handler, self.proposal, self.lang = handler, proposal, lang
         self.cancelled = False
         self.ack_next = False  # set after the broker asked for a second, deliberate tap
         self.message: Any = None
-        approve = discord.ui.Button(label="Approve", style=discord.ButtonStyle.success)
-        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary)
+        approve = discord.ui.Button(label=labels[0], style=discord.ButtonStyle.success)
+        cancel = discord.ui.Button(label=labels[1], style=discord.ButtonStyle.secondary)
         approve.callback = self.on_approve  # type: ignore[method-assign]
         cancel.callback = self.on_cancel  # type: ignore[method-assign]
         self.add_item(approve)
@@ -228,7 +229,7 @@ class ApprovalView(discord.ui.View):
         self._disable()
         await interaction.response.edit_message(view=self)
         arguments = dict(verified.arguments)  # the server's signed copy
-        if verified.action_type in ("export_study_plan", "forget_data"):
+        if verified.action_type in ("export_study_plan", "forget_data", "save_lesson"):
             arguments["approval_token_id"] = verified.token_id
         try:
             outcome = await self.handler.chat.execute_approved_t2(verified.action_type, verified.target, arguments)
@@ -341,6 +342,23 @@ class NaturalChat:
             # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
             key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"
             return Reply(messages.fit_message(str(result.card_payload.get(key) or result.summary_text)))
+        if pill_action in ("correction", "lessons"):
+            # A correction names a mail: Discord gets the defanged text, or no title at all in minimal detail.
+            minimal = await asyncio.to_thread(self._minimal)
+            key = "minimal_message" if minimal else "discord_message"
+            text = str(result.card_payload.get(key) or result.summary_text)
+            if result.offer and not minimal:
+                # The lesson card: the same signed approval as in the desktop chat; nothing is saved until a tap.
+                offer = result.offer
+                proposal = self.broker.propose(action_type="save_lesson", target=str(offer["correction_id"]),
+                                               arguments=dict(offer["arguments"]), diff_summary=str(offer["diff_summary"]))
+                prev = await self.chat.preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+                card = f"{defang(str(offer['question']))}\n\n{preview_text(prev)}"
+                return Reply(messages.fit_message(f"{text}\n\n{card}"),
+                             view=ApprovalView(self, proposal, lang, labels=("Yes, remember", "Just this once")))
+            if result.offer:  # minimal detail: the lesson names a sender and a subject, so it is offered in the app
+                text += " " + say("minimal", lang)
+            return Reply(messages.fit_message(text))
         mail_reply = (result.card_tool_name in _MAIL_CARDS
                       or (result.card_tool_name == "render_status_pill" and pill_action in _MAIL_ACTIONS))
         if mail_reply and await asyncio.to_thread(self._minimal):
