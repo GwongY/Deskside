@@ -1543,7 +1543,12 @@ function studySettings(body, d) {
 function helpCard(d) {
   var sg = Array.isArray(d.suggestions) ? d.suggestions.filter(function (x) { return typeof x === 'string' && x; }) : [];
   var c = card('Did you mean');
-  if (!sg.length) { c.querySelector('h3').textContent = 'Help'; c.appendChild(el('div', 'muted', d.message || 'Ask about deadlines, search, or plan my week.')); return c; }
+  if (!sg.length) {
+    c.querySelector('h3').textContent = 'Help';
+    var m = d.message || 'Ask about deadlines, search, or plan my week.';
+    c.appendChild(m.indexOf('\n') >= 0 ? el('pre', 'plan', m) : el('div', 'muted', m));  // "what can you do" is a list
+    return c;
+  }
   var row = el('div', 'plan-btns');
   sg.forEach(function (t) { var b = btn(t); b.onclick = function () { ask(t); }; row.appendChild(b); });
   c.appendChild(row); return c;

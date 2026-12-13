@@ -36,7 +36,7 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, privacy_report, requestlog, timeline, undo
+from secretary import mydata, privacy_report, requestlog, settings_edit, site_admin, timeline, undo
 from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
@@ -206,6 +206,20 @@ class SiteAddPayload(BaseModel):
     allowed_hosts: list[str] = Field(default_factory=list, max_length=10)
 
 
+class SiteEditPayload(BaseModel):
+    """The dashboard's site edit form. Host changes that widen what the reader opens need a T2 card."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, max_length=60)
+    start_url: str | None = Field(default=None, max_length=500)
+    kind: Literal["canvas", "moodle", "blackboard", "brightspace", "generic"] | None = None
+    allowed_hosts: list[str] | None = Field(default=None, max_length=10)
+    signin_hosts: list[str] | None = Field(default=None, max_length=10)
+    page_budget: int | None = Field(default=None, ge=1, le=500)
+    time_limit_s: int | None = Field(default=None, ge=5, le=1800)
+    enabled: bool | None = None
+
+
 class SiteEnabledPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
@@ -275,6 +289,7 @@ def create_dashboard_app(
     `now_fn` (tests) replaces the clock used by /api/home and the test attack."""
     base = settings or Settings()
     settings = base.model_copy(update={"db_path": Path(db_path)})
+    settings_edit.apply_overrides_from_db(settings)  # chat-made setting changes (secretary/settings_edit.py)
     if sandbox_public:
         _assert_safe_public_sandbox(Path(db_path), settings, llm)
     bus = bus or ev.default_bus
@@ -317,8 +332,16 @@ def create_dashboard_app(
     app.state.approval_broker = approval_broker
     app.state.chat_service = chat_service
 
+    def chat_origin_guard(request: Request) -> None:
+        """Chat can stage settings and site changes: an Origin header, if sent, must be this dashboard's own
+        (another page on a different localhost port is refused, not only a remote one)."""
+        origin = request.headers.get("origin")
+        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
+                                                 allow_tauri=not sandbox_public):
+            raise HTTPException(status_code=403, detail="Cross-site request refused.")
+
     # Natural-language chat (AG-UI stream) + signed T2 approvals
-    app.include_router(create_agui_router(
+    app.include_router(dependencies=[Depends(chat_origin_guard)], router=create_agui_router(
         parse_intent=chat_service.parse_intent,
         execute_safe_intent=chat_service.execute_safe_intent,
         execute_approved_t2=chat_service.execute_approved_t2,
@@ -759,6 +782,55 @@ def create_dashboard_app(
             word = "on" if body.enabled else "off"
             return {"ok": True, "changed": changed, "site": repo.get_site(conn, site_id).as_dict(),
                     "message": f"{site.name} is {word}." if changed else f"{site.name} was already {word}."}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}", dependencies=[Depends(guard_mutation)])
+    async def api_site_edit(site_id: int, body: SiteEditPayload) -> dict[str, Any]:
+        """Edit form for one site. No new host: applied now (undoable). A new host (allowed or sign-in): the
+        same signed T2 card as chat, confirmed through /api/approvals/confirm; nothing changes before that."""
+        _no_sites_in_sandbox()
+        changes = body.model_dump(exclude_none=True)
+        conn = connect(db_path)
+        try:
+            site = repo.get_site(conn, site_id)
+            if site is None:
+                raise HTTPException(status_code=404, detail=f"No site #{site_id}.")
+            try:
+                plan = site_admin.plan_edit(conn, site, changes)
+            except site_profiles.SiteError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not plan.changed:
+                return {"ok": True, "changed": False, "site": site.as_dict(), "message": "Nothing to change."}
+            if not plan.new_hosts:
+                requestlog.log(conn, "dashboard", "", "site_edit", now=_now())
+                out = site_admin.apply_edit(conn, plan.arguments(), now=_now(), via="dashboard")
+                return {**out, "changed": out.get("ok", False), "site": repo.get_site(conn, site_id).as_dict()}
+            diff = site_admin.describe_edit(plan)
+        finally:
+            conn.close()
+        proposal = approval_broker.propose(action_type="edit_site", target=f"site:{site_id}",
+                                           arguments=plan.arguments(), diff_summary=diff)
+        preview = await chat_service.preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+        return {"ok": True, "changed": False, "message": "New hosts need your approval.",
+                "approval": {"tier": "T2", "preview": preview, "token_id": proposal.token_id,
+                             "signature": proposal.signature, "action_type": proposal.action_type,
+                             "target": proposal.target, "arguments": proposal.arguments,
+                             "diff_summary": proposal.diff_summary, "expires_at": proposal.expires_at,
+                             "require_diff_ack": proposal.require_diff_ack}}
+
+    @app.get("/api/grades")
+    def api_grades() -> dict[str, Any]:
+        """Grades the Canvas reader stored (read-only). Text from the site: the UI shows it as text only."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            names = {s.id: s.name for s in repo.list_sites(conn)}
+            rows = [{"site": names.get(r["site_id"], f"site #{r['site_id']}"), "course": r["course_name"],
+                     "title": r["title"], "score": r["score"], "points_possible": r["points_possible"],
+                     "grade": r["grade"], "graded_at": r["graded_at"], "is_total": not r["assignment_id"],
+                     "fetched_at": r["fetched_at"]} for r in repo.list_grades(conn)]
+            return {"grades": rows}
         finally:
             conn.close()
 

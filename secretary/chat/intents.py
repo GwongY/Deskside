@@ -183,6 +183,39 @@ class GeneralHelpIntent(_StrictBase):
     )
     # Fixed example prompts from chat/suggest.py (never the student's own text); data for the UI
     suggestions: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=3)
+    # "capabilities": the fixed "what can you do" list (chat/admin_intents.py) replaces the prompt
+    topic: Literal["general", "capabilities"] = "general"
+
+
+class ShowSettingsIntent(_StrictBase):
+    """'show my settings', 'what model am I using', 'is egress blocking on' (T0). Secrets read 'set' or
+    'not set' only (secretary/settings_edit.py)."""
+
+    intent: Literal["show_settings"] = "show_settings"
+    name: str | None = Field(default=None, max_length=60)
+
+
+class ShowLogsIntent(_StrictBase):
+    """'show recent errors', 'audit log for canvas', 'privacy report', 'why didn't the Canvas run work' (T0).
+    Sentences built by code (secretary/logs_view.py); no message bodies, no request text, no secrets."""
+
+    intent: Literal["show_logs"] = "show_logs"
+    scope: Literal["errors", "audit", "privacy", "site_run", "dead_letters", "requests"] = "errors"
+    site: str | None = Field(default=None, max_length=60)
+    days: int = Field(default=7, ge=1, le=90)
+
+
+class ShowGradesIntent(_StrictBase):
+    """'what are my grades' (T0): grades the Canvas reader stored. Never sent to the model."""
+
+    intent: Literal["show_grades"] = "show_grades"
+    course: str | None = Field(default=None, max_length=60)
+
+
+class ListSitesIntent(_StrictBase):
+    """'show my sites' (T0)."""
+
+    intent: Literal["list_sites"] = "list_sites"
 
 
 # --- T1 / Local State Intents -----------------------------------------------
@@ -244,6 +277,15 @@ class PauseAgentIntent(_StrictBase):
 
     intent: Literal["pause_agent"] = "pause_agent"
     paused: bool = True
+
+
+class ToggleSiteIntent(_StrictBase):
+    """'turn off Blackboard' (T1, no card: turning a site off only narrows what is read; on uses the hosts the
+    owner already approved)."""
+
+    intent: Literal["toggle_site"] = "toggle_site"
+    name: str = Field(..., min_length=1, max_length=60)
+    enabled: bool
 
 
 class MarkInterestedIntent(_StrictBase):
@@ -351,6 +393,43 @@ class ForgetDataIntent(_StrictBase):
     detail_key: str | None = Field(default=None, max_length=40)
 
 
+class ChangeSettingIntent(_StrictBase):
+    """'set digest time to 07:30', 'turn egress blocking off' (T2: a card naming the old and new value).
+    Built only by `chat/admin_intents.py` from the owner's own words; a model-built one is refused."""
+
+    intent: Literal["change_setting"] = "change_setting"
+    name: str = Field(..., min_length=1, max_length=60)
+    value: str = Field(..., min_length=1, max_length=200)
+
+
+class AddSiteIntent(_StrictBase):
+    """'add my eStudent https://...', 'add Canvas for CityU' (T2: a card with name, kind, start URL and hosts)."""
+
+    intent: Literal["add_site"] = "add_site"
+    name: str | None = Field(default=None, max_length=60)
+    url: str | None = Field(default=None, max_length=500)
+    preset: str | None = Field(default=None, max_length=40)
+    hosts: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=10)
+
+
+class EditSiteIntent(_StrictBase):
+    """'change the page limit for eStudent to 60', 'add host x.edu.hk to eStudent' (T2 card; the card is
+    marked as a safety change when it adds a host the reader may open)."""
+
+    intent: Literal["edit_site"] = "edit_site"
+    name: str = Field(..., min_length=1, max_length=60)
+    field: Literal["name", "start_url", "kind", "page_budget", "time_limit_s", "add_host", "remove_host",
+                   "add_signin_host", "remove_signin_host"]
+    value: str = Field(..., min_length=1, max_length=500)
+
+
+class RemoveSiteIntent(_StrictBase):
+    """'remove site X' (T2: a confirm card; its stored grades go with it)."""
+
+    intent: Literal["remove_site"] = "remove_site"
+    name: str = Field(..., min_length=1, max_length=60)
+
+
 # --- T2S / One Owner-Approved Email ------------------------------------------
 
 
@@ -419,6 +498,15 @@ IntentUnion = Annotated[
     | StageDraftIntent
     | ScoutOpportunityIntent
     | ForgetDataIntent
+    | ShowSettingsIntent
+    | ShowLogsIntent
+    | ShowGradesIntent
+    | ListSitesIntent
+    | ToggleSiteIntent
+    | ChangeSettingIntent
+    | AddSiteIntent
+    | EditSiteIntent
+    | RemoveSiteIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -469,6 +557,15 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "stage_draft": IntentTier.T2_APPROVAL,
     "scout_opportunity": IntentTier.T2_APPROVAL,
     "forget_data": IntentTier.T2_APPROVAL,
+    "show_settings": IntentTier.T0_READ,
+    "show_logs": IntentTier.T0_READ,
+    "show_grades": IntentTier.T0_READ,
+    "list_sites": IntentTier.T0_READ,
+    "toggle_site": IntentTier.T1_STATE,
+    "change_setting": IntentTier.T2_APPROVAL,
+    "add_site": IntentTier.T2_APPROVAL,
+    "edit_site": IntentTier.T2_APPROVAL,
+    "remove_site": IntentTier.T2_APPROVAL,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -977,5 +1074,13 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "\"我筆記入面講咩關於期中考?\" -> ask_notes, question = the student's words (a question about their own notes "
         "and documents, answered from the notes folder; not a mail or deadline question).\n"
         "- \"is email #12 safe?\" / \"check email #12\" / \"電郵 #12 安唔安全?\" -> check_message, item_id='12'. "
-        "(An email pasted into the message is checked by code before it ever reaches you; never copy it into a field.)"
+        "(An email pasted into the message is checked by code before it ever reaches you; never copy it into a field.)\n"
+        "- \"show my settings\" / \"what model am I using?\" / \"is egress blocking on?\" -> show_settings "
+        "(setting_name = the setting the student named, else empty).\n"
+        "- \"show recent errors\" -> show_logs, log_scope='errors'; \"audit log for canvas\" -> log_scope='audit', "
+        "site_name='canvas'; \"privacy report\" -> log_scope='privacy'; \"why didn't the Canvas run work?\" -> "
+        "log_scope='site_run', site_name='Canvas'.\n"
+        "- \"what are my grades?\" / \"我啲成績\" -> show_grades; \"show my sites\" -> list_sites.\n"
+        "- Changing a setting or adding, editing or removing a site is never yours to choose: those are read from the "
+        "student's exact words by code. For such a message return general_help."
     )

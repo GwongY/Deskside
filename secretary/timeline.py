@@ -191,6 +191,30 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
         elif ev == "site_enabled":
             out.append(_mk(ts, "you", ev, "You turned site #{n} " + ("on" if d.get("enabled") else "off"),
                            n=d.get("site_id", "?")))
+        elif ev == "site_edit":
+            fields = ", ".join(str(f).replace("_", " ") for f in (d.get("fields") or [])[:8]) or "settings"
+            text = "You changed site #{n} ({f})"
+            if d.get("new_hosts"):
+                text += "; new hosts: {h}"
+            out.append(_mk(ts, "you", ev, text, n=d.get("site_id", "?"), f=fields,
+                           h=", ".join(str(h) for h in (d.get("new_hosts") or [])[:10])))
+        elif ev == "site_remove":
+            out.append(_mk(ts, "you", ev, "You removed site #{n} ({host})", n=d.get("site_id", "?"),
+                           host=d.get("host", "?")))
+        elif ev == "site_run":
+            hosts = ", ".join(str(h) for h in (d.get("hosts") or [])[:10]) or "none"
+            extra = " (page limit reached)" if d.get("budget_reached") else (
+                " (time limit reached)" if d.get("time_limit_hit") else "")
+            out.append(_mk(ts, "agent", ev, "Agent read site #{n}: {st}, {r} requests, hosts opened: {h}" + extra,
+                           n=d.get("site_id", "?"), st=d.get("status", "?"), r=d.get("requests", 0), h=hosts))
+        elif ev == "setting_change":
+            from secretary import settings_edit  # here: settings_edit imports undo, which this module imports
+
+            label = settings_edit.label_of(str(d.get("key", "")))
+            if "old" in d and "new" in d:
+                out.append(_mk(ts, "you", ev, "You changed {k} from {a} to {b}", k=label, a=d["old"], b=d["new"]))
+            else:
+                out.append(_mk(ts, "you", ev, "You changed {k}", k=label))
         elif ev == "scout_done":
             out.append(_mk(ts, "agent", ev, "Agent checked the link for opportunity #{n}", n=d.get("opp_id", "?")))
         elif ev == "action_decision":

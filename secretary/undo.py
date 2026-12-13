@@ -28,7 +28,8 @@ from secretary.store import repo
 WINDOW = timedelta(days=7)
 CHAT_WINDOW = timedelta(minutes=10)
 KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mute", "prefs_change", "profile_edit",
-         "mail_warning_dismiss", "effort", "study_block_status")
+         "mail_warning_dismiss", "effort", "study_block_status", "setting_change", "site_change")
+_SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
     "export_ics": "the file was given to you", "export_study_plan": "the file was given to you",
@@ -36,7 +37,7 @@ NOT_UNDOABLE_WHY = {
     "stage_draft": "the text was shown to you", "send_email": "the email was sent",
     "scout_done": "the link was already checked", "action_decision": "the decision was acted on",
     "my_data_export": "the file was given to you", "my_data_delete": "the data is deleted",
-    "my_data_wipe": "the data is deleted",
+    "my_data_wipe": "the data is deleted", "site_remove": "the site is removed",
 }
 STUDY_STATES = ("planned", "done", "skipped", "stale", "cancelled")
 
@@ -110,6 +111,13 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
         return {"block_id": int(ref["block_id"]), "uid": row["uid"],
                 "statuses": {str(r["id"]): r["status"] for r in conn.execute(
                     "SELECT id, status FROM study_block WHERE uid = ? ORDER BY id", (row["uid"],))}}
+    if kind == "setting_change":
+        from secretary import settings_edit  # here: settings_edit imports this module
+
+        return settings_edit.read_state(conn, ref)
+    if kind == "site_change":
+        row = conn.execute(f"SELECT {', '.join(_SITE_COLS)} FROM site WHERE id = ?", (int(ref["site_id"]),)).fetchone()
+        return None if row is None else {"site_id": int(ref["site_id"]), **{c: row[c] for c in _SITE_COLS}}
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -154,6 +162,13 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
         for bid, status in before["statuses"].items():
             conn.execute("UPDATE study_block SET status = ?, updated_at = ? WHERE id = ?",
                          (status, repo.utc_iso(now), int(bid)))
+    elif kind == "setting_change":
+        from secretary import settings_edit
+
+        settings_edit.write_state(conn, before)
+    elif kind == "site_change":
+        conn.execute(f"UPDATE site SET {', '.join(c + ' = ?' for c in _SITE_COLS)} WHERE id = ?",
+                     (*(before[c] for c in _SITE_COLS), int(before["site_id"])))
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -196,6 +211,7 @@ _LABEL = {
     "fix_date": "a date correction", "sender_mute": "muting a sender", "prefs_change": "your keep, skip or routine change",
     "profile_edit": "a profile change", "mail_warning_dismiss": "marking a warned email as fine",
     "effort": "a study-time estimate", "study_block_status": "a study block check-off",
+    "setting_change": "a settings change", "site_change": "a change to a site",
 }
 
 
@@ -239,6 +255,10 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"raw_item_id": before["raw_item_id"]}
     if kind == "study_block_status":
         return {"block_id": before["block_id"]}
+    if kind == "setting_change":
+        return {"key": before["key"]}
+    if kind == "site_change":
+        return {"site_id": before["site_id"]}
     raise ValueError(kind)
 
 

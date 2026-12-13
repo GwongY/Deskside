@@ -346,6 +346,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = Settings()
+    from secretary import settings_edit
+
+    settings_edit.apply_overrides_from_db(settings)  # setting changes made by chat sit on top of .env
     now = _now(args.now, settings)
 
     if args.command == "doctor":

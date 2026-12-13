@@ -92,6 +92,26 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Stays on this PC.", False, extra, _STAYS_FILE if kind == "export_my_data"
                        else "This only changes data stored on this PC. Nothing is sent anywhere.")
 
+    if kind == "change_setting":
+        rows = [_field("Setting", args.get("setting_key") or ""),
+                _field("From", args.get("old_value")), _field("To", args.get("new_value"))]
+        return _result("Stays on this PC: a setting stored here.", False, rows,
+                       "Nothing is sent anywhere. You can undo it for 7 days.")
+
+    if kind in ("add_site", "edit_site"):
+        site = args.get("site") if kind == "add_site" else args.get("after")
+        site = site if isinstance(site, dict) else {}
+        hosts = _addrs(site.get("allowed_hosts"))
+        rows = [_field("Start page", site.get("start_url") or ""), _field("Hosts it may open", hosts)]
+        widens = kind == "add_site" or bool(args.get("new_hosts"))
+        return _result("Nothing is opened now. From the next collect this PC reads pages (GET only) on: "
+                       + (hosts or "(none)") + ". Those sites see the agent Chrome's sign-in, as when you open "
+                       "them yourself.", widens, rows,
+                       "Nothing else is sent to the site: no typing, no sign-in, no submitting.")
+
+    if kind == "remove_site":
+        return _result("Stays on this PC.", False, extra, "This only changes data stored on this PC.")
+
     # An action type this module does not know is shown as leaving, so a new kind cannot look harmless.
     return _result(f"Unknown action '{kind}': check the card before approving.", True, extra,
                    "I could not tell what this action sends.")
