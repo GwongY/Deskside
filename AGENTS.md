@@ -99,7 +99,8 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
 │   │                       #   sites (site profiles, presets, PolyU defaults), canvas_api (Canvas JSON, GET only)
 │   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui),
-│   │                       #   profile_edit (allowlisted profile fields from the owner's own words)
+│   │                       #   profile_edit (allowlisted profile fields from the owner's own words),
+│   │                       #   admin_intents (settings / logs / grades / sites from the owner's own words only)
 │   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
 │   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
@@ -107,6 +108,9 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
 │   ├── requestlog.py       # which owner request caused a change (request_log)
 │   ├── undo.py             # Undo for the owner's own changes (undo_entry, 7 days)
+│   ├── settings_edit.py    # settings by chat: allowlist, types, safety flags, override.<name> rows on top of .env
+│   ├── site_admin.py       # sites by chat / edit form: plan, describe, apply (signed cards for add / hosts / remove)
+│   ├── logs_view.py        # logs by chat: errors, audit, privacy, site runs, dead letters, request log (capped)
 │   ├── privacy_report.py   # privacy report: network ledger, outbound paths, static checks, offline self-test
 │   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance,
 │   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers),

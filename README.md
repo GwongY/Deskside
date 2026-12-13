@@ -126,8 +126,12 @@ The collect reads the sites listed under **Settings, Sites** on the dashboard, i
 window where you signed in yourself. With no setup it reads PolyU Canvas (`canvas.polyu.edu.hk`) and
 PolyU Blackboard (`learn.polyu.edu.hk`), as before. Add a site by name and start address, or pick a
 preset (HKUST Canvas, HKU Moodle, ...); the kind (canvas, moodle, blackboard, brightspace, generic) is
-guessed from the address and can be changed. Adding or switching off a site needs no approval card.
-In Discord, `/sites` lists them and `/sites action:off name:Blackboard` switches one off.
+guessed from the address and can be changed. Adding or switching off a site from that form needs no
+approval card. **Edit** on a site changes its name, start address, kind, hosts, page budget, time limit
+or on/off; a change that adds a host (allowed or sign-in) shows the signed approval card first, the
+rest is saved at once and can be undone from What I did. **Grades** (Settings) lists what the Canvas
+reader stored. In Discord, `/sites` lists them and `/sites action:off name:Blackboard` switches one off.
+Sites can also be managed by chat (below, "Settings, logs and sites by chat").
 
 The reader only reads: it opens pages and sends GET requests to the site's own hosts, and never signs
 in, types, submits or uploads. Canvas sites are read through Canvas's own data endpoints with your
@@ -135,6 +139,14 @@ signed-in session (assignments, announcements, calendar, to-do list, unread inbo
 assignment you submitted on Canvas closes its deadline here. Moodle and Blackboard use the page
 readers. A `generic` site (eStudent, library, hall portals) is stored but not read yet.
 `secretary doctor` shows each site's last result.
+
+Each run stops at the site's **page budget** (requests per run, Canvas API and HTML pages together;
+default 40) or **time limit** (default 90 s, checked before every request: a request already sent can
+still run past it by up to its own 15 s timeout). The site's report says "page limit reached" or "time
+limit reached" and keeps what was read. If every Canvas read through the browser context comes back as
+a sign-in redirect or 401 while a Canvas tab is open and signed in, the same GET requests are made from
+inside that tab (`fetch` with the tab's cookies, same host only, redirects not followed). Source names
+include the site's host (`canvas:<host>:<course>`), so two Canvas sites never mix.
 
 ## Alerts and buttons
 
@@ -201,6 +213,32 @@ status?", "my GPA is 3.4". It uses the same chat as the desktop app. Reads and y
 at once. Anything that creates a file or changes data shows an Approve / Cancel card. Profile edits
 only work for the allowed fields, and only when the value is in your own message.
 
+### Settings, logs and sites by chat
+
+The same words work in the desktop chat and in a Discord DM (owner only). "what can you do" lists them.
+
+- **Settings, read:** "show my settings", "what model am I using", "is egress blocking on", "what's the
+  digest time". Passwords, tokens and keys are only ever shown as "set" or "not set".
+- **Settings, change:** "set digest time to 07:30", "set the alert window to 10 days", "turn discord
+  minimal on", "set the model to qwen4-35b-a3b-compact", "set study max hours to 3". Every change shows
+  a card with the old and new value and waits for Approve. Safety settings (egress blocking, the model
+  address, retention, email sending, notes in Discord) say "Safety setting" on the card. Secrets,
+  built-in protections (outbound guard, quarantine, approval rules, allowlists) and anything that would
+  allow paying, submitting or logging in cannot be changed by chat. Changes are stored on top of `.env`
+  (table `setting`, keys `override.<name>`; `secretary/settings_edit.py` lists them), apply at once in
+  the running app (model settings after a restart), and can be undone from What I did.
+- **Logs:** "show recent errors", "what did you do today", "show the audit log for canvas", "privacy
+  report", "why didn't the Canvas run work", "show dead letters", "show the request log". Plain words
+  with times, at most 15 lines; never a held or decoy message's text, never a secret.
+- **Grades:** "what are my grades", "my grades for ABCT2326".
+- **Sites:** "show my sites", "turn off Blackboard" (at once, undoable); "add Canvas for CityU", "add my
+  eStudent https://...", "add host files.polyu.edu.hk to Canvas", "change the page limit for Canvas to
+  60", "remove site Blackboard" (each a card first; adding hosts is marked as a safety change). Start
+  addresses must be https on a public host.
+
+Only your own typed words can stage these. Text pasted from an email or a page (anything with line
+breaks, or over 300 characters), mail bodies and the model's guesses never change a setting or a site.
+
 The agent will never send an email from Discord (it points you to the desktop app), will not accept
 an ID number there, and will not do anything that pays, transfers, submits or logs in. Replies show
 mail titles with links and mentions made harmless.
@@ -264,6 +302,8 @@ minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--sel
 - the ledger [Real]: connections per destination, and unexpected ones (should be 0);
 - every way data can leave this PC and whether it is on;
 - static checks (local model, loopback-only dashboard, no remote files in the page, vault encrypted);
+- the sites the reader opened [Real]: per site, runs, requests and the hosts it opened, next to the
+  hosts it is allowed to open;
 - an offline self-test [Simulated]: the main features run on a temporary copy of simulated data with
   the network blocked, plus a control connection that must be blocked (otherwise the result says the
   counts prove nothing).

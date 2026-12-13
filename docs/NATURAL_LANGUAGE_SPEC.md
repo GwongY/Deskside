@@ -111,3 +111,33 @@ New `tests/test_chat_settings_intents.py` and `tests/test_discord_nl.py`:
 ## Out of scope
 
 `/timetable` upload by chat (file attachment), sending email from Discord.
+
+## Addendum (13 Dec) — settings, logs, grades and sites by chat
+
+Built on branch `claude/portal-reader-sites-canvas`. Same router for the Ask chat and Discord DMs.
+
+| Words (examples) | Intent | Tier |
+| --- | --- | --- |
+| "show my settings", "what model am I using", "is egress blocking on" | `ShowSettingsIntent(name?)` | T0 |
+| "set digest time to 07:30", "turn egress blocking off" | `ChangeSettingIntent(name, value)` | T2 card (old and new value; "Safety setting." on safety ones) |
+| "show recent errors", "show the audit log for canvas", "privacy report", "why didn't the Canvas run work" | `ShowLogsIntent(scope, site?, days)` | T0 |
+| "what are my grades" | `ShowGradesIntent(course?)` | T0 |
+| "show my sites" | `ListSitesIntent` | T0 |
+| "turn off Blackboard" | `ToggleSiteIntent(name, enabled)` | T1 (undoable) |
+| "add Canvas for CityU", "add my eStudent https://..." | `AddSiteIntent(name, url, preset, hosts)` | T2 card |
+| "change the page limit for Canvas to 60", "add host X to Canvas" | `EditSiteIntent(name, field, value)` | T2 card |
+| "remove site Blackboard" | `RemoveSiteIntent(name)` | T2 card |
+| "what can you do" | `GeneralHelpIntent(topic="capabilities")` | T0 |
+
+Rules:
+- The change intents are built only by `chat/admin_intents.detect_admin_request` from the owner's own
+  typed line (no line breaks, at most 300 characters). They are not in the model schema
+  (`FlatIntentCall`); a change the model proposes anyway is refused with a fixed sentence. The model may
+  pick the read intents (`show_settings`, `show_logs`, `show_grades`, `list_sites`).
+- Settings that can change, their types, ranges and safety flags: `secretary/settings_edit.SPECS`.
+  Secrets (names with password / token / secret / key) are never shown or changed; built-in protections
+  and anything that would enable T3 are refused. Stored as `setting` rows `override.<name>` (JSON) on
+  top of `.env`, applied at start (`apply_overrides_from_db`) and at once in the running process.
+- Every change is undoable for 7 days (`undo` kinds `setting_change`, `site_change`) and appears in What
+  I did. Removing a site cannot be undone (the card says so).
+
