@@ -57,6 +57,7 @@ def base_name(path_like: str | None) -> str:
 
 _GROUP_LABELS = {
     "email": "Email (Outlook / Gmail)", "blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle",
+    "portal": "Student portals",
     "timetable": "Timetable", "calendar": "Calendar feed", "web": "Web pages", "pdf": "PDF files",
     "other": "Other sources",
 }
@@ -66,7 +67,7 @@ def source_group(kind: str, name: str) -> str:
     k = (kind or "").strip().lower()
     if k == "outlook":
         return "email"
-    if k in ("blackboard", "canvas", "moodle", "web", "pdf"):
+    if k in ("blackboard", "canvas", "moodle", "portal", "web", "pdf"):
         return k
     if k == "ics":
         return "timetable" if "timetable" in (name or "").lower() else "calendar"

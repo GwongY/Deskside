@@ -35,7 +35,8 @@ _ENV_ONLY = {
     "db_path": "database file", "finance_db_path": "private vault file", "vault_drop_dir": "vault drop folder",
     "data_label": "data label", "timezone": "time zone", "policy_version": "policy version",
     "dev_repo_path": "dev repo folder", "notes_dir": "notes folder", "fixture_pages_dir": "fixture pages folder",
-    "chrome_cdp_url": "Chrome debugging address", "discord_owner_id": "Discord owner id",
+    "chrome_cdp_url": "Chrome debugging address", "portal_danger_words": "extra portal danger words",
+    "discord_owner_id": "Discord owner id",
     "gmail_address": "Gmail address", "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
 }
 

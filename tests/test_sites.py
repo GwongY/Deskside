@@ -269,6 +269,7 @@ def test_collect_loops_enabled_sites_by_kind_with_their_own_names(tmp_path, monk
     repo.set_site_enabled(c, bb.id, False)
     hku = repo.add_site(c, new_site(name="HKU Moodle", start_url="https://moodle.hku.hk"), now=NOW)
     portal = repo.add_site(c, new_site(name="eStudent", start_url="https://www.polyu.edu.hk/estudent"), now=NOW)
+    later = repo.add_site(c, new_site(name="D2L", start_url="https://d2l.example.edu", kind="brightspace"), now=NOW)
     c.close()
     seen = []
 
@@ -280,25 +281,34 @@ def test_collect_loops_enabled_sites_by_kind_with_their_own_names(tmp_path, monk
         seen.append(("moodle", base_url))
         raise SessionExpired("signed out", url="https://idp.hku.hk/idp/profile/SAML2")
 
+    def generic(browser, *, start_url, site_name, site_hosts, page_budget, llm, recipe, **kw):
+        seen.append(("generic", start_url, site_name, tuple(site_hosts), page_budget, recipe))
+        assert llm is not None
+        return [_page("portal_1", "Notices", "Notice text", kind="portal")]
+
     monkeypatch.setattr(collect_mod, "collect_canvas", canvas)
     monkeypatch.setattr(collect_mod, "collect_moodle", moodle)
+    monkeypatch.setattr(collect_mod, "collect_generic", generic)
     monkeypatch.setattr(collect_mod, "collect_blackboard", lambda browser, **kw: pytest.fail("disabled site read"))
     _chrome(monkeypatch)
     stats = collect_mod.collect_all(settings, NoLLM(), now=NOW, live=True)
-    assert seen == ["canvas", ("moodle", "https://moodle.hku.hk")]
+    assert seen == ["canvas", ("moodle", "https://moodle.hku.hk"),
+                    ("generic", "https://www.polyu.edu.hk/estudent", "eStudent", ("www.polyu.edu.hk",), 40, None)]
     assert stats["needs_login"] == ["hku moodle"]
     assert stats["site_names"] == {"hku moodle": "HKU Moodle"}
     by_name = {s["name"]: s for s in stats["sites"]}
     assert by_name["Canvas"]["status"] == "ok" and by_name["Canvas"]["pages"] == 1
     assert by_name["HKU Moodle"]["status"] == "signed_out"
-    assert by_name["eStudent"]["status"] == "not_built"
+    assert by_name["eStudent"]["status"] == "ok" and by_name["eStudent"]["pages"] == 1  # the generic reader
+    assert by_name["D2L"]["status"] == "not_built"  # brightspace is still a stub
     c = connect(settings.db_path)
     try:
         assert repo.get_site(c, hku).signin_hosts == ("idp.hku.hk",)  # learned for the next run
         assert repo.get_site(c, hku).last_status == "signed_out"
-        assert repo.get_site(c, portal).last_status == "not_built"
+        assert repo.get_site(c, portal).last_status == "ok"
+        assert repo.get_site(c, later).last_status == "not_built"
         events = [r["event"] for r in c.execute("SELECT event FROM audit ORDER BY id")]
-        assert "site_skipped" in events and "session_expired" in events and events.count("site_run") == 3
+        assert "site_skipped" in events and "session_expired" in events and events.count("site_run") == 4
         # the DM uses the site's own name
         texts = commands.login_alert_texts(c, stats, now=NOW)
         assert any("HKU Moodle needs you to sign in" in t for t in texts)

@@ -485,7 +485,7 @@ def item_with_source(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | No
     ).fetchone()
 
 
-_LMS_LABELS = {"blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle"}
+_LMS_LABELS = {"blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle", "portal": "Student portal"}
 
 
 def source_display_label(kind: str, name: str) -> tuple[str, str]:

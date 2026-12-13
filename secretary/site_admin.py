@@ -27,7 +27,7 @@ from secretary.collectors.sites import Site, SiteError
 from secretary.store import repo
 
 FIELDS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
-_NOT_READ_YET = {"brightspace", "generic"}  # adapters not built yet: the site is stored but not read
+_NOT_READ_YET = {"brightspace"}  # adapters not built yet: the site is stored but not read
 
 
 def snapshot(site: Site) -> dict[str, Any]:

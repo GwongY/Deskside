@@ -28,6 +28,8 @@ from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect
 from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.collectors.moodle import collect_moodle
+from secretary.collectors.portal.reader import collect_generic
+from secretary.collectors.portal.teach import RecipeError, parse_recipe
 from secretary.collectors.registry import CollectorRegistry, default_registry
 from secretary.collectors.sites import Site, SiteRunReport, host_of
 from secretary.safety.allowlist import normalize_host
@@ -279,12 +281,29 @@ log = logging.getLogger("secretary.collect")
 
 def site_registry() -> CollectorRegistry:
     """Collector per site kind. The names imported into this module are registered (not the registry's
-    own references), so tests can replace collect_canvas / collect_blackboard / collect_moodle here."""
+    own references), so tests can replace collect_canvas / collect_blackboard / collect_moodle /
+    collect_generic here. "generic" (eStudent and any other portal) is the read-only generic reader."""
     reg = default_registry()
     reg.register("canvas", collect_canvas)
     reg.register("blackboard", collect_blackboard)
     reg.register("moodle", collect_moodle)
+    reg.register("generic", collect_generic)
     return reg
+
+
+def _danger_words(settings: Settings) -> tuple[str, ...]:
+    raw = getattr(settings, "portal_danger_words", "") or ""
+    return tuple(w.strip() for w in raw.replace("\n", ",").split(",") if w.strip())[:100]
+
+
+def _site_recipe(site: Site, report: SiteRunReport) -> dict | None:
+    """The site's taught recipe, checked again (hosts, danger words). A bad one is not run: needs re-teaching."""
+    try:
+        return parse_recipe(site.recipe, allowed_hosts=site.allowed_hosts)
+    except RecipeError:
+        report.needs_reteach = True
+        report.fallbacks.append("recipe_invalid")
+        return None
 
 
 def _call_collector(fn, browser, **kwargs) -> list[FetchedPage]:
@@ -299,7 +318,7 @@ def _call_collector(fn, browser, **kwargs) -> list[FetchedPage]:
 
 
 def _collect_site(conn: sqlite3.Connection, browser, site: Site, settings: Settings, registry: CollectorRegistry,
-                  *, now: datetime, report: SiteRunReport) -> tuple[list[FetchedPage], str]:
+                  *, now: datetime, report: SiteRunReport, llm: JsonLLM | None = None) -> tuple[list[FetchedPage], str]:
     """Read one site with the adapter for its kind. Returns (pages, status). SessionExpired propagates."""
     if site.kind not in registry.supported_kinds():
         log.info("Site %s: the %s reader is not built yet", site.id, site.kind)
@@ -311,10 +330,12 @@ def _collect_site(conn: sqlite3.Connection, browser, site: Site, settings: Setti
     pages = _call_collector(
         fn, browser, now=now, base_url=site.base_url, report=report, tz=settings.tz,
         deadline=started + site.time_limit_s, signin_hosts=site.signin_hosts, site_hosts=site.allowed_hosts,
-        page_budget=site.page_budget)
+        page_budget=site.page_budget, time_limit_s=site.time_limit_s, start_url=site.start_url, site_name=site.name,
+        llm=llm, recipe=_site_recipe(site, report) if site.kind == "generic" else None,
+        extra_danger=_danger_words(settings))
     if time.monotonic() - started > site.time_limit_s:
         report.time_limit_hit = True
-    limited = report.time_limit_hit or report.budget_reached or report.endpoint_failures
+    limited = report.time_limit_hit or report.budget_reached or report.endpoint_failures or report.needs_reteach
     return list(pages or []), ("partial" if limited else "ok")
 
 
@@ -391,7 +412,7 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
                         report = SiteRunReport(site_name=site.name)
                         try:
                             site_pages, status = _collect_site(conn, browser, site, settings, registry,
-                                                               now=now, report=report)
+                                                               now=now, report=report, llm=llm)
                         except SessionExpired as e:
                             site_pages, status = [], "signed_out"
                             needs_login.append(site.login_key)

@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     egress_enforce: bool = True
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
+    # Extra words the portal reader never clicks (comma separated). They add to the fixed danger list
+    # (sign out, delete, submit, pay, settings, ...), which can never be made shorter.
+    portal_danger_words: str = ""
 
     # Gmail (PolyU Outlook auto-forwards here). Both empty -> mail collection is skipped.
     gmail_address: str = ""
