@@ -52,7 +52,7 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
         up = tcp_probe(host, port)
         checks.append(_check("lms", "Blackboard / Canvas browser", "ok" if up else "warn",
                              "Chrome is reachable" if up else "Chrome is not reachable",
-                             "" if up else "Start Chrome with remote debugging turned on"))
+                             "" if up else "Run: python -m secretary chrome"))
 
     # email_send
     mode = settings.email_send_mode

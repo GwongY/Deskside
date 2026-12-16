@@ -44,6 +44,21 @@ Keys in `.env` (see `.env.example` for defaults):
 | `NOTES_DIR` | folder of your own `.md`, `.txt` and `.pdf` notes to search. The agent only reads it. Empty = notes search off |
 | `NOTES_IN_DISCORD` | `false` (default): a notes question in Discord gets "open the desktop app". `true`: Discord shows the file name and location only, never a snippet or an answer |
 
+## Agent Chrome (Canvas, Blackboard, Moodle)
+
+```powershell
+.venv\Scripts\python -m secretary chrome              # start the agent Chrome (does nothing if already open)
+.venv\Scripts\python -m secretary chrome --autostart  # also start it when you sign in to Windows
+.venv\Scripts\python -m secretary chrome --remove-autostart
+```
+
+It stays signed in the way everyday Chrome does: it always opens the same profile folder
+(`CHROME_PROFILE_DIR`, default `chrome-profile/`, git-ignored) and restores the last session, which
+brings back the session cookies Canvas and Blackboard use. Chrome encrypts those cookies on your PC.
+The first time, sign in yourself and choose **Yes** at Microsoft's "Stay signed in?". The agent never
+sees, stores or types a password. If Chrome is not in the usual place, set `CHROME_PATH` in `.env`.
+A site can still end a session on its own schedule; the bot then DMs you to sign in again.
+
 ## Gmail setup (PolyU Outlook is forwarded to Gmail)
 
 Mail is read over IMAP, read-only: nothing is marked read, moved or deleted, and it goes

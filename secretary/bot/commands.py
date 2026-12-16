@@ -385,7 +385,7 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
               for s in stats.get("needs_login", [])]
     if stats.get("chrome_closed"):
         wanted.append(("login:chrome", "🌐 **The agent Chrome window is not open**, so Canvas and Blackboard "
-                       "were skipped. Start it (port 9333) and sign in if asked."))
+                       "were skipped. Start it with `secretary chrome` (it keeps you signed in)."))
     out = []
     for key, text in wanted:
         last = repo.get_setting(conn, key)
