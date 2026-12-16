@@ -292,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
-                                            "restore"])
+                                            "restore", "chrome"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json or .zip) to restore")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
@@ -301,11 +301,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--selftest", action="store_true",
                         help="privacy-report: also run the offline self-test on simulated data")
     parser.add_argument("--days", type=int, default=7, help="privacy-report: days of the network ledger to show")
+    parser.add_argument("--autostart", action="store_true",
+                        help="chrome: also start the agent Chrome when you sign in to Windows")
+    parser.add_argument("--remove-autostart", action="store_true",
+                        help="chrome: stop starting the agent Chrome at Windows sign-in")
     args = parser.parse_args(argv)
 
     settings = Settings()
     now = _now(args.now, settings)
 
+    if args.command == "chrome":
+        from secretary import chrome_launcher
+
+        return chrome_launcher.run(settings, autostart=args.autostart, remove_autostart=args.remove_autostart,
+                                   tcp_probe=_tcp_open)
     if args.command == "doctor":
         rep = run_doctor(settings)
         print(format_doctor_report(rep))
