@@ -89,7 +89,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore | chrome
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
 │   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
@@ -152,6 +152,7 @@ block check-off parsed from the owner's own words, never the model); `bot/button
 masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
 (`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
+**Agent Chrome (16 Dec):** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner still signs in by hand (logging in stays T3, no password is stored).
 **Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
 **Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
 `service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
