@@ -44,6 +44,9 @@ This document provides conventions, operational commands, and architectural guar
 # Privacy report (network ledger, outbound paths, static checks; --selftest runs features offline on simulated data):
 .venv\Scripts\python -m secretary privacy-report --selftest
 
+# Start the agent Chrome (stays signed in across restarts; --autostart to start at Windows sign-in):
+.venv\Scripts\python -m secretary chrome
+
 # Restore a My data export into a fresh start (dashboard and bot stopped; type RESTORE):
 .venv\Scripts\python -m secretary restore my-data-YYYYMMDD-HHMM.json
 ```
@@ -89,7 +92,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore | chrome
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, Opportunity)
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
