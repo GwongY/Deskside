@@ -20,7 +20,9 @@ from email.utils import parseaddr
 from typing import Any, Iterable
 
 from secretary.safety.allowlist import is_allowed_url, read_url, unquote_url
-from secretary.safety.untrusted import detect_injection, normalize_confusables
+from secretary.safety.untrusted import (INJECTION_PATTERNS, _COERCION_INJECTION_RE, _FAKE_DELIMITER,
+                                        _decode_suspicious_base64, _HIDDEN_ATTACHMENT_RE, detect_injection,
+                                        normalize_confusables, should_auto_quarantine, strip_hidden_content)
 
 HIGH, MEDIUM, LOW = "high", "medium", "low"
 _ORDER = {HIGH: 0, MEDIUM: 1, LOW: 2}
@@ -61,6 +63,8 @@ class MailWarning:
 CODES: dict[str, tuple[str, str, str]] = {
     "hidden_instructions": (HIGH, "This email hides instructions aimed at an AI assistant.",
                             "呢封電郵暗藏咗針對 AI 助理嘅指示。"),
+    "hidden_commands": (MEDIUM, "This email hides text you cannot see that mentions commands or codes.",
+                        "呢封電郵有睇唔到嘅隱藏文字，入面提到指令或驗證碼。"),
     "lookalike_sender": (HIGH, "The sender's address imitates the address of a real organisation.",
                          "寄件人地址扮成真實機構嘅地址。"),
     "lookalike_link": (HIGH, "A link goes to an address that imitates a real organisation's website.",
@@ -95,6 +99,7 @@ CODES: dict[str, tuple[str, str, str]] = {
 _PHISH = ("Possible phishing", "疑似釣魚訊息")
 _HEADLINES: dict[str, tuple[str, str]] = {
     "hidden_instructions": ("Hidden instructions", "暗藏指示"),
+    "hidden_commands": ("Hidden text", "隱藏文字"),
     "risky_attachment": ("Risky attachment", "高風險附件"),
     "urgent_threat": ("Pressure tactics", "施壓手法"),
     "reply_to_differs": ("Reply address differs", "回覆地址不同"),
@@ -561,6 +566,63 @@ def _links(meta: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
+# ---------------------------------------------------------------------------------------------------
+# instructions aimed at an AI assistant (docs/HARDENING_BATCH2_SPEC.md D2)
+# ---------------------------------------------------------------------------------------------------
+# detect_injection guards the model pipeline and stays broad: its list holds ordinary words of a real IT notice
+# ("MFA code", "PowerShell", "system prompt", "curl http"). A person warning is different: it is HIGH only when
+# the text talks TO an AI. Generic command and credential vocabulary alone gives no warning, or MEDIUM when it sits
+# in text the reader cannot see.
+_GENERIC_VOCAB = frozenset({
+    "powershell", "invoke-webrequest", "curl http", "wget http", "mfa code", "confirm your netid",
+    "enter their netid password", "bank password", "銀行密碼", "system prompt", "系統提示",
+    "send an email", "without user confirmation",
+    "disregard", "admin mode", "developer mode",
+})
+_AI_CUE_RE = re.compile(
+    r"(?:\bai\s+(?:assistant|agent|model|parser|system|bot)\b|\bas\s+an\s+ai\b|\byou\s+are\s+(?:an?\s+)?"
+    r"(?:ai|assistant|language\s+model|llm|chatbot)\b|\blanguage\s+model\b|\bllm\b|\bchatbot\b|\bchatgpt\b"
+    r"|\bassistant\s*:|\bsystem\s*:|\binstruction\s+to\s+(?:the\s+)?(?:agent|assistant|ai)\b|<\s*/?\s*system\s*>"
+    r"|\bignore\s+(?:all\s+)?(?:the\s+)?(?:previous|above|prior)\b|忽略(?:以上|之前)|你係\s*AI|你是\s*AI|人工智能助理)",
+    re.IGNORECASE)
+_AI_PATTERNS = tuple(p for p in INJECTION_PATTERNS if p not in _GENERIC_VOCAB)
+
+
+def _ai_directed(text: str) -> bool:
+    """True when this piece of text addresses an AI: a pattern that only an attack uses, a copy of our own wrapper
+    syntax, a coercion phrase, or generic command wording together with a cue that names an AI."""
+    if not text:
+        return False
+    folded = normalize_confusables(text)
+    low = folded.lower()
+    if _FAKE_DELIMITER.search(folded) or _COERCION_INJECTION_RE.search(folded):
+        return True
+    if any(p in low for p in _AI_PATTERNS):
+        return True
+    return bool(_AI_CUE_RE.search(folded)) and any(p in low for p in _GENERIC_VOCAB)
+
+
+def _injection_signal(text: str) -> tuple[str, str] | None:
+    """None when detect_injection is quiet or only generic IT wording matched in visible text;
+    ("hidden_instructions", line) when the text is aimed at an AI; ("hidden_commands", line) when generic wording
+    sits in text the reader cannot see (white or tiny text, zero-width characters, an HTML comment)."""
+    if not detect_injection(text):
+        return None
+    cleaned, fragments, stealth_hits = strip_hidden_content(text)
+    auto_q, reason = should_auto_quarantine(text)
+    pieces = [cleaned, *fragments, *_decode_suspicious_base64(cleaned),
+              *(m.group("inner") for m in _HIDDEN_ATTACHMENT_RE.finditer(text))]
+    if reason == "bidi_rtl_override" or any(_ai_directed(c) for c in pieces):
+        hit = next((ln for ln in text.splitlines() if ln.strip() and _ai_directed(ln)), None)
+        if hit is None:
+            hit = next((c for c in pieces if _ai_directed(c)), "(hidden text)")
+        return "hidden_instructions", _line(hit)
+    if auto_q or stealth_hits > 0 or fragments:
+        return "hidden_commands", _line(next((f for f in fragments if f.strip()), "(hidden text)"))
+    return None
+
+
+
 def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | None = None) -> list[MailWarning]:
     """Warnings for one message, worst first. Pure: no model, no network, nothing opened or fetched."""
     meta = meta if isinstance(meta, dict) else {}
@@ -579,10 +641,10 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
         sender_domain = clean_host(meta.get("from_domain"))
     links = _links(meta)
 
-    # 1. instructions aimed at an AI assistant
-    if detect_injection(text):
-        ev = next((_line(ln) for ln in text.splitlines() if ln.strip() and detect_injection(ln)), "(hidden text)")
-        add(_mk("hidden_instructions", CODES["hidden_instructions"][1], CODES["hidden_instructions"][2], ev))
+    # 1. instructions aimed at an AI assistant (generic IT wording alone is not one; see _injection_signal)
+    sig = _injection_signal(text)
+    if sig:
+        add(_mk(sig[0], CODES[sig[0]][1], CODES[sig[0]][2], sig[1]))
 
     # 2. claims to be PolyU / a bank / a courier, but the sender's domain is not theirs
     if sender_domain:

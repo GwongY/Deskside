@@ -328,13 +328,14 @@ def test_chat_undo_ignores_changes_older_than_ten_minutes(tmp_path):
     conn.close()
 
 
+@pytest.mark.raw_client
 def test_dashboard_undo_endpoint_is_guarded_and_works(tmp_path):
     s = settings_for(tmp_path)
     conn = connect(s.db_path)
     iid, _ = mk(conn)
     conn.close()
     client = TestClient(create_dashboard_app(s.db_path, settings=s))
-    assert client.post(f"/api/student/items/{iid}/done").json()["ok"]
+    assert client.post(f"/api/student/items/{iid}/done", headers=HDR).json()["ok"]
     days = client.get("/api/timeline?days=2").json()["days"]
     line = next(e for d in days for e in d["events"] if e["kind"] == "done")
     assert line["text"].endswith("(dashboard)") and line["undo_id"]

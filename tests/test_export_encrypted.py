@@ -250,6 +250,7 @@ def test_manifest_preview_has_counts_and_personal_detail_flag(env):
     assert HKID not in json.dumps(full)
 
 
+@pytest.mark.raw_client
 def test_preview_and_export_are_guarded(env):
     for path in ("/api/my-data/export", "/api/my-data/export/preview"):
         assert env.client.post(path, json={"confirm": True}).status_code == 403

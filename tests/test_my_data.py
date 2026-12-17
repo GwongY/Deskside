@@ -380,6 +380,7 @@ def test_guard_refuses_a_foreign_origin(env, method, path, body):
 
 
 @pytest.mark.parametrize("method,path,body", GUARDED)
+@pytest.mark.raw_client
 def test_guard_requires_the_custom_header(env, method, path, body):
     r = call(env, method, path, body, headers={})
     assert r.status_code == 403 and "X-Secretary-Request" in r.json()["detail"]

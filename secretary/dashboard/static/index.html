@@ -641,6 +641,24 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
 <script>
 (function () {
 'use strict';
+/* One fetch wrapper (docs/HARDENING_BATCH2_SPEC.md D1): every same-origin POST/PUT/PATCH/DELETE carries
+   X-Secretary-Request: 1, which a page on another origin cannot send without a CORS preflight that the
+   server never answers. The server refuses a mutating call without it. */
+(function () {
+  var nativeFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    var local = url.charAt(0) === '/' || url.indexOf(location.origin + '/') === 0;
+    if (local && method !== 'GET' && method !== 'HEAD') {
+      init = Object.assign({}, init || {});
+      var h = new Headers(init.headers || (input && input.headers) || {});
+      h.set('X-Secretary-Request', '1');
+      init.headers = h;
+    }
+    return nativeFetch(input, init);
+  };
+})();
 var root = document.documentElement;
 var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 var HKT = 'Asia/Hong_Kong';

@@ -123,6 +123,7 @@
 ## Open work (priority order)
 
 ### Test on Windows first (new on 11 Dec, nothing below has been run outside the offline suite)
+- **Test the desktop window after the guard change (17 Dec):** every POST/PUT/PATCH/DELETE now needs `X-Secretary-Request: 1` and the dashboard's own Origin (or `http://tauri.localhost`). The page adds the header in one fetch wrapper. In the Tauri window click through chat (send, Approve/Cancel), Schedule (block Done/Skip, effort, settings, timetable upload), Vault (personal details, form upload), Settings (My data export/restore) and Skipped mail; a 403 "Missing X-Secretary-Request header" means a call bypasses the wrapper. Verified only with the offline suite.
 - **`secretary chrome` (16 Dec):** start it, sign in to Canvas/Blackboard (Stay signed in: Yes), close Chrome,
   run it again and check you are still signed in; then reboot with `--autostart` and check again. Verified only
   with headless Chromium on Linux (session cookie kept with `--restore-last-session`, lost without).
@@ -187,10 +188,7 @@
   - macOS has not been built.
   - Installers are unsigned (documented in `desktop/README.md`).
 - **Known limits of the 11 Dec work:**
-  - The cross-site guard (`guard_mutation`: Origin, `X-Secretary-Request: 1`, JSON body) covers only the new My-data endpoints. Older ones such as `/api/personal-details`, `/api/forms` and `/api/timetable` lack the explicit guard; the browser's CORS preflight is their only protection.
   - A look-alike sender alone gives a medium warning, unless it imitates PolyU or comes with another high sign.
-  - The "hides instructions aimed at an AI" warning appears on IT notices that say "MFA code" or "PowerShell".
-  - 2-character Chinese words alone cannot match in notes search (trigram index).
   - Chinese values are left blank in form fill.
   - Notes questions in Discord get "open the desktop app" unless `NOTES_IN_DISCORD=true`, which shows file and location only.
 - **Chat:** without the model, routing is by keyword. In the sandbox it handles the suggestion chips, deadlines, opportunities, finance, compliance, calendar and draft requests; free-form phrasing outside those keywords falls back to a help reply.
