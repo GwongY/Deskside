@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     egress_enforce: bool = True
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
+    # Extra words the portal reader never clicks (comma separated). They add to the fixed danger list
+    # (sign out, delete, submit, pay, settings, ...), which can never be made shorter.
+    portal_danger_words: str = ""
+    # `secretary chrome`: the agent Chrome's own profile folder (git-ignored) and, if not in the usual
+    # place, the path to chrome.exe. Same folder every start = stays signed in, like everyday Chrome.
+    chrome_profile_dir: Path = Path("chrome-profile")
+    chrome_path: str = ""
 
     # Gmail (PolyU Outlook auto-forwards here). Both empty -> mail collection is skipped.
     gmail_address: str = ""

@@ -63,6 +63,7 @@ COMMAND_NAMES = (
     "search",
     "audit",
     "export",
+    "sites",
 )
 NOT_AUTHORISED = "Not authorised."
 
@@ -368,6 +369,14 @@ class SecretaryBot(discord.Client):
                           window: int | None = None, opps_days: str | None = None):
             await run(interaction, lambda c, now: commands.cmd_routine(
                 c, s, now=now, time=time, days=days, window=window, opps_days=opps_days))
+
+        @self.tree.command(name="sites", description="The sites the bot reads; turn one off or on")
+        @app_commands.describe(action="on or off (leave empty to list)", name="The site name, e.g. Canvas")
+        @app_commands.choices(action=[app_commands.Choice(name="on", value="on"),
+                                      app_commands.Choice(name="off", value="off")])
+        @deco
+        async def sites(interaction: discord.Interaction, action: str | None = None, name: str | None = None):
+            await run(interaction, lambda c, now: commands.cmd_sites(c, s, now=now, action=action, name=name))
 
         @self.tree.command(name="interests", description="Choose which promos and opportunities to keep or skip")
         @app_commands.describe(keep="Words to always keep, comma-separated (e.g. hackathon, AI, exchange)",

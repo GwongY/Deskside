@@ -20,7 +20,18 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary import corrections, explain, lessons, mydata, requestlog, timeline, undo
+from secretary import (corrections, explain, lessons, logs_view, mydata, recipe_admin, requestlog, settings_edit,
+                       site_admin, timeline, undo)
+from secretary.chat.admin_intents import (
+    ADMIN_CARD_INTENTS,
+    ADMIN_CHANGE_INTENTS,
+    MODEL_CHANGE_REFUSAL,
+    capabilities_text,
+    detect_admin_request,
+)
+from secretary.collectors.portal import teach as portal_teach
+from secretary.collectors.portal.links import danger_words_from
+from secretary.collectors.sites import SiteError
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.safety import outbound_preview
@@ -38,6 +49,21 @@ from secretary.chat.intents import (
     FinanceSummaryIntent,
     ForgetDataIntent,
     GeneralHelpIntent,
+    AddSiteIntent,
+    AddTypedSiteIntent,
+    ChangeSettingIntent,
+    DeleteRecipeIntent,
+    EditSiteIntent,
+    ListSitesIntent,
+    RemoveSiteIntent,
+    ReplayRecipeIntent,
+    SaveRecipeIntent,
+    ShowGradesIntent,
+    ShowLogsIntent,
+    ShowRecipeIntent,
+    ShowSettingsIntent,
+    TeachSiteIntent,
+    ToggleSiteIntent,
     IntentEnvelope,
     IntentUnion,
     ListOpportunitiesIntent,
@@ -138,7 +164,7 @@ _IntentName = Literal[
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
-    "check_message", "ask_notes", "explain_decision",
+    "check_message", "ask_notes", "explain_decision", "show_settings", "show_logs", "show_grades", "list_sites",
 ]
 
 
@@ -180,6 +206,9 @@ class FlatIntentCall(BaseModel):
     explain_aspect: Literal["skipped", "type", "urgent", "opportunity", "warning", "suspicious"] | None = None
     tone: Literal["polite", "concise", "formal"] = "polite"
     finance_focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = "overview"
+    setting_name: str | None = None  # show_settings: the setting the owner named (reads only)
+    log_scope: Literal["errors", "audit", "privacy", "site_run", "dead_letters", "requests"] = "errors"
+    site_name: str | None = None
     attempted_t3_action: Literal[
         "bank_payment_or_transfer", "portal_submission", "credential_login", "delete_external_data",
     ] = "portal_submission"
@@ -260,6 +289,14 @@ class FlatIntentCall(BaseModel):
                                      question=(self.question or raw_text)[:400])
         elif self.intent == "prohibited_t3":
             parsed = ProhibitedT3Intent(attempted_action=self.attempted_t3_action)
+        elif self.intent == "show_settings":
+            parsed = ShowSettingsIntent(name=(self.setting_name or None) and self.setting_name[:60])
+        elif self.intent == "show_logs":
+            parsed = ShowLogsIntent(scope=self.log_scope, site=(self.site_name or None) and self.site_name[:60])
+        elif self.intent == "show_grades":
+            parsed = ShowGradesIntent(course=self.course_code)
+        elif self.intent == "list_sites":
+            parsed = ListSitesIntent()
         else:
             parsed = GeneralHelpIntent(reply_language=self.reply_language)
         return IntentEnvelope(parsed=parsed, reply_language=self.reply_language, confidence=self.confidence)
@@ -471,6 +508,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
 
     if (check := detect_check_message_request(text)) is not None:
         return env(check, 0.95)  # scanned by code only
+    if (admin := detect_admin_request(text)) is not None:
+        return env(admin, 0.95)  # settings, logs, grades, sites: the owner's own words
     if (forget := detect_forget_request(text)) is not None:
         return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
     if (timeline_req := detect_timeline_request(text)) is not None:
@@ -648,6 +687,81 @@ def resolve_opp_id(conn: sqlite3.Connection, opp_id: str | None, title_hint: str
 
 # --- service ----------------------------------------------------------------------------------------
 
+def _number(text: str, *, minutes_ok: bool = False) -> int:
+    m = re.fullmatch(r"\s*(\d{1,4})\s*(s|sec|secs|seconds?|m|min|mins|minutes?|requests?|pages?)?\s*[.!]?\s*", text, re.I)
+    if not m:
+        raise SiteError("Give a whole number.")
+    n = int(m.group(1))
+    unit = (m.group(2) or "").lower()
+    if unit.startswith("m") and minutes_ok:
+        n *= 60
+    return n
+
+
+def _site_changes(site: Any, intent: EditSiteIntent) -> dict[str, Any]:
+    """One chat edit as the fields `site_admin.plan_edit` takes (validated there)."""
+    value = intent.value.strip()
+    if intent.field == "page_budget":
+        return {"page_budget": _number(value)}
+    if intent.field == "time_limit_s":
+        return {"time_limit_s": _number(value, minutes_ok=True)}
+    if intent.field in ("name", "start_url"):
+        return {intent.field: value}
+    if intent.field == "kind":
+        return {"kind": value.lower()}
+    field = "signin_hosts" if "signin" in intent.field else "allowed_hosts"
+    current = list(getattr(site, field))
+    host = value.lower().removeprefix("https://").removeprefix("http://").split("/")[0]
+    if intent.field.startswith("add"):
+        return {field: [*current, host]}
+    if host not in current:
+        raise SiteError(f"{host} is not in that list. Nothing to remove.")
+    if field == "allowed_hosts" and host == site.host:
+        raise SiteError("That is the start page's host; change the start page instead.")
+    return {field: [h for h in current if h != host]}
+
+
+def _grades_text(conn: sqlite3.Connection, course: str | None) -> str:
+    """Grades the Canvas reader stored, grouped by course. Text from the site is escaped."""
+    esc = messages.esc
+    rows = repo.list_grades(conn)
+    if course:
+        key = course.replace(" ", "").upper()
+        rows = [r for r in rows if key in (r["course_name"] or "").replace(" ", "").upper()]
+    if not rows:
+        return ("No grades stored yet. They are read from Canvas on the next collect." if not course
+                else f"No grades stored for {course}.")
+    by_course: dict[str, list[sqlite3.Row]] = {}
+    for r in rows:
+        by_course.setdefault(r["course_name"], []).append(r)
+    lines = ["Your grades (read from your course sites):"]
+    shown = 0
+    for name, items in by_course.items():
+        total = next((r for r in items if not r["assignment_id"]), None)
+        head = f"{esc(name)[:80]}"
+        if total is not None:
+            head += f": current total {_score(total)}"
+        lines.append(head)
+        for r in [r for r in items if r["assignment_id"]][:8]:
+            lines.append(f"  - {esc(r['title'])[:80]}: {_score(r)}")
+            shown += 1
+        if shown > 40:
+            lines.append("... more on the dashboard (Grades).")
+            break
+    return "\n".join(lines)
+
+
+def _score(r: sqlite3.Row) -> str:
+    parts = []
+    if r["score"] is not None and r["points_possible"]:
+        parts.append(f"{r['score']:g}/{r['points_possible']:g}")
+    elif r["score"] is not None:
+        parts.append(f"{r['score']:g}")
+    if r["grade"]:
+        parts.append(f"({messages.esc(str(r['grade']))[:20]})")
+    return " ".join(parts) or "not graded yet"
+
+
 class UnifiedChatService:
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
@@ -732,6 +846,17 @@ class UnifiedChatService:
         choice = detect_resolve_conflict(user_text)  # "use the email date": the owner's words, never the model's
         if choice is not None:
             return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
+        admin = detect_admin_request(user_text, await asyncio.to_thread(self._site_names))
+        if admin is not None:  # settings, logs, grades, sites: the owner's own words, never the model's
+            if (isinstance(admin, AddSiteIntent) and admin.url and not admin.preset and not admin.hosts
+                    and await asyncio.to_thread(self._typed_add_ok, admin, user_text)):
+                # the owner typed the exact address and nothing else would be opened: no card (site_admin.py)
+                admin = AddTypedSiteIntent(name=admin.name, url=admin.url)
+            if isinstance(admin, ADMIN_CARD_INTENTS):
+                problem = await asyncio.to_thread(self._admin_problem, admin)
+                if problem is not None:  # refused before any card: say why, sign nothing
+                    admin = GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
+            return IntentEnvelope(parsed=admin, reply_language=lang, confidence=1.0)
         forget = detect_forget_request(user_text)  # a delete is asked for in the owner's own words, never the model's
         if forget is not None:
             return IntentEnvelope(parsed=forget, reply_language=lang, confidence=1.0)
@@ -742,7 +867,11 @@ class UnifiedChatService:
         if ask_notes is not None:
             return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
-        if isinstance(envelope.parsed, (CorrectionIntent, ForgetLessonIntent, ShowLessonsIntent)):
+        if isinstance(envelope.parsed, ADMIN_CHANGE_INTENTS):
+            # a settings or site change the code did not read from the owner's own words: never staged
+            envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=MODEL_CHANGE_REFUSAL),
+                                      reply_language=lang, confidence=1.0)
+        elif isinstance(envelope.parsed, (CorrectionIntent, ForgetLessonIntent, ShowLessonsIntent)):
             envelope = _heuristic_route(user_text)  # only the owner's own words may correct or forget
         if isinstance(envelope.parsed, ResolveConflictIntent):
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
@@ -852,6 +981,11 @@ class UnifiedChatService:
             if isinstance(intent, ForgetDataIntent):
                 plan = self._forget_plan(conn, intent)
                 return plan.target() if plan is not None else None
+            if isinstance(intent, ADMIN_CARD_INTENTS):
+                try:
+                    return self._admin_plan(conn, intent)[0]
+                except (settings_edit.SettingEditError, SiteError):
+                    return None
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
             elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
@@ -868,9 +1002,108 @@ class UnifiedChatService:
             return await asyncio.to_thread(self._bind_study_plan, target)
         if isinstance(intent, ForgetDataIntent):
             return await asyncio.to_thread(self._bind_forget, target)
+        if isinstance(intent, ADMIN_CARD_INTENTS):
+            return await asyncio.to_thread(self._bind_admin, intent, target)
         if not isinstance(intent, ScoutOpportunityIntent):
             return {}
         return await asyncio.to_thread(self._bind_scout_url, target)
+
+    # -- settings and sites by chat (secretary/settings_edit.py, secretary/site_admin.py) --
+
+    def _site_names(self) -> list[str]:
+        conn = connect(self.db_path)
+        try:
+            return [s.name for s in repo.list_sites(conn)]
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+
+    def _admin_plan(self, conn: sqlite3.Connection, intent: IntentUnion) -> tuple[str, dict[str, Any], str]:
+        """(target, signed arguments, card text) for one settings or site change. Raises SettingEditError or
+        SiteError with an owner-facing sentence. Values come from the owner's words and stored rows only."""
+        if isinstance(intent, ChangeSettingIntent):
+            planned = settings_edit.plan_change(conn, self.settings, intent.name, intent.value)
+            return f"setting:{planned.key}", planned.arguments(), settings_edit.describe_change(planned)
+        if isinstance(intent, AddSiteIntent):
+            repo.ensure_default_sites(conn, now=self._now())
+            site = site_admin.plan_add(conn, name=intent.name, url=intent.url, preset_code=intent.preset,
+                                       extra_hosts=intent.hosts)
+            return site_admin.add_target(site), site_admin.add_arguments(site), site_admin.describe_add(site)
+        if isinstance(intent, (EditSiteIntent, RemoveSiteIntent)):
+            repo.ensure_default_sites(conn, now=self._now())
+            site = site_admin.find_site(conn, intent.name)
+            if site is None:
+                raise SiteError(site_admin.unknown_site_text(conn, intent.name))
+            if isinstance(intent, RemoveSiteIntent):
+                return f"site:{site.id}", site_admin.remove_arguments(site), site_admin.describe_remove(conn, site)
+            plan = site_admin.plan_edit(conn, site, _site_changes(site, intent))
+            return f"site:{site.id}", plan.arguments(), site_admin.describe_edit(plan)
+        if isinstance(intent, (SaveRecipeIntent, DeleteRecipeIntent)):
+            repo.ensure_default_sites(conn, now=self._now())
+            site = site_admin.find_site(conn, intent.name)
+            if site is None:
+                raise SiteError(site_admin.unknown_site_text(conn, intent.name))
+            if isinstance(intent, DeleteRecipeIntent):
+                if not site.recipe:
+                    raise SiteError(f"{site.name} has no taught steps to delete.")
+                return (f"site:{site.id}", recipe_admin.delete_arguments(site), recipe_admin.describe_delete(site))
+            plan = recipe_admin.plan_save(conn, site, db_key=str(self.db_path), keep=intent.keep, now=self._now(),
+                                          extra_danger=danger_words_from(self.settings.portal_danger_words))
+            return plan.target, plan.arguments(), recipe_admin.describe_save(site, plan)
+        raise SiteError("That is not a settings or site change.")
+
+    def _recipe_command(self, conn: sqlite3.Connection, intent: IntentUnion, now: datetime) -> str:
+        """Show (T0), start or cancel teaching, replay (T1): nothing here stores a recipe."""
+        repo.ensure_default_sites(conn, now=now)
+        site = site_admin.find_site(conn, intent.name)
+        if site is None:
+            return site_admin.unknown_site_text(conn, intent.name)
+        if isinstance(intent, ShowRecipeIntent):
+            return recipe_admin.describe_recipe(site)
+        if not self.allow_network:
+            return "Teaching and replaying sites are off in the public sandbox."
+        try:
+            if isinstance(intent, TeachSiteIntent):
+                if intent.action == "cancel":
+                    return recipe_admin.teach_cancel(conn, site, db_key=str(self.db_path), now=now)
+                return recipe_admin.teach_start(conn, site, db_key=str(self.db_path),
+                                                cdp_url=self.settings.chrome_cdp_url, now=now)
+            return recipe_admin.replay(conn, site, cdp_url=self.settings.chrome_cdp_url, now=now,
+                                       extra_danger=danger_words_from(self.settings.portal_danger_words))["message"]
+        except SiteError as exc:
+            return str(exc)
+
+    def _typed_add_ok(self, intent: AddSiteIntent, user_text: str) -> bool:
+        conn = connect(self.db_path)
+        try:
+            repo.ensure_default_sites(conn, now=self._now())
+            site = site_admin.plan_add(conn, name=intent.name, url=intent.url, preset_code=None)
+            return site_admin.typed_add_ok(site, intent.url or "", user_text)
+        except SiteError:
+            return False  # the card path then explains what is wrong
+        finally:
+            conn.close()
+
+    def _admin_problem(self, intent: IntentUnion) -> str | None:
+        conn = connect(self.db_path)
+        try:
+            self._admin_plan(conn, intent)
+            return None
+        except (settings_edit.SettingEditError, SiteError) as exc:
+            return str(exc)
+        finally:
+            conn.close()
+
+    def _bind_admin(self, intent: IntentUnion, target: str) -> dict[str, Any]:
+        conn = connect(self.db_path)
+        try:
+            planned_target, args, _ = self._admin_plan(conn, intent)
+        except (settings_edit.SettingEditError, SiteError):
+            return {"stale": True}
+        finally:
+            conn.close()
+        return args if planned_target == target else {"stale": True}
 
     def _plan_for_target(self, conn: sqlite3.Connection, target: str) -> mydata.DeletePlan | None:
         scope, _, key = str(target).partition(":")
@@ -996,6 +1229,11 @@ class UnifiedChatService:
                 return study_flow.describe_for_approval(conn, self.settings, int(target))
             if isinstance(intent, ForgetDataIntent):
                 return self._describe_forget(conn, target)
+            if isinstance(intent, ADMIN_CARD_INTENTS):
+                try:
+                    return self._admin_plan(conn, intent)[2]
+                except (settings_edit.SettingEditError, SiteError) as exc:
+                    return f"Not possible any more: {exc}"
             if isinstance(intent, ScoutOpportunityIntent):
                 opp = repo.get_opportunity(conn, int(target))
                 if opp is None:
@@ -1054,6 +1292,35 @@ class UnifiedChatService:
         repo.decide_action(conn, action_id, "approved", decided_at=now, result="deleted on owner approval")
         return {"ok": True, "action_id": action_id, "counts": done["counts"],
                 "message": mydata.result_text(done["scope"], done["counts"])}
+
+    def _execute_admin(self, conn: sqlite3.Connection, action_type: str, target: str, arguments: dict[str, Any],
+                       now: datetime) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval, on exactly the signed values."""
+        if arguments.get("stale"):
+            return {"ok": False, "message": "This changed before the card was made. Nothing changed; ask again."}
+        if action_type == "change_setting":
+            if target != f"setting:{arguments.get('setting_key')}":
+                return {"ok": False, "message": "The approval does not match this setting. Nothing changed."}
+            try:
+                return {"ok": True, "message": settings_edit.apply_change(conn, self.settings, arguments, now=now)}
+            except settings_edit.SettingEditError as exc:
+                return {"ok": False, "message": str(exc)}
+        if action_type == "add_site":
+            return site_admin.execute_add(conn, target, arguments, now=now)
+        if action_type == "edit_site":
+            if target != f"site:{arguments.get('site_id')}":
+                return {"ok": False, "message": "The approval does not match this site. Nothing changed."}
+            return site_admin.apply_edit(conn, arguments, now=now, via="chat")
+        if action_type in ("save_recipe", "delete_recipe"):
+            if target != f"site:{arguments.get('site_id')}":
+                return {"ok": False, "message": "The approval does not match this site. Nothing changed."}
+            if action_type == "delete_recipe":
+                return recipe_admin.apply_delete(conn, arguments, now=now, via="chat")
+            result = recipe_admin.apply_save(conn, arguments, now=now, via="chat")
+            if result.get("ok"):
+                portal_teach.drop_finished(str(self.db_path), int(arguments["site_id"]))
+            return result
+        return site_admin.execute_remove(conn, target, arguments, now=now)
 
     # -- T2S: one email through the owner's Outlook --
 
@@ -1558,6 +1825,36 @@ class UnifiedChatService:
             if isinstance(intent_obj, SavePersonalDetailIntent):
                 return self._text_result(self._save_personal_detail(conn, intent_obj, now), "save_personal_detail")
 
+            if isinstance(intent_obj, ShowSettingsIntent):
+                text = (settings_edit.describe_one(conn, self.settings, intent_obj.name) if intent_obj.name
+                        else settings_edit.describe_settings(conn, self.settings))
+                return self._text_result(text, "settings")
+            if isinstance(intent_obj, ShowLogsIntent):
+                text = logs_view.logs_text(conn, self.settings, intent_obj.scope, now=now, site=intent_obj.site,
+                                           days=intent_obj.days)
+                return self._text_result(text, "logs")
+            if isinstance(intent_obj, ShowGradesIntent):
+                return self._text_result(_grades_text(conn, intent_obj.course), "grades")
+            if isinstance(intent_obj, ListSitesIntent):
+                repo.ensure_default_sites(conn, now=now)
+                return self._text_result(site_admin.list_text(conn, self.settings.tz), "sites")
+            if isinstance(intent_obj, AddTypedSiteIntent):
+                repo.ensure_default_sites(conn, now=now)
+                text = site_admin.add_typed(conn, name=intent_obj.name, url=intent_obj.url, now=now)
+                return self._text_result(text, "site_add")
+            if isinstance(intent_obj, ToggleSiteIntent):
+                repo.ensure_default_sites(conn, now=now)
+                site = site_admin.find_site(conn, intent_obj.name)
+                text = (site_admin.unknown_site_text(conn, intent_obj.name) if site is None
+                        else site_admin.set_enabled(conn, site, intent_obj.enabled, now=now))
+                return self._text_result(text, "site_enabled")
+            if isinstance(intent_obj, (ShowRecipeIntent, TeachSiteIntent, ReplayRecipeIntent)):
+                return self._text_result(self._recipe_command(conn, intent_obj, now), "recipe")
+
+            if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
+                text = capabilities_text(intent_obj.reply_language)
+                return IntentExecutionResult(summary_text=text, card_tool_name="render_help_card",
+                                             card_payload={"message": text, "suggestions": []})
             if isinstance(intent_obj, GeneralHelpIntent):
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,
@@ -1976,6 +2273,13 @@ class UnifiedChatService:
             conn = connect(self.db_path)
             try:
                 return self._execute_forget(conn, str(target), arguments, self._now())
+            finally:
+                conn.close()
+        if action_type in ("change_setting", "add_site", "edit_site", "remove_site", "save_recipe",
+                           "delete_recipe"):  # "setting:key" / "site:id"
+            conn = connect(self.db_path)
+            try:
+                return self._execute_admin(conn, action_type, str(target), arguments, self._now())
             finally:
                 conn.close()
         if not str(target).isdigit():

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ipaddress
+import re
+from typing import Iterable
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunsplit
 
 _IPV4_CGNAT = ipaddress.ip_network("100.64.0.0/10")
@@ -93,6 +95,60 @@ def is_allowed_url(url: str, allowlist: tuple[str, ...] = ALLOWED_PATTERNS) -> b
         return False
     except Exception:
         return False
+
+
+# ---------- per-site hosts (docs/PORTAL_READER_SPEC.md section 3) ----------
+
+_HOST_RE = re.compile(r"^(?:\*\.)?(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$")
+
+
+def normalize_host(text: str) -> str | None:
+    """A host name or "*.domain" pattern, lower-case; None when it is not a valid public host name.
+    IP addresses, localhost, single labels, ports and paths are refused (the SSRF guard for site hosts)."""
+    host = (text or "").strip().lower().rstrip(".")
+    if not host or not _HOST_RE.match(host):
+        return None
+    bare = host[2:] if host.startswith("*.") else host
+    if bare == "localhost" or bare.endswith((".localhost", ".local", ".internal")):
+        return None
+    return host
+
+
+def run_allowlist(site_hosts: Iterable[str] = ()) -> tuple[str, ...]:
+    """The allowed set for a collection run: the fixed list (PolyU, identity, opportunity scout) plus the
+    allowed_hosts of every enabled site profile. Invalid hosts are dropped."""
+    extra = [h for h in (normalize_host(x) for x in site_hosts) if h]
+    return ALLOWED_PATTERNS + tuple(h for h in dict.fromkeys(extra) if h not in ALLOWED_PATTERNS)
+
+
+def is_site_url_allowed(url: str, allowed_hosts: Iterable[str]) -> bool:
+    """True only for an https URL on one of a site's own allowed hosts (exact host or "*.domain").
+    IP-literal hosts are refused whatever the list says (SSRF block); so are user:pass@ and odd ports."""
+    try:
+        parts = urlsplit((url or "").strip())
+        host = (parts.hostname or "").lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https" or not host or parts.username or parts.password:
+        return False
+    if port not in (None, 443):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    for pattern in allowed_hosts or ():
+        p = normalize_host(pattern)
+        if p is None:
+            continue
+        if p.startswith("*."):
+            if host == p[2:] or host.endswith(p[1:]):
+                return True
+        elif host == p:
+            return True
+    return False
 
 
 def read_url(url: str) -> tuple[str, str, str, dict[str, list[str]]]:

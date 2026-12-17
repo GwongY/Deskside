@@ -1,0 +1,4 @@
+[{"error": false, "data": {"courses": [
+  {"id": 11, "fullname": "Data Structures and Algorithms", "shortname": "COMP2119"},
+  {"id": 12, "fullname": "Probability and Statistics", "shortname": "STAT2601"}
+], "nextoffset": 2}}]

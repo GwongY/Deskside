@@ -1568,7 +1568,12 @@ function studySettings(body, d) {
 function helpCard(d) {
   var sg = Array.isArray(d.suggestions) ? d.suggestions.filter(function (x) { return typeof x === 'string' && x; }) : [];
   var c = card('Did you mean');
-  if (!sg.length) { c.querySelector('h3').textContent = 'Help'; c.appendChild(el('div', 'muted', d.message || 'Ask about deadlines, search, or plan my week.')); return c; }
+  if (!sg.length) {
+    c.querySelector('h3').textContent = 'Help';
+    var m = d.message || 'Ask about deadlines, search, or plan my week.';
+    c.appendChild(m.indexOf('\n') >= 0 ? el('pre', 'plan', m) : el('div', 'muted', m));  // "what can you do" is a list
+    return c;
+  }
   var row = el('div', 'plan-btns');
   sg.forEach(function (t) { var b = btn(t); b.onclick = function () { ask(t); }; row.appendChild(b); });
   c.appendChild(row); return c;
@@ -1773,9 +1778,11 @@ function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
   var isForm = d.action_type === 'fill_form';
   var isLesson = d.action_type === 'save_lesson';  // "remember this?": a local lesson, shown only after a correction
+  var diffLines = String(d.diff_summary || '').split('\n'), multi = !isMail && !isForm && !isLesson && diffLines.length > 1;
   var r = region('notice live', isForm ? 'file-text' : 'clock', isLesson ? 'Remember this?' : 'Needs your approval',
-                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : isLesson ? (d.title || d.diff_summary) : cap(d.diff_summary || d.action_type));
+                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : isLesson ? (d.title || d.diff_summary) : cap(multi ? diffLines[0] : (d.diff_summary || d.action_type)));
   if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
+  if (multi) r.appendChild(el('pre', 'plan', diffLines.slice(1).join('\n')));  // settings / site cards: old and new values
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');
     function addField(k, v) { fl.appendChild(el('dt', null, k)); fl.appendChild(el('dd', null, v)); }
@@ -2932,6 +2939,14 @@ function drawPrivacy(body, d) {
   drawFeatures(PRIVACY.selftest ? PRIVACY.selftest.features : d.features);
   PRIVACY.drawFeatures = drawFeatures;
   body.insertBefore(el('div', 'muted small', 'App version ' + (d.app_version || 'unknown') + '. Report made ' + (d.generated_at || '') + '. ' + (d.tested_at ? 'Self-test run ' + d.tested_at + '.' : 'Self-test not run.')), body.firstChild);
+  var sih = el('div', 'sec-head'); sih.appendChild(el('h3', null, 'Sites the reader opened')); sih.appendChild(el('span', 'tag quiet', '[Real] last ' + d.days + ' days')); body.appendChild(sih);
+  if (!(d.sites || []).length) body.appendChild(el('div', 'muted small', 'No sites set up.'));
+  (d.sites || []).forEach(function (x) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, x.name + ' (' + x.kind + (x.enabled ? '' : ', off') + ')'));
+    r.appendChild(el('span', 'muted small', x.runs ? plural(x.runs, 'run', 'runs') + ', ' + plural(x.requests || 0, 'request', 'requests') : 'Not run in this window'));
+    body.appendChild(r);
+    body.appendChild(el('div', 'muted small', 'Opened: ' + ((x.hosts || []).join(', ') || 'none') + '. Allowed: ' + ((x.allowed_hosts || []).join(', ') || 'none') + '.'));
+  });
 
   var dr = d.data_at_rest || {}, t = dr.totals || {};
   var dh = el('div', 'sec-head'); dh.appendChild(el('h3', null, 'Stored on this PC')); dh.appendChild(el('span', 'tag quiet', dr.label || '')); body.appendChild(dh);
@@ -2959,6 +2974,192 @@ function loadDiscordDetail(host) {
   getJSON('/api/discord-detail').then(function (d) { mark(d.level); }).catch(function () {});
 }
 
+/* Sites (docs/PORTAL_READER_SPEC.md section 3): the private sites the reader opens, read only. Adding or
+   switching a site is local config (no approval card). Site names and hosts enter through textContent only. */
+var SITE_STATUS = {ok: 'Read fine', partial: 'Read, some parts failed', signed_out: 'Needs you to sign in', chrome_closed: 'Chrome was not open', error: 'Error', not_built: 'Reader not built yet'};
+function loadSites(host) {
+  var s = sec(host, 'Sites'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'The private sites the agent reads in your own signed-in Chrome. It only reads: it never signs in, types, submits or clicks anything that changes a page.'));
+  var list = el('div'); body.appendChild(list);
+  var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  function siteRow(x) {
+    var r = el('div', 'crow'), left = el('div');
+    left.appendChild(el('div', null, x.name + ' (' + x.kind + ', ' + x.host + ')'));
+    var st = x.last_run ? ('Last run ' + new Date(x.last_run).toLocaleString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) + ': ' + (SITE_STATUS[x.last_status] || x.last_status || '-')) : 'Not run yet';
+    var ls = x.last_stats || {};
+    if (x.last_run && ls.pages !== undefined) st += '. ' + plural(ls.pages || 0, 'page', 'pages') + (ls.submitted ? ', ' + ls.submitted + ' submitted' : '') + (ls.grades ? ', ' + plural(ls.grades, 'grade', 'grades') : '');
+    left.appendChild(el('div', 'muted small', st));
+    var b = btn(x.enabled ? 'Turn off' : 'Turn on'); b.setAttribute('aria-label', (x.enabled ? 'Turn off ' : 'Turn on ') + x.name);
+    b.onclick = function () {
+      b.disabled = true;
+      sendJSON('POST', '/api/sites/' + encodeURIComponent(x.id) + '/enabled', {enabled: !x.enabled}).then(function (res) {
+        msg.textContent = res.message || ''; refresh();
+      }).catch(function (e) { msg.textContent = 'Not changed: ' + e.message; b.disabled = false; });
+    };
+    var e = btn('Edit'); e.setAttribute('aria-label', 'Edit ' + x.name);
+    var wrap = el('div'), box = el('div'); box.hidden = true;
+    e.onclick = function () { box.hidden = !box.hidden; if (!box.hidden && !box.firstChild) editForm(x, box); };
+    r.appendChild(left); r.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off')); r.appendChild(b); r.appendChild(e);
+    wrap.appendChild(r); wrap.appendChild(box);
+    if (x.kind === 'generic') {
+      var t = btn(x.has_recipe ? 'Taught steps' : 'Teach'); t.setAttribute('aria-label', 'Teach mode for ' + x.name);
+      var tbox = el('div'); tbox.hidden = true;
+      t.onclick = function () { tbox.hidden = !tbox.hidden; if (!tbox.hidden) teachPanel(x, tbox); };
+      r.appendChild(t); wrap.appendChild(tbox);
+    }
+    return wrap;
+  }
+  /* Teach mode (portal sites): record the owner's own clicks in the agent Chrome, then save them as steps the
+     reader replays read-only. Steps that typed or submitted are refused and listed. A step that opens a new
+     host needs the same signed approval card as adding a host. Site text is shown with textContent only. */
+  function teachPanel(x, box) {
+    clear(box);
+    var out = el('div', 'pl-msg'); out.setAttribute('role', 'status'); out.setAttribute('aria-live', 'polite');
+    var steps = el('div'), row = el('div', 'crow');
+    var start = btn('Start teaching'), done = btn('Done: save steps', 'primary'), cancel = btn('Cancel teaching');
+    var replay = btn('Replay now'), del = btn('Delete steps');
+    var keep = el('input', 'field'); keep.type = 'text'; keep.placeholder = 'Keep only steps (e.g. 1 3), blank = all';
+    keep.setAttribute('aria-label', 'Steps to keep for ' + x.name);
+    [start, done, cancel, replay, del].forEach(function (n) { row.appendChild(n); });
+    box.appendChild(el('div', 'muted small', 'Start, then click through ' + x.name + ' in the agent Chrome to the pages to read. Do not type there: forms are blocked while recording.'));
+    box.appendChild(row); box.appendChild(keep); box.appendChild(steps); box.appendChild(out);
+    function path(id, sub) { return '/api/sites/' + encodeURIComponent(id) + sub; }
+    function show() {
+      getJSON(path(x.id, '/recipe')).then(function (d) {
+        clear(steps);
+        if (!d.has_recipe) steps.appendChild(el('div', 'muted small', 'No taught steps yet.'));
+        else if (!d.valid) steps.appendChild(el('div', 'muted small', 'The taught steps are no longer valid and are not run. Teach again or delete them.'));
+        (d.lines || []).forEach(function (l) { steps.appendChild(el('div', 'small', l)); });
+        done.disabled = cancel.disabled = !d.teaching; start.disabled = !!d.teaching;
+        replay.disabled = del.disabled = !d.has_recipe;
+      }).catch(function (e) { loadError(steps, e); });
+    }
+    function teach(action, extra) {
+      out.textContent = 'Working...';
+      return sendJSON('POST', path(x.id, '/teach'), Object.assign({action: action}, extra || {})).then(function (res) {
+        out.textContent = res.message || res.detail || '';
+        if (res.summary) { var pre = el('pre', 'small', res.summary); box.appendChild(pre); }
+        if (res.approval) { box.appendChild(approvalCard(res.approval)); return; }
+        show(); if (res.saved) refresh();
+      }).catch(function (err) { out.textContent = 'Not done: ' + err.message; });
+    }
+    start.onclick = function () { teach('start'); };
+    cancel.onclick = function () { teach('cancel'); };
+    done.onclick = function () {
+      var nums = (keep.value.match(/\d+/g) || []).map(function (n) { return parseInt(n, 10); }).slice(0, 20);
+      teach('done', {keep: nums});
+    };
+    replay.onclick = function () {
+      replay.disabled = true; out.textContent = 'Replaying (read only)...';
+      sendJSON('POST', path(x.id, '/recipe/replay'), {}).then(function (res) {
+        out.textContent = res.message || ''; replay.disabled = false;
+      }).catch(function (err) { replay.disabled = false; out.textContent = 'Not replayed: ' + err.message; });
+    };
+    del.onclick = function () {
+      confirmBox(box, {title: 'Delete the taught steps for ' + x.name + '?', label: 'Delete',
+        lines: ['The reader then reads ' + x.name + ' from its start page. The site and its hosts stay.'],
+        onConfirm: function () {
+          return sendJSON('POST', path(x.id, '/recipe/delete'), {}).then(function (res) {
+            out.textContent = res.message || ''; if (res.httpOk) { show(); refresh(); } return res;
+          });
+        }});
+    };
+    show();
+  }
+  /* Edit one site. No new host: saved at once (undo it from What I did). A new host: the same signed
+     approval card as chat, shown here; nothing changes before Approve. */
+  function editForm(x, box) {
+    function field(label, value, type) {
+      var w = el('div', 'crow'), i = el('input', 'field'); i.type = type || 'text'; i.value = value === undefined || value === null ? '' : String(value);
+      i.setAttribute('aria-label', label + ' for ' + x.name); w.appendChild(el('span', 'muted small', label)); w.appendChild(i); box.appendChild(w); return i;
+    }
+    var fName = field('Name', x.name), fUrl = field('Start address', x.start_url, 'url');
+    var kw = el('div', 'crow'), fKind = el('select', 'field'); fKind.setAttribute('aria-label', 'Kind for ' + x.name);
+    ['canvas', 'moodle', 'blackboard', 'brightspace', 'generic'].forEach(function (k) { var o = el('option', null, cap(k)); o.value = k; fKind.appendChild(o); });
+    fKind.value = x.kind; kw.appendChild(el('span', 'muted small', 'Kind')); kw.appendChild(fKind); box.appendChild(kw);
+    var fHosts = field('Allowed hosts (comma separated)', (x.allowed_hosts || []).join(', '));
+    var fSignin = field('Sign-in hosts (comma separated)', (x.signin_hosts || []).join(', '));
+    var fBudget = field('Page budget (requests per run)', x.page_budget, 'number');
+    var fTime = field('Time limit (seconds per run)', x.time_limit_s, 'number');
+    var ew = el('div', 'crow'), fOn = el('input'); fOn.type = 'checkbox'; fOn.checked = !!x.enabled; fOn.setAttribute('aria-label', 'Enabled');
+    ew.appendChild(el('span', 'muted small', 'On')); ew.appendChild(fOn); box.appendChild(ew);
+    var save = btn('Save', 'primary'), out = el('div', 'pl-msg'); out.setAttribute('role', 'status');
+    box.appendChild(save); box.appendChild(out);
+    function hosts(v) { return v.split(',').map(function (h) { return h.trim(); }).filter(Boolean); }
+    save.onclick = function () {
+      var body = {}, same = function (a, b) { return JSON.stringify(a) === JSON.stringify(b); };
+      if (fName.value !== x.name) body.name = fName.value;
+      if (fUrl.value !== x.start_url) body.start_url = fUrl.value;
+      if (fKind.value !== x.kind) body.kind = fKind.value;
+      if (!same(hosts(fHosts.value), x.allowed_hosts || [])) body.allowed_hosts = hosts(fHosts.value);
+      if (!same(hosts(fSignin.value), x.signin_hosts || [])) body.signin_hosts = hosts(fSignin.value);
+      if (String(fBudget.value) !== String(x.page_budget)) body.page_budget = parseInt(fBudget.value, 10);
+      if (String(fTime.value) !== String(x.time_limit_s)) body.time_limit_s = parseInt(fTime.value, 10);
+      if (fOn.checked !== !!x.enabled) body.enabled = fOn.checked;
+      if (!Object.keys(body).length) { out.textContent = 'Nothing to change.'; return; }
+      save.disabled = true; out.textContent = 'Saving...';
+      sendJSON('POST', '/api/sites/' + encodeURIComponent(x.id), body).then(function (res) {
+        save.disabled = false; out.textContent = res.message || '';
+        if (res.approval) { box.appendChild(approvalCard(res.approval)); return; }
+        if (res.httpOk && res.changed) refresh();
+      }).catch(function (err) { save.disabled = false; out.textContent = 'Not changed: ' + err.message; });
+    };
+  }
+  var form = el('div'); body.appendChild(el('h3', null, 'Add a site')); body.appendChild(form); body.appendChild(msg);
+  var preset = el('select', 'field'); preset.setAttribute('aria-label', 'Preset');
+  var name = el('input', 'field'); name.type = 'text'; name.maxLength = 40; name.placeholder = 'Name, e.g. eStudent'; name.setAttribute('aria-label', 'Site name');
+  var url = el('input', 'field'); url.type = 'url'; url.maxLength = 500; url.placeholder = 'Start address, e.g. canvas.ust.hk/courses'; url.setAttribute('aria-label', 'Start URL');
+  var kind = el('select', 'field'); kind.setAttribute('aria-label', 'Kind');
+  var add = btn('Add site', 'primary');
+  [preset, name, url, kind, add].forEach(function (n) { var w = el('div', 'crow'); w.appendChild(n); form.appendChild(w); });
+  add.onclick = function () {
+    add.disabled = true; msg.textContent = 'Adding...';
+    sendJSON('POST', '/api/sites', {name: name.value, start_url: url.value, kind: kind.value, preset: preset.value}).then(function (res) {
+      add.disabled = false; msg.textContent = res.message || '';
+      if (res.httpOk) { name.value = ''; url.value = ''; preset.value = ''; kind.value = ''; refresh(); }
+    }).catch(function (e) { add.disabled = false; msg.textContent = 'Not added: ' + e.message; });
+  };
+  function refresh() {
+    getJSON('/api/sites').then(function (d) {
+      clear(list); (d.sites || []).forEach(function (x) { list.appendChild(siteRow(x)); });
+      if (!preset.options.length) {
+        var o = el('option', null, 'No preset (type the URL)'); o.value = ''; preset.appendChild(o);
+        (d.presets || []).forEach(function (p) { var op = el('option', null, p.label + ' (' + p.start_url.split('//').pop() + ')'); op.value = p.code; preset.appendChild(op); });
+        var k0 = el('option', null, 'Kind: detect from the URL'); k0.value = ''; kind.appendChild(k0);
+        (d.kinds || []).forEach(function (k) { var op = el('option', null, cap(k)); op.value = k; kind.appendChild(op); });
+      }
+    }).catch(function (e) { clear(list); loadError(list, e); });
+  }
+  refresh();
+}
+
+/* Grades the Canvas reader stored (read only). Course and assignment names come from the site: textContent only. */
+function loadGrades(host) {
+  var s = sec(host, 'Grades'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Read from your course sites on each collect. Ask in chat: "what are my grades".'));
+  var list = el('div'); body.appendChild(list);
+  getJSON('/api/grades').then(function (d) {
+    var rows = d.grades || [];
+    if (!rows.length) { list.appendChild(el('div', 'muted small', 'No grades stored yet.')); return; }
+    var groups = {};
+    rows.forEach(function (g) { var k = g.site + ' \u00b7 ' + g.course; (groups[k] = groups[k] || []).push(g); });
+    Object.keys(groups).forEach(function (k) {
+      var gs = groups[k], total = gs.filter(function (g) { return g.is_total; })[0];
+      var h = el('div', 'crow'); h.appendChild(el('span', null, k));
+      if (total) h.appendChild(el('span', 'tag quiet', 'Total ' + score(total)));
+      list.appendChild(h);
+      gs.filter(function (g) { return !g.is_total; }).slice(0, 20).forEach(function (g) {
+        var r = el('div', 'crow'); r.appendChild(el('span', 'muted small', g.title)); r.appendChild(el('span', 'muted small num', score(g))); list.appendChild(r);
+      });
+    });
+  }).catch(function (e) { loadError(list, e); });
+  function score(g) {
+    var t = g.score !== null && g.score !== undefined ? (g.points_possible ? g.score + '/' + g.points_possible : String(g.score)) : '';
+    if (g.grade) t += (t ? ' ' : '') + '(' + g.grade + ')';
+    return t || 'Not graded yet';
+  }
+}
+
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
@@ -2980,7 +3181,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;

@@ -44,6 +44,21 @@ Keys in `.env` (see `.env.example` for defaults):
 | `NOTES_DIR` | folder of your own `.md`, `.txt` and `.pdf` notes to search. The agent only reads it. Empty = notes search off |
 | `NOTES_IN_DISCORD` | `false` (default): a notes question in Discord gets "open the desktop app". `true`: Discord shows the file name and location only, never a snippet or an answer |
 
+## Agent Chrome (Canvas, Blackboard, Moodle)
+
+```powershell
+.venv\Scripts\python -m secretary chrome              # start the agent Chrome (does nothing if already open)
+.venv\Scripts\python -m secretary chrome --autostart  # also start it when you sign in to Windows
+.venv\Scripts\python -m secretary chrome --remove-autostart
+```
+
+It stays signed in the way everyday Chrome does: it always opens the same profile folder
+(`CHROME_PROFILE_DIR`, default `chrome-profile/`, git-ignored) and restores the last session, which
+brings back the session cookies Canvas and Blackboard use. Chrome encrypts those cookies on your PC.
+The first time, sign in yourself and choose **Yes** at Microsoft's "Stay signed in?". The agent never
+sees, stores or types a password. If Chrome is not in the usual place, set `CHROME_PATH` in `.env`.
+A site can still end a session on its own schedule; the bot then DMs you to sign in again.
+
 ## Gmail setup (PolyU Outlook is forwarded to Gmail)
 
 Mail is read over IMAP, read-only: nothing is marked read, moved or deleted, and it goes
@@ -113,19 +128,75 @@ Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Benchmarks: `eval/model_co
 5. Run `.venv/Scripts/python -m secretary bot`. Commands: `/today`, `/week`, `/digest`, `/done item_id`,
    `/pause`, `/resume`, `/status`, `/routine`, `/interests`, `/skipped`, `/opps`, `/opp`, `/interested`,
    `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort`, `/studyprefs`, `/profile`, `/portfolio`,
-   `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`.
+   `/snooze`, `/draft`, `/scout`, `/weekly`, `/search`, `/audit`, `/export`, `/sites`.
    You can just DM me in plain words, e.g. 'what's due this week', 'snooze the lab report till Friday',
    '每日摘要改做平日' (the same chat as the desktop Ask box; staged actions still need an Approve tap, and
    email is only sent from the desktop app).
    Only the owner id can use them; anyone else gets "Not authorised"
    and their numeric id is logged as a warning.
 
+## Sites (which portals are read)
+
+The collect reads the sites listed under **Settings, Sites** on the dashboard, in the agent Chrome
+window where you signed in yourself. With no setup it reads PolyU Canvas (`canvas.polyu.edu.hk`) and
+PolyU Blackboard (`learn.polyu.edu.hk`), as before. Add a site by name and start address, or pick a
+preset (HKUST Canvas, HKU Moodle, ...); the kind (canvas, moodle, blackboard, brightspace, generic) is
+guessed from the address and can be changed. Adding or switching off a site from that form needs no
+approval card. **Edit** on a site changes its name, start address, kind, hosts, page budget, time limit
+or on/off; a change that adds a host (allowed or sign-in) shows the signed approval card first, the
+rest is saved at once and can be undone from What I did. **Grades** (Settings) lists what the Canvas
+reader stored. In Discord, `/sites` lists them and `/sites action:off name:Blackboard` switches one off.
+Sites can also be managed by chat (below, "Settings, logs and sites by chat").
+
+The reader only reads: it opens pages and sends GET requests to the site's own hosts, and never signs
+in, types, submits or uploads. Canvas sites are read through Canvas's own data endpoints with your
+signed-in session (assignments, announcements, calendar, to-do list, unread inbox, grades); an
+assignment you submitted on Canvas closes its deadline here. Moodle sites are read through Moodle's own
+read methods (upcoming deadlines, calendar, enrolled courses, notifications; a fixed list of four, sent
+as GET), or from the dashboard timeline and the upcoming-events page when the site does not answer them.
+Blackboard uses the page reader. A `generic` site (eStudent, library, hall portals) is read by the
+portal reader below. A `brightspace` site is stored but not read yet. `secretary doctor` shows each
+site's last result.
+
+Each run stops at the site's **page budget** (requests per run, Canvas API and HTML pages together;
+default 40) or **time limit** (default 90 s, checked before every request: a request already sent can
+still run past it by up to its own 15 s timeout). The site's report says "page limit reached" or "time
+limit reached" and keeps what was read. If every Canvas read through the browser context comes back as
+a sign-in redirect or 401 while a Canvas tab is open and signed in, the same GET requests are made from
+inside that tab (`fetch` with the tab's cookies, same host only, redirects not followed). Source names
+include the site's host (`canvas:<host>:<course>`), so two Canvas sites never mix.
+
+### Portals (generic sites) and teach mode
+
+A `generic` site is read by the portal reader (`secretary/collectors/portal/`), in the agent Chrome,
+through a read-only page wrapper that has no way to type, fill, select, submit or upload. Every request
+that is not a GET, and every page off the site's hosts, is stopped before it leaves Chrome; pop-ups are
+closed. From the start page it reads all frames (tables stay tables), lists the safe links (same hosts,
+https, not in a form, not a button, no sign-out / delete / submit / pay / settings words, no link text
+that reads like an instruction) and lets the local model pick up to five of them by number; without a
+model it picks by keywords (timetable, exam, deadline, notice ...). PDF, Word, Excel and calendar files on
+the site's hosts are read in memory (up to 10 MB). A sign-in page stops the site and you get the usual
+"please sign in" DM. Add more words it must never click with `PORTAL_DANGER_WORDS` in `.env`.
+
+**Teach mode** shows it the way once. On the dashboard (Settings, Sites, **Teach** on a generic site)
+or by chat ("teach eStudent"), it opens the site in a new tab of the agent Chrome and records your
+clicks. Click through to the pages you want read; don't type there (forms are blocked while it
+records). Then press **Done** or say "done teaching eStudent" ("... keep 1 3" reads only those steps'
+pages). Only clicks on links, tabs and menu items become steps; anything typed or submitted, clicks in a
+form, buttons, risky links and sign-in pages are refused and listed. By chat, saving is always a card;
+on the dashboard it is saved at once, unless a step goes to a new host: then the same approval card as
+adding a host. Each run replays the steps first (read only, inside the page budget), then reads as
+usual. If a step no longer matches, it tries the address recorded for it; if that fails too, it reads
+the site from its start page and DMs you once that the site needs re-teaching. "show the recipe for
+eStudent", "replay the recipe for eStudent" (a test run that stores nothing) and "delete the recipe for
+eStudent" work by chat and as buttons.
+
 ## Alerts and buttons
 
 The bot DMs you after a collect when:
 - a deadline is due within 48 hours;
 - a deadline **moved** (same course and task, new date; it shows the old and new time);
-- Canvas or Blackboard **logged out**, or the agent Chrome is closed (at most once per 12 hours).
+- one of your sites (Canvas, Blackboard or one you added) **logged out**, or the agent Chrome is closed (at most once per 12 hours).
 
 Deadline alerts carry buttons, which keep working after a bot restart:
 
@@ -184,6 +255,37 @@ or Cantonese: "what's due this week?", "only remind me on weekdays", "pause aler
 status?", "my GPA is 3.4". It uses the same chat as the desktop app. Reads and your own settings run
 at once. Anything that creates a file or changes data shows an Approve / Cancel card. Profile edits
 only work for the allowed fields, and only when the value is in your own message.
+
+### Settings, logs and sites by chat
+
+The same words work in the desktop chat and in a Discord DM (owner only). "what can you do" lists them.
+
+- **Settings, read:** "show my settings", "what model am I using", "is egress blocking on", "what's the
+  digest time". Passwords, tokens and keys are only ever shown as "set" or "not set".
+- **Settings, change:** "set digest time to 07:30", "set the alert window to 10 days", "turn discord
+  minimal on", "set the model to qwen4-35b-a3b-compact", "set study max hours to 3". Every change shows
+  a card with the old and new value and waits for Approve. Safety settings (egress blocking, the model
+  address, retention, email sending, notes in Discord) say "Safety setting" on the card. Secrets,
+  built-in protections (outbound guard, quarantine, approval rules, allowlists) and anything that would
+  allow paying, submitting or logging in cannot be changed by chat. Changes are stored on top of `.env`
+  (table `setting`, keys `override.<name>`; `secretary/settings_edit.py` lists them), apply at once in
+  the running app (model settings after a restart), and can be undone from What I did.
+- **Logs:** "show recent errors", "what did you do today", "show the audit log for canvas", "privacy
+  report", "why didn't the Canvas run work", "show dead letters", "show the request log". Plain words
+  with times, at most 15 lines; never a held or decoy message's text, never a secret.
+- **Grades:** "what are my grades", "my grades for ABCT2326".
+- **Sites:** "show my sites", "turn off Blackboard" (at once, undoable); "add my eStudent https://..."
+  (at once and undoable when your message has the exact address: the site opens only that host); "add Canvas for
+  CityU", "add host files.polyu.edu.hk to Canvas", "change the page limit for Canvas to 60", "remove site
+  Blackboard" (each a card first, because the address or host was not typed by you or the change removes
+  something; adding hosts is marked as a safety change). Text the bot read (mail, pages, pasted text)
+  never adds a site. Start addresses must be https on a public host.
+- **Teach mode:** "teach eStudent", "done teaching eStudent" (a card), "cancel teaching", "show the
+  recipe for eStudent", "replay the recipe for eStudent", "delete the recipe for eStudent" (a card).
+
+Only your own typed words can stage these. Text pasted from an email or a page (anything with line
+breaks, or over 300 characters), mail bodies and the model's guesses never change a setting, a site or a
+taught recipe.
 
 The agent will never send an email from Discord (it points you to the desktop app), will not accept
 an ID number there, and will not do anything that pays, transfers, submits or logs in. Replies show
@@ -279,6 +381,8 @@ minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--sel
 - the ledger [Real]: connections per destination, and unexpected ones (should be 0);
 - every way data can leave this PC and whether it is on;
 - static checks (local model, loopback-only dashboard, no remote files in the page, vault encrypted);
+- the sites the reader opened [Real]: per site, runs, requests and the hosts it opened, next to the
+  hosts it is allowed to open;
 - an offline self-test [Simulated]: the main features run on a temporary copy of simulated data with
   the network blocked, plus a control connection that must be blocked (otherwise the result says the
   counts prove nothing);

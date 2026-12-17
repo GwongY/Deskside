@@ -1,0 +1,9 @@
+[{"error": false, "data": {"events": [
+  {"id": 501, "name": "Assignment 3 is due", "eventtype": "due", "timestart": 1795795140, "timesort": 1795795140,
+   "url": "https://moodle.example.edu/mod/assign/view.php?id=101",
+   "course": {"id": 11, "fullname": "Data Structures and Algorithms", "shortname": "COMP2119"}},
+  {"id": 503, "name": "Midterm Quiz opens", "eventtype": "open", "timestart": 1796036400, "timesort": 1796036400,
+   "description": "<p>Room LT5. Bring a calculator.</p>",
+   "url": "https://moodle.example.edu/mod/quiz/view.php?id=202",
+   "course": {"id": 12, "fullname": "Probability and Statistics", "shortname": "STAT2601"}}
+]}}]

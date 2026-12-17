@@ -1,0 +1,19 @@
+[
+ {
+  "course_id": 101,
+  "type": "StudentEnrollment",
+  "grades": {
+   "current_score": 82.5,
+   "current_grade": "A-",
+   "html_url": "https://canvas.polyu.edu.hk/courses/101/grades"
+  }
+ },
+ {
+  "course_id": 102,
+  "type": "StudentEnrollment",
+  "grades": {
+   "current_score": null,
+   "current_grade": null
+  }
+ }
+]

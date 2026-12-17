@@ -1,0 +1,37 @@
+[
+ {
+  "plannable_type": "assignment",
+  "plannable_id": 5001,
+  "course_id": 101,
+  "context_name": "Human Anatomy",
+  "plannable_date": "2026-12-18T15:59:00Z",
+  "html_url": "/courses/101/assignments/5001",
+  "plannable": {
+   "id": 5001,
+   "title": "Lab Report 3",
+   "due_at": "2026-12-18T15:59:00Z"
+  },
+  "submissions": {
+   "submitted": false,
+   "graded": false
+  }
+ },
+ {
+  "plannable_type": "quiz",
+  "plannable_id": 9001,
+  "course_id": 102,
+  "context_name": "Physiology",
+  "plannable_date": "2026-12-19T15:59:00Z",
+  "html_url": "/courses/102/quizzes/9001",
+  "plannable": {
+   "id": 9001,
+   "title": "Quiz 3",
+   "assignment_id": 6002,
+   "due_at": "2026-12-19T15:59:00Z"
+  },
+  "submissions": {
+   "submitted": true,
+   "graded": false
+  }
+ }
+]

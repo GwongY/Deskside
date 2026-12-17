@@ -56,7 +56,7 @@ Stack: Python 3.11+, Playwright (connect over CDP to a dedicated Chrome profile)
 
 ### Browser setup
 - Use a **separate Chrome profile** used only by the agent, logged into PolyU Outlook, Blackboard and Canvas. Do not use the user's main profile.
-- Launch it with `--remote-debugging-port=9222 --user-data-dir=<agent profile dir>`. Playwright attaches with `connect_over_cdp`.
+- Launch it with `secretary chrome` (port 9333, fixed `CHROME_PROFILE_DIR`, `--restore-last-session` so session cookies survive a restart). Playwright attaches with `connect_over_cdp`.
 - When a session expires, send a Telegram alert "please log in again". The agent never types passwords or handles MFA itself.
 
 ## 5. Data model (SQLite)

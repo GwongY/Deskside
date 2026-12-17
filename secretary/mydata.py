@@ -58,6 +58,7 @@ def base_name(path_like: str | None) -> str:
 
 _GROUP_LABELS = {
     "email": "Email (Outlook / Gmail)", "blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle",
+    "portal": "Student portals",
     "timetable": "Timetable", "calendar": "Calendar feed", "web": "Web pages", "pdf": "PDF files",
     "other": "Other sources",
 }
@@ -67,7 +68,7 @@ def source_group(kind: str, name: str) -> str:
     k = (kind or "").strip().lower()
     if k == "outlook":
         return "email"
-    if k in ("blackboard", "canvas", "moodle", "web", "pdf"):
+    if k in ("blackboard", "canvas", "moodle", "portal", "web", "pdf"):
         return k
     if k == "ics":
         return "timetable" if "timetable" in (name or "").lower() else "calendar"
@@ -208,7 +209,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
-                  "request_log", "undo_entry", "correction", "lesson")
+                  "request_log", "undo_entry", "correction", "lesson", "site", "grade")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -240,6 +241,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "notes_index": {"label": "Notes index", "tables": (), "notes": True},
     "finance_vault": {"label": "Finance vault and personal details", "tables": (), "vault": True},
     "lessons_corrections": {"label": "Lessons and corrections", "tables": ("lesson", "correction")},
+    "sites_grades": {"label": "Sites and grades", "tables": ("site", "grade")},
     "history": {"label": "Activity history and logs",
                 "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
                            "undo_entry")},
@@ -490,13 +492,13 @@ RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, 
 _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "correction", "lesson",
-                  "request_log", "undo_entry", "egress_event")
+                  "request_log", "undo_entry", "egress_event", "site", "grade")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
 _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
 _MERGE_TABLES = frozenset({"egress_event"})
 _DECOY_KIND = "decoy"  # safety/outbound.DECOY_KIND (the hidden privacy-canary message)  # hourly counters: the file's counts are added to this PC's
-_KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback"})  # keyed rows: the file wins
+_KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback", "site"})  # keyed rows: the file wins
 _VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files")  # must be empty before a restore
 _SEALED = ("transactions", "bills", "anomalies")
 _NO_ID_REINSERT = ("audit", "run_log", "request_log")

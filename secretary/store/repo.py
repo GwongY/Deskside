@@ -489,7 +489,7 @@ def item_with_source(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | No
     ).fetchone()
 
 
-_LMS_LABELS = {"blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle"}
+_LMS_LABELS = {"blackboard": "Blackboard", "canvas": "Canvas", "moodle": "Moodle", "portal": "Student portal"}
 
 
 def source_display_label(kind: str, name: str) -> tuple[str, str]:
@@ -1377,3 +1377,144 @@ def set_study_block_status(conn: sqlite3.Connection, block_id: int, status: str,
           now=now, commit=False)
     conn.commit()
     return True
+
+
+# ---------- site profiles and grades (docs/PORTAL_READER_SPEC.md sections 3 and 4.1) ----------
+
+def _site_cls():
+    from secretary.collectors import sites  # here: collectors import this module's callers, not the reverse
+    return sites
+
+
+def add_site(conn: sqlite3.Connection, site, *, now: datetime) -> int:
+    """Store a validated site (collectors/sites.new_site). Raises sites.SiteError when the name is taken."""
+    sites = _site_cls()
+    if conn.execute("SELECT 1 FROM site WHERE name = ?", (site.name,)).fetchone() is not None:
+        raise sites.SiteError("A site with that name already exists.")
+    cur = conn.execute(
+        """INSERT INTO site(name, start_url, kind, allowed_hosts, signin_hosts, page_budget, time_limit_s,
+                            enabled, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (site.name, site.start_url, site.kind, json.dumps(list(site.allowed_hosts)),
+         json.dumps(list(site.signin_hosts)), site.page_budget, site.time_limit_s, int(site.enabled),
+         utc_iso(now)),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def list_sites(conn: sqlite3.Connection, *, enabled_only: bool = False) -> list:
+    sites = _site_cls()
+    sql = "SELECT * FROM site" + (" WHERE enabled = 1" if enabled_only else "") + " ORDER BY id"
+    return [sites.site_from_row(r) for r in conn.execute(sql)]
+
+
+def get_site(conn: sqlite3.Connection, site_id: int):
+    row = conn.execute("SELECT * FROM site WHERE id = ?", (site_id,)).fetchone()
+    return _site_cls().site_from_row(row) if row else None
+
+
+def get_site_by_name(conn: sqlite3.Connection, name: str):
+    row = conn.execute("SELECT * FROM site WHERE name = ?", ((name or "").strip(),)).fetchone()
+    return _site_cls().site_from_row(row) if row else None
+
+
+_SITE_UPDATABLE = {"name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s",
+                   "enabled", "recipe"}
+
+
+def update_site(conn: sqlite3.Connection, site_id: int, **fields) -> bool:
+    """Change stored fields of one site. Lists are stored as JSON; the caller validates values."""
+    bad = set(fields) - _SITE_UPDATABLE
+    if bad:
+        raise ValueError(f"not updatable: {sorted(bad)}")
+    if not fields:
+        return False
+    cols, vals = [], []
+    for k, v in fields.items():
+        if k in ("allowed_hosts", "signin_hosts"):
+            v = json.dumps(list(v))
+        elif k == "recipe":
+            v = None if v is None else json.dumps(v, ensure_ascii=False)
+        elif k == "enabled":
+            v = int(bool(v))
+        cols.append(f"{k} = ?")
+        vals.append(v)
+    cur = conn.execute(f"UPDATE site SET {', '.join(cols)} WHERE id = ?", (*vals, site_id))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def set_site_enabled(conn: sqlite3.Connection, site_id: int, enabled: bool) -> bool:
+    """True when the stored value changed."""
+    cur = conn.execute("UPDATE site SET enabled = ? WHERE id = ? AND enabled != ?",
+                       (int(bool(enabled)), site_id, int(bool(enabled))))
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def mark_site_run(conn: sqlite3.Connection, site_id: int, *, status: str, stats: dict | None,
+                  when: datetime) -> None:
+    conn.execute("UPDATE site SET last_run = ?, last_status = ?, last_stats = ? WHERE id = ?",
+                 (utc_iso(when), status, json.dumps(stats or {}, sort_keys=True), site_id))
+    conn.commit()
+
+
+def ensure_default_sites(conn: sqlite3.Connection, *, now: datetime) -> int:
+    """Seed the PolyU Canvas and Blackboard sites when no site exists yet (what the reader did before
+    site profiles). Returns how many rows were added (0 when any site exists)."""
+    if conn.execute("SELECT 1 FROM site LIMIT 1").fetchone() is not None:
+        return 0
+    n = 0
+    for site in _site_cls().DEFAULT_SITES:
+        add_site(conn, site, now=now)
+        n += 1
+    return n
+
+
+def upsert_grade(conn: sqlite3.Connection, site_id: int, g, *, now: datetime, commit: bool = True) -> None:
+    """One grade (collectors/sites.GradeRecord); the newest read wins."""
+    conn.execute(
+        """INSERT INTO grade(site_id, course_id, course_name, assignment_id, title, score, points_possible, grade,
+                             graded_at, url, fetched_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(site_id, course_id, assignment_id) DO UPDATE SET
+             course_name = excluded.course_name, title = excluded.title, score = excluded.score,
+             points_possible = excluded.points_possible, grade = excluded.grade, graded_at = excluded.graded_at,
+             url = excluded.url, fetched_at = excluded.fetched_at""",
+        (site_id, str(g.course_id), g.course_name[:200], str(g.assignment_id or ""), g.title[:300], g.score,
+         g.points_possible, (g.grade or None) and str(g.grade)[:40], g.graded_at, g.url, utc_iso(now)),
+    )
+    if commit:
+        conn.commit()
+
+
+def list_grades(conn: sqlite3.Connection, *, site_id: int | None = None) -> list[sqlite3.Row]:
+    if site_id is None:
+        return conn.execute("SELECT * FROM grade ORDER BY course_name, assignment_id").fetchall()
+    return conn.execute("SELECT * FROM grade WHERE site_id = ? ORDER BY course_name, assignment_id",
+                        (site_id,)).fetchall()
+
+
+def close_submitted_items(conn: sqlite3.Connection, *, kind: str, external_ids, now: datetime,
+                          source_prefix: str | None = None) -> list[int]:
+    """A submitted (or graded / excused) assignment closes the deadlines and events made from its own
+    pages, so the bot stops reminding. Matches items whose raw item has this source kind and external id
+    (and, with source_prefix, only sources of that one site: two Canvas sites can reuse ids).
+    Returns the item ids marked done."""
+    ids = sorted({str(x) for x in external_ids or ()})
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    scope, extra = "", ()
+    if source_prefix:
+        scope, extra = " AND substr(s.name, 1, ?) = ?", (len(source_prefix), source_prefix)
+    rows = conn.execute(
+        f"""SELECT i.id FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
+            WHERE s.kind = ? AND r.external_id IN ({marks}){scope}
+              AND i.status = 'active' AND i.type IN ('deadline', 'event')
+            ORDER BY i.id""",
+        (kind, *ids, *extra),
+    ).fetchall()
+    closed = [int(r["id"]) for r in rows if mark_done(conn, int(r["id"]), now=now)]
+    return closed

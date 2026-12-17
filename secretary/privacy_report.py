@@ -530,6 +530,36 @@ def data_at_rest(conn: sqlite3.Connection, settings: Settings) -> dict[str, Any]
 _run_selftest = run_selftest
 
 
+def sites_section(conn: sqlite3.Connection, *, now: datetime, days: int) -> list[dict[str, Any]]:
+    """Hosts each site's reader opened in the window (from the per-run audit rows: counts and host names
+    only), plus the hosts it is allowed to open. [Real]: recorded on this PC."""
+    since = (now.astimezone(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    opened: dict[int, dict[str, Any]] = {}
+    for r in conn.execute("SELECT ts, detail FROM audit WHERE event = 'site_run' AND ts >= ? ORDER BY id", (since,)):
+        try:
+            d = json.loads(r["detail"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or not isinstance(d.get("site_id"), int):
+            continue
+        row = opened.setdefault(d["site_id"], {"runs": 0, "requests": 0, "hosts": set(), "last": None})
+        row["runs"] += 1
+        row["requests"] += int(d.get("requests") or 0)
+        row["hosts"].update(str(h) for h in (d.get("hosts") or []) if isinstance(h, str))
+        row["last"] = r["ts"]
+    out = []
+    for r in conn.execute("SELECT id, name, kind, enabled, allowed_hosts FROM site ORDER BY id"):
+        o = opened.get(int(r["id"]), {"runs": 0, "requests": 0, "hosts": set(), "last": None})
+        try:
+            allowed = [h for h in json.loads(r["allowed_hosts"] or "[]") if isinstance(h, str)]
+        except ValueError:
+            allowed = []
+        out.append({"id": int(r["id"]), "name": r["name"], "kind": r["kind"], "enabled": bool(r["enabled"]),
+                    "runs": o["runs"], "requests": o["requests"], "hosts": sorted(o["hosts"]),
+                    "allowed_hosts": allowed, "last_run": o["last"], "label": REAL})
+    return out
+
+
 def build_privacy_report(conn: sqlite3.Connection, settings: Settings, *, now: datetime, run_selftest: bool = False,
                          days: int = 7, index_html: Path | None = None) -> dict[str, Any]:
     days = max(1, min(int(days), 90))
@@ -542,6 +572,7 @@ def build_privacy_report(conn: sqlite3.Connection, settings: Settings, *, now: d
         "network": network_section(conn, now=now, days=days),
         "outbound_paths": outbound_paths(conn, settings),
         "outbound_blocks": _guard_blocks(conn, now=now, days=days),
+        "sites": sites_section(conn, now=now, days=days),
         "static_checks": static_checks(conn, settings, index_html=index_html),
         "selftest": selftest,
         "features": feature_table(selftest),
@@ -560,6 +591,15 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- {c['title']}: {c['attempts']} attempts, {c['blocked']} blocked")
         for h in c["hosts"][:10]:
             lines.append(f"  - {h['host']}:{h['port']} ({h['attempts']})")
+    sites = report.get("sites") or []
+    lines += ["", f"## Sites the reader opened {REAL}, last {report['days']} days", ""]
+    if not sites:
+        lines.append("No sites set up.")
+    for site in sites:
+        state = "on" if site["enabled"] else "off"
+        opened = ", ".join(site["hosts"]) or "none"
+        lines.append(f"- {site['name']} ({site['kind']}, {state}): {site['runs']} runs, {site['requests']} requests; "
+                     f"hosts opened: {opened}; allowed: {', '.join(site['allowed_hosts']) or 'none'}")
     ob = report["outbound_blocks"]
     lines += ["", "## Outbound paths", ""]
     for p in report["outbound_paths"]:

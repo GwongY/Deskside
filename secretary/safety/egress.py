@@ -289,6 +289,12 @@ def _ensure_hook() -> None:
         _STATE.getaddrinfo_wrapped = True
 
 
+def refresh_enforce(settings: Any) -> None:
+    """A changed EGRESS_ENFORCE (owner's approved chat change, or its undo) takes effect in this process."""
+    if _STATE.active:
+        _STATE.enforce = bool(getattr(settings, "egress_enforce", True))
+
+
 def install(settings: Any, *, process: str, db_path: Path | str | None = None) -> None:
     """Start recording this process's connections. Idempotent; safe to call again to refresh settings."""
     _ensure_hook()

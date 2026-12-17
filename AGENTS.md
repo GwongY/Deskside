@@ -89,7 +89,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore | chrome
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
 │   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
@@ -97,8 +97,13 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   │                       #   natural.py (owner DMs / @mentions -> UnifiedChatService, defanged replies)
 │   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
 │   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
+│   │                       #   sites (site profiles, presets, PolyU defaults), canvas_api (Canvas JSON, GET only),
+│   │                       #   moodle_api (Moodle read methods, 4-name allowlist, GET only),
+│   │                       #   portal/ (generic reader: capture, links (safe list), readonly (ReadOnlyPage),
+│   │                       #   chooser (model picks numbers), reader, teach (recipes, recorder))
 │   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui),
-│   │                       #   profile_edit (allowlisted profile fields from the owner's own words)
+│   │                       #   profile_edit (allowlisted profile fields from the owner's own words),
+│   │                       #   admin_intents (settings / logs / grades / sites from the owner's own words only)
 │   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
 │   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
@@ -106,6 +111,10 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
 │   ├── requestlog.py       # which owner request caused a change (request_log)
 │   ├── undo.py             # Undo for the owner's own changes (undo_entry, 7 days)
+│   ├── settings_edit.py    # settings by chat: allowlist, types, safety flags, override.<name> rows on top of .env
+│   ├── site_admin.py       # sites by chat / edit form: plan, describe, apply (signed cards for add / hosts / remove)
+│   ├── recipe_admin.py     # teach mode by chat / dashboard: start, cancel, save (card), show, replay, delete
+│   ├── logs_view.py        # logs by chat: errors, audit, privacy, site runs, dead letters, request log (capped)
 │   ├── privacy_report.py   # privacy report: network ledger, outbound paths, static checks, offline self-test
 │   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance,
 │   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers),
@@ -152,6 +161,7 @@ block check-off parsed from the owner's own words, never the model); `bot/button
 masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
 (`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
+**Agent Chrome (16 Dec):** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner still signs in by hand (logging in stays T3, no password is stored).
 **Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
 **Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
 `service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
@@ -173,6 +183,7 @@ The dashboard page (`static/index.html`, vanilla JS, spec `docs/design/ui-redesi
 **Encrypted export + feature table (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` C1/C2):** `mydata.EXPORT_CATEGORIES` + `build_export(categories=)` (the decoy is never in a file), `export_manifest` (counts before download), `.secretary-export` = one JSON header line (scrypt n=2**15, r=8, p=1, salt, nonce, categories; bound as AES-GCM associated data) + base64 AES-256-GCM of the plain export; the password (min 8) is never stored, logged or audited (restore sends it base64 in `X-Export-Password-B64`, CLI uses `getpass`); the signed restore token still binds the sha256 of the uploaded bytes. `privacy_report.FEATURES` / `feature_table` (offline / local model / internet per feature, `tested` only when its self-test probe ran), `app_version`, `tested_at`.
 **Explain (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package A):** `secretary/explain.py` answers "why did you skip / count / flag X?" from stored facts only (no model): fixed EN and zh-HK sentences with values filled by code; subjects, evidence quotes and the model's own triage reason (`raw_item.filtered_detail`, cleared with `filtered_reason`, in My data export) are untrusted quotes (textContent in the page, defanged in Discord, rule name only in `discord_detail=minimal`). `chat/intents.detect_explain_request` reads the owner's words before the model router ("why is the lab due Friday?" still goes to `show_audit`); `GET /api/explain` and a Why? link in item detail and Skipped mail; `setting.last_explained` (15 min) is what "that one" means to a correction. The decoy is never explained.
 **Correct, then remember with approval (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package B):** `chat/intents.detect_correction` / `detect_lesson_request` run in `_route_intent` on the owner's own words (the model's flat intent list has none and a model-made `CorrectionIntent` is dropped); `corrections.apply` changes ONE message (`wrong_skip`/`correct_skip` via `repo.label_skip(extra=...)`, `should_skip` hides one item with no sender feedback, `retype` needs the type from the owner's words, `not_phishing` dismisses that mail's warnings), writes a `correction` row (+ `request_id`, `undone_at` for an undo), an audit row and an audit_chain entry, and records an undo (`item_retype`, `correction_skip_label`, existing `item_done` / `mail_warning_dismiss`). `lessons.propose` (code only) makes `keep_sender` / `skip_sender` (lists in `interests`, applied in `collect.mail_skip_decision` after the fixed guards; keep sender = no model call) or `triage_example` / `type_example` (max 40 active; a block `wrap_untrusted(..., "owner-corrections")` appended to the USER message by `pipeline/lesson_prompt.py`, never the system prompt; `model_input` shows it); nothing for injection, HIGH warnings, decoys, non-mail or the owner's address. A `save_lesson` T2 card (`IntentExecutionResult.offer`, signed in `agui_stream`, same card in `bot/natural.py`; labels "Yes, remember" / "Just this once") is the only way to `lessons.save`, which recomputes the proposal and refuses any other signed value; `lesson_add` / `lesson_remove` are undoable. Tables `correction`, `lesson` are in My data (category `lessons_corrections`, delete, restore) and the timeline (You lines). `eval/runner.corrections_metrics` reads the owner's DB read-only (`label='real'`, no decoys): triage precision/recall need 20 labels, the repeat-mistake rate 5 lessons, otherwise "not enough labels".
+**Portal reader (13 Dec, `docs/PORTAL_READER_SPEC.md`):** sites are rows in `site` (kind canvas / moodle / blackboard / brightspace / generic) read by `collect_all` through `pipeline/collect.site_registry()`, each with its own hosts, sign-in hosts, page budget and time limit. `collectors/portal/` reads `generic` sites only through `readonly.ReadOnlyPage` (no fill / type / submit / upload; a route aborts every non-GET request and every off-host navigation); `links.safe_links` decides in code which links exist for the model, which only picks numbers (`chooser.py`, wrapped untrusted, canary checked). Teach mode (`portal/teach.py`, `recipe_admin.py`): a recipe is built only from the owner's recorded clicks on links / tabs / menu items, checked again (`parse_recipe`) before every run; saving is a T2 card by chat and on the dashboard when it adds a host; a broken recipe falls back to the generic reader and sets `needs_reteach` (one DM). Recipe and site intents are never in the model's schema. `collectors/moodle_api.py` sends only its four allowlisted read methods, as GET. Brightspace is a stub. Live behaviour is unchecked (phase 7).
 **Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
 **Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
 **Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
