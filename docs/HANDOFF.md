@@ -123,6 +123,9 @@
 ## Open work (priority order)
 
 ### Test on Windows first (new on 11 Dec, nothing below has been run outside the offline suite)
+- **`secretary chrome` (16 Dec):** start it, sign in to Canvas/Blackboard (Stay signed in: Yes), close Chrome,
+  run it again and check you are still signed in; then reboot with `--autostart` and check again. Verified only
+  with headless Chromium on Linux (session cookie kept with `--restore-last-session`, lost without).
 - **Network block on Windows (PR #6):** start the bot, dashboard and collect with real Discord and Gmail set up, and confirm nothing legitimate is blocked. Then read `secretary privacy-report`: it should show 0 unexpected destinations. If a needed host is blocked, set `EGRESS_ENFORCE=false`, note the host, and add it to `safety/egress.classify`. The Tauri backend (`pythonw`) and Outlook COM are untested with the hook.
 - **Restore with a real SQLCipher vault** (DPAPI key): export, Delete everything, restore. Then check personal details and bank rows.
 - **Discord minimal mode** on the live bot: digest, urgent alert and a command reply.

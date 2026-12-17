@@ -44,6 +44,9 @@ This document provides conventions, operational commands, and architectural guar
 # Privacy report (network ledger, outbound paths, static checks; --selftest runs features offline on simulated data):
 .venv\Scripts\python -m secretary privacy-report --selftest
 
+# Start the agent Chrome (stays signed in across restarts; --autostart to start at Windows sign-in):
+.venv\Scripts\python -m secretary chrome
+
 # Restore a My data export into a fresh start (dashboard and bot stopped; type RESTORE):
 .venv\Scripts\python -m secretary restore my-data-YYYYMMDD-HHMM.json
 ```
@@ -89,7 +92,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 
 ```
 ├── secretary/
-│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore
+│   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore | chrome
 │   ├── config.py           # Pydantic Settings (.env loader)
 │   ├── domain.py           # Plain data types (ItemRow, Opportunity)
 │   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
@@ -142,6 +145,7 @@ redirects that may not leave the approved host, 200 KB, `scout_url` T2 action wi
 **Finance Vault, Private Cortex, AXON dashboard (Phases 7–9, 9 Dec):** see AGENTS.md; finance data lives in a separate
 `data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
 Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `docs/HANDOFF.md`.
+**Agent Chrome (16 Dec):** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner still signs in by hand (logging in stays T3, no password is stored).
 **Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
 **Study plan (11 Dec, `docs/STUDY_PLAN_SPEC.md`):** `pipeline/study_plan.py` is a pure, deterministic scheduler (no model picks a time); `study_flow.py` stores plans in `study_plan` / `study_block`, keeps calendar UIDs across re-plans and exports only after a T2 approval signed over `inputs_hash`; effort, study settings and check-off come from the owner's own words (`chat/study_commands.py`).
 **Plain words, no "/" (11 Dec, `docs/NATURAL_LANGUAGE_SPEC.md`):** chat covers routine days/window, pause, status, digest, opp, profile (edits only for allowlisted fields whose value is in the owner's own text, `chat/profile_edit.py`), skipped, audit. Owner DMs / @mentions to the bot go through the same `UnifiedChatService` (`bot/natural.py`): T2 behind Approve/Cancel, T2S redirected to the desktop app, replies `defang`ed (no masked links or pings from mail titles), no `message_content` intent.
