@@ -116,6 +116,8 @@ class PipelinePersonalizationPort:
     now: datetime
     filtered_reason: str | None = None
     triaged_out: bool = False
+    filtered_detail: str | None = None  # the model's triage reason (untrusted), stored as a quote only
+    lessons: list = field(default_factory=list)  # approved LessonExample rows, loaded once per ingest
 
     def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
         from secretary.pipeline import collect as collect_mod
@@ -124,10 +126,12 @@ class PipelinePersonalizationPort:
             self.row, self.interests, self.muted, use_model=self.settings.llm_triage
         )
         if reason == collect_mod.MODEL:
-            if collect_mod.triage_skips(
-                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now
-            ):
+            skipped, detail = collect_mod.triage_outcome(
+                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now, lessons=self.lessons
+            )
+            if skipped:
                 self.filtered_reason = collect_mod.TRIAGE_REASON
+                self.filtered_detail = detail
                 self.triaged_out = True
                 return 0.0, 0.0
             return 1.0, 1.0
@@ -150,6 +154,7 @@ class PipelineExtractorPort:
     # (type, title) -> ItemRow, for when a repair pass changed the date; None = title seen on two items
     items_by_title: dict[tuple[str, str], ItemRow | None] = field(default_factory=dict)
     dropped: int = 0
+    lessons: list = field(default_factory=list)  # approved LessonExample rows (type examples go into the user message)
 
     def extract(self, wrapped_untrusted_text: str, sent_at: str,
                 repair_feedback: list[dict[str, str]] | None = None) -> list[ExtractedCandidate]:
@@ -163,6 +168,7 @@ class PipelineExtractorPort:
         source = f"{self.row['kind']}:{self.row['name']}"
         llm = RepairNoteLLM(self.llm, format_repair_note(repair_feedback or []))
 
+        extra = {"lessons": self.lessons} if self.lessons else {}  # only when there are some: old stubs stay valid
         items, dropped = extract_fn(
             llm,
             text=clean_text,
@@ -171,6 +177,7 @@ class PipelineExtractorPort:
             now=self.now,
             tz=self.settings.tz,
             chunk_tokens=self.settings.chunk_tokens,
+            **extra,
         )
         if repair_feedback:
             # Repair pass: the graph keeps the valid first-pass items, so keep their ItemRow metadata too.
@@ -271,7 +278,9 @@ class PipelineCommitPort:
 
         if state.filtered_reason:
             reason = self.personalization.filtered_reason or state.filtered_reason
-            collect_mod.repo.mark_filtered(self.conn, state.doc.raw_item_id, reason)
+            collect_mod.repo.mark_filtered(
+                self.conn, state.doc.raw_item_id, reason,
+                detail=self.personalization.filtered_detail if self.personalization.triaged_out else None)
             self.stats["filtered"] += 1
             if self.personalization.triaged_out:
                 self.stats["triaged_out"] += 1

@@ -327,9 +327,40 @@ date, mute, lists, profile, effort, study block, "This is fine") have an **Undo*
 and "undo that" / "還原" in chat undoes the newest one from the last 10 minutes. Undo refuses if the
 thing changed again since. Files and emails can't be undone, and the line says so.
 
+**Download my data** lets you choose what goes in the file (preferences and settings, collected mail and
+items, study plans, notes index, finance vault, lessons and corrections, activity
+history) and shows the counts, and whether personal details are in it, before you download. The file can
+be locked with a password (on by default): an AES-256-GCM `.secretary-export` file with a scrypt key.
+Lose the password and the file cannot be opened. We cannot recover it.
+
 **Restore from a file** (My data) puts an export back into a fresh start: export, Delete everything,
-then restore. You see the counts first and approve once. `secretary restore FILE` does the same
-from the command line (type `RESTORE`; the dashboard and bot must be stopped).
+then restore. You see the counts first and approve once. A password-protected file asks for its
+password. `secretary restore FILE` does the same from the command line (it asks for the password
+without showing it, then you type `RESTORE`; the dashboard and bot must be stopped).
+
+## Ask why
+
+Ask in plain words, in English or Cantonese: "why did you skip the IAEE mail?", "why is the CLP talk counted as a
+deadline?", "點解當呢封係phishing?". The agent answers from what it stored, with fixed sentences and no model: the
+rule that decided (your skip word, a muted sender, the local model's sort, the 48-hour test, a phishing sign), and
+the line it based it on, shown as a quote. The same answer is behind **Why?** in an item's detail and in Settings, Skipped mail.
+Nothing is changed by asking.
+
+## Correct me, and I will ask before I remember
+
+When the answer is wrong, say so in your own words: "you should have kept it", "right, skip those", "this is spam",
+"it's optional", "it's not phishing" (or "唔應該 skip", "唔使理", "佢係 optional", "唔係 phishing"). Name the mail, give
+its #number, or say it right after asking why. A correction changes **that one message only**: it is written to your
+history as a line from you, can be undone, and the new type of an item must be in your own words (the agent asks if
+it is not). A model can never make a correction for you.
+
+After a correction I may offer a lesson on a card that says **Nothing leaves this device**: always keep or skip mail
+from that sender, or remember the mail as an example for the local model. **Yes, remember** saves it; **Just this
+once** saves nothing. A lesson is never saved without that tap, never offered for suspicious mail, a phishing
+warning or your own address, and examples reach the model only as a separate block of quoted data (at most 40;
+**What did the model see?** shows it). See and remove lessons with "what have you learned?" and "forget lesson 3",
+or under Settings, What I've learned. The same card appears in a Discord DM. Settings, Trust shows precision, recall
+and the repeat-mistake rate from your own labels, or "not enough labels" until there are 20.
 
 ## Check this, and what the model saw
 
@@ -354,7 +385,9 @@ minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--sel
   hosts it is allowed to open;
 - an offline self-test [Simulated]: the main features run on a temporary copy of simulated data with
   the network blocked, plus a control connection that must be blocked (otherwise the result says the
-  counts prove nothing).
+  counts prove nothing);
+- a fixed table of what each feature needs (works offline, needs the local model, needs the internet)
+  with whether this run's self-test exercised it, and the app version and test time in the header.
 
 Every Discord message, approved email and link check also passes the **outbound guard**: it holds
 back anything containing one of your saved personal details, an HKID / phone / card number, or a

@@ -22,7 +22,7 @@ from secretary.store import repo
 
 MAX_EVENTS = 400
 _ITEM_TYPE_WORD = {"deadline": "a deadline", "event": "an event", "mark": "a mark",
-                   "announcement": "an announcement", "opportunity": "an opportunity"}
+                   "announcement": "an announcement", "opportunity": "an opportunity", "noise": "not important"}
 _ACTION_PHRASE = {
     "export_ics": "calendar file for #{item_id}", "draft_email": "question email draft for #{item_id}",
     "stage_draft": "question email draft for #{item_id}", "scout_url": "link check",
@@ -264,7 +264,29 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
         elif ev == "conflict_resolved":
             out.append(_mk(ts, "you", ev, "You chose the date of {k} over {x}", k=items.name(d.get("kept_item_id")),
                            x=items.name(n)))
+        elif ev == "correction":
+            ck, rid = str(d.get("kind")), d.get("raw_item_id")
+            x = items.name(d.get("item_id")) if d.get("item_id") else items.mail_title(rid)
+            if ck == "wrong_skip":
+                out.append(_mk(ts, "you", ev, "You said I should have kept an email: {x}", x=x))
+            elif ck == "correct_skip":
+                out.append(_mk(ts, "you", ev, "You said I was right to skip an email: {x}", x=x))
+            elif ck == "should_skip":
+                out.append(_mk(ts, "you", ev, "You said {x} should have been skipped, and I hid it", x=x))
+            elif ck == "retype":
+                before, after = (_ITEM_TYPE_WORD.get(str(d.get(k)), str(d.get(k))) for k in ("before", "after"))
+                out.append(_mk(ts, "you", ev, f"You changed {{x}} from {before} to {after}", x=x))
+            elif ck == "not_phishing":
+                out.append(_mk(ts, "you", ev, "You said a warned email is not phishing: {x}", x=x))
+        elif ev == "lesson_saved":
+            what = {"keep_sender": "always keep mail from a sender", "skip_sender": "skip mail from a sender",
+                    "triage_example": "an example of mail to keep or skip", "type_example": "an example of an item type"}
+            out.append(_mk(ts, "you", ev, "You told me to remember a lesson: " + what.get(str(d.get("kind")), "a lesson")))
+        elif ev == "lesson_removed":
+            out.append(_mk(ts, "you", ev, "You told me to forget lesson #{n}", n=d.get("lesson_id", "?")))
         elif ev in ("triage_correct_skip", "triage_wrong_skip"):
+            if d.get("correction_id"):
+                continue  # the "correction" line above already says it
             out.append(_mk(ts, "you", ev, "You said a skipped message was " + ("rightly" if "correct" in ev else "wrongly")
                            + " skipped"))
         elif ev.startswith("study_block_"):

@@ -28,7 +28,10 @@ from secretary.store import repo
 WINDOW = timedelta(days=7)
 CHAT_WINDOW = timedelta(minutes=10)
 KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mute", "prefs_change", "profile_edit",
-         "mail_warning_dismiss", "effort", "study_block_status", "setting_change", "site_change", "site_add")
+         "mail_warning_dismiss", "effort", "study_block_status",
+         # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
+         "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
+         "setting_change", "site_change", "site_add")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -79,6 +82,26 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
     if kind == "effort":
         r = _item_cols(conn, int(ref["item_id"]), "effort_hours")
         return None if r is None else {"item_id": ref["item_id"], "effort_hours": r["effort_hours"]}
+    if kind == "item_retype":
+        r = _item_cols(conn, int(ref["item_id"]), "type")
+        return None if r is None else {"item_id": ref["item_id"], "type": r["type"]}
+    if kind == "correction_skip_label":
+        rid = int(ref["raw_item_id"])
+        r = conn.execute("SELECT filtered_reason, filtered_detail, extracted_at FROM raw_item WHERE id = ?", (rid,)).fetchone()
+        if r is None:
+            return None
+        lab = conn.execute("SELECT verdict, reason, labelled_at FROM triage_label WHERE raw_item_id = ?", (rid,)).fetchone()
+        return {"raw_item_id": rid, "filtered_reason": r["filtered_reason"], "filtered_detail": r["filtered_detail"],
+                "extracted_at": r["extracted_at"], "verdict": lab["verdict"] if lab else None,
+                "reason": lab["reason"] if lab else None, "labelled_at": lab["labelled_at"] if lab else None}
+    if kind in ("lesson_add", "lesson_remove"):
+        row = conn.execute("SELECT active FROM lesson WHERE id = ?", (int(ref["lesson_id"]),)).fetchone()
+        replaced: dict[str, Any] = {}
+        for old in ref.get("replaced_ids", []):
+            r = conn.execute("SELECT active FROM lesson WHERE id = ?", (int(old),)).fetchone()
+            replaced[str(int(old))] = r["active"] if r else None
+        return {"lesson_id": int(ref["lesson_id"]), "active": row["active"] if row else None, "replaced": replaced,
+                "interests": repo.get_setting(conn, "interests")}
     if kind == "conflict_resolve":
         statuses: dict[str, str] = {}
         for iid in ref["item_ids"]:
@@ -126,11 +149,24 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
+def _unmark_correction(conn: sqlite3.Connection, kinds: tuple[str, ...], column: str, ident: Any, now: datetime) -> None:
+    """The owner undid the change a correction made: the newest still-counting correction of those kinds on that
+    message or item stops counting (the row stays, so the history is complete). `column` is a fixed literal."""
+    if column not in ("item_id", "raw_item_id"):
+        raise ValueError(column)
+    marks = ",".join("?" for _ in kinds)
+    conn.execute(
+        f"UPDATE correction SET undone_at = ? WHERE id = (SELECT MAX(id) FROM correction "
+        f"WHERE kind IN ({marks}) AND {column} = ? AND undone_at IS NULL)", (repo.utc_iso(now), *kinds, ident))
+
+
 def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], after: dict[str, Any], *,
                 now: datetime) -> None:
     """Put `before` back. The caller has already checked that the data equals `after`."""
     if kind == "item_done":
         conn.execute("UPDATE item SET status = ? WHERE id = ?", (before["status"], before["item_id"]))
+        if before["status"] == "active":  # "this is spam" is undone: that correction no longer counts
+            _unmark_correction(conn, ("should_skip",), "item_id", before["item_id"], now)
     elif kind == "item_snooze":
         conn.execute("UPDATE item SET snoozed_until = ?, alerted_at = ? WHERE id = ?",
                      (before["snoozed_until"], before["alerted_at"], before["item_id"]))
@@ -163,6 +199,40 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
             conn.execute("UPDATE mail_warning SET dismissed_at = NULL WHERE id = ?", (wid,))
         for iid in before["held_items"]:
             conn.execute("UPDATE item SET suspicious = 1 WHERE id = ?", (iid,))
+        _unmark_correction(conn, ("not_phishing",), "raw_item_id", before["raw_item_id"], now)
+    elif kind == "item_retype":
+        conn.execute("UPDATE item SET type = ? WHERE id = ?", (before["type"], before["item_id"]))
+        _unmark_correction(conn, ("retype",), "item_id", before["item_id"], now)
+    elif kind == "correction_skip_label":
+        rid = before["raw_item_id"]
+        conn.execute("UPDATE raw_item SET filtered_reason = ?, filtered_detail = ? WHERE id = ?",
+                     (before["filtered_reason"], before["filtered_detail"], rid))
+        if before["verdict"] is None:
+            conn.execute("DELETE FROM triage_label WHERE raw_item_id = ?", (rid,))
+        else:
+            conn.execute(
+                """INSERT INTO triage_label(raw_item_id, verdict, reason, labelled_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(raw_item_id) DO UPDATE SET verdict = excluded.verdict, reason = excluded.reason,
+                     labelled_at = excluded.labelled_at""",
+                (rid, before["verdict"], before["reason"], before["labelled_at"]))
+        _unmark_correction(conn, ("wrong_skip", "correct_skip"), "raw_item_id", rid, now)
+    elif kind in ("lesson_add", "lesson_remove"):
+        lid = before["lesson_id"]
+        if before["active"] is None:  # the lesson did not exist before: take it away again
+            conn.execute("UPDATE correction SET lesson_id = NULL WHERE lesson_id = ?", (lid,))
+            conn.execute("DELETE FROM lesson WHERE id = ?", (lid,))
+        else:
+            conn.execute("UPDATE lesson SET active = ?, removed_at = CASE WHEN ? = 1 THEN NULL ELSE removed_at END "
+                         "WHERE id = ?", (before["active"], before["active"], lid))
+        for old, active in before.get("replaced", {}).items():
+            if active is not None:
+                conn.execute("UPDATE lesson SET active = ?, removed_at = CASE WHEN ? = 1 THEN NULL ELSE removed_at END "
+                             "WHERE id = ?", (active, active, int(old)))
+        if before["interests"] is None:
+            conn.execute("DELETE FROM setting WHERE key = 'interests'")
+        else:
+            conn.execute("INSERT INTO setting(key, value) VALUES ('interests', ?) ON CONFLICT(key) DO UPDATE SET "
+                         "value = excluded.value", (before["interests"],))
     elif kind == "study_block_status":
         for bid, status in before["statuses"].items():
             conn.execute("UPDATE study_block SET status = ?, updated_at = ? WHERE id = ?",
@@ -222,6 +292,8 @@ _LABEL = {
     "fix_date": "a date correction", "sender_mute": "muting a sender", "prefs_change": "your keep, skip or routine change",
     "profile_edit": "a profile change", "mail_warning_dismiss": "marking a warned email as fine",
     "effort": "a study-time estimate", "study_block_status": "a study block check-off",
+    "item_retype": "a change of what an item is", "correction_skip_label": "your verdict on a skipped email",
+    "lesson_add": "a lesson I remembered", "lesson_remove": "forgetting a lesson",
     "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
 }
 
@@ -266,6 +338,12 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"raw_item_id": before["raw_item_id"]}
     if kind == "study_block_status":
         return {"block_id": before["block_id"]}
+    if kind == "item_retype":
+        return {"item_id": before["item_id"]}
+    if kind == "correction_skip_label":
+        return {"raw_item_id": before["raw_item_id"]}
+    if kind in ("lesson_add", "lesson_remove"):
+        return {"lesson_id": before["lesson_id"], "replaced_ids": [int(i) for i in before.get("replaced", {})]}
     if kind == "setting_change":
         return {"key": before["key"]}
     if kind in ("site_change", "site_add"):

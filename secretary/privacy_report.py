@@ -212,6 +212,77 @@ def static_checks(conn: sqlite3.Connection, settings: Settings, *, index_html: P
 
 
 # ---------------------------------------------------------------------------------------------------
+# 3b. what each feature needs (fixed, code-written) and whether this run's self-test exercised it
+# ---------------------------------------------------------------------------------------------------
+
+NEEDS_LABELS = {"offline": "Works offline", "local_model": "Needs the local model", "internet": "Needs the internet"}
+
+# (key, title, needs, self-test probe id or None, what the probe covers when that is less than the feature)
+# This table is written by hand on purpose: no model and no data decide it. A feature with no probe is shown as
+# "no probe", and a probe that was skipped or never ran is never shown as tested.
+FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
+    ("collect", "Collect mail and course pages (Gmail, Blackboard, Canvas)", "internet", None, ""),
+    ("discord", "Discord bot and alerts", "internet", None, ""),
+    ("email_send", "Approved email send (Outlook)", "internet", None, ""),
+    ("link_check", "Link check (scout)", "internet", None, ""),
+    ("read_deadline", "Read a deadline from text", "local_model", "model", ""),
+    ("chat", "Ask in plain words (chat)", "local_model", None,
+     "Without the model it falls back to keywords."),
+    ("form_fill", "Fill a PDF form", "local_model", "forms",
+     "The probe reads the PDF fields only; the model step is not run."),
+    ("digest", "Daily digest", "offline", "digest", ""),
+    ("study_plan", "Study plan", "offline", "study_plan", ""),
+    ("phishing", "Phishing warnings", "offline", "phishing", ""),
+    ("notes", "Search your notes", "offline", "notes", ""),
+    ("my_data", "My data: view, export, password-protected export", "offline", "my_data",
+     "Restore is covered by the offline unit tests, not by this probe."),
+    ("conflicts", "Deadline conflicts", "offline", "conflicts", ""),
+    ("injection", "Catch a prompt-injection mail", "offline", "injection", ""),
+    ("finance", "Finance vault (statements, personal details)", "offline", None, ""),
+)
+
+
+def app_version() -> str:
+    """The installed package version, or the one in pyproject.toml when the app runs from a source checkout."""
+    from importlib import metadata
+
+    try:
+        return metadata.version("campus-secretary")
+    except metadata.PackageNotFoundError:
+        pass
+    try:
+        import tomllib
+
+        data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        return str(data["project"]["version"])
+    except (OSError, ValueError, KeyError):
+        return "unknown"
+
+
+def feature_table(selftest: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """One row per feature: what it needs, and whether THIS run's self-test exercised it.
+    `result` is passed / failed (the probe ran), skipped / not_run (it did not: `tested` is False) or
+    no_probe (this feature has no probe at all)."""
+    by_id = {p["id"]: p for p in (selftest or {}).get("probes", [])} if selftest and selftest.get("ran") else {}
+    rows = []
+    for key, title, needs, probe, covers in FEATURES:
+        if probe is None:
+            result, detail = "no_probe", ""
+        elif probe not in by_id:
+            result, detail = "not_run", ""
+        else:
+            result, detail = by_id[probe]["status"], by_id[probe].get("detail", "")
+        rows.append({"key": key, "title": title, "needs": needs, "needs_label": NEEDS_LABELS[needs],
+                     "probe": probe, "result": result, "tested": result in ("passed", "failed"),
+                     "detail": detail, "covers": covers})
+    return rows
+
+
+_RESULT_WORDS = {"passed": "tested, passed", "failed": "tested, FAILED", "skipped": "not tested (skipped)",
+                 "not_run": "not tested (self-test not run)", "no_probe": "not tested (no probe)"}
+
+
+# ---------------------------------------------------------------------------------------------------
 # 4. offline self-test [Simulated]
 # ---------------------------------------------------------------------------------------------------
 
@@ -257,8 +328,9 @@ def run_selftest(settings: Settings, *, now: datetime) -> dict[str, Any]:
     base: dict[str, Any] = {"label": SIMULATED, "ran": False, "probes": [], "passed": 0, "total": 0, "skipped": 0,
                             "attempted": None, "blocked": None}
     if seeder is None:
-        return {**base, "headline": "Self-test not run: the simulated data seeder (scripts/seed_sim_workstation.py) "
-                                    "is not available in this install."}
+        return {**base, "features": feature_table(None),
+                "headline": "Self-test not run: the simulated data seeder (scripts/seed_sim_workstation.py) "
+                            "is not available in this install."}
     tmp = Path(tempfile.mkdtemp(prefix="campus_privacy_selftest_"))
     try:
         db_path = tmp / "sim_selftest.db"
@@ -298,10 +370,12 @@ def run_selftest(settings: Settings, *, now: datetime) -> dict[str, Any]:
             headline += f" {skipped} skipped."
         if not control["blocked"]:
             headline += " WARNING: the control connection was NOT blocked, so these counts prove nothing."
-        return {"label": SIMULATED, "ran": True, "probes": results, "control": control, "passed": passed,
-                "total": len(ran),
-                "skipped": skipped, "attempted": total_attempts, "blocked": total_blocked, "headline": headline,
-                "ran_at": now.isoformat(timespec="seconds")}
+        out = {"label": SIMULATED, "ran": True, "probes": results, "control": control, "passed": passed,
+               "total": len(ran),
+               "skipped": skipped, "attempted": total_attempts, "blocked": total_blocked, "headline": headline,
+               "ran_at": now.isoformat(timespec="seconds")}
+        out["features"] = feature_table(out)
+        return out
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -373,6 +447,9 @@ def _probes(sim: Settings, db_path: Path, notes: Path, now: datetime) -> list[_P
         payload, _name, _media = mydata.export_bytes(data, now=now)
         if not inv["totals"] or not payload:
             raise RuntimeError("empty inventory or export")
+        locked = mydata.encrypt_export(payload, "selftest-password", categories=list(data["categories"]), now=now)
+        if mydata.decrypt_export(locked, "selftest-password") != payload:
+            raise RuntimeError("password-protected export did not open")
 
     def forms():
         import pymupdf
@@ -450,6 +527,9 @@ def data_at_rest(conn: sqlite3.Connection, settings: Settings) -> dict[str, Any]
             "where": "Everything is stored in data/ on this PC. The finance vault is a separate encrypted file."}
 
 
+_run_selftest = run_selftest
+
+
 def sites_section(conn: sqlite3.Connection, *, now: datetime, days: int) -> list[dict[str, Any]]:
     """Hosts each site's reader opened in the window (from the per-run audit rows: counts and host names
     only), plus the hosts it is allowed to open. [Real]: recorded on this PC."""
@@ -483,22 +563,29 @@ def sites_section(conn: sqlite3.Connection, *, now: datetime, days: int) -> list
 def build_privacy_report(conn: sqlite3.Connection, settings: Settings, *, now: datetime, run_selftest: bool = False,
                          days: int = 7, index_html: Path | None = None) -> dict[str, Any]:
     days = max(1, min(int(days), 90))
+    selftest = _run_selftest(settings, now=now) if run_selftest else None  # the flag shadows the function here
     return {
+        "app_version": app_version(),
         "generated_at": now.isoformat(timespec="seconds"),
+        "tested_at": selftest["ran_at"] if selftest and selftest.get("ran") else None,
         "days": days,
         "network": network_section(conn, now=now, days=days),
         "outbound_paths": outbound_paths(conn, settings),
         "outbound_blocks": _guard_blocks(conn, now=now, days=days),
         "sites": sites_section(conn, now=now, days=days),
         "static_checks": static_checks(conn, settings, index_html=index_html),
-        "selftest": run_selftest(settings, now=now) if run_selftest else None,
+        "selftest": selftest,
+        "features": feature_table(selftest),
         "data_at_rest": data_at_rest(conn, settings),
     }
 
 
 def render_markdown(report: dict[str, Any]) -> str:
     n = report["network"]
+    tested_at = report.get("tested_at")
     lines = [f"# Privacy report ({report['generated_at'][:10]})", "",
+             f"App version {report.get('app_version', 'unknown')}. Report made {report['generated_at']}. "
+             + (f"Self-test run {tested_at}." if tested_at else "Self-test not run."), "",
              f"## Network ledger {n['label']}, last {report['days']} days", "", n["headline"], ""]
     for c in n["categories"]:
         lines.append(f"- {c['title']}: {c['attempts']} attempts, {c['blocked']} blocked")
@@ -533,6 +620,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         if st.get("control"):
             c = st["control"]
             lines.append(f"- control: {c['title']}: {c['detail']}")
+    lines += ["", "## What each feature needs", "",
+              "| Feature | Needs | Self-test in this run |", "| --- | --- | --- |"]
+    for f in report.get("features", []):
+        note = f" {f['covers']}" if f.get("covers") and f["result"] in ("passed", "failed") else ""
+        extra = f" ({f['detail']})" if f.get("detail") else ""
+        lines.append(f"| {f['title']} | {f['needs_label']} | {_RESULT_WORDS[f['result']]}{extra}.{note} |")
     d = report["data_at_rest"]
     lines += ["", f"## Data at rest {d['label']}", "",
               f"{d['totals']['messages']} messages, {d['totals']['items']} items, {d['totals']['opportunities']} opportunities, "

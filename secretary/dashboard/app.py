@@ -6,6 +6,7 @@ address and the Host/Origin headers are loopback; the page loads nothing from th
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import ipaddress
 import json
@@ -36,7 +37,8 @@ from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
 from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
-from secretary import mydata, privacy_report, recipe_admin, requestlog, settings_edit, site_admin, timeline, undo
+from secretary import (explain, lessons, mydata, privacy_report, recipe_admin, requestlog, settings_edit, site_admin,
+                       timeline, undo)
 from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
@@ -171,6 +173,17 @@ class FixDatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     date_str: str = Field(..., max_length=10)
     time_str: str = Field(default="", max_length=5)
+
+
+class ExportPayload(BaseModel):
+    """Body of the My data export and its preview. `password` is used once to lock the file and is never stored,
+    logged or audited."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = False
+    categories: list[str] | None = None
+    encrypt: bool = False  # the page turns it on by default; the API keeps the old plain file unless asked
+    password: str | None = Field(default=None, repr=False, max_length=512)
 
 
 class ConfirmPayload(BaseModel):
@@ -481,6 +494,29 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/explain")
+    def api_explain(item_id: int | None = Query(None, ge=1), raw_item_id: int | None = Query(None, ge=1),
+                    aspect: str | None = Query(None, max_length=20),
+                    lang: str = Query("en", pattern="^(en|zh-HK)$")) -> dict[str, Any]:
+        """Why the agent decided what it did about one item or one skipped mail: fixed sentences from stored facts
+        (no model, nothing written). Read-only, so no guard_mutation. Titles and quotes in the answer are
+        untrusted: the page shows them with textContent."""
+        if (item_id is None) == (raw_item_id is None):
+            raise HTTPException(status_code=400, detail="Give item_id or raw_item_id.")
+        if aspect is not None and aspect not in explain.ASPECTS:
+            raise HTTPException(status_code=400, detail="Unknown aspect.")
+        conn = connect(db_path)
+        try:
+            if raw_item_id is not None:
+                e = explain.explain_skipped(conn, raw_item_id)
+            else:
+                e = explain.explain_item(conn, int(item_id or 0), now=_now(), tz=settings.tz, aspect=aspect)
+            if e.target_kind == "not_found":
+                raise HTTPException(status_code=404, detail=explain.not_found_text(lang))
+            return e.as_dict(lang)
+        finally:
+            conn.close()
+
     @app.get("/api/items/{item_id}/model-input")
     def api_item_model_input(item_id: int) -> dict[str, Any]:
         """What the local model was sent for this item's message, rebuilt with the agent's own prompt code
@@ -734,6 +770,33 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    def _export_inputs(body: "ExportPayload") -> tuple[list[str], str | None]:
+        try:
+            chosen = mydata.resolve_categories(body.categories)
+            return chosen, (mydata.check_password(body.password) if body.encrypt else None)
+        except mydata.ExportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/my-data/export/preview", dependencies=[Depends(guard_mutation)])
+    def api_my_data_export_preview(body: ExportPayload) -> dict[str, Any]:
+        """What the file would hold (counts per table, whether personal details are in it) before it is made.
+        Makes no file; the password is not needed here."""
+        _no_my_data_in_sandbox()
+        try:
+            chosen = mydata.resolve_categories(body.categories)
+        except mydata.ExportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        vault = chat_service.open_vault()
+        conn = connect(db_path)
+        try:
+            data = mydata.build_export(conn, settings, vault, now=_now(), categories=chosen)
+            manifest = mydata.export_manifest(data)
+            manifest["vault_closed"] = "finance_vault" in chosen and vault is None
+            return manifest
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
     # ---------------- Sites (docs/PORTAL_READER_SPEC.md section 3) ----------------
     def _no_sites_in_sandbox() -> None:
         if sandbox_public:
@@ -950,20 +1013,23 @@ def create_dashboard_app(
             conn.close()
 
     @app.post("/api/my-data/export", dependencies=[Depends(guard_mutation)])
-    def api_my_data_export(body: ConfirmPayload) -> Response:
-        """One file with everything stored about you, from both databases. The file holds your personal
-        details in the clear, so it needs an explicit confirm; the action row keeps counts only."""
+    def api_my_data_export(body: ExportPayload) -> Response:
+        """One file with what you chose from both databases. The file holds your personal details in the clear
+        unless you lock it with a password (the default in the page), so it needs an explicit confirm; the
+        action row keeps counts only."""
         _no_my_data_in_sandbox()
         if not body.confirm:
             raise HTTPException(status_code=400, detail="Confirm first: the file holds your personal details.")
+        chosen, password = _export_inputs(body)
         now = _now()
         vault = chat_service.open_vault()
         conn = connect(db_path)
         try:
-            data = mydata.build_export(conn, settings, vault, now=now)
-            payload, filename, media = mydata.export_bytes(data, now=now)
+            data = mydata.build_export(conn, settings, vault, now=now, categories=chosen)
+            payload, filename, media = mydata.make_export_file(data, now=now, password=password)
             mydata.record_export(conn, size=len(payload), zipped=filename.endswith(".zip"),
-                                 counts=mydata.export_row_counts(data), now=now)
+                                 counts=mydata.export_row_counts(data), now=now,
+                                 encrypted=password is not None, categories=chosen)
         finally:
             conn.close()
             if vault is not None:
@@ -984,6 +1050,17 @@ def create_dashboard_app(
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/octet-stream":
             raise HTTPException(status_code=415, detail="Send the file as application/octet-stream.")
 
+    def _restore_password(request: Request) -> str | None:
+        """The password for a protected file, as base64 of its UTF-8 text in a header (a header holds only latin-1,
+        and it stays out of every URL and JSON body). Used for this request only."""
+        raw = request.headers.get("x-export-password-b64")
+        if not raw:
+            return None
+        try:
+            return base64.b64decode(raw, validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="The password could not be read.") from exc
+
     async def _restore_body(request: Request) -> bytes:
         _no_my_data_in_sandbox()
         declared = request.headers.get("content-length")
@@ -999,13 +1076,14 @@ def create_dashboard_app(
     @app.post("/api/my-data/restore/preview", dependencies=[Depends(guard_upload)])
     async def api_my_data_restore_preview(request: Request) -> dict[str, Any]:
         data = await _restore_body(request)
+        password = _restore_password(request)
 
         def work() -> dict[str, Any]:
             vault = chat_service.open_vault()
             conn = connect(db_path)
             try:
                 try:
-                    plan = mydata.plan_restore(conn, data, vault=vault)
+                    plan = mydata.plan_restore(conn, data, vault=vault, password=password)
                 except mydata.RestoreError as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
                 proposal = approval_broker.propose(
@@ -1023,6 +1101,7 @@ def create_dashboard_app(
     @app.post("/api/my-data/restore", dependencies=[Depends(guard_upload)])
     async def api_my_data_restore(request: Request) -> dict[str, Any]:
         data = await _restore_body(request)
+        password = _restore_password(request)
         sha = hashlib.sha256(data).hexdigest()
         try:
             approval_broker.verify_and_consume(
@@ -1040,7 +1119,8 @@ def create_dashboard_app(
             conn = connect(db_path)
             try:
                 try:
-                    return mydata.execute_restore(conn, vault, data, expected_sha256=sha, now=_now())
+                    return mydata.execute_restore(conn, vault, data, expected_sha256=sha, now=_now(),
+                                                  password=password)
                 except mydata.RestoreError as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
             finally:
@@ -1139,6 +1219,36 @@ def create_dashboard_app(
             if done is None:
                 raise HTTPException(status_code=404, detail="No open warning for that message.")
             return {"ok": True, "message": "Marked as fine. Its items are no longer held back.", **done}
+        finally:
+            conn.close()
+
+    @app.get("/api/lessons")
+    def api_lessons() -> dict[str, Any]:
+        """What the agent learned from your corrections (docs/EXPLAIN_CORRECT_SPEC.md B3), one plain line each.
+        The sender and subject came from mail: the page shows them with textContent only."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            return {"lessons": [{"id": r["id"], "kind": r["kind"], "created_at": r["created_at"],
+                                 "text": lessons.describe(r)} for r in lessons.list_lessons(conn)]}
+        finally:
+            conn.close()
+
+    @app.post("/api/lessons/{lesson_id}/remove", dependencies=[Depends(guard_mutation)])
+    def api_lesson_remove(lesson_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """Switch one lesson off. Undoable from the timeline; a sender lesson also leaves the keep or skip list."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "forget_lesson", now=_now())
+            if not lessons.remove(conn, lesson_id, now=_now()):
+                raise HTTPException(status_code=404, detail="That lesson is not active.")
+            from secretary.pipeline.collect import requeue_after_prefs_change
+
+            requeue_after_prefs_change(conn, now=_now(), use_model=settings.llm_triage)
+            return {"ok": True, "message": f"Forgot lesson #{lesson_id}."}
         finally:
             conn.close()
 

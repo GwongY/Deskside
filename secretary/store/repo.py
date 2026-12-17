@@ -121,16 +121,19 @@ def non_noise_items_for_raw(conn: sqlite3.Connection, raw_item_id: int) -> list[
     ).fetchall()
 
 
-def mark_filtered(conn: sqlite3.Connection, raw_item_id: int, reason: str, *, commit: bool = True) -> None:
-    """Skipped by the promo filter: never sent to the LLM, but kept so /skipped can show it."""
-    conn.execute("UPDATE raw_item SET filtered_reason = ? WHERE id = ?", (reason[:80], raw_item_id))
+def mark_filtered(conn: sqlite3.Connection, raw_item_id: int, reason: str, *, commit: bool = True,
+                  detail: str | None = None) -> None:
+    """Skipped by the promo filter: never sent to the LLM, but kept so /skipped can show it.
+    `detail` is the local model's triage reason: untrusted text (it read the mail), shown only as a quote."""
+    conn.execute("UPDATE raw_item SET filtered_reason = ?, filtered_detail = ? WHERE id = ?",
+                 (reason[:80], (detail or "").strip()[:120] or None, raw_item_id))
     if commit:
         conn.commit()
 
 
 def clear_filtered(conn: sqlite3.Connection, raw_item_ids: list[int]) -> None:
     """Send skipped mail back to the queue: the next collect extracts it."""
-    conn.executemany("UPDATE raw_item SET filtered_reason = NULL WHERE id = ?", [(i,) for i in raw_item_ids])
+    conn.executemany("UPDATE raw_item SET filtered_reason = NULL, filtered_detail = NULL WHERE id = ?", [(i,) for i in raw_item_ids])
     conn.commit()
 
 
@@ -149,7 +152,7 @@ def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = Non
 def skipped_for_review(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict]:
     """Recent skipped mail for the owner's 'why was this skipped?' review (short preview only)."""
     rows = conn.execute(
-        """SELECT r.id, r.title, r.fetched_at, r.filtered_reason, r.body_text, s.kind AS kind, s.name AS source_name,
+        """SELECT r.id, r.title, r.fetched_at, r.filtered_reason, r.filtered_detail, r.body_text, s.kind AS kind, s.name AS source_name,
                   t.verdict AS verdict
            FROM raw_item r JOIN source s ON s.id = r.source_id
            LEFT JOIN triage_label t ON t.raw_item_id = r.id
@@ -159,12 +162,13 @@ def skipped_for_review(conn: sqlite3.Connection, *, limit: int = 50) -> list[dic
     ).fetchall()
     return [{"id": int(r["id"]), "title": r["title"], "sender": (r["source_name"].split(":", 1)[-1] if r["kind"] == "outlook" else None),
              "fetched_at": r["fetched_at"], "kind": r["kind"],
-             "filtered_reason": r["filtered_reason"],
+             "filtered_reason": r["filtered_reason"], "filtered_detail": r["filtered_detail"],
              "preview": " ".join((r["body_text"] or "").split())[:200],
              "verdict": r["verdict"]} for r in rows]
 
 
-def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now: datetime) -> None:
+def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now: datetime,
+               extra: dict | None = None) -> None:
     """Owner's verdict on one skipped mail (a re-label replaces the earlier one).
 
     wrong_skip also sends the mail back to the queue so the next collect extracts it.
@@ -185,8 +189,8 @@ def label_skip(conn: sqlite3.Connection, raw_item_id: int, verdict: str, *, now:
         (raw_item_id, verdict, reason, utc_iso(now)),
     )
     if verdict == "wrong_skip" and row["filtered_reason"] is not None:
-        conn.execute("UPDATE raw_item SET filtered_reason = NULL WHERE id = ?", (raw_item_id,))
-    audit(conn, "owner", f"triage_{verdict}", {"raw_item_id": raw_item_id, "reason": reason},
+        conn.execute("UPDATE raw_item SET filtered_reason = NULL, filtered_detail = NULL WHERE id = ?", (raw_item_id,))
+    audit(conn, "owner", f"triage_{verdict}", {"raw_item_id": raw_item_id, "reason": reason, **(extra or {})},
           now=now, commit=False)
     conn.commit()
 
@@ -832,7 +836,7 @@ def recent_dead_letters(conn: sqlite3.Connection, *, limit: int = 30) -> list[sq
 def retry_dead_letter(conn: sqlite3.Connection, raw_item_id: int) -> bool:
     """Re-queue a raw_item so the next collect retries it."""
     cur = conn.execute(
-        "UPDATE raw_item SET extracted_at = NULL, filtered_reason = NULL WHERE id = ?",
+        "UPDATE raw_item SET extracted_at = NULL, filtered_reason = NULL, filtered_detail = NULL WHERE id = ?",
         (raw_item_id,),
     )
     conn.commit()

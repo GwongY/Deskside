@@ -19,6 +19,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from secretary.llm.client import JsonLLM
+from secretary.pipeline import lesson_prompt
 from secretary.prefs import Interests
 from secretary.safety.untrusted import UNTRUSTED_RULES, wrap_untrusted
 from secretary.textutil import longest_prefix_within
@@ -86,19 +87,24 @@ def _owner_block(interests: Interests, profile: dict[str, str]) -> str:
 
 
 def build_triage_messages(*, sender: str, title: str, body: str, interests: Interests,
-                          profile: dict[str, str] | None = None) -> list[tuple[str, str]]:
+                          profile: dict[str, str] | None = None,
+                          lessons: list[lesson_prompt.LessonExample] | None = None) -> list[tuple[str, str]]:
     """[(system, user)] sent to the model for one mail. Pure; `triage_mail` calls this same function.
-    The random untrusted tag differs on every call."""
+    The random untrusted tag differs on every call. `lessons` (approved examples) go in the USER message as their
+    own untrusted block, never in the system prompt."""
     body = body.strip()
     preview = body[:longest_prefix_within(body, PREVIEW_TOKENS)]
-    return [(SYSTEM.format(owner=_owner_block(interests, profile or {})),
-             wrap_untrusted(f"From: {sender}\nSubject: {title}\n\n{preview}", f"outlook:{sender}"))]
+    user = wrap_untrusted(f"From: {sender}\nSubject: {title}\n\n{preview}", f"outlook:{sender}")
+    if block := lesson_prompt.render_block(lessons, (lesson_prompt.TRIAGE_KIND,), sender):
+        user = user + "\n\n" + block
+    return [(SYSTEM.format(owner=_owner_block(interests, profile or {})), user)]
 
 
 def triage_mail(llm: JsonLLM, *, sender: str, title: str, body: str, interests: Interests,
-                profile: dict[str, str] | None = None) -> TriageDecision:
+                profile: dict[str, str] | None = None,
+                lessons: list[lesson_prompt.LessonExample] | None = None) -> TriageDecision:
     ((system, user),) = build_triage_messages(sender=sender, title=title, body=body, interests=interests,
-                                              profile=profile)
+                                              profile=profile, lessons=lessons)
     decision = llm.complete_json(system=system, user=user, schema=TriageDecision, step="triage", max_tokens=200)
     return TriageDecision(bucket=decision.bucket, reason=decision.reason.strip()[:120])
 

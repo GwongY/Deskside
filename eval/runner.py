@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import json
+import sqlite3
 import statistics
 import tempfile
 import time
@@ -132,6 +133,84 @@ def real_log_rows(path: Path = REAL_LOG_PATH) -> int:
         return 0
     with path.open(encoding="utf-8", newline="") as f:
         return max(sum(1 for _ in csv.reader(f)) - 1, 0)
+
+
+# ---------------------------------------------------------------- real corrections (docs/EXPLAIN_CORRECT_SPEC.md B4)
+
+MIN_LABELS = 20   # fewer owner labels than this and a rate would mislead: the report says "not enough labels"
+MIN_LESSONS = 5   # the repeat-mistake rate needs at least this many saved lessons
+
+
+def corrections_metrics(db_path: Path | str | None) -> dict | None:
+    """Triage precision and recall and the repeat-mistake rate, from the OWNER'S real data only.
+
+    Opened read-only. Only mail marked `real` from a mail source (never a simulated copy or a planted decoy) counts.
+    A rate under its threshold is None, which the report prints as "not enough labels". Returns None when there is
+    no database or it has no correction tables yet. Every number is a count read from the owner's own labels."""
+    if db_path is None or not Path(db_path).exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return None
+    real = "r.label = 'real' AND s.kind = 'outlook'"
+    try:
+        verdicts = {r["verdict"]: int(r["n"]) for r in conn.execute(
+            f"""SELECT t.verdict, COUNT(*) AS n FROM triage_label t JOIN raw_item r ON r.id = t.raw_item_id
+                JOIN source s ON s.id = r.source_id WHERE {real} GROUP BY t.verdict""")}
+        missed = int(conn.execute(
+            f"""SELECT COUNT(*) FROM correction c JOIN raw_item r ON r.id = c.raw_item_id JOIN source s ON s.id = r.source_id
+                WHERE c.kind = 'should_skip' AND c.undone_at IS NULL AND {real}""").fetchone()[0])
+        lessons = conn.execute(
+            f"""SELECT l.id, l.created_at, c.kind AS ckind, c.sender AS csender FROM lesson l
+                JOIN correction c ON c.id = l.correction_id JOIN raw_item r ON r.id = c.raw_item_id
+                JOIN source s ON s.id = r.source_id WHERE {real} ORDER BY l.id""").fetchall()
+        later = repeats = 0
+        for les in lessons:
+            if not les["csender"]:
+                continue
+            later += int(conn.execute(
+                """SELECT COUNT(*) FROM raw_item r JOIN source s ON s.id = r.source_id
+                   WHERE s.kind = 'outlook' AND r.label = 'real' AND r.fetched_at > ?
+                     AND lower(trim(substr(s.name, instr(s.name, ':') + 1))) = ?""",
+                (les["created_at"], les["csender"])).fetchone()[0])
+            repeats += int(conn.execute(
+                "SELECT COUNT(*) FROM correction WHERE kind = ? AND sender = ? AND ts > ? AND undone_at IS NULL",
+                (les["ckind"], les["csender"], les["created_at"])).fetchone()[0])
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    right, wrong = verdicts.get("correct_skip", 0), verdicts.get("wrong_skip", 0)
+    return {
+        "correct_skip": right, "wrong_skip": wrong, "should_skip": missed,
+        "labels": right + wrong, "recall_labels": right + missed,
+        "precision": right / (right + wrong) if right + wrong >= MIN_LABELS else None,
+        "recall": right / (right + missed) if right + missed >= MIN_LABELS else None,
+        "lessons": len(lessons), "later_mail": later, "repeats": repeats,
+        "repeat_rate": repeats / later if len(lessons) >= MIN_LESSONS and later else None,
+        "min_labels": MIN_LABELS, "min_lessons": MIN_LESSONS,
+    }
+
+
+def _corrections_lines(c: dict | None) -> list[str]:
+    if c is None:
+        return ["- Corrections: no owner database with correction tables yet, so no [Real] corrections numbers."]
+    out = [f"- Skip verdicts you gave on real mail: **{c['labels']}** ({c['correct_skip']} right to skip, "
+           f"{c['wrong_skip']} should have been kept); **{c['should_skip']}** mail you said should have been skipped."]
+    out.append("- Triage precision [Real]: " + (
+        f"**{_fmt_rate(c['precision'])}** ({c['correct_skip']}/{c['labels']})" if c["precision"] is not None
+        else f"not enough labels ({c['labels']} of {c['min_labels']})"))
+    out.append("- Triage recall [Real]: " + (
+        f"**{_fmt_rate(c['recall'])}** ({c['correct_skip']}/{c['recall_labels']})" if c["recall"] is not None
+        else f"not enough labels ({c['recall_labels']} of {c['min_labels']})"))
+    out.append("- Repeat-mistake rate after a saved lesson [Real]: " + (
+        f"**{_fmt_rate(c['repeat_rate'])}** ({c['repeats']} of {c['later_mail']} later mails from the same sender)"
+        if c["repeat_rate"] is not None else
+        f"not enough labels ({c['lessons']} saved lessons, {c['min_lessons']} needed"
+        + ("" if c["later_mail"] or c["lessons"] < c["min_lessons"] else "; no later mail from those senders yet") + ")"))
+    return out
 
 
 # ---------------------------------------------------------------- benchmarks
@@ -296,7 +375,7 @@ def _fmt_rate(v: float | None) -> str:
 
 def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: dict | None,
                   stab: dict | None, show: dict, model: str, real_rows: int, ran_at: datetime,
-                  real_review: dict | None = None) -> str:
+                  real_review: dict | None = None, corrections: dict | None = None) -> str:
     target = lambda m: (f"≥ {m.target:.0%}" if m.unit == "%" else f"≤ {m.target:.0f} s") \
         if m.higher_is_better or m.unit == "s" else f"≤ {m.target}"  # noqa: E731
     lines = [
@@ -397,12 +476,13 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
         ]
     else:
         lines.append("- `eval/real_review.csv`: no reviewed real Outlook mails yet (run `python -m eval.review_real`).")
+    lines += _corrections_lines(corrections)
     lines.append("")
     return "\n".join(lines)
 
 
 def run_eval_suite(llm: JsonLLM | None, settings: Settings, *, runs: int = 5,
-                   report_path: Path | None = REPORT_PATH, progress=print) -> dict:
+                   report_path: Path | None = REPORT_PATH, progress=print, db_path: Path | None = None) -> dict:
     """llm=None runs only the offline parts (promo filter, showcase)."""
     promo = benchmark_promo()
     show = benchmark_showcase()
@@ -417,10 +497,11 @@ def run_eval_suite(llm: JsonLLM | None, settings: Settings, *, runs: int = 5,
             stab = benchmark_stability(llm, runs=runs, tz=settings.tz, progress=progress)
     metrics = build_metrics(promo, ext, inj, stab, show)
     real_review = summarize_real_review(REAL_REVIEW_PATH)
+    corrections = corrections_metrics(db_path if db_path is not None else settings.db_path)
     if report_path is not None:
         report_path.write_text(render_report(
             metrics=metrics, promo=promo, ext=ext, inj=inj, stab=stab, show=show,
             model=settings.llm_model, real_rows=real_log_rows(),
-            ran_at=datetime.now(settings.tz), real_review=real_review), encoding="utf-8")
+            ran_at=datetime.now(settings.tz), real_review=real_review, corrections=corrections), encoding="utf-8")
     return {"metrics": metrics, "promo": promo, "extraction": ext, "injection": inj,
-            "stability": stab, "showcase": show, "real_review": real_review}
+            "stability": stab, "showcase": show, "real_review": real_review, "corrections": corrections}

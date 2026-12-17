@@ -20,7 +20,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from secretary import logs_view, mydata, recipe_admin, requestlog, settings_edit, site_admin, timeline, undo
+from secretary import (corrections, explain, lessons, logs_view, mydata, recipe_admin, requestlog, settings_edit,
+                       site_admin, timeline, undo)
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS,
     ADMIN_CHANGE_INTENTS,
@@ -81,6 +82,10 @@ from secretary.chat.intents import (
     SearchMemoryIntent,
     SendEmailIntent,
     SetEffortIntent,
+    ExplainDecisionIntent,
+    CorrectionIntent,
+    ForgetLessonIntent,
+    ShowLessonsIntent,
     ShowAuditIntent,
     ShowDigestIntent,
     ShowOpportunityIntent,
@@ -97,7 +102,10 @@ from secretary.chat.intents import (
     build_intent_router_system_prompt,
     detect_ask_notes,
     detect_check_message_request,
+    detect_correction,
+    detect_lesson_request,
     detect_discord_detail,
+    detect_explain_request,
     detect_forget_request,
     detect_personal_detail_statement,
     detect_resolve_conflict,
@@ -156,7 +164,7 @@ _IntentName = Literal[
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
-    "check_message", "ask_notes", "show_settings", "show_logs", "show_grades", "list_sites",
+    "check_message", "ask_notes", "explain_decision", "show_settings", "show_logs", "show_grades", "list_sites",
 ]
 
 
@@ -195,6 +203,7 @@ class FlatIntentCall(BaseModel):
     profile_value: str | None = None
     profile_add: bool = False
     question: str | None = None
+    explain_aspect: Literal["skipped", "type", "urgent", "opportunity", "warning", "suspicious"] | None = None
     tone: Literal["polite", "concise", "formal"] = "polite"
     finance_focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = "overview"
     setting_name: str | None = None  # show_settings: the setting the owner named (reads only)
@@ -256,6 +265,9 @@ class FlatIntentCall(BaseModel):
         elif self.intent == "show_timeline":
             parsed = ShowTimelineIntent(days=self.timeline_days if (
                 isinstance(self.timeline_days, int) and 1 <= self.timeline_days <= 90) else 1)
+        elif self.intent == "explain_decision":  # read-only: fixed sentences from stored facts, no state change
+            parsed = ExplainDecisionIntent(item_id=self.item_id, title_hint=hint, aspect=self.explain_aspect,
+                                           reply_language=self.reply_language)
         elif self.intent == "check_message":
             # no text field on purpose: a pasted message is read by code before routing, never by the model
             parsed = CheckMessageIntent(item_id=self.item_id, reply_language=self.reply_language)
@@ -792,6 +804,19 @@ class UnifiedChatService:
 
     async def _route_intent(self, user_text: str) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        if not detect_injection(user_text):
+            # "why did you skip the IAEE mail?": a short question read by code. It runs before the model router and
+            # before the check-message rule (so "why is this mail phishing?" is explained, not re-scanned); a
+            # provenance question ("why is the lab due Friday?") has no explain shape and still goes to show_audit.
+            explain_req = detect_explain_request(user_text)
+            if explain_req is not None:
+                return IntentEnvelope(parsed=explain_req, reply_language=explain_req.reply_language, confidence=1.0)
+            # "you should have kept it" / "this is spam": a correction is built here from the owner's own words and
+            # never from model output (the model's intent list has no correction, and one that appears is dropped).
+            for detector in (detect_lesson_request, detect_correction):
+                found = detector(user_text)
+                if found is not None:
+                    return IntentEnvelope(parsed=found, reply_language=found.reply_language, confidence=1.0)
         check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
         if check is not None:
             return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
@@ -846,6 +871,8 @@ class UnifiedChatService:
             # a settings or site change the code did not read from the owner's own words: never staged
             envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=MODEL_CHANGE_REFUSAL),
                                       reply_language=lang, confidence=1.0)
+        elif isinstance(envelope.parsed, (CorrectionIntent, ForgetLessonIntent, ShowLessonsIntent)):
+            envelope = _heuristic_route(user_text)  # only the owner's own words may correct or forget
         if isinstance(envelope.parsed, ResolveConflictIntent):
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
         if isinstance(envelope.parsed, UpdateProfileIntent):
@@ -1741,6 +1768,34 @@ class UnifiedChatService:
                 # provenance in plain words first, then any disagreeing sources, then the hash chain
                 return self._text_result(commands.cmd_audit(conn, iid, tz=self.settings.tz), "audit")
 
+            if isinstance(intent_obj, ExplainDecisionIntent):
+                return self._explain_decision(conn, intent_obj, now)
+
+            if isinstance(intent_obj, CorrectionIntent):
+                return self._correct(conn, intent_obj, now)
+
+            if isinstance(intent_obj, ShowLessonsIntent):
+                text = lessons.list_text(conn, intent_obj.reply_language)
+                count = len(lessons.list_lessons(conn))
+                minimal = (f"我記住咗 {count} 個教訓。請打開桌面版睇。" if intent_obj.reply_language == "zh-HK"
+                           else f"I have {count} lesson(s). Open the desktop app to see them.")
+                return IntentExecutionResult(
+                    summary_text=text, card_tool_name="render_status_pill",
+                    card_payload={"action": "lessons", "message": text, "minimal_message": minimal,
+                                  "discord_message": phishing.defang_text(text)})
+
+            if isinstance(intent_obj, ForgetLessonIntent):
+                zh = intent_obj.reply_language == "zh-HK"
+                if lessons.remove(conn, intent_obj.lesson_id, now=now):
+                    from secretary.pipeline.collect import requeue_after_prefs_change
+                    requeue_after_prefs_change(conn, now=now, use_model=self.settings.llm_triage)
+                    text = (f"好，我忘記咗教訓 #{intent_obj.lesson_id}。想還原就講「undo」。" if zh else
+                            f'Done: I forgot lesson #{intent_obj.lesson_id}. Say "undo" to bring it back.')
+                else:
+                    text = (f"我搵唔到教訓 #{intent_obj.lesson_id}。" if zh else
+                            f"I have no active lesson #{intent_obj.lesson_id}.")
+                return self._text_result(text, "lessons")
+
             if isinstance(intent_obj, ResolveConflictIntent):
                 return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
 
@@ -2029,6 +2084,58 @@ class UnifiedChatService:
                 "pdf_base64": base64.b64encode(filled).decode("ascii"),
                 "message": form_fill.FILLED_MESSAGE}
 
+    def _explain_decision(self, conn: sqlite3.Connection, intent: ExplainDecisionIntent,
+                          now: datetime) -> IntentExecutionResult:
+        """T0: why the agent decided what it did, from stored facts (secretary/explain.py, no model).
+        Titles and quotes are untrusted: `message` is for the page (textContent); `discord_message` is defanged;
+        `minimal_message` names the rule only (Discord minimal detail)."""
+        lang = intent.reply_language
+        cands = explain.find_candidates(conn, intent.title_hint, intent.item_id, aspect=intent.aspect)
+        zh = lang == "zh-HK"
+        if not cands:
+            text = explain.not_found_text(lang)
+            return self._explain_result(text, text, text)
+        if len(cands) > 1:
+            head = "我搵到幾個，你指邊個？" if zh else "I found several. Which one do you mean?"
+            def line(c: explain.Candidate, safe: bool) -> str:
+                label = ("skipped mail" if c[0] == "skipped_mail" else "item") + f" #{c[1]}"
+                title = phishing.defang_text(c[2]) if safe else c[2]
+                return f"- {label}: “{title}”"
+            tail = ("講「點解 skip 咗 #編號」就得。" if zh else 'Say for example "why did you skip #' + str(cands[0][1]) + '".')
+            minimal = ("有幾個符合，請打開桌面版揀。" if zh else "Several match. Open the desktop app to choose.")
+            return self._explain_result("\n".join([head, *(line(c, False) for c in cands), tail]),
+                                        "\n".join([head, *(line(c, True) for c in cands), tail]), minimal)
+        e = explain.explain_candidate(conn, cands[0], now=now, tz=self.settings.tz, aspect=intent.aspect)
+        if e.target_kind == "not_found" or e.target_id is None:
+            text = explain.not_found_text(lang)
+            return self._explain_result(text, text, text)
+        explain.remember(conn, e.target_kind, e.target_id, now=now)
+        return self._explain_result(explain.explanation_text(e, lang=lang, hint=True),
+                                    explain.explanation_text(e, lang=lang, safe=True, hint=True),
+                                    explain.explanation_text(e, lang=lang, minimal=True))
+
+    def _correct(self, conn: sqlite3.Connection, intent: CorrectionIntent, now: datetime) -> IntentExecutionResult:
+        """T1: one correction about one message (secretary/corrections.py). If it makes a lesson worth asking about,
+        `offer` carries it and the AG-UI router signs a card; nothing is saved until the owner approves that card."""
+        out = corrections.apply(conn, intent, now=now, own=corrections.own_addresses(self.settings, conn))
+        offer = None
+        if out.offer is not None and out.correction_id is not None:
+            lang = intent.reply_language
+            offer = {"correction_id": out.correction_id, "arguments": out.offer.args(),
+                     "question": out.offer.question(lang), "diff_summary": out.offer.diff_summary(lang)}
+        return IntentExecutionResult(
+            summary_text=out.message, card_tool_name="render_status_pill",
+            card_payload={"action": "correction", "message": out.message, "discord_message": out.discord_message,
+                          "minimal_message": out.minimal_message, "correction_id": out.correction_id},
+            offer=offer)
+
+    @staticmethod
+    def _explain_result(message: str, discord_message: str, minimal_message: str) -> IntentExecutionResult:
+        return IntentExecutionResult(summary_text=message, card_tool_name="render_status_pill",
+                                     card_payload={"action": "explain", "message": message,
+                                                   "discord_message": discord_message,
+                                                   "minimal_message": minimal_message})
+
     def _lead_item(self, conn: sqlite3.Connection, title_hint: str | None) -> int | None:
         """The item a "why is this due ...?" question is about. If several sources disagree about the
         task, the one the agent trusts most (highest authority, then lowest id): the card lists the rest."""
@@ -2181,6 +2288,14 @@ class UnifiedChatService:
         now = self._now()
         conn = connect(self.db_path)
         try:
+            if action_type == "save_lesson":  # the card was signed over {kind, value}; save recomputes and compares
+                ok, lid, msg = lessons.save(conn, tid, str(arguments.get("kind") or ""), str(arguments.get("value") or ""),
+                                            now=now, own_addresses=corrections.own_addresses(self.settings, conn))
+                if ok:
+                    from secretary.pipeline.collect import requeue_after_prefs_change
+                    requeue_after_prefs_change(conn, now=now, use_model=self.settings.llm_triage)
+                return {"ok": ok, "lesson_id": lid, "correction_id": tid, "message": msg}
+
             if action_type == "stage_draft":
                 draft = commands.cmd_draft(conn, tid, now=now, tz=self.settings.tz)
                 question = str(arguments.get("question") or "").strip()

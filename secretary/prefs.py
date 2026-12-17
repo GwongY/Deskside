@@ -27,6 +27,12 @@ MAX_TERM_LEN = 40
 class Interests:
     keep: tuple[str, ...] = ()  # always keep mail/items mentioning these, even if they look like promo
     skip: tuple[str, ...] = ()  # never show mail/items mentioning these (unless a keep term also matches)
+    # Whole senders, from lessons the owner approved (docs/EXPLAIN_CORRECT_SPEC.md B3). Casefolded names.
+    keep_senders: tuple[str, ...] = ()
+    skip_senders: tuple[str, ...] = ()
+
+
+MAX_SENDERS = 50
 
 
 def _clean_terms(raw: str | list[str]) -> list[str]:
@@ -39,14 +45,24 @@ def _clean_terms(raw: str | list[str]) -> list[str]:
     return out
 
 
+def sender_key(sender: str) -> str:
+    """How a sender is stored and compared: trimmed and casefolded (the same key sender muting uses)."""
+    return " ".join((sender or "").split()).casefold()
+
+
 def load_interests(conn: sqlite3.Connection) -> Interests:
     data = json.loads(repo.get_setting(conn, "interests", "{}") or "{}")
-    return Interests(keep=tuple(data.get("keep", [])), skip=tuple(data.get("skip", [])))
+    return Interests(keep=tuple(data.get("keep", [])), skip=tuple(data.get("skip", [])),
+                     keep_senders=tuple(data.get("keep_senders", [])), skip_senders=tuple(data.get("skip_senders", [])))
 
 
 def save_interests(conn: sqlite3.Connection, interests: Interests) -> None:
-    repo.set_setting(conn, "interests", json.dumps(
-        {"keep": list(interests.keep), "skip": list(interests.skip)}, ensure_ascii=False))
+    data: dict[str, list[str]] = {"keep": list(interests.keep), "skip": list(interests.skip)}
+    if interests.keep_senders:  # written only when used, so the stored setting of older installs is unchanged
+        data["keep_senders"] = list(interests.keep_senders)
+    if interests.skip_senders:
+        data["skip_senders"] = list(interests.skip_senders)
+    repo.set_setting(conn, "interests", json.dumps(data, ensure_ascii=False))
 
 
 def update_interests(conn: sqlite3.Connection, *, keep: str = "", skip: str = "",
@@ -65,9 +81,34 @@ def update_interests(conn: sqlite3.Connection, *, keep: str = "", skip: str = ""
         k = [x for x in k if x != t]
         if t not in s:
             s.append(t)
-    new = Interests(keep=tuple(k[:MAX_TERMS]), skip=tuple(s[:MAX_TERMS]))
+    new = Interests(keep=tuple(k[:MAX_TERMS]), skip=tuple(s[:MAX_TERMS]),
+                    keep_senders=cur.keep_senders, skip_senders=cur.skip_senders)
     save_interests(conn, new)
     return new
+
+
+def set_sender_rule(conn: sqlite3.Connection, sender: str, rule: str | None) -> Interests:
+    """Put one sender on the keep list ('keep'), the skip list ('skip') or on neither (None). A sender is on at
+    most one list. The caller checks `can_add_sender` first. Returns the saved lists."""
+    key = sender_key(sender)
+    cur = load_interests(conn)
+    keep = [x for x in cur.keep_senders if x != key]
+    skip = [x for x in cur.skip_senders if x != key]
+    if key and rule == "keep":
+        keep.append(key)
+    elif key and rule == "skip":
+        skip.append(key)
+    new = Interests(keep=cur.keep, skip=cur.skip, keep_senders=tuple(keep[:MAX_SENDERS]),
+                    skip_senders=tuple(skip[:MAX_SENDERS]))
+    save_interests(conn, new)
+    return new
+
+
+def can_add_sender(conn: sqlite3.Connection, sender: str, rule: str) -> bool:
+    """False when the sender list for `rule` already has 50 senders and does not hold this one."""
+    cur = load_interests(conn)
+    lst = cur.keep_senders if rule == "keep" else cur.skip_senders
+    return sender_key(sender) in lst or len(lst) < MAX_SENDERS
 
 
 _ASCII_ALNUM = re.compile(r"[a-z0-9]")
