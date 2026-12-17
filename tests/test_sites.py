@@ -468,6 +468,16 @@ def test_dashboard_adds_a_site_by_url_or_preset_without_an_approval_card(tmp_pat
         c.close()
 
 
+def test_dashboard_site_add_can_be_undone(tmp_path):
+    client, settings = _client(tmp_path)
+    r = client.post("/api/sites", json={"name": "eStudent", "start_url": "https://www.polyu.edu.hk/estudent"},
+                    headers=HDR)
+    uid = r.json()["undo_id"]
+    assert uid
+    assert client.post(f"/api/timeline/undo/{uid}", json={"confirm": True}, headers=HDR).status_code == 200
+    assert [s["name"] for s in client.get("/api/sites").json()["sites"]] == ["Canvas", "Blackboard"]
+
+
 def test_dashboard_refuses_bad_sites_and_cross_site_posts(tmp_path):
     client, _ = _client(tmp_path)
     assert client.post("/api/sites", json={"name": "X", "start_url": "http://x.example.edu"}, headers=HDR).status_code == 400

@@ -28,7 +28,7 @@ from secretary.store import repo
 WINDOW = timedelta(days=7)
 CHAT_WINDOW = timedelta(minutes=10)
 KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mute", "prefs_change", "profile_edit",
-         "mail_warning_dismiss", "effort", "study_block_status", "setting_change", "site_change")
+         "mail_warning_dismiss", "effort", "study_block_status", "setting_change", "site_change", "site_add")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -118,6 +118,11 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
     if kind == "site_change":
         row = conn.execute(f"SELECT {', '.join(_SITE_COLS)} FROM site WHERE id = ?", (int(ref["site_id"]),)).fetchone()
         return None if row is None else {"site_id": int(ref["site_id"]), **{c: row[c] for c in _SITE_COLS}}
+    if kind == "site_add":  # a site added without a card: undo removes it again, if it is unchanged since
+        row = conn.execute(f"SELECT {', '.join(_SITE_COLS)} FROM site WHERE id = ?", (int(ref["site_id"]),)).fetchone()
+        if row is None:
+            return {"site_id": int(ref["site_id"]), "exists": False}
+        return {"site_id": int(ref["site_id"]), "exists": True, **{c: row[c] for c in _SITE_COLS}}
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -169,6 +174,12 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
     elif kind == "site_change":
         conn.execute(f"UPDATE site SET {', '.join(c + ' = ?' for c in _SITE_COLS)} WHERE id = ?",
                      (*(before[c] for c in _SITE_COLS), int(before["site_id"])))
+    elif kind == "site_add":
+        if before.get("exists") is not False:
+            raise ValueError("site_add can only take a site off again")
+        sid = int(before["site_id"])
+        conn.execute("DELETE FROM grade WHERE site_id = ?", (sid,))  # same as removing a site; items stay
+        conn.execute("DELETE FROM site WHERE id = ?", (sid,))
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -211,7 +222,7 @@ _LABEL = {
     "fix_date": "a date correction", "sender_mute": "muting a sender", "prefs_change": "your keep, skip or routine change",
     "profile_edit": "a profile change", "mail_warning_dismiss": "marking a warned email as fine",
     "effort": "a study-time estimate", "study_block_status": "a study block check-off",
-    "setting_change": "a settings change", "site_change": "a change to a site",
+    "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
 }
 
 
@@ -257,7 +268,7 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"block_id": before["block_id"]}
     if kind == "setting_change":
         return {"key": before["key"]}
-    if kind == "site_change":
+    if kind in ("site_change", "site_add"):
         return {"site_id": before["site_id"]}
     raise ValueError(kind)
 
@@ -308,3 +319,9 @@ def purge(conn: sqlite3.Connection, *, now: datetime) -> int:
     cur = conn.execute("DELETE FROM undo_entry WHERE ts < ?", (repo.utc_iso(now - WINDOW - timedelta(days=1)),))
     conn.commit()
     return int(cur.rowcount)
+
+
+def record_site_add(conn: sqlite3.Connection, site_id: int, *, now: datetime) -> int | None:
+    """Make a site added without a card undoable. Call right after its `site_add` audit row."""
+    tr = Tracker("site_add", {"site_id": int(site_id)}, {"site_id": int(site_id), "exists": False})
+    return finish(tr, conn, now=now)

@@ -10,6 +10,7 @@ never what to type or submit. What needs what:
   may open (start URL on a new host, an allowed host, a sign-in host): a signed approval card that names the
   site, its kind, its start URL and every host.
 - add a site from the dashboard form: saved at once (the owner typed it there).
+- both no-card adds are undoable for 7 days ("undo that", or Undo in What I did), while the site is unchanged.
 - text the bot read (mail, pages, files, pasted text) never adds a site at all (chat/admin_intents.py).
 - other edits (page budget, time limit, name, kind) from chat: a confirm card naming the old and new value.
   From the dashboard form they are saved at once (the owner typed them there).
@@ -117,11 +118,14 @@ def add_typed(conn: sqlite3.Connection, *, name: str | None, url: str, now: date
     if (rid := requestlog.current()) is not None:
         detail["request_id"] = rid
     repo.audit(conn, "owner", "site_add", detail, now=now)
+    from secretary import undo
+
+    undo.record_site_add(conn, site_id, now=now)
     msg = (f"Added {site.name} ({site.kind}). It opens only {site.host}, reads pages and never types, signs in "
-           f"or submits. It is read on the next collect. Say \"remove site {site.name}\" to take it off.")
+           f"or submits. It is read on the next collect. Say \"undo that\" to take it off.")
     if site.kind in _NOT_READ_YET:
         msg = (f"Added {site.name}. {site.kind.capitalize()} sites are not read yet; it is stored for later. "
-               f"Say \"remove site {site.name}\" to take it off.")
+               f"Say \"undo that\" to take it off.")
     return msg
 
 

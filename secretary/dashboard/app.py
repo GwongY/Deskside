@@ -772,8 +772,9 @@ def create_dashboard_app(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             requestlog.log(conn, "dashboard", "", "site_add", now=_now())
             repo.audit(conn, "owner", "site_add", {"site_id": site_id, "kind": site.kind, "host": site.host}, now=_now())
-            return {"ok": True, "site": repo.get_site(conn, site_id).as_dict(),
-                    "message": f"Added. {site.name} is read on the next collect."}
+            undo_id = undo.record_site_add(conn, site_id, now=_now())
+            return {"ok": True, "site": repo.get_site(conn, site_id).as_dict(), "undo_id": undo_id,
+                    "message": f"Added. {site.name} is read on the next collect. You can undo this in What I did."}
         finally:
             conn.close()
 

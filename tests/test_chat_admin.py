@@ -421,6 +421,42 @@ def test_add_by_typed_url_adds_at_once_without_a_card(env):
     assert [r["via"] for r in rows] == ["typed", "typed"]
 
 
+def test_typed_add_can_be_undone(env):
+    out = reply_text(env, "add my eStudent https://estudent.example.edu.hk/portal")
+    assert "undo that" in out
+    conn = db(env)
+    sid = site_names(env)["eStudent"].id
+    conn.execute("INSERT INTO grade(site_id, course_id, assignment_id, course_name, title, score, points_possible, "
+                 "fetched_at) "
+                 "VALUES (?, 'c1', 'a1', 'X', 'Quiz', 9, 10, ?)", (sid, NOW.isoformat()))
+    conn.commit()
+    conn.close()
+    assert "Undone: adding a site" in reply_text(env, "undo that")
+    assert "eStudent" not in site_names(env)
+    conn = db(env)
+    assert conn.execute("SELECT COUNT(*) FROM grade WHERE site_id = ?", (sid,)).fetchone()[0] == 0
+    conn.close()
+
+
+def test_typed_add_undo_refused_after_the_site_changed(env):
+    reply_text(env, "add my eStudent https://estudent.example.edu.hk/portal")
+    reply_text(env, "turn off eStudent")  # a later change: undo that one first
+    conn = db(env)
+    uid = conn.execute("SELECT id FROM undo_entry WHERE kind = 'site_add'").fetchone()["id"]
+    r = undo.undo(conn, uid, now=NOW + timedelta(minutes=1))
+    conn.close()
+    assert not r.ok and "undo the later change first" in r.message
+    assert "eStudent" in site_names(env)
+
+
+def test_card_add_is_not_recorded_as_undoable(env):
+    card, _ = ask(env, "add Canvas for CityU")
+    assert approve(env, card).status_code == 200
+    conn = db(env)
+    assert conn.execute("SELECT COUNT(*) FROM undo_entry WHERE kind = 'site_add'").fetchone()[0] == 0
+    conn.close()
+
+
 def test_add_typed_url_twice_is_refused(env):
     reply_text(env, "add my eStudent https://estudent.example.edu.hk/portal")
     out = reply_text(env, "add my eStudent https://estudent.example.edu.hk/portal")
