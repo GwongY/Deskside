@@ -578,7 +578,7 @@ def test_vault_save_masked_get_replace_delete_and_audit_holds_the_key_only(env):
     vault.close()
     assert raw["hkid"] == HKID and raw["phone"] == "+85291234567" and raw["date_of_birth"] == DOB
     assert env.client.put("/api/personal-details/ssn", json={"value": "x"}).status_code == 404
-    assert env.client.put("/api/personal-details/hkid", content=b"not json").status_code == 400
+    assert env.client.put("/api/personal-details/hkid", content=b"not json", headers={"Content-Type": "application/json"}).status_code == 400
     assert env.client.delete("/api/personal-details/hkid").json() == {"ok": True, "key": "hkid", "deleted": True}
     assert env.client.delete("/api/personal-details/hkid").json()["deleted"] is False
     assert {d["key"]: d["saved"] for d in env.client.get("/api/personal-details").json()["details"]}["hkid"] is False

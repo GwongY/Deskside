@@ -180,6 +180,7 @@ def test_tampered_file_or_replayed_token_refuses(env):  # noqa: F811
         assert env.client.post("/api/my-data/restore", content=data, headers=h).status_code == 403
 
 
+@pytest.mark.raw_client
 def test_restore_endpoints_are_guarded_and_closed_in_public_mode(env, tmp_path):  # noqa: F811
     data = _export(env)
     _wipe(env)

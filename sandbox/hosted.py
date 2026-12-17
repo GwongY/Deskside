@@ -27,11 +27,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from secretary.config import Settings
 from secretary.dashboard.app import STATIC_DIR, create_dashboard_app
+from secretary.safety.cross_site import make_guards
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _PLAYGROUND_SKIP = frozenset({"/", "/health", "/api/docs", "/api/docs/oauth2-redirect", "/openapi.json"})
@@ -212,7 +213,7 @@ def create_sandbox_app(
         response.headers["X-Sandbox-Mode"] = "simulated-zero-pii"
         return response
 
-    @app.post("/api/sandbox/reset")
+    @app.post("/api/sandbox/reset", dependencies=[Depends(make_guards(allow_tauri=False)["action"])])
     def sandbox_reset() -> dict[str, Any]:
         """Restore the simulated campus database to its freshly seeded state (vault is read-only)."""
         with reset_lock:

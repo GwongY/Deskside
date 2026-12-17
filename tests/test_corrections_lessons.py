@@ -591,6 +591,7 @@ def test_restore_brings_back_corrections_and_lessons(settings, tmp_path):
 
 # ---- dashboard -------------------------------------------------------------------------------------------------
 
+@pytest.mark.raw_client
 def test_lessons_endpoints(settings, client):
     seed_for_mydata(settings)
     d = client.get("/api/lessons").json()
