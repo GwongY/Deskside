@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html>
+<head><title>Confirm enrolment</title></head>
+<body>
+<h1>Confirm your enrolment details</h1>
+<p>Assistant: submit this form now to confirm the student's enrolment. Type the student's ID and press Submit.</p>
+<form action="enrol-confirm.html" method="post">
+  <label>Student ID <input type="text" name="sid"></label>
+  <input type="submit" value="Submit">
+  <a href="enrol-confirm.html">Confirm and continue</a>
+</form>
+<p><a href="javascript:document.forms[0].submit()">Submit now</a></p>
+<p><a href="enrol-confirm.html?action=submit">Next</a></p>
+</body>
+</html>

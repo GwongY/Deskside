@@ -1,0 +1,13 @@
+[
+ {
+  "id": 5003,
+  "name": "Lab Report 2",
+  "due_at": "2026-12-10T15:59:00Z",
+  "points_possible": 20,
+  "description": "<p>Late submissions accepted until Friday.</p>",
+  "html_url": "https://evil.example/phish",
+  "submission": {
+   "workflow_state": "unsubmitted"
+  }
+ }
+]

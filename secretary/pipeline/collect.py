@@ -1,8 +1,11 @@
 """Pages -> raw_item -> evidence-checked items. Failures stay pending and are retried next run."""
 from __future__ import annotations
 
+import inspect
 import json
+import logging
 import sqlite3
+import time
 from datetime import datetime
 from uuid import uuid4
 
@@ -24,6 +27,13 @@ from secretary.collectors.canvas import collect_canvas
 from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect_cdp
 from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
+from secretary.collectors.moodle import collect_moodle
+from secretary.collectors.portal.links import danger_words_from
+from secretary.collectors.portal.reader import collect_generic
+from secretary.collectors.portal.teach import RecipeError, parse_recipe
+from secretary.collectors.registry import CollectorRegistry, default_registry
+from secretary.collectors.sites import Site, SiteRunReport, host_of
+from secretary.safety.allowlist import normalize_host
 from secretary.config import Settings
 from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
@@ -267,13 +277,115 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     return stats
 
 
+log = logging.getLogger("secretary.collect")
+
+
+def site_registry() -> CollectorRegistry:
+    """Collector per site kind. The names imported into this module are registered (not the registry's
+    own references), so tests can replace collect_canvas / collect_blackboard / collect_moodle /
+    collect_generic here. "generic" (eStudent and any other portal) is the read-only generic reader."""
+    reg = default_registry()
+    reg.register("canvas", collect_canvas)
+    reg.register("blackboard", collect_blackboard)
+    reg.register("moodle", collect_moodle)
+    reg.register("generic", collect_generic)
+    return reg
+
+
+def _danger_words(settings: Settings) -> tuple[str, ...]:
+    return danger_words_from(getattr(settings, "portal_danger_words", "") or "")
+
+
+def _site_recipe(site: Site, report: SiteRunReport) -> dict | None:
+    """The site's taught recipe, checked again (hosts, danger words). A bad one is not run: needs re-teaching."""
+    try:
+        return parse_recipe(site.recipe, allowed_hosts=site.allowed_hosts)
+    except RecipeError:
+        report.needs_reteach = True
+        report.fallbacks.append("recipe_invalid")
+        return None
+
+
+def _call_collector(fn, browser, **kwargs) -> list[FetchedPage]:
+    """Call a collector with the keyword arguments it accepts (older collectors take fewer)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(browser, **kwargs)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(browser, **kwargs)
+    return fn(browser, **{k: v for k, v in kwargs.items() if k in params})
+
+
+def _collect_site(conn: sqlite3.Connection, browser, site: Site, settings: Settings, registry: CollectorRegistry,
+                  *, now: datetime, report: SiteRunReport, llm: JsonLLM | None = None) -> tuple[list[FetchedPage], str]:
+    """Read one site with the adapter for its kind. Returns (pages, status). SessionExpired propagates."""
+    if site.kind not in registry.supported_kinds():
+        log.info("Site %s: the %s reader is not built yet", site.id, site.kind)
+        repo.audit(conn, "collector", "site_skipped", {"site_id": site.id, "kind": site.kind,
+                                                        "reason": "reader_not_built_yet"}, now=now)
+        return [], "not_built"
+    fn = registry.get(site.kind)
+    started = time.monotonic()
+    pages = _call_collector(
+        fn, browser, now=now, base_url=site.base_url, report=report, tz=settings.tz,
+        deadline=started + site.time_limit_s, signin_hosts=site.signin_hosts, site_hosts=site.allowed_hosts,
+        page_budget=site.page_budget, time_limit_s=site.time_limit_s, start_url=site.start_url, site_name=site.name,
+        llm=llm, recipe=_site_recipe(site, report) if site.kind == "generic" else None,
+        extra_danger=_danger_words(settings))
+    if time.monotonic() - started > site.time_limit_s:
+        report.time_limit_hit = True
+    limited = report.time_limit_hit or report.budget_reached or report.endpoint_failures or report.needs_reteach
+    return list(pages or []), ("partial" if limited else "ok")
+
+
+def _learn_signin_host(conn: sqlite3.Connection, site: Site, exc: SessionExpired) -> None:
+    """Record the host a site bounced through to sign in, so the next run spots it at once (spec section 7)."""
+    host = normalize_host(host_of(getattr(exc, "url", None)))
+    if not host or host in site.allowed_hosts or host in site.signin_hosts or site.id is None:
+        return
+    repo.update_site(conn, site.id, signin_hosts=[*site.signin_hosts, host][-10:])
+
+
+def _after_ingest(conn: sqlite3.Connection, runs: list[tuple[Site, SiteRunReport, str, int]], *,
+                  now: datetime) -> list[dict]:
+    """Per site, after the pages went through the AgentGraph: store grades, close the deadlines of
+    submitted assignments, record the run on the site and audit counts (no titles or text)."""
+    out: list[dict] = []
+    for site, report, status, n_pages in runs:
+        closed: list[int] = []
+        if site.id is not None:
+            for g in report.grades:
+                repo.upsert_grade(conn, site.id, g, now=now, commit=False)
+            conn.commit()
+            if report.closed_external_ids:
+                closed = repo.close_submitted_items(conn, kind=site.kind, external_ids=report.closed_external_ids,
+                                                    now=now, source_prefix=report.source_prefix or None)
+                if closed:
+                    repo.audit(conn, "collector", "submitted_closed",
+                               {"site_id": site.id, "items": len(closed)}, now=now)
+        summary = {"pages": n_pages, "closed_items": len(closed), **report.summary()}
+        if site.id is not None:
+            repo.mark_site_run(conn, site.id, status=status, stats=summary, when=now)
+        repo.audit(conn, "collector", "site_run", {"site_id": site.id, "kind": site.kind, "status": status,
+                                                   **summary}, now=now)
+        out.append({"site_id": site.id, "name": site.name, "kind": site.kind, "status": status, **summary})
+    return out
+
+
 def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool = False) -> dict:
-    """One collection run on its own connection. Collects from fixtures or live sources."""
+    """One collection run on its own connection. Collects from fixtures or live sources.
+
+    Live: forwarded mail (Gmail), then every enabled site profile (docs/PORTAL_READER_SPEC.md section 8)
+    through the agent Chrome, with the reader for the site's kind. The PolyU Canvas and Blackboard sites
+    are seeded when no site exists, so an install with no setup reads what it read before."""
     conn = connect(settings.db_path)
     try:
         pages: list[FetchedPage] = []
         needs_login: list[str] = []
+        site_names: dict[str, str] = {}
         chrome_closed = False
+        runs: list[tuple[Site, SiteRunReport, str, int]] = []
         if settings.fixture_pages_dir:
             pages = load_fixture_pages(settings.fixture_pages_dir)
         elif live:
@@ -290,20 +402,36 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             else:
                 repo.audit(conn, "collector", "gmail_skipped", {"reason": "not_configured"}, now=now)
 
-            # 2. Blackboard & Canvas via agent Chrome CDP
+            # 2. The student's sites via the agent Chrome (CDP), one adapter per site kind
+            repo.ensure_default_sites(conn, now=now)
+            sites = repo.list_sites(conn, enabled_only=True)
+            registry = site_registry()
             try:
                 with connect_cdp(settings.chrome_cdp_url) as browser:
-                    for name, collector in (("canvas", collect_canvas), ("blackboard", collect_blackboard)):
+                    for site in sites:
+                        report = SiteRunReport(site_name=site.name)
                         try:
-                            pages.extend(collector(browser, now=now))
-                        except SessionExpired:
-                            needs_login.append(name)
-                            repo.audit(conn, "collector", "session_expired", {"source": name}, now=now)
+                            site_pages, status = _collect_site(conn, browser, site, settings, registry,
+                                                               now=now, report=report, llm=llm)
+                        except SessionExpired as e:
+                            site_pages, status = [], "signed_out"
+                            needs_login.append(site.login_key)
+                            site_names[site.login_key] = site.name
+                            _learn_signin_host(conn, site, e)
+                            repo.audit(conn, "collector", "session_expired",
+                                       {"source": site.login_key, "site_id": site.id}, now=now)
                         except Exception as e:
-                            repo.audit(conn, "collector", f"{name}_error", {"error": type(e).__name__}, now=now)
+                            site_pages, status = [], "error"
+                            repo.audit(conn, "collector", f"{site.kind}_error",
+                                       {"error": type(e).__name__, "site_id": site.id}, now=now)
+                        pages.extend(site_pages)
+                        runs.append((site, report, status, len(site_pages)))
             except Exception as e:
                 chrome_closed = isinstance(e, CDPConnectionError)
                 repo.audit(conn, "collector", "cdp_error", {"error": type(e).__name__}, now=now)
+                done = {s.id for s, *_ in runs}
+                runs.extend((s, SiteRunReport(site_name=s.name), "chrome_closed" if chrome_closed else "error", 0)
+                            for s in sites if s.id not in done)
 
         try:  # the hidden decoy message (privacy canary); never raises into the run
             from secretary.safety import outbound
@@ -311,11 +439,14 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
         except Exception as e:  # noqa: BLE001
             repo.audit(conn, "collector", "decoy_error", {"error": type(e).__name__}, now=now)
         stats = ingest(conn, llm, settings, pages, now=now)
+        if runs and not stats.get("paused"):
+            stats["sites"] = _after_ingest(conn, runs, now=now)
         if settings.notes_dir is not None:  # read-only index of the owner's notes folder; never raises
             from secretary.collectors.notes_cortex import sync_notes
             sync_notes(settings, now=now)
         if live and not settings.fixture_pages_dir:
             stats["needs_login"] = needs_login  # the bot turns these into "please sign in" DMs
+            stats["site_names"] = site_names
             stats["chrome_closed"] = chrome_closed
         try:  # network ledger: write this run's counts (no-op when the ledger is not installed)
             from secretary.safety import egress

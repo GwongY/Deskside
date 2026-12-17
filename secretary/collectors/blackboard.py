@@ -107,15 +107,16 @@ def parse_blackboard_stream_html(
 
 
 def collect_blackboard(
-    browser, *, now: datetime, base_url: str = "https://learn.polyu.edu.hk"
+    browser, *, now: datetime, base_url: str = "https://learn.polyu.edu.hk", signin_hosts=(), site_hosts=()
 ) -> list[FetchedPage]:
-    """Collect recent updates from Blackboard Learn Ultra activity stream."""
+    """Collect recent updates from Blackboard Learn Ultra activity stream (read only)."""
     context = browser.contexts[0] if browser.contexts else browser.new_context()
     page = context.new_page()
     try:
         page.goto(f"{base_url}/ultra/stream", wait_until="networkidle", timeout=20000)
-        if is_session_expired(page.url, page.title()):
-            raise SessionExpired("Blackboard session expired: login redirect detected")
+        if is_session_expired(page.url, page.title(), signin_hosts=signin_hosts, site_hosts=site_hosts,
+                              html=page.content()):
+            raise SessionExpired("Blackboard session expired: login redirect detected", url=page.url)
 
         html = page.content()
         return parse_blackboard_stream_html(html, base_url=base_url, now=now)

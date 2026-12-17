@@ -97,6 +97,41 @@ def _private_cortex_status(settings: Settings, conn: Any) -> dict[str, Any]:
     }
 
 
+def _site_status(conn: Any, *, cdp_up: bool, site_probe: Any = None) -> list[dict[str, Any]]:
+    """Per site: "reachable and signed in", "signed out" or "Chrome not open" (spec section 8).
+
+    Best effort and offline: without a probe it reports the last collect's result for the site (doctor
+    never opens a page itself). The PolyU defaults are shown, not stored, when no site exists yet."""
+    from secretary.collectors import sites as site_profiles
+
+    try:
+        stored = repo.list_sites(conn)
+    except Exception:  # noqa: BLE001 - table missing on an odd database: report none
+        stored = []
+    rows = stored or list(site_profiles.DEFAULT_SITES)
+    out = []
+    for site in rows:
+        if not site.enabled:
+            state = "off"
+        elif not cdp_up:
+            state = "Chrome not open"
+        elif site_probe is not None:
+            state = str(site_probe(site))
+        elif site.last_status == "signed_out":
+            state = "signed out"
+        elif site.last_status in ("ok", "partial"):
+            state = "reachable and signed in (last collect)"
+        elif site.last_status == "not_built":
+            state = "reader not built yet"
+        elif site.last_status:
+            state = f"last collect: {site.last_status}"
+        else:
+            state = "not checked yet (no collect has run)"
+        out.append({"name": site.name, "kind": site.kind, "host": site.host, "enabled": site.enabled,
+                    "stored": bool(stored), "state": state, "last_run": site.last_run})
+    return out
+
+
 def run_doctor(
     settings: Settings,
     *,
@@ -104,6 +139,7 @@ def run_doctor(
     gpu_probe: Any = _query_gpu_vram,
     env_path: Path = Path(".env"),
     gitignore_path: Path = Path(".gitignore"),
+    site_probe: Any = None,
 ) -> dict[str, Any]:
     """Run offline-safe local diagnostics across Strata, VRAM, Chrome CDP, .env, and SQLite."""
     llm_host, llm_port = _parse_host_port(settings.llm_base_url, 8080)
@@ -128,6 +164,7 @@ def run_doctor(
         has_fts = "item_fts" in tables
         has_revisions = "item_revision" in tables
         cortex = _private_cortex_status(settings, conn)
+        site_rows = _site_status(conn, cdp_up=cdp_up, site_probe=site_probe)
     finally:
         conn.close()
 
@@ -150,6 +187,7 @@ def run_doctor(
             "audit_chain_entries": chain_n,
         },
         "private_cortex": cortex,
+        "sites": site_rows,
     }
 
 
@@ -183,6 +221,10 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
         lines.append(
             f"[{'OK' if not nt['configured'] or nt['exists'] else 'WARN'}] Private Cortex notes: "
             f"configured={nt['configured']} exists={nt['exists']} indexed={nt['indexed_count']}")
+    for site in rep.get("sites") or []:
+        ok = site["state"].startswith("reachable") or site["state"] == "off"
+        lines.append(f"[{'OK' if ok else 'INFO'}] Site {site['name']} ({site['kind']}, {site['host']}): {site['state']}"
+                     + ("" if site["stored"] else " [PolyU default, added on first collect]"))
     return "\n".join(lines)
 
 
@@ -308,6 +350,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = Settings()
+    from secretary import settings_edit
+
+    settings_edit.apply_overrides_from_db(settings)  # setting changes made by chat sit on top of .env
     now = _now(args.now, settings)
 
     if args.command == "chrome":

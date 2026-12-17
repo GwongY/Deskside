@@ -1,0 +1,694 @@
+"""Settings by chat (owner only): read them, and change the ones on a fixed allowlist.
+
+- `describe_settings` / `describe_one` answer "show my settings", "what model am I using". A secret is never
+  shown: any field whose name holds password, token, secret or key reads "set" or "not set", whatever it is.
+- `plan_change` checks one requested change (allowlisted key, typed value) and says what the card shows.
+  Every change ends in an approval card naming the old and the new value; a change that loosens a
+  protection (egress blocking, retention, email sending, notes in Discord, the model's address) is marked
+  as a safety setting on that card. Nothing here can turn on a T3 action: there is no such setting.
+- `apply_change` runs after the signed approval: it re-reads the current value, refuses if it moved since
+  the card, writes it, audits it and records an undo entry (kind `setting_change`).
+
+Where changes live: the `setting` table (the same place the owner's routine, study and Discord-detail
+choices already live). `.env` values are read first; a key `override.<field>` in `setting` is applied on
+top of them at start-up (`apply_overrides`) and at once in this process when the owner changes it.
+Other running processes (the Discord bot when the change was made in the dashboard) pick it up when
+they restart; settings marked `restart` are only read at start-up anyway.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from secretary.store import repo
+
+OVERRIDE_PREFIX = "override."
+SECRET_WORDS = ("password", "token", "secret", "key")
+_SECRET_LABELS = {"discord_bot_token": "Discord bot token", "gmail_app_password": "Gmail app password"}
+# Read-only facts: shown, never changed by chat (paths and identity: changed in .env only)
+_ENV_ONLY = {
+    "db_path": "database file", "finance_db_path": "private vault file", "vault_drop_dir": "vault drop folder",
+    "data_label": "data label", "timezone": "time zone", "policy_version": "policy version",
+    "dev_repo_path": "dev repo folder", "notes_dir": "notes folder", "fixture_pages_dir": "fixture pages folder",
+    "chrome_cdp_url": "Chrome debugging address", "portal_danger_words": "extra portal danger words",
+    "discord_owner_id": "Discord owner id",
+    "gmail_address": "Gmail address", "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
+}
+
+
+class SettingEditError(ValueError):
+    """A change was refused. The text is a fixed, owner-facing sentence (never a stored secret)."""
+
+
+# Numbers whose names happen to contain a secret word (a model's context length is not a credential).
+_NOT_SECRET = {"llm_context_tokens"}
+
+
+def is_secret_name(name: str) -> bool:
+    low = (name or "").lower()
+    if low in _NOT_SECRET:
+        return False
+    return any(w in low for w in SECRET_WORDS)
+
+
+# ---------------------------------------------------------------- value types
+
+_TRUE = {"on", "true", "yes", "enable", "enabled", "1", "y", "開", "开"}
+_FALSE = {"off", "false", "no", "disable", "disabled", "0", "n", "關", "关"}
+_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,120}$")
+_PLAIN_EMAIL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}$")
+_NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
+def _parse_bool(raw: str) -> bool:
+    t = raw.strip().casefold().rstrip(".!")
+    if t in _TRUE:
+        return True
+    if t in _FALSE:
+        return False
+    raise SettingEditError("Say on or off.")
+
+
+def _parse_number(raw: str, *, integer: bool, lo: float, hi: float, unit: str) -> float | int:
+    t = raw.strip().casefold().rstrip(".!")
+    t = re.sub(r"\s*(?:minutes?|mins?|seconds?|secs?|s|days?|hours?|hrs?|h|messages?|emails?|tokens?|per\s+day)$",
+               "", t).strip()
+    if not _NUM_RE.match(t):
+        raise SettingEditError(f"Give a number from {lo:g} to {hi:g}{unit}.")
+    val = float(t)
+    if integer and val != int(val):
+        raise SettingEditError(f"Give a whole number from {lo:g} to {hi:g}{unit}.")
+    if not lo <= val <= hi:
+        raise SettingEditError(f"Give a number from {lo:g} to {hi:g}{unit}.")
+    return int(val) if integer else val
+
+
+def _parse_clock(raw: str) -> str:
+    t = raw.strip().casefold().rstrip(".!")
+    if m := re.fullmatch(r"(\d{1,2})[:.](\d{2})", t):
+        h, mi = int(m.group(1)), int(m.group(2))
+    elif m := re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", t):
+        h, mi = int(m.group(1)), int(m.group(2) or 0)
+        if not 1 <= h <= 12:
+            raise SettingEditError("Give a time like 07:30.")
+        h = h % 12 + (12 if m.group(3) == "pm" else 0)
+    else:
+        raise SettingEditError("Give a time like 07:30.")
+    if h > 23 or mi > 59:
+        raise SettingEditError("Give a time like 07:30.")
+    return f"{h:02d}:{mi:02d}"
+
+
+def _parse_days(raw: str) -> str:
+    from secretary.prefs import format_days, parse_days
+
+    try:
+        return format_days(parse_days(raw.strip().rstrip(".!")))
+    except ValueError:
+        raise SettingEditError("Days look like mon-fri, mon,thu, daily, weekends or none.") from None
+
+
+@dataclass(frozen=True)
+class Spec:
+    key: str                       # the name shown and signed (the Settings field for override keys)
+    label: str
+    kind: str                      # bool | int | float | clock | days | choice | model | local_url | email
+    store: str                     # override | routine | study | discord_detail
+    aliases: tuple[str, ...] = ()
+    safety: bool = False           # a protection: the card says so
+    lo: float = 0
+    hi: float = 0
+    unit: str = ""
+    choices: tuple[str, ...] = ()
+    restart: bool = False          # read only when the app starts
+    loosens: Callable[[Any, Any], bool] | None = None  # (old, new) -> True when the change lowers protection
+    warn: str = ""
+    private_value: bool = False    # the value is not written into the audit or the timeline
+
+    def parse(self, raw: str) -> Any:
+        raw = (raw or "").strip().strip("\"'`")
+        if not raw or len(raw) > 200:
+            raise SettingEditError("Give the new value after 'to'.")
+        if self.kind == "bool":
+            return _parse_bool(raw)
+        if self.kind in ("int", "float"):
+            return _parse_number(raw, integer=self.kind == "int", lo=self.lo, hi=self.hi, unit=self.unit)
+        if self.kind == "clock":
+            return _parse_clock(raw)
+        if self.kind == "days":
+            return _parse_days(raw)
+        if self.kind == "choice":
+            t = raw.casefold().rstrip(".!")
+            if t not in self.choices:
+                raise SettingEditError(f"Choose one of: {', '.join(self.choices)}.")
+            return t
+        if self.kind == "model":
+            if not _MODEL_RE.match(raw):
+                raise SettingEditError("A model name is letters, digits and . _ - : / only (up to 120).")
+            return raw
+        if self.kind == "local_url":
+            from secretary.llm.client import is_local
+
+            url = raw.rstrip("/")
+            if not re.match(r"^https?://", url, re.I) or not is_local(url):
+                raise SettingEditError("The model must run on this PC: give an http://127.0.0.1:<port>/v1 address.")
+            return url
+        if self.kind == "email":
+            # same shape as the sender's own check; the sender module stays importable only by the chat executor
+            if not _PLAIN_EMAIL_RE.match(raw) or ".." in raw:
+                raise SettingEditError("Give one plain email address.")
+            return raw.lower()
+        raise SettingEditError("That setting cannot be changed by chat.")
+
+    def show(self, value: Any) -> str:
+        if value is None or value == "":
+            return "(not set)"
+        if self.kind == "bool":
+            return "on" if value else "off"
+        if isinstance(value, float):
+            return f"{value:g}{self.unit}"
+        return f"{value}{self.unit}" if self.kind in ("int",) else str(value)
+
+
+def _bool_off(old: Any, new: Any) -> bool:
+    return bool(old) and not bool(new)
+
+
+def _bool_on(old: Any, new: Any) -> bool:
+    return not bool(old) and bool(new)
+
+
+def _more(old: Any, new: Any) -> bool:
+    try:
+        return float(new) > float(old)
+    except (TypeError, ValueError):
+        return True
+
+
+_SEND_ORDER = {"off": 0, "drafts": 1, "send": 2}
+
+SPECS: tuple[Spec, ...] = (
+    # --- the local model (read at start-up) ---
+    Spec("llm_model", "model name", "model", "override", ("model", "model name", "llm model", "llm", "模型"),
+         restart=True),
+    Spec("llm_base_url", "model address", "local_url", "override",
+         ("model address", "model url", "base url", "llm base url", "llm url", "model base url", "strata url"),
+         safety=True, restart=True, loosens=lambda o, n: o != n,
+         warn="Everything the assistant reads is sent to this address. It must stay on this PC."),
+    Spec("llm_timeout_s", "model timeout", "float", "override", ("model timeout", "llm timeout", "timeout"),
+         lo=10, hi=3600, unit=" s", restart=True),
+    Spec("llm_context_tokens", "model context length", "int", "override",
+         ("context length", "context tokens", "model context", "llm context tokens"), lo=2048, hi=262144,
+         restart=True),
+    Spec("llm_reasoning_effort", "model reasoning effort", "choice", "override",
+         ("reasoning effort", "reasoning", "thinking"), choices=("none", "low", "medium", "high"), restart=True),
+    Spec("llm_triage", "model check on kept mail", "bool", "override", ("triage", "llm triage", "mail triage")),
+    Spec("llm_digest_summary", "digest summary line", "bool", "override",
+         ("digest summary", "summary line", "llm digest summary")),
+    # --- routine (the owner's routine choices; the same values /routine changes) ---
+    Spec("digest_time", "digest time", "clock", "routine", ("digest time", "daily digest time", "briefing time",
+                                                             "morning digest time", "摘要時間")),
+    Spec("digest_days", "digest days", "days", "routine", ("digest days", "digest weekdays")),
+    Spec("window_days", "alert window", "int", "routine",
+         ("alert window", "look ahead", "look-ahead", "lookahead", "window", "digest window", "window days"),
+         lo=1, hi=60, unit=" days"),
+    Spec("opps_days", "opportunity days", "days", "routine", ("opportunity days", "opps days")),
+    Spec("collect_interval_min", "collect interval", "int", "override",
+         ("collect interval", "check interval", "collection interval", "how often you check"), lo=10, hi=1440,
+         unit=" min", restart=True),
+    Spec("gmail_max_messages", "mail per run", "int", "override",
+         ("mail per run", "gmail max messages", "max messages", "emails per run"), lo=1, hi=200),
+    # --- Discord ---
+    Spec("discord_detail", "Discord detail", "choice", "discord_detail",
+         ("discord detail", "discord detail level", "discord mode"), choices=("full", "minimal"),
+         loosens=lambda o, n: o == "minimal" and n == "full", safety=False),
+    Spec("discord_minimal", "Discord minimal mode", "bool", "discord_detail",
+         ("discord minimal", "discord minimal mode", "minimal mode"), loosens=_bool_off),
+    Spec("notes_in_discord", "notes in Discord", "bool", "override", ("notes in discord", "discord notes"),
+         safety=True, loosens=_bool_on,
+         warn="Discord is a cloud service: note file names and places would be sent there."),
+    # --- protections (safety settings: the card says so) ---
+    Spec("egress_enforce", "egress blocking", "bool", "override",
+         ("egress", "egress blocking", "egress enforce", "egress_enforce", "network blocking", "connection blocking",
+          "block unexpected connections"),
+         safety=True, loosens=_bool_off,
+         warn="With this off, connections to unexpected places are only counted, not blocked."),
+    Spec("retention_raw_days", "message retention", "int", "override",
+         ("retention", "retention days", "raw retention", "retention_raw_days", "message retention",
+          "keep message bodies"), lo=1, hi=365, unit=" days", safety=True, loosens=_more,
+         warn="Message bodies are kept longer on this PC before they are blanked."),
+    Spec("email_send_mode", "email sending", "choice", "override",
+         ("email sending", "email send mode", "send mode", "email_send_mode", "sending mode", "outlook sending"),
+         choices=("off", "drafts", "send"), safety=True,
+         loosens=lambda o, n: _SEND_ORDER.get(str(n), 2) > _SEND_ORDER.get(str(o), 0),
+         warn="Approved emails will be saved or sent from your Outlook. Each one still needs its own approval."),
+    Spec("email_send_max_per_day", "daily email limit", "int", "override",
+         ("daily email limit", "email limit", "emails per day", "email send max per day", "send limit"),
+         lo=0, hi=20, safety=True, loosens=_more, warn="More emails a day can be sent after approval."),
+    Spec("outlook_send_account", "Outlook send account", "email", "override",
+         ("outlook account", "outlook send account", "send account", "sending account"), safety=True,
+         loosens=lambda o, n: o != n, private_value=False,
+         warn="Approved emails will go out from this Outlook account."),
+    # --- study planner ---
+    Spec("study_window_start", "study window start", "clock", "study", ("study start", "study window start")),
+    Spec("study_window_end", "study window end", "clock", "study", ("study end", "study window end")),
+    Spec("study_days", "study days", "days", "study", ("study days",)),
+    Spec("study_max_hours", "daily study cap", "float", "study",
+         ("study cap", "daily study cap", "max study hours", "study hours per day"), lo=0.5, hi=12, unit=" h"),
+    Spec("study_block_minutes", "study block length", "int", "study",
+         ("block length", "study block", "study block length", "block minutes"), lo=30, hi=180, unit=" min"),
+    Spec("study_gap_minutes", "gap between blocks", "int", "study", ("study gap", "gap between blocks", "gap"),
+         lo=0, hi=60, unit=" min"),
+    Spec("study_prefer", "preferred study time", "choice", "study",
+         ("preferred study time", "study preference", "study prefer"), choices=("morning", "afternoon", "evening")),
+    Spec("study_finish_buffer", "finish buffer", "float", "study",
+         ("finish buffer", "study buffer", "finish before deadline"), lo=0, hi=72, unit=" h"),
+    Spec("study_skip_holidays", "skip public holidays", "bool", "study",
+         ("skip public holidays", "skip holidays", "study on holidays")),
+)
+_BY_KEY = {s.key: s for s in SPECS}
+_STUDY_FIELD = {"study_window_start": "window_start", "study_window_end": "window_end", "study_days": "study_days",
+                "study_max_hours": "max_hours_per_day", "study_block_minutes": "block_minutes",
+                "study_gap_minutes": "gap_minutes", "study_prefer": "prefer",
+                "study_finish_buffer": "finish_buffer_hours", "study_skip_holidays": "skip_public_holidays"}
+_STUDY_ARG = {"study_window_start": "window_start", "study_window_end": "window_end", "study_days": "days",
+              "study_max_hours": "max_hours_per_day", "study_block_minutes": "block_minutes",
+              "study_gap_minutes": "gap_minutes", "study_prefer": "prefer",
+              "study_finish_buffer": "finish_buffer_hours", "study_skip_holidays": "skip_public_holidays"}
+
+# Things people call settings that are protections with no switch (fixed reply, nothing changes)
+_BUILT_IN = re.compile(
+    r"\b(?:outbound\s+guard|quarantine|approval|approvals|approve|allow\s*-?\s*list|allowlist|whitelist|"
+    r"t3|tier\s*3|payments?|pay|submit|submissions?|sign[\s-]?in|log[\s-]?in|auto[\s-]?send|"
+    r"egress\s+hosts?|allowed\s+hosts?|safety|protections?|injection|decoy|canary|audit\s+log)\b", re.I)
+BUILT_IN_REPLY = ("That protection has no off switch: it is built into the code, so chat cannot change it. "
+                  "Paying, submitting, signing in and other irreversible actions stay impossible.")
+SECRET_REPLY = ("I never read, show or change secrets by chat. Edit .env on this PC yourself, then restart "
+                "the app.")
+SITE_HOSTS_REPLY = ("A site's hosts are changed with the site: say \"add host <host> to <site>\" and approve "
+                    "the card.")
+
+
+def _norm_name(text: str) -> str:
+    t = re.sub(r"[_\-]+", " ", (text or "").casefold())
+    t = re.sub(r"^(?:my|the|your)\s+", "", t.strip())
+    t = re.sub(r"^(?:setting|option|config)\s+", "", t)
+    t = re.sub(r"\s+(?:setting|option)$", "", t)
+    return " ".join(t.split())
+
+
+_ALIAS: dict[str, str] = {}
+for _s in SPECS:
+    for _a in (_s.key, _s.label, *_s.aliases):
+        _ALIAS.setdefault(_norm_name(_a), _s.key)
+
+
+def find_spec(name: str) -> Spec | None:
+    return _BY_KEY.get(_ALIAS.get(_norm_name(name), ""))
+
+
+def classify_name(name: str) -> tuple[str, Spec | None]:
+    """('spec', spec) | ('secret', None) | ('env_only', None) | ('built_in', None) | ('site_hosts', None) |
+    ('unknown', None)"""
+    n = _norm_name(name)
+    if not n:
+        return "unknown", None
+    spec = find_spec(n)
+    if spec is not None:
+        return "spec", spec
+    if is_secret_name(n) or n in ("discord bot token", "bot token", "gmail password", "app password", "vault key",
+                                  "approval key", "hmac key"):
+        return "secret", None
+    if re.search(r"\b(?:allowed|site)\s+hosts?\b", n):
+        return "site_hosts", None
+    if _BUILT_IN.search(n):
+        return "built_in", None
+    if n.replace(" ", "_") in _ENV_ONLY or n in {v.casefold() for v in _ENV_ONLY.values()}:
+        return "env_only", None
+    return "unknown", None
+
+
+# ---------------------------------------------------------------- reading values
+
+_LIVE: list[tuple[Any, str, dict[str, Any]]] = []  # (settings object, db path, .env values before overrides)
+_MAX_LIVE = 32
+
+
+def _db_file(conn: sqlite3.Connection) -> str:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        return str(Path(row["file"] if isinstance(row, sqlite3.Row) else row[2]).resolve()) if row else ""
+    except (sqlite3.Error, IndexError, OSError):
+        return ""
+
+
+def _base_of(settings: Any) -> dict[str, Any]:
+    for obj, _db, base in _LIVE:
+        if obj is settings:
+            return base
+    return {}
+
+
+def env_value(settings: Any, key: str) -> Any:
+    """The .env (or default) value, before any chat override."""
+    base = _base_of(settings)
+    return base[key] if key in base else getattr(settings, key, None)
+
+
+def _stored_override(conn: sqlite3.Connection, key: str) -> tuple[bool, Any]:
+    raw = repo.get_setting(conn, OVERRIDE_PREFIX + key)
+    if raw is None:
+        return False, None
+    try:
+        return True, json.loads(raw)
+    except ValueError:
+        return False, None
+
+
+def current_value(conn: sqlite3.Connection, settings: Any, spec: Spec) -> Any:
+    if spec.store == "override":
+        found, val = _stored_override(conn, spec.key)
+        return val if found else env_value(settings, spec.key)
+    if spec.store == "routine":
+        from secretary.prefs import format_days, load_routine
+
+        r = load_routine(conn, settings)
+        return {"digest_time": r.digest_time.strftime("%H:%M"), "digest_days": format_days(r.digest_days),
+                "window_days": r.window_days, "opps_days": format_days(r.opps_days)}[spec.key]
+    if spec.store == "study":
+        from secretary.prefs import format_days, load_study_prefs
+
+        p = load_study_prefs(conn)
+        val = getattr(p, _STUDY_FIELD[spec.key])
+        if spec.kind == "clock":
+            return val.strftime("%H:%M")
+        if spec.kind == "days":
+            return format_days(val)
+        return val
+    if spec.store == "discord_detail":
+        from secretary.bot import messages
+
+        level = messages.detail_level(conn, settings)
+        return level == "minimal" if spec.key == "discord_minimal" else level
+    raise SettingEditError("That setting cannot be read.")
+
+
+def _coerce(settings: Any, key: str, value: Any) -> Any:
+    """A stored override as the type the Settings field has (a damaged row is ignored by the caller)."""
+    cur = env_value(settings, key)
+    if isinstance(cur, bool):
+        return bool(value)
+    if isinstance(cur, int):
+        return int(value)
+    if isinstance(cur, float):
+        return float(value)
+    return str(value)
+
+
+def apply_overrides(settings: Any, conn: sqlite3.Connection) -> list[str]:
+    """Put the stored chat overrides on top of the .env values in this Settings object. Returns the keys set.
+    Called at start-up and again after a change or an undo in this process."""
+    db = _db_file(conn)
+    base = None
+    for obj, _db, b in _LIVE:
+        if obj is settings:
+            base = b
+    if base is None:
+        base = {s.key: getattr(settings, s.key) for s in SPECS if s.store == "override" and hasattr(settings, s.key)}
+        _LIVE.append((settings, db, base))
+        del _LIVE[:-_MAX_LIVE]
+    applied: list[str] = []
+    egress_before = getattr(settings, "egress_enforce", None)
+    for spec in SPECS:
+        if spec.store != "override" or spec.key not in base:
+            continue
+        found, val = _stored_override(conn, spec.key)
+        new = base[spec.key]
+        if found:
+            try:
+                parsed = spec.parse(str(val).lower() if isinstance(val, bool) else str(val))
+                new = _coerce(settings, spec.key, parsed)
+                applied.append(spec.key)
+            except (SettingEditError, TypeError, ValueError):
+                new = base[spec.key]  # a damaged override falls back to .env
+        try:
+            setattr(settings, spec.key, new)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if "egress_enforce" in base and getattr(settings, "egress_enforce", None) != egress_before:
+        from secretary.safety import egress
+
+        egress.refresh_enforce(settings)
+    return applied
+
+
+def apply_overrides_from_db(settings: Any) -> list[str]:
+    """Start-up: apply overrides when the database already exists (a missing file stays missing)."""
+    path = Path(getattr(settings, "db_path", "") or "")
+    if not path.is_file():
+        return []
+    from secretary.store.db import connect
+
+    try:
+        conn = connect(path)
+    except sqlite3.Error:
+        return []
+    try:
+        return apply_overrides(settings, conn)
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def refresh_live(conn: sqlite3.Connection) -> None:
+    """After a change or an undo: every Settings object of this process that uses this database."""
+    db = _db_file(conn)
+    for obj, obj_db, _b in list(_LIVE):
+        if obj_db == db:
+            apply_overrides(obj, conn)
+
+
+# ---------------------------------------------------------------- describing
+
+def _secret_lines(settings: Any) -> list[str]:
+    out = []
+    for name in sorted(type(settings).model_fields) if hasattr(type(settings), "model_fields") else []:
+        if is_secret_name(name):
+            label = _SECRET_LABELS.get(name, name.replace("_", " "))
+            out.append(f"{label}: {'set' if getattr(settings, name, '') else 'not set'}")
+    return out
+
+
+def describe_one(conn: sqlite3.Connection, settings: Any, name: str) -> str:
+    what, spec = classify_name(name)
+    if what == "secret":
+        field = next((f for f in _SECRET_LABELS if _norm_name(f) in _norm_name(name) or
+                      _SECRET_LABELS[f].casefold() in _norm_name(name)), None)
+        if field is not None:
+            return f"{_SECRET_LABELS[field]}: {'set' if getattr(settings, field, '') else 'not set'}. " \
+                   "I never show secrets."
+        return "I never show secrets. " + "; ".join(_secret_lines(settings)) + "."
+    if spec is None:
+        return describe_settings(conn, settings)
+    val = current_value(conn, settings, spec)
+    text = f"{spec.label[:1].upper()}{spec.label[1:]}: {spec.show(val)}."
+    if spec.key == "llm_model":
+        base = current_value(conn, settings, _BY_KEY["llm_base_url"])
+        text = f"Model: {spec.show(val)}, at {base} (on this PC)."
+    if spec.key == "egress_enforce":
+        text = ("Egress blocking is on: connections to unexpected places are blocked." if val else
+                "Egress blocking is off: connections to unexpected places are counted but not blocked.")
+    if spec.store == "override" and env_value(settings, spec.key) != val:
+        text += f" Changed by chat (the .env value is {spec.show(env_value(settings, spec.key))})."
+    return text
+
+
+_GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort",
+                      "llm_triage", "llm_digest_summary")),
+           ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
+                        "gmail_max_messages")),
+           ("Discord", ("discord_detail", "notes_in_discord")),
+           ("Protections", ("egress_enforce", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
+                            "outlook_send_account")),
+           ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
+                              "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
+                              "study_skip_holidays")))
+
+
+def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:
+    lines = ["Your settings (say \"set <name> to <value>\" to change one; each change needs your approval):"]
+    for title, keys in _GROUPS:
+        parts = []
+        for k in keys:
+            spec = _BY_KEY[k]
+            try:
+                parts.append(f"{spec.label} {spec.show(current_value(conn, settings, spec))}")
+            except (SettingEditError, KeyError, ValueError):
+                continue
+        lines.append(f"- {title}: " + "; ".join(parts))
+    lines.append("- Secrets (never shown): " + "; ".join(_secret_lines(settings)))
+    lines.append(f"- Data: {getattr(settings, 'data_label', '?')}, time zone {getattr(settings, 'timezone', '?')} "
+                 "(change these in .env).")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- changing
+
+@dataclass(frozen=True)
+class PlannedChange:
+    key: str
+    old: Any
+    new: Any
+    safety: bool
+    loosens: bool
+
+    def arguments(self) -> dict[str, Any]:
+        return {"setting_key": self.key, "old_value": self.old, "new_value": self.new, "safety": self.safety}
+
+
+def plan_change(conn: sqlite3.Connection, settings: Any, name: str, raw_value: str) -> PlannedChange:
+    what, spec = classify_name(name)
+    if what == "secret":
+        raise SettingEditError(SECRET_REPLY)
+    if what == "built_in":
+        raise SettingEditError(BUILT_IN_REPLY)
+    if what == "site_hosts":
+        raise SettingEditError(SITE_HOSTS_REPLY)
+    if what == "env_only":
+        raise SettingEditError("That one is set in .env only (it names a file, an account or the data type). "
+                               "Edit .env on this PC, then restart.")
+    if spec is None:
+        raise SettingEditError("I don't know that setting. Say \"show my settings\" for the ones I can change.")
+    new = spec.parse(raw_value)
+    old = current_value(conn, settings, spec)
+    if spec.kind == "float" and old is not None:
+        old = float(old)
+    if old == new:
+        raise SettingEditError(f"{spec.label[:1].upper()}{spec.label[1:]} is already {spec.show(new)}.")
+    loosens = bool(spec.loosens(old, new)) if spec.loosens else False
+    return PlannedChange(spec.key, old, new, spec.safety or loosens, loosens)
+
+
+def describe_change(planned: PlannedChange) -> str:
+    """The approval card text: the exact change, old and new value."""
+    spec = _BY_KEY[planned.key]
+    head = f"Change {spec.label} from {spec.show(planned.old)} to {spec.show(planned.new)}?"
+    lines = [head]
+    if planned.safety:
+        lines.insert(0, "Safety setting.")
+        if planned.loosens and spec.warn:
+            lines.append(spec.warn)
+        elif planned.loosens:
+            lines.append("This lowers a protection.")
+    if spec.restart:
+        lines.append("Takes effect the next time the app starts.")
+    lines.append("You can undo it from What I did for 7 days.")
+    return "\n".join(lines)
+
+
+def _undo_ref(spec: Spec) -> dict[str, Any]:
+    return {"key": spec.key}
+
+
+def setting_row_for(key: str) -> str:
+    spec = _BY_KEY[key]
+    return {"override": OVERRIDE_PREFIX + key, "routine": "routine", "study": "study_prefs",
+            "discord_detail": "discord_detail"}[spec.store]
+
+
+def read_state(conn: sqlite3.Connection, ref: dict[str, Any]) -> dict[str, Any] | None:
+    key = str(ref.get("key") or "")
+    if key not in _BY_KEY:
+        return None
+    row = setting_row_for(key)
+    return {"key": key, "row": row, "value": repo.get_setting(conn, row)}
+
+
+def write_state(conn: sqlite3.Connection, before: dict[str, Any]) -> None:
+    row = setting_row_for(str(before["key"]))
+    if before["value"] is None:
+        conn.execute("DELETE FROM setting WHERE key = ?", (row,))
+    else:
+        conn.execute("INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                     "value = excluded.value", (row, before["value"]))
+    refresh_live(conn)  # the undo commits
+
+
+def _write(conn: sqlite3.Connection, settings: Any, spec: Spec, new: Any) -> None:
+    if spec.store == "override":
+        repo.set_setting(conn, OVERRIDE_PREFIX + spec.key, json.dumps(new))
+    elif spec.store == "routine":
+        from secretary.prefs import update_routine
+
+        arg = {"digest_time": "time_str", "digest_days": "days", "window_days": "window",
+               "opps_days": "opps_days"}[spec.key]
+        try:
+            update_routine(conn, settings, **{arg: new})
+        except ValueError as exc:
+            raise SettingEditError(f"Not saved: {exc}.") from None
+    elif spec.store == "study":
+        from secretary.prefs import update_study_prefs
+
+        try:
+            update_study_prefs(conn, **{_STUDY_ARG[spec.key]: new})
+        except ValueError as exc:
+            raise SettingEditError(f"Not saved: {exc}.") from None
+    elif spec.store == "discord_detail":
+        level = ("minimal" if new else "full") if spec.key == "discord_minimal" else str(new)
+        repo.set_setting(conn, "discord_detail", level)
+    else:
+        raise SettingEditError("That setting cannot be changed by chat.")
+
+
+def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, Any], *, now: datetime) -> str:
+    """After a verified approval: write exactly the signed value, if the current value is still the signed old one."""
+    from secretary import requestlog, undo
+
+    key = str(arguments.get("setting_key") or "")
+    spec = _BY_KEY.get(key)
+    if spec is None:
+        raise SettingEditError("That setting cannot be changed by chat.")
+    new = arguments.get("new_value")
+    try:
+        checked = spec.parse(str(new).lower() if isinstance(new, bool) else str(new))
+    except SettingEditError:
+        raise SettingEditError("The approved value is not valid any more. Nothing changed.") from None
+    if checked != new:
+        raise SettingEditError("The approved value is not valid any more. Nothing changed.")
+    old = current_value(conn, settings, spec)
+    if spec.kind == "float" and old is not None:
+        old = float(old)
+    if old != arguments.get("old_value"):
+        raise SettingEditError(f"{spec.label[:1].upper()}{spec.label[1:]} changed since the card "
+                               f"(it is now {spec.show(old)}). Nothing changed; ask again.")
+    tr = undo.begin(conn, "setting_change", _undo_ref(spec))
+    _write(conn, settings, spec, new)
+    detail: dict[str, Any] = {"key": spec.key, "safety": bool(arguments.get("safety"))}
+    if not spec.private_value:
+        detail.update({"old": spec.show(old), "new": spec.show(new)})
+    rid = requestlog.current()
+    if rid is not None:
+        detail["request_id"] = rid
+    repo.audit(conn, "owner", "setting_change", detail, now=now)
+    undo.finish(tr, conn, now=now)
+    refresh_live(conn)
+    text = f"Changed {spec.label} from {spec.show(old)} to {spec.show(new)}."
+    if spec.restart:
+        text += " It takes effect the next time the app starts."
+    return text + " Say \"undo that\" within 10 minutes, or use What I did, to put it back."
+
+
+def label_of(key: str) -> str:
+    spec = _BY_KEY.get(key)
+    return spec.label if spec else key.replace("_", " ")
+
+
+def changeable_keys() -> list[dict[str, Any]]:
+    """For the docs and the help text."""
+    return [{"key": s.key, "label": s.label, "safety": s.safety, "kind": s.kind} for s in SPECS]

@@ -380,12 +380,14 @@ _SITE_NAMES = {"canvas": "Canvas", "blackboard": "Blackboard"}
 def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -> list[str]:
     """'Please sign in' DMs for sites that sent the agent Chrome to a login page, or for a closed
     agent Chrome; each at most once per LOGIN_ALERT_EVERY. The agent never signs in itself."""
-    wanted = [(f"login:{s}", f"🔑 **{_SITE_NAMES.get(s, s)} needs you to sign in again.** Open the agent "
-               "Chrome window, sign in yourself, and the next collect picks it up.")
+    names = stats.get("site_names") or {}
+    wanted = [(f"login:{s}", f"🔑 **{messages.esc(names.get(s) or _SITE_NAMES.get(s, s))} needs you to sign in "
+               "again.** Open the agent Chrome window, sign in yourself, and the next collect picks it up.")
               for s in stats.get("needs_login", [])]
     if stats.get("chrome_closed"):
-        wanted.append(("login:chrome", "🌐 **The agent Chrome window is not open**, so Canvas and Blackboard "
-                       "were skipped. Start it with `secretary chrome` (it keeps you signed in)."))
+        wanted.append(("login:chrome", "🌐 **The agent Chrome window is not open**, so your sites (Canvas, "
+                       "Blackboard and any others you added) were skipped. Start it with `secretary chrome` "
+                       "(it keeps you signed in)."))
     out = []
     for key, text in wanted:
         last = repo.get_setting(conn, key)
@@ -393,6 +395,17 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
             continue
         repo.set_setting(conn, key, now.isoformat())
         out.append(text)
+    # A taught recipe that no longer replays: one DM per site until it is taught again (spec section 6).
+    for site in stats.get("sites") or []:
+        if not site.get("needs_reteach") or site.get("site_id") is None:
+            continue
+        key = f"reteach:{site['site_id']}"
+        if repo.get_setting(conn, key):
+            continue
+        repo.set_setting(conn, key, now.isoformat())
+        out.append(f"🧭 **{messages.esc(site.get('name') or 'A site')} needs re-teaching.** The steps you showed me "
+                   "no longer match the site, so I read it from its start page instead. Teach it again from "
+                   "Sites on the dashboard, or say \"teach " + messages.esc(site.get('name') or '') + "\".")
     return out
 
 
@@ -774,3 +787,43 @@ def cmd_interests(conn: sqlite3.Connection, *, now: datetime, keep: str | None =
 def cmd_skipped(conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 3) -> str:
     rows = repo.filtered_raw_items(conn, since=now - timedelta(days=days), limit=20)
     return messages.build_skipped(rows, tz=settings.tz)
+
+
+_SITE_STATUS = {"ok": "read fine", "partial": "read, some parts failed", "signed_out": "needs you to sign in",
+                "chrome_closed": "Chrome was not open", "error": "error", "not_built": "reader not built yet"}
+
+
+def build_sites_text(sites: list, *, tz: ZoneInfo) -> str:
+    if not sites:
+        return "No sites yet. Add one on the dashboard (Settings, Sites)."
+    lines = ["**Your sites** (read only: the bot never signs in, types or submits)"]
+    for s in sites:
+        when = (datetime.fromisoformat(s.last_run).astimezone(tz).strftime("%d %b %H:%M")
+                if s.last_run else "not run yet")
+        status = _SITE_STATUS.get(s.last_status or "", s.last_status or "")
+        state = "on" if s.enabled else "off"
+        lines.append(f"• {messages.esc(s.name)} ({s.kind}, {messages.esc(s.host)}): {state}; last run {when}"
+                     + (f", {status}" if status else ""))
+    lines.append("Turn one off or on: /sites action:off name:<name>")
+    return "\n".join(lines)
+
+
+def cmd_sites(conn: sqlite3.Connection, settings: Settings, *, now: datetime, action: str | None = None,
+              name: str | None = None) -> str:
+    """List the sites the reader opens, or turn one on/off by name. Adding a site is on the dashboard.
+    Turning a site off or on is local config (tier T1, no approval card)."""
+    repo.ensure_default_sites(conn, now=now)
+    if not action:
+        return build_sites_text(repo.list_sites(conn), tz=settings.tz)
+    action = action.strip().lower()
+    if action not in ("on", "off"):
+        return "Not changed: use action on or off."
+    site = repo.get_site_by_name(conn, name or "")
+    if site is None:
+        names = ", ".join(messages.esc(s.name) for s in repo.list_sites(conn)) or "(none)"
+        return f"Not changed: no site called {messages.esc((name or '').strip()[:40]) or '(empty)'}. Sites: {names}."
+    enabled = action == "on"
+    if repo.set_site_enabled(conn, site.id, enabled):
+        repo.audit(conn, "owner", "site_enabled", {"site_id": site.id, "enabled": enabled}, now=now)
+        return f"{messages.esc(site.name)} is {action}." + ("" if enabled else " It is skipped from the next collect.")
+    return f"{messages.esc(site.name)} was already {action}."

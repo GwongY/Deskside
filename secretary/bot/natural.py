@@ -77,7 +77,11 @@ _MAIL_CARDS = {"render_deadlines_card", "render_search_card", "render_opportunit
 
 # status-pill replies that quote mail-derived text (titles, senders, quotes)
 _MAIL_ACTIONS = {"digest_daily", "digest_weekly", "opportunity", "interested", "skipped", "audit", "timeline", "done",
-                 "snooze", "set_effort", "study_block", "profile", "portfolio", "check_message", "resolve_conflict", "status"}
+                 "snooze", "set_effort", "study_block", "profile", "portfolio", "check_message", "resolve_conflict", "status",
+                 "logs", "grades"}
+
+# T2 cards about the owner's own settings and sites name no mail items, so minimal detail still shows them
+_ADMIN_T2 = {"change_setting", "add_site", "edit_site", "remove_site", "save_recipe", "delete_recipe"}
 
 _MASKED_LINK = re.compile(r"\]\s*\(")
 
@@ -312,7 +316,8 @@ class NaturalChat:
             return Reply(say("email", lang))  # never sent from Discord
 
         if tier == IntentTier.T2_APPROVAL:
-            if await asyncio.to_thread(self._minimal):  # a card names items from mail: review it in the app
+            if parsed.intent not in _ADMIN_T2 and await asyncio.to_thread(self._minimal):
+                # a card names items from mail: review it in the app
                 return Reply(say("minimal", lang))
             target = await self.chat.resolve_t2_target(parsed)
             if not target:
