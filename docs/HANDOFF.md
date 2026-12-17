@@ -68,7 +68,7 @@
   - the self-test control;
   - local time on the calendar card.
 - **Checked in headless Chromium on simulated data, 0 console errors:** Check this, provenance and What the model saw, the calendar approval card, the self-test with its control, What I did with Undo, and Restore and Discord detail in Settings.
-- **Not yet checked:** the restore click-through and the email card with a warning in the browser.
+- **Also checked on 17 Dec** (headless Chromium, simulated data, fake Outlook; see `docs/UI_CHECK_17DEC.md`): My data export (checkboxes, preview, password), Delete everything and password restore, What I've learned, the Why? boxes, the email card with a guard warning, the Schedule view (Done/Skip, steppers, settings Save, `.ics` upload).
 
 **Built on 11 Dec (PRs #3, #4; specs `docs/NATURAL_LANGUAGE_SPEC.md`, `docs/FORM_FILL_SPEC.md`, `docs/TRUST_UPGRADES_SPEC.md`; offline suite now 1091 passed, 6 skipped):**
 - **Plain-words chat and Discord DMs:** chat covers routine days/window, pause/resume, status, digest/weekly, opportunity details, `interested`, profile, portfolio, skipped and audit. Owner DMs and @mentions to the bot go through `UnifiedChatService` (`bot/natural.py`): T0/T1 run, T2 needs Approve on a signed single-use card, T2S email is redirected to the desktop app, T3 is refused. Replies are `defang`ed (no masked links or pings from mail titles). No `message_content` intent.
@@ -132,7 +132,7 @@
 - **Discord minimal mode** on the live bot: digest, urgent alert and a command reply.
 - **Discord DM:** plain-words commands, the Approve/Cancel card, the T2S redirect to the desktop app, @mentions, and that no message-content intent is needed.
 - **A real fillable PolyU form:** check label detection and how the filled PDF renders. Chinese values are left blank until tested on a real PDF.
-- **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages): click through them in a browser and in the Tauri window. The Origin guard and `tauri.localhost` are untested.
+- **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages, Schedule view, the plan card's Settings button): My data, Why?, lessons, the email card and the Schedule view were clicked through in headless Chromium on 17 Dec; click all of them again in the Tauri window (the study-plan endpoints had no `X-Secretary-Request` header at the time, so re-test them once the Package D guard is in). The Origin guard and `tauri.localhost` are untested.
 - **A week of real mail:** look for phishing false alarms (PolyU IT notices are the likely source).
 - **`NOTES_DIR` on a real notes folder:** indexing, passage links, PDF page numbers.
 - **Explain (13 Dec, Package A):** ask "why did you skip ...?" and "why is ... counted as a deadline?" in a live Discord DM (check the defanged text, and rule-only in minimal mode) and on real skipped mail (the stored model reason appears only after the next collect, since older skips have none). Check the Why? link in item detail and Skipped mail on Windows and in the Tauri window.
@@ -171,9 +171,6 @@
 - **Study plan, still unfinished or unchecked:**
   - **Calendar import:** import an exported plan into Google Calendar and Outlook. Then re-plan and re-import, and check that the events move rather than duplicate (some apps ignore `SEQUENCE` on file import).
   - **Discord:** try `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort` and `/studyprefs` on the real Discord server.
-  - **Schedule view:** click through block Done/Skip, the effort −/+ steppers, the study-settings Save and the timetable `.ics` upload end to end. They are wired to the endpoints, but only their rendering was checked.
-  - **Narrow layout:** class labels clip in the narrow day columns of the chat plan card (16 px minimum font). The full text is in the tooltip and `aria-label`. A layout that wraps them could replace this.
-  - **Plan card:** it has no "Settings" button (spec §8); study settings are only in the Schedule view.
   - **Tauri window:** look at the Schedule view in it.
   - **Spec:** once Bosco confirms the defaults (09:00–22:00, 4 h a day, exams end the night before, `.ics` only), `docs/STUDY_PLAN_SPEC.md` can be removed; §15 records the as-built differences.
 - **Skipped-mail review:** checked only with mocked data (the sim DB has no skipped mail). Try it on real skipped mail and confirm that "Should have kept" mail is extracted on the next collect.

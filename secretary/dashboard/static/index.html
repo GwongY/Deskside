@@ -353,7 +353,7 @@ table.t { border-collapse: collapse; width: 100%; }
 
 /* Study plan: week timeline, item list, settings */
 .tl { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; margin-top: 10px; border-radius: var(--r); }
-.tl-grid { display: grid; grid-template-columns: 52px repeat(var(--n), minmax(var(--colw, 64px), 1fr)); gap: 0 4px; min-width: min-content; }
+.tl-grid { display: grid; grid-template-columns: 52px repeat(var(--n), minmax(var(--colw, 76px), 1fr)); gap: 0 4px; min-width: min-content; }
 .tl-h { font-size: 16px; line-height: 1.25; color: var(--text2); text-align: center; padding: 2px 0 6px; }
 .tl-h b { display: block; font-size: 16px; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .tl-axis { position: sticky; left: 0; z-index: 2; background: var(--glass-strong); border-radius: var(--r); }
@@ -362,7 +362,9 @@ table.t { border-collapse: collapse; width: 100%; }
   background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--hh) - 1px), var(--line) calc(var(--hh) - 1px), var(--line) var(--hh)); }
 .tl-col.today { box-shadow: inset 0 0 0 2px var(--action-text); }
 .tl-cls, .tl-blk { position: absolute; left: 2px; right: 2px; border-radius: var(--r); padding: 2px 4px; font-size: 16px; line-height: 1.2; overflow: hidden; text-align: left; }
-.tl-cls { background: color-mix(in srgb, var(--text2) 28%, transparent); color: var(--text2); box-shadow: inset 0 0 0 1px var(--line); }
+.tl-cls { background: color-mix(in srgb, var(--text2) 28%, transparent); color: var(--text2); box-shadow: inset 0 0 0 1px var(--line);
+  overflow-wrap: break-word; padding: 2px 3px; }
+.tl-cls > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }  /* narrow day column: two lines, then an ellipsis; the full name is in title and aria-label */
 .tl-blk { border: 0; font-family: inherit; color: #fff; background: hsl(var(--h) 55% 36%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28); cursor: default; }
 button.tl-blk { cursor: pointer; }
 button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px solid var(--action-text); outline-offset: 1px; z-index: 3; }
@@ -409,7 +411,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
 .pl-file input[type=file] { font: inherit; color: var(--text); max-width: 100%; }
 .pl-file input[type=file]::file-selector-button { height: 40px; padding: 0 16px; margin-right: 12px; border: 0; border-radius: var(--r); background: var(--field); color: var(--text); font: inherit; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); }
 .pl-file input[type=file]:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
-.card .tl-grid { --colw: 66px; }
+.card .tl-grid { --colw: 84px; }
 
 /* Narrow bottom sheet bar (hidden on wide screens) */
 #sheetbar { display: none; }
@@ -1374,7 +1376,8 @@ function planTimeline(v, opts) {
   evs.forEach(function (e) {
     var s = e.src, col = cols[e.a.day], when = hhmm(e.a.min) + ' to ' + hhmm(e.b.min), node;
     if (e.k === 'c') {
-      node = el('div', 'tl-cls', s.label || 'Class'); node.setAttribute('role', 'img'); node.setAttribute('aria-label', 'Class ' + (s.label || '') + ', ' + when);
+      node = el('div', 'tl-cls'); node.appendChild(el('span', null, s.label || 'Class')); node.setAttribute('role', 'img'); node.setAttribute('aria-label', 'Class ' + (s.label || '') + ', ' + when);
+      node.title = 'Class ' + (s.label || '') + ', ' + when;
     } else {
       var lab = withCourse(s.course, s.title || 'Study') + ', ' + fmtDay(s.start) + ' ' + when + ', ' + (s.status || 'planned');
       if (opts.onBlock) { node = el('button', 'tl-blk' + ' ' + (s.status || '')); node.type = 'button'; node.setAttribute('aria-pressed', 'false'); node.onclick = function () { opts.onBlock(s, node); }; }
@@ -1463,7 +1466,10 @@ function planCard(d) {
     row.appendChild(add);
   }
   var rp = btn('Re-plan'); rp.onclick = function () { rp.disabled = true; ask('plan my week'); };
-  row.appendChild(rp); c.appendChild(row);
+  row.appendChild(rp);
+  var st = btn('Settings'); st.setAttribute('aria-label', 'Study settings (opens the Schedule view)');
+  st.onclick = function () { S.focusStudySettings = true; if (location.hash === '#schedule') route(); else location.hash = '#schedule'; };
+  row.appendChild(st); c.appendChild(row);
   return c;
 }
 
@@ -1523,7 +1529,8 @@ function loadStudyPlan(body) {
 var DAYKEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], DAYNAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 function labelled(text, input) { var l = el('label'); l.appendChild(el('span', null, text)); l.appendChild(input); return l; }
 function studySettings(body, d) {
-  var p = d.prefs || {}, h = el('h3', null, 'Study settings'); h.style.cssText = 'margin-top:26px;font-size:20px;font-weight:600'; body.appendChild(h);
+  var p = d.prefs || {}, h = el('h3', null, 'Study settings'); h.style.cssText = 'margin-top:26px;font-size:20px;font-weight:600'; h.tabIndex = -1; body.appendChild(h);
+  if (S.focusStudySettings) { S.focusStudySettings = false; requestAnimationFrame(function () { h.scrollIntoView({block: 'start'}); h.focus({preventScroll: true}); }); }  // the plan card's Settings button
   var f = el('form', 'pl-form'); f.addEventListener('submit', function (e) { e.preventDefault(); });
   function field(type, v) { var i = el('input', 'field'); i.type = type; if (v !== undefined && v !== null) i.value = v; return i; }
   var ws = field('time', p.window_start), we = field('time', p.window_end), mh = field('number', p.max_hours_per_day);
