@@ -75,3 +75,18 @@ call 9123 4567".
   `e1-email-card-send`, `e1-schedule`, `e1-schedule-after-skip`, `e2-plan-card-{1440,375}-before`,
   `e2-timeline-{1440,375}`, `e2-viewport-{1440,375}`, `e2-settings-jump-{1440,375}`,
   `e2-schedule-{1440,375}`.
+
+## After merging Package D (cross-site guard), 17 Dec
+
+Checked in headless Chromium against the simulated workstation (`--port 8799`, `DATA_LABEL=simulated`):
+
+| Check | Result |
+|---|---|
+| `POST /api/study-prefs` from the page (fetch wrapper adds the header) | 200 |
+| `POST /api/student/items/{id}/snooze` from the page | 200 |
+| `POST /api/ag-ui` chat from the page, streamed reply | 200, text events received |
+| Same call with no `X-Secretary-Request` header | 403 |
+| Same call with a foreign `Origin` | 403 |
+| Console errors on the page | none |
+
+Not checked: the Tauri window (`tauri.localhost` origin) — needs the owner's PC.
