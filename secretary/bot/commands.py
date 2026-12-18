@@ -33,8 +33,24 @@ PLAIN_WORDS_TIP = ("You can just DM me in plain words, e.g. 'what's due this wee
 
 
 def is_owner(user_id: int, settings: Settings) -> bool:
-    """Nobody is the owner until discord_owner_id is configured (0 = unset)."""
-    return settings.discord_owner_id != 0 and user_id == settings.discord_owner_id
+    """The DISCORD_OWNER_ID account, or an account the owner approved on this PC (bot/pairing.py).
+    Nobody is the owner until one of the two exists."""
+    if settings.discord_owner_id != 0 and user_id == settings.discord_owner_id:
+        return True
+    if getattr(settings, "db_path", None) is None:
+        return False
+    from secretary.bot.pairing import PairingStore
+    return PairingStore.for_settings(settings).is_approved(user_id)
+
+
+def owner_id(settings: Settings) -> int:
+    """Where proactive DMs go: DISCORD_OWNER_ID, else the first account approved by pairing (0 = nobody)."""
+    if settings.discord_owner_id != 0:
+        return settings.discord_owner_id
+    if getattr(settings, "db_path", None) is None:
+        return 0
+    from secretary.bot.pairing import PairingStore
+    return PairingStore.for_settings(settings).first_approved_id()
 
 
 def cmd_today(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str:
