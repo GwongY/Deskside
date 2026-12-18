@@ -19,6 +19,12 @@
 - the hosted judge sandbox;
 - the Tauri desktop shell and its CI workflow.
 
+**Built on 18 Dec (branch `claude/hermes-ideas`, spec `docs/HERMES_IDEAS_SPEC.md`; offline suite 1761 passed, 6 skipped):**
+- **Taught steps repair themselves:** a moved or renamed portal link is found again by code from the safe link list, the run carries on, and the fix waits in Sites for the owner ("Use the fixed steps" / "Keep my steps"; one Discord DM). The last five versions are kept with "Put back the previous version".
+- **Training data from the agent's own runs:** `training/record_runs.py` records extraction and injection runs on simulated data, keeps only cases that pass, scrubs, trims and exports LLaMA-Factory files with a manifest. Refuses real data.
+- **DM pairing:** strangers who DM the bot get a pairing code (before an owner exists) or one decline a day, never data; codes are approved on this PC only (Settings, "Who can talk to your bot", or `secretary pairing approve CODE`). `DISCORD_OWNER_ID` still works. Three older tests now expect the one decline line instead of silence.
+- **Not tested live:** a real pairing in Discord, a real portal that moves a link, and a recording run against Strata. Try `secretary pairing list` and a DM from a second Discord account first.
+
 **Built on 13 Dec (branch `claude/portal-reader-sites-canvas`, spec `docs/PORTAL_READER_SPEC.md` phases 1 and 2; offline suite 1242 passed, 6 skipped):**
 - **Site profiles** (spec 3): new `site` and `grade` tables (`store/schema.py`, SQL in `store/repo.py`), plain types and validation in `collectors/sites.py`. Presets come from `registry.HK_UGC_UNIVERSITIES` plus PolyU Canvas. When the table is empty, PolyU Canvas and Blackboard are seeded, so an install with no setup reads what it read before (same `needs_login` keys `canvas` / `blackboard`). Adding or toggling a site is T1 (no card), audited.
 - **Per-site hosts:** `safety/allowlist.is_site_url_allowed` (https, own hosts or `*.domain`, no IP literals, no user:pass, no odd port), `normalize_host`, `run_allowlist`. `ALLOWED_PATTERNS` and the SSRF IP block are unchanged; the opportunity scout's allowlist is unchanged (site hosts are not added to it).
