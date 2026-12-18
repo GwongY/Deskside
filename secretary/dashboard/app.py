@@ -250,6 +250,11 @@ class PairingRevokePayload(BaseModel):
     user_id: int
 
 
+class RepairPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject"]
+
+
 class TeachPayload(BaseModel):
     """Teach mode on the dashboard (docs/PORTAL_READER_SPEC.md section 6)."""
 
@@ -977,9 +982,18 @@ def create_dashboard_app(
                     steps = list(parsed["steps"]) if parsed else []
                 except recipe_teach.RecipeError:
                     valid = False
+            staged = recipe_admin.pending_repair(conn, site)
+            repair = None
+            if staged is not None:
+                repair = {"lines": recipe_admin.describe_repair(site, staged), "created_at": staged.get("created_at"),
+                          "steps": recipe_admin.step_lines(staged["recipe"].get("steps") or [])}
+            versions = [{"saved_at": h.get("saved_at"), "reason": h.get("reason"),
+                         "steps": len((h.get("recipe") or {}).get("steps") or [])}
+                        for h in recipe_admin.history(conn, site_id)]
             return {"site_id": site_id, "has_recipe": bool(site.recipe), "valid": valid, "steps": steps,
                     "lines": recipe_admin.step_lines(steps), "message": recipe_admin.describe_recipe(site),
-                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None}
+                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None,
+                    "repair": repair, "history": versions}
         finally:
             conn.close()
 
@@ -1029,6 +1043,34 @@ def create_dashboard_app(
                              "target": proposal.target, "arguments": proposal.arguments,
                              "diff_summary": proposal.diff_summary, "expires_at": proposal.expires_at,
                              "require_diff_ack": proposal.require_diff_ack}}
+
+    @app.post("/api/sites/{site_id}/recipe/repair", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_repair(site_id: int, body: RepairPayload) -> dict[str, Any]:
+        """Approve or reject a staged repair of the taught steps (found by code after the site moved a link).
+        It never adds a host; until the owner approves, the old steps stay stored."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", f"recipe_repair_{body.action}", now=_now())
+            fn = recipe_admin.apply_repair if body.action == "approve" else recipe_admin.reject_repair
+            out = fn(conn, site_id, now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}/recipe/rollback", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_rollback(site_id: int) -> dict[str, Any]:
+        """Put back the version of the taught steps saved before the last change."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", "recipe_rollback", now=_now())
+            out = recipe_admin.rollback(conn, site_id, now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
 
     @app.post("/api/sites/{site_id}/recipe/delete", dependencies=[Depends(guard_mutation)])
     def api_site_recipe_delete(site_id: int) -> dict[str, Any]:

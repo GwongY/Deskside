@@ -422,6 +422,17 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
         out.append(f"🧭 **{messages.esc(site.get('name') or 'A site')} needs re-teaching.** The steps you showed me "
                    "no longer match the site, so I read it from its start page instead. Teach it again from "
                    "Sites on the dashboard, or say \"teach " + messages.esc(site.get('name') or '') + "\".")
+    # A taught recipe that worked only after code found moved links: one DM until the owner decides.
+    for site in stats.get("sites") or []:
+        if not site.get("recipe_repair_proposed") or site.get("site_id") is None:
+            continue
+        key = f"repairdm:{site['site_id']}"
+        if repo.get_setting(conn, key):
+            continue
+        repo.set_setting(conn, key, now.isoformat())
+        out.append(f"🧭 **{messages.esc(site.get('name') or 'A site')} changed its layout.** I found the moved "
+                   "links and read it as usual, but I haven't changed your taught steps. Check the fix in Sites "
+                   "on the dashboard and approve it, or keep the old steps.")
     return out
 
 

@@ -3030,9 +3030,32 @@ function loadSites(host) {
         if (!d.has_recipe) steps.appendChild(el('div', 'muted small', 'No taught steps yet.'));
         else if (!d.valid) steps.appendChild(el('div', 'muted small', 'The taught steps are no longer valid and are not run. Teach again or delete them.'));
         (d.lines || []).forEach(function (l) { steps.appendChild(el('div', 'small', l)); });
+        if (d.repair) {
+          var rb = el('div', 'card'); rb.appendChild(el('h3', null, x.name + ' changed its layout'));
+          rb.appendChild(el('div', 'muted small', 'I found the moved links and read the site as usual. Your steps stay as they are until you approve this fix.'));
+          (d.repair.lines || []).forEach(function (l) { rb.appendChild(el('div', 'small', l)); });
+          var rr = el('div', 'crow'), yes = btn('Use the fixed steps', 'primary'), no = btn('Keep my steps');
+          rr.appendChild(yes); rr.appendChild(no); rb.appendChild(rr); steps.appendChild(rb);
+          yes.onclick = function () { repairAct('approve'); }; no.onclick = function () { repairAct('reject'); };
+        }
+        if ((d.history || []).length) {
+          var hv = d.history[0], roll = btn('Put back the previous version');
+          var hr = el('div', 'crow'); hr.appendChild(el('span', 'muted small', 'Previous version: ' + hv.steps + ' steps, saved ' + String(hv.saved_at || '').slice(0, 16).replace('T', ' ') + ' (' + (hv.reason || '') + ')'));
+          hr.appendChild(roll); steps.appendChild(hr);
+          roll.onclick = function () {
+            roll.disabled = true;
+            sendJSON('POST', path(x.id, '/recipe/rollback'), {}).then(function (res) { out.textContent = res.message || ''; show(); })
+              .catch(function (err) { roll.disabled = false; out.textContent = 'Not changed: ' + err.message; });
+          };
+        }
         done.disabled = cancel.disabled = !d.teaching; start.disabled = !!d.teaching;
         replay.disabled = del.disabled = !d.has_recipe;
       }).catch(function (e) { loadError(steps, e); });
+    }
+    function repairAct(action) {
+      out.textContent = 'Working...';
+      sendJSON('POST', path(x.id, '/recipe/repair'), {action: action}).then(function (res) { out.textContent = res.message || ''; show(); })
+        .catch(function (err) { out.textContent = 'Not changed: ' + err.message; });
     }
     function teach(action, extra) {
       out.textContent = 'Working...';
