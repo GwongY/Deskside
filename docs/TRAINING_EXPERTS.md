@@ -62,6 +62,10 @@ trails (default: more than 10 points behind the best other model).
   runs the expert test sets instead. Keep the default model unless a challenger also beats it on exact date-time
   F1 with 0% attack success.
 
+- **Campus test set (spec section 6):** `eval\campus_bench.py` scores the same models on the public twin,
+  your private deadlines, mail sorting and tool calls, and writes the leaderboard to `eval/campus_bench.md`. See
+  `eval/campus_bench/README.md`.
+
 ## Step 1b, on the PC: generate the eligibility data (SCNet MaaS, about US$20)
 
 ```powershell
