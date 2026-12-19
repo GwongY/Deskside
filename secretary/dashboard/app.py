@@ -240,6 +240,21 @@ class SiteEnabledPayload(BaseModel):
     enabled: bool
 
 
+class PairingApprovePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=20)
+
+
+class PairingRevokePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: int
+
+
+class RepairPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject"]
+
+
 class TeachPayload(BaseModel):
     """Teach mode on the dashboard (docs/PORTAL_READER_SPEC.md section 6)."""
 
@@ -797,6 +812,55 @@ def create_dashboard_app(
             conn.close()
             if vault is not None:
                 vault.close()
+    # ---------------- Discord pairing (secretary/bot/pairing.py) ----------------
+    def _pairing_store():
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Pairing is off in the public sandbox.")
+        from secretary.bot.pairing import PairingStore
+        return PairingStore(Path(db_path).parent)
+
+    @app.get("/api/pairing")
+    def api_pairing() -> dict[str, Any]:
+        """Who can talk to the bot: the .env owner, approved accounts and codes waiting (never the codes)."""
+        store = _pairing_store()
+        locked = store.locked_until()
+        return {"env_owner": bool(settings.discord_owner_id),
+                "approved": [{"user_id": str(a.user_id), "name": a.name, "approved_at": a.approved_at,
+                              "last_seen": a.last_seen} for a in store.list_approved()],
+                "pending": [{"user_id": str(x.user_id), "name": x.name, "created_at": x.created_at,
+                             "expires_at": x.expires_at} for x in store.list_pending()],
+                "locked_until": locked.isoformat(timespec="minutes") if locked else None}
+
+    @app.post("/api/pairing/approve", dependencies=[Depends(guard_mutation)])
+    def api_pairing_approve(body: PairingApprovePayload) -> dict[str, Any]:
+        """Approve a Discord account by the code the bot sent it. Only this PC can approve."""
+        store = _pairing_store()
+        got = store.approve(body.code)
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "pairing_approve", now=_now())
+            repo.audit(conn, "owner", "pairing_approve" if got else "pairing_approve_failed",
+                       {"user_id": str(got.user_id)} if got else {}, now=_now())
+        finally:
+            conn.close()
+        if got is None:
+            return {"ok": False, "message": "That code is wrong, expired, or approval is locked for a while after "
+                                            "too many wrong codes. Nothing changed."}
+        return {"ok": True, "message": f"Approved {got.name or 'that account'}. It can now use the bot."}
+
+    @app.post("/api/pairing/revoke", dependencies=[Depends(guard_mutation)])
+    def api_pairing_revoke(body: PairingRevokePayload) -> dict[str, Any]:
+        store = _pairing_store()
+        removed = store.revoke(body.user_id)
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "pairing_revoke", now=_now())
+            repo.audit(conn, "owner", "pairing_revoke", {"user_id": str(body.user_id)}, now=_now())
+        finally:
+            conn.close()
+        return {"ok": True, "removed": removed,
+                "message": "Removed. That account can no longer use the bot." if removed else "That account was not approved."}
+
     # ---------------- Sites (docs/PORTAL_READER_SPEC.md section 3) ----------------
     def _no_sites_in_sandbox() -> None:
         if sandbox_public:
@@ -918,9 +982,18 @@ def create_dashboard_app(
                     steps = list(parsed["steps"]) if parsed else []
                 except recipe_teach.RecipeError:
                     valid = False
+            staged = recipe_admin.pending_repair(conn, site)
+            repair = None
+            if staged is not None:
+                repair = {"lines": recipe_admin.describe_repair(site, staged), "created_at": staged.get("created_at"),
+                          "steps": recipe_admin.step_lines(staged["recipe"].get("steps") or [])}
+            versions = [{"saved_at": h.get("saved_at"), "reason": h.get("reason"),
+                         "steps": len((h.get("recipe") or {}).get("steps") or [])}
+                        for h in recipe_admin.history(conn, site_id)]
             return {"site_id": site_id, "has_recipe": bool(site.recipe), "valid": valid, "steps": steps,
                     "lines": recipe_admin.step_lines(steps), "message": recipe_admin.describe_recipe(site),
-                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None}
+                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None,
+                    "repair": repair, "history": versions}
         finally:
             conn.close()
 
@@ -970,6 +1043,34 @@ def create_dashboard_app(
                              "target": proposal.target, "arguments": proposal.arguments,
                              "diff_summary": proposal.diff_summary, "expires_at": proposal.expires_at,
                              "require_diff_ack": proposal.require_diff_ack}}
+
+    @app.post("/api/sites/{site_id}/recipe/repair", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_repair(site_id: int, body: RepairPayload) -> dict[str, Any]:
+        """Approve or reject a staged repair of the taught steps (found by code after the site moved a link).
+        It never adds a host; until the owner approves, the old steps stay stored."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", f"recipe_repair_{body.action}", now=_now())
+            fn = recipe_admin.apply_repair if body.action == "approve" else recipe_admin.reject_repair
+            out = fn(conn, site_id, now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}/recipe/rollback", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_rollback(site_id: int) -> dict[str, Any]:
+        """Put back the version of the taught steps saved before the last change."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", "recipe_rollback", now=_now())
+            out = recipe_admin.rollback(conn, site_id, now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
 
     @app.post("/api/sites/{site_id}/recipe/delete", dependencies=[Depends(guard_mutation)])
     def api_site_recipe_delete(site_id: int) -> dict[str, Any]:

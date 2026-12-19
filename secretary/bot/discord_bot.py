@@ -16,7 +16,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from secretary import requestlog
-from secretary.bot import commands, messages
+from secretary.bot import commands, messages, pairing
 from secretary.bot import send as out
 from secretary.bot.action_buttons import ActionButton, action_view
 from secretary.bot.buttons import FixDateModal, ItemButton, item_view
@@ -468,8 +468,9 @@ class SecretaryBot(discord.Client):
         if text is None:
             return
         if not commands.is_owner(message.author.id, self.settings):
-            log.warning("Ignored message from non-owner user id %s", message.author.id)
+            await self._unknown_sender(message)
             return
+        await asyncio.to_thread(pairing.PairingStore.for_settings(self.settings).touch, message.author.id)
         if any(_is_pdf_attachment(a) for a in getattr(message, "attachments", None) or ()):
             # A form can hold an HKID and Discord is a cloud service: never read or download it.
             target = message.channel if message.guild is None else message.author
@@ -505,9 +506,31 @@ class SecretaryBot(discord.Client):
         if message.guild is not None:
             await out.send(self.settings, message.channel, say("guild", "en"), fixed=True)
 
+    async def _unknown_sender(self, message) -> None:
+        """A stranger: a pairing code, one decline, or nothing. Never data, never the model.
+        A server message from a stranger is always ignored, so codes never land in a channel."""
+        uid = message.author.id
+        store = pairing.PairingStore.for_settings(self.settings)
+        decision = await asyncio.to_thread(pairing.decide, self.settings, uid,
+                                           is_dm=message.guild is None, store=store)
+        if decision == "pair":
+            name = str(getattr(message.author, "name", "") or "")
+            code = await asyncio.to_thread(store.request_code, uid, name)
+            if code is not None:
+                log.info("Pairing code issued for user id %s (approve it on this PC)", uid)
+                await out.send(self.settings, message.channel, say("pair", "en").format(code=code),
+                               fixed=True, allowed_mentions=NO_MENTIONS)
+                return
+        elif decision == "decline":
+            if await asyncio.to_thread(store.should_decline, uid):
+                await out.send(self.settings, message.channel, say("decline", "en"), fixed=True,
+                               allowed_mentions=NO_MENTIONS)
+                return
+        log.warning("Ignored message from non-owner user id %s", uid)
+
     # ---- scheduled work -------------------------------------------------
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
-        user = await self.fetch_user(self.settings.discord_owner_id)
+        user = await self.fetch_user(commands.owner_id(self.settings))
         payload = fit_message(text)
         for attempt in range(3):
             try:
@@ -618,7 +641,7 @@ class SecretaryBot(discord.Client):
     async def _collect_tick(self) -> None:
         now = self._now()
         stats = await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True) or {}
-        if self.settings.discord_owner_id == 0:
+        if commands.owner_id(self.settings) == 0:
             return
 
         def build() -> list[tuple[str, str, list[int]]]:
@@ -663,7 +686,7 @@ class SecretaryBot(discord.Client):
             await asyncio.to_thread(egress.flush_if_due, self.settings.db_path)
         except Exception as e:  # noqa: BLE001
             log.error("ledger flush failed: %s", type(e).__name__)
-        if self.settings.discord_owner_id == 0:
+        if commands.owner_id(self.settings) == 0:
             return
 
         def build() -> tuple[str | None, str | None]:
@@ -716,7 +739,8 @@ def run_bot(settings: Settings, llm: JsonLLM | None = None) -> None:
     logging.getLogger("discord").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if settings.discord_owner_id == 0:
-        log.warning("DISCORD_OWNER_ID is not set: DMs are disabled and every command is refused")
+    if commands.owner_id(settings) == 0:
+        log.warning("No owner yet: DM the bot from your own Discord account, then approve the pairing code "
+                    "on this PC (dashboard Settings, or: secretary pairing approve CODE)")
     llm = llm or make_llm(settings)
     SecretaryBot(settings, llm).run(settings.discord_bot_token, log_handler=None)

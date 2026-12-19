@@ -194,7 +194,9 @@ def apply_save(conn: sqlite3.Connection, arguments: dict[str, Any], *, now: date
     fields: dict[str, Any] = {"recipe": parsed}
     if new_hosts:
         fields["allowed_hosts"] = hosts
+    push_history(conn, site_id, site.recipe, reason="before re-teaching", now=now)
     repo.update_site(conn, site_id, **fields)
+    conn.execute("DELETE FROM setting WHERE key = ?", (_repair_key(site_id),))
     conn.execute("DELETE FROM setting WHERE key = ?", (f"reteach:{site_id}",))  # a new re-teach DM may follow
     conn.commit()
     detail: dict[str, Any] = {"site_id": site_id, "steps": len(parsed["steps"]),
@@ -236,8 +238,9 @@ def apply_delete(conn: sqlite3.Connection, arguments: dict[str, Any], *, now: da
         return {"ok": False, "message": f"{site.name} has no taught steps."}
     if recipe_hash(site.recipe) != arguments.get("recipe_hash"):
         return {"ok": False, "message": f"{site.name}'s steps changed since you saw them. Nothing was deleted."}
+    push_history(conn, site_id, site.recipe, reason="before deleting", now=now)
     repo.update_site(conn, site_id, recipe=None)
-    conn.execute("DELETE FROM setting WHERE key = ?", (f"reteach:{site_id}",))
+    conn.execute("DELETE FROM setting WHERE key IN (?, ?)", (f"reteach:{site_id}", _repair_key(site_id)))
     conn.commit()
     detail: dict[str, Any] = {"site_id": site_id, "via": via}
     if (rid := requestlog.current()) is not None:
@@ -296,3 +299,176 @@ def replay(conn: sqlite3.Connection, site: Site, *, cdp_url: str, now: datetime,
         return {"ok": True, "message": f"Replayed {len(recipe['steps'])} steps for {site.name}. Read: {read}."}
     return {"ok": False, "message": f"The taught steps for {site.name} no longer work (read so far: {read}). "
                                     "Teach it again; until then the reader reads it from its start page."}
+
+
+# ---------------------------------------------------------------- repairs and version history
+# A run whose taught steps worked only after code found a moved link (teach.replay_with_repair) stages the
+# repaired recipe here. Nothing changes until the owner approves it (dashboard Sites, or chat/CLI later);
+# the previous versions are kept so a repair or a re-teach can be rolled back.
+
+HISTORY_MAX = 5
+
+
+def _repair_key(site_id: int) -> str:
+    return f"recipe_repair:{int(site_id)}"
+
+
+def _history_key(site_id: int) -> str:
+    return f"recipe_history:{int(site_id)}"
+
+
+def _load_json(conn: sqlite3.Connection, key: str, default: Any) -> Any:
+    raw = repo.get_setting(conn, key)
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return default
+
+
+def history(conn: sqlite3.Connection, site_id: int) -> list[dict[str, Any]]:
+    """Earlier versions, newest first: {recipe, saved_at, reason}."""
+    rows = _load_json(conn, _history_key(site_id), [])
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("recipe"), dict)]
+
+
+def push_history(conn: sqlite3.Connection, site_id: int, recipe: Any, *, reason: str, now: datetime) -> None:
+    """Keep the version being replaced (at most HISTORY_MAX). Nothing is kept when there was no recipe."""
+    if not recipe:
+        return
+    data = recipe if isinstance(recipe, dict) else _parse_any(recipe)
+    if not data:
+        return
+    rows = [{"recipe": data, "saved_at": now.isoformat(timespec="seconds"), "reason": reason[:80]},
+            *history(conn, site_id)][:HISTORY_MAX]
+    repo.set_setting(conn, _history_key(site_id), json.dumps(rows, ensure_ascii=False))
+
+
+def _parse_any(raw: Any) -> dict[str, Any] | None:
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def stage_repair(conn: sqlite3.Connection, site: Site, proposal: dict[str, Any], *, now: datetime) -> bool:
+    """Stage a repaired recipe for the owner. Refused (nothing staged) when it is not a valid recipe on the
+    site's own hosts: a repair never adds a host or a risky step."""
+    if site.id is None or not site.recipe:
+        return False
+    try:
+        parsed = teach.parse_recipe(proposal.get("recipe"), allowed_hosts=site.allowed_hosts)
+    except teach.RecipeError:
+        repo.audit(conn, "collector", "recipe_repair_refused", {"site_id": site.id}, now=now)
+        return False
+    if parsed is None:
+        return False
+    if repo.get_setting(conn, f"recipe_repair_rejected:{site.id}") == recipe_hash(parsed):
+        return False  # the owner already said no to this exact fix: don't ask again every run
+    changes = [{"step": int(c.get("step", 0)), "reason": str(c.get("reason", ""))[:60],
+                "before": {k: str((c.get("before") or {}).get(k, ""))[:120] for k in ("role", "text", "url_after")},
+                "after": {k: str((c.get("after") or {}).get(k, ""))[:120] for k in ("role", "text", "url_after")}}
+               for c in (proposal.get("changes") or [])[: teach.MAX_STEPS]]
+    staged = {"recipe": parsed, "changes": changes, "based_on": recipe_hash(site.recipe),
+              "created_at": now.isoformat(timespec="seconds")}
+    repo.set_setting(conn, _repair_key(site.id), json.dumps(staged, ensure_ascii=False))
+    repo.audit(conn, "collector", "recipe_repair_staged", {"site_id": site.id, "steps_changed": len(changes)}, now=now)
+    return True
+
+
+def pending_repair(conn: sqlite3.Connection, site: Site) -> dict[str, Any] | None:
+    """The staged repair, if it was made from the recipe the site has now (otherwise it is dropped)."""
+    if site.id is None:
+        return None
+    staged = _load_json(conn, _repair_key(site.id), None)
+    if not isinstance(staged, dict):
+        return None
+    if staged.get("based_on") != recipe_hash(site.recipe):
+        conn.execute("DELETE FROM setting WHERE key = ?", (_repair_key(site.id),))
+        conn.commit()
+        return None
+    return staged
+
+
+def describe_repair(site: Site, staged: dict[str, Any]) -> list[str]:
+    lines = []
+    for c in staged.get("changes") or []:
+        b, a = c.get("before") or {}, c.get("after") or {}
+        old = b.get("text") or _path(b.get("url_after", ""))
+        new = a.get("text") or _path(a.get("url_after", ""))
+        lines.append(f"Step {c.get('step')}: \"{old}\" is now \"{new}\" ({c.get('reason') or 'the site changed'}).")
+    return lines
+
+
+def _audit_owner(conn: sqlite3.Connection, event: str, detail: dict[str, Any], *, now: datetime) -> None:
+    if (rid := requestlog.current()) is not None:
+        detail["request_id"] = rid
+    repo.audit(conn, "owner", event, detail, now=now)
+
+
+def apply_repair(conn: sqlite3.Connection, site_id: int, *, now: datetime, via: str) -> dict[str, Any]:
+    site = repo.get_site(conn, site_id)
+    if site is None:
+        return {"ok": False, "message": "That site was removed. Nothing was changed."}
+    staged = pending_repair(conn, site)
+    if staged is None:
+        return {"ok": False, "message": f"There is no repair waiting for {site.name} (or its steps changed since)."}
+    try:
+        parsed = teach.parse_recipe(staged["recipe"], allowed_hosts=site.allowed_hosts)
+    except teach.RecipeError:
+        parsed = None
+    if parsed is None:
+        conn.execute("DELETE FROM setting WHERE key = ?", (_repair_key(site_id),))
+        conn.commit()
+        return {"ok": False, "message": "The repaired steps are not valid any more. Nothing was changed."}
+    push_history(conn, site_id, site.recipe, reason="before an approved repair", now=now)
+    repo.update_site(conn, site_id, recipe=parsed)
+    conn.execute("DELETE FROM setting WHERE key IN (?, ?, ?)",
+                 (_repair_key(site_id), f"reteach:{site_id}", f"repairdm:{site_id}"))
+    conn.commit()
+    _audit_owner(conn, "recipe_repair_approved", {"site_id": site_id, "steps_changed": len(staged.get("changes") or []),
+                                                 "via": via}, now=now)
+    return {"ok": True, "message": f"Updated the taught steps for {site.name}. The old version is kept: you can "
+                                   "roll it back."}
+
+
+def reject_repair(conn: sqlite3.Connection, site_id: int, *, now: datetime, via: str) -> dict[str, Any]:
+    site = repo.get_site(conn, site_id)
+    if site is None:
+        return {"ok": False, "message": "That site was removed."}
+    staged = _load_json(conn, _repair_key(site_id), None)
+    if isinstance(staged, dict) and isinstance(staged.get("recipe"), dict):
+        repo.set_setting(conn, f"recipe_repair_rejected:{site_id}", recipe_hash(staged["recipe"]))
+    existed = conn.execute("DELETE FROM setting WHERE key = ?", (_repair_key(site_id),)).rowcount > 0
+    conn.execute("DELETE FROM setting WHERE key = ?", (f"repairdm:{site_id}",))
+    conn.commit()
+    if existed:
+        _audit_owner(conn, "recipe_repair_rejected", {"site_id": site_id, "via": via}, now=now)
+    return {"ok": True, "message": f"Kept the old steps for {site.name}." if existed else "There was no repair waiting."}
+
+
+def rollback(conn: sqlite3.Connection, site_id: int, *, now: datetime, via: str) -> dict[str, Any]:
+    """Put back the version saved before the last change (repair, re-teach or delete)."""
+    site = repo.get_site(conn, site_id)
+    if site is None:
+        return {"ok": False, "message": "That site was removed."}
+    rows = history(conn, site_id)
+    if not rows:
+        return {"ok": False, "message": f"There is no earlier version of the steps for {site.name}."}
+    try:
+        parsed = teach.parse_recipe(rows[0]["recipe"], allowed_hosts=site.allowed_hosts)
+    except teach.RecipeError:
+        parsed = None
+    if parsed is None:
+        return {"ok": False, "message": "The earlier version is not valid for this site any more (its hosts "
+                                        "changed). Nothing was changed."}
+    current = site.recipe
+    repo.set_setting(conn, _history_key(site_id), json.dumps(rows[1:], ensure_ascii=False))
+    push_history(conn, site_id, current, reason="before a roll-back", now=now)
+    repo.update_site(conn, site_id, recipe=parsed)
+    conn.execute("DELETE FROM setting WHERE key = ?", (_repair_key(site_id),))
+    conn.commit()
+    _audit_owner(conn, "recipe_rollback", {"site_id": site_id, "via": via}, now=now)
+    return {"ok": True, "message": f"Put back the earlier steps for {site.name} (saved {rows[0]['saved_at'][:16]})."}

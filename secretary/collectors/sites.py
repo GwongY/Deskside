@@ -253,6 +253,9 @@ class SiteRunReport:
     budget_reached: bool = False  # the site's page budget stopped the run (what was read is kept)
     source_prefix: str = ""  # the reader's source-name prefix (closes only this site's submitted items)
     needs_reteach: bool = False  # a taught recipe no longer replays (the owner is told once)
+    # a taught recipe replayed only after code-found replacements for moved steps: the repaired recipe and
+    # what changed, staged for the owner's approval after ingest (recipe_admin.stage_repair), never applied here
+    recipe_repair: dict[str, Any] | None = None
 
     def fail(self, endpoint: str, status: int | str) -> None:
         """Record an endpoint that did not answer (HTTP status or error type); repeats are counted."""
@@ -273,4 +276,5 @@ class SiteRunReport:
             "submitted": len(self.closed_external_ids), "counts": dict(sorted(self.counts.items())),
             "hosts": sorted(self.hosts), "time_limit_hit": self.time_limit_hit,
             "budget_reached": self.budget_reached, "needs_reteach": self.needs_reteach,
+            "recipe_repair_proposed": self.recipe_repair is not None,
         }

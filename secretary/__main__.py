@@ -334,6 +334,49 @@ def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any, ask
         conn.close()
 
 
+def run_pairing(settings: Settings, action: str, value: str | None, *, out: Any = print) -> int:
+    """`secretary pairing list | approve CODE | revoke USER_ID | clear` (secretary/bot/pairing.py).
+    Approving happens here or in the dashboard only, never from Discord."""
+    from secretary.bot.pairing import PairingStore
+
+    store = PairingStore.for_settings(settings)
+    if action == "list":
+        approved = store.list_approved()
+        pending = store.list_pending()
+        out(f"Owner from DISCORD_OWNER_ID: {settings.discord_owner_id or 'not set'}")
+        out(f"Approved accounts ({len(approved)}):")
+        for a in approved:
+            out(f"  {a.user_id}  {a.name or '(no name)'}  approved {a.approved_at}  last seen {a.last_seen or '-'}")
+        out(f"Waiting for approval ({len(pending)}):")
+        for p in pending:
+            out(f"  {p.user_id}  {p.name or '(no name)'}  asked {p.created_at}  expires {p.expires_at}")
+        locked = store.locked_until()
+        if locked:
+            out(f"Approval is locked after too many wrong codes until {locked.isoformat(timespec='minutes')}")
+        return 0
+    if action == "approve":
+        if not value:
+            out("Usage: secretary pairing approve CODE")
+            return 2
+        got = store.approve(value)
+        if got is None:
+            out("That code is wrong, expired or approval is locked for now. Nothing changed.")
+            return 1
+        out(f"Approved Discord account {got.user_id} ({got.name or 'no name'}). It can now use the bot.")
+        return 0
+    if action == "revoke":
+        if not value or not value.isdigit():
+            out("Usage: secretary pairing revoke DISCORD_USER_ID   (see: secretary pairing list)")
+            return 2
+        out("Removed." if store.revoke(int(value)) else "That account was not approved. Any code it held is dropped.")
+        return 0
+    if action == "clear":
+        out(f"Cleared {store.clear_pending()} waiting code(s).")
+        return 0
+    out("Usage: secretary pairing list | approve CODE | revoke USER_ID | clear")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -342,8 +385,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
-                                            "restore", "chrome"])
-    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to restore")
+                                            "restore", "chrome", "pairing"])
+    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
+                        "restore; pairing: list | approve | revoke | clear")
+    parser.add_argument("value", nargs="?", help="pairing approve: the code; pairing revoke: the Discord user id")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")
@@ -368,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return chrome_launcher.run(settings, autostart=args.autostart, remove_autostart=args.remove_autostart,
                                    tcp_probe=_tcp_open)
+    if args.command == "pairing":
+        return run_pairing(settings, args.file or "list", args.value)
     if args.command == "doctor":
         rep = run_doctor(settings)
         print(format_doctor_report(rep))
