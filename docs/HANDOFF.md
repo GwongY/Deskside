@@ -19,6 +19,12 @@
 - the hosted judge sandbox;
 - the Tauri desktop shell and its CI workflow.
 
+**Built on 18 Dec (branch `claude/hermes-ideas`, spec `docs/HERMES_IDEAS_SPEC.md`; offline suite 1761 passed, 6 skipped):**
+- **Taught steps repair themselves:** a moved or renamed portal link is found again by code from the safe link list, the run carries on, and the fix waits in Sites for the owner ("Use the fixed steps" / "Keep my steps"; one Discord DM). The last five versions are kept with "Put back the previous version".
+- **Training data from the agent's own runs:** `training/record_runs.py` records extraction and injection runs on simulated data, keeps only cases that pass, scrubs, trims and exports LLaMA-Factory files with a manifest. Refuses real data.
+- **DM pairing:** strangers who DM the bot get a pairing code (before an owner exists) or one decline a day, never data; codes are approved on this PC only (Settings, "Who can talk to your bot", or `secretary pairing approve CODE`). `DISCORD_OWNER_ID` still works. Three older tests now expect the one decline line instead of silence.
+- **Not tested live:** a real pairing in Discord, a real portal that moves a link, and a recording run against Strata. Try `secretary pairing list` and a DM from a second Discord account first.
+
 **Built on 13 Dec (branch `claude/portal-reader-sites-canvas`, spec `docs/PORTAL_READER_SPEC.md` phases 1 and 2; offline suite 1242 passed, 6 skipped):**
 - **Site profiles** (spec 3): new `site` and `grade` tables (`store/schema.py`, SQL in `store/repo.py`), plain types and validation in `collectors/sites.py`. Presets come from `registry.HK_UGC_UNIVERSITIES` plus PolyU Canvas. When the table is empty, PolyU Canvas and Blackboard are seeded, so an install with no setup reads what it read before (same `needs_login` keys `canvas` / `blackboard`). Adding or toggling a site is T1 (no card), audited.
 - **Per-site hosts:** `safety/allowlist.is_site_url_allowed` (https, own hosts or `*.domain`, no IP literals, no user:pass, no odd port), `normalize_host`, `run_allowlist`. `ALLOWED_PATTERNS` and the SSRF IP block are unchanged; the opportunity scout's allowlist is unchanged (site hosts are not added to it).
@@ -68,7 +74,7 @@
   - the self-test control;
   - local time on the calendar card.
 - **Checked in headless Chromium on simulated data, 0 console errors:** Check this, provenance and What the model saw, the calendar approval card, the self-test with its control, What I did with Undo, and Restore and Discord detail in Settings.
-- **Not yet checked:** the restore click-through and the email card with a warning in the browser.
+- **Also checked on 17 Dec** (headless Chromium, simulated data, fake Outlook; see `docs/UI_CHECK_17DEC.md`): My data export (checkboxes, preview, password), Delete everything and password restore, What I've learned, the Why? boxes, the email card with a guard warning, the Schedule view (Done/Skip, steppers, settings Save, `.ics` upload).
 
 **Built on 11 Dec (PRs #3, #4; specs `docs/NATURAL_LANGUAGE_SPEC.md`, `docs/FORM_FILL_SPEC.md`, `docs/TRUST_UPGRADES_SPEC.md`; offline suite now 1091 passed, 6 skipped):**
 - **Plain-words chat and Discord DMs:** chat covers routine days/window, pause/resume, status, digest/weekly, opportunity details, `interested`, profile, portfolio, skipped and audit. Owner DMs and @mentions to the bot go through `UnifiedChatService` (`bot/natural.py`): T0/T1 run, T2 needs Approve on a signed single-use card, T2S email is redirected to the desktop app, T3 is refused. Replies are `defang`ed (no masked links or pings from mail titles). No `message_content` intent.
@@ -123,6 +129,7 @@
 ## Open work (priority order)
 
 ### Test on Windows first (new on 11 Dec, nothing below has been run outside the offline suite)
+- **Test the desktop window after the guard change (17 Dec):** every POST/PUT/PATCH/DELETE now needs `X-Secretary-Request: 1` and the dashboard's own Origin (or `http://tauri.localhost`). The page adds the header in one fetch wrapper. In the Tauri window click through chat (send, Approve/Cancel), Schedule (block Done/Skip, effort, settings, timetable upload), Vault (personal details, form upload), Settings (My data export/restore) and Skipped mail; a 403 "Missing X-Secretary-Request header" means a call bypasses the wrapper. Verified only with the offline suite.
 - **`secretary chrome` (16 Dec):** start it, sign in to Canvas/Blackboard (Stay signed in: Yes), close Chrome,
   run it again and check you are still signed in; then reboot with `--autostart` and check again. Verified only
   with headless Chromium on Linux (session cookie kept with `--restore-last-session`, lost without).
@@ -132,7 +139,7 @@
 - **Discord minimal mode** on the live bot: digest, urgent alert and a command reply.
 - **Discord DM:** plain-words commands, the Approve/Cancel card, the T2S redirect to the desktop app, @mentions, and that no message-content intent is needed.
 - **A real fillable PolyU form:** check label detection and how the filled PDF renders. Chinese values are left blank until tested on a real PDF.
-- **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages): click through them in a browser and in the Tauri window. The Origin guard and `tauri.localhost` are untested.
+- **New dashboard sections** (My data, What I did, Message warnings, sources and conflicts, form fill, notes passages, Schedule view, the plan card's Settings button): My data, Why?, lessons, the email card and the Schedule view were clicked through in headless Chromium on 17 Dec; click all of them again in the Tauri window (the study-plan endpoints had no `X-Secretary-Request` header at the time, so re-test them once the Package D guard is in). The Origin guard and `tauri.localhost` are untested.
 - **A week of real mail:** look for phishing false alarms (PolyU IT notices are the likely source).
 - **`NOTES_DIR` on a real notes folder:** indexing, passage links, PDF page numbers.
 - **Explain (13 Dec, Package A):** ask "why did you skip ...?" and "why is ... counted as a deadline?" in a live Discord DM (check the defanged text, and rule-only in minimal mode) and on real skipped mail (the stored model reason appears only after the next collect, since older skips have none). Check the Why? link in item detail and Skipped mail on Windows and in the Tauri window.
@@ -171,9 +178,6 @@
 - **Study plan, still unfinished or unchecked:**
   - **Calendar import:** import an exported plan into Google Calendar and Outlook. Then re-plan and re-import, and check that the events move rather than duplicate (some apps ignore `SEQUENCE` on file import).
   - **Discord:** try `/plan`, `/planexport`, `/timetable`, `/studydone`, `/effort` and `/studyprefs` on the real Discord server.
-  - **Schedule view:** click through block Done/Skip, the effort −/+ steppers, the study-settings Save and the timetable `.ics` upload end to end. They are wired to the endpoints, but only their rendering was checked.
-  - **Narrow layout:** class labels clip in the narrow day columns of the chat plan card (16 px minimum font). The full text is in the tooltip and `aria-label`. A layout that wraps them could replace this.
-  - **Plan card:** it has no "Settings" button (spec §8); study settings are only in the Schedule view.
   - **Tauri window:** look at the Schedule view in it.
   - **Spec:** once Bosco confirms the defaults (09:00–22:00, 4 h a day, exams end the night before, `.ics` only), `docs/STUDY_PLAN_SPEC.md` can be removed; §15 records the as-built differences.
 - **Skipped-mail review:** checked only with mocked data (the sim DB has no skipped mail). Try it on real skipped mail and confirm that "Should have kept" mail is extracted on the next collect.
@@ -190,10 +194,7 @@
   - macOS has not been built.
   - Installers are unsigned (documented in `desktop/README.md`).
 - **Known limits of the 11 Dec work:**
-  - The cross-site guard (`guard_mutation`: Origin, `X-Secretary-Request: 1`, JSON body) covers only the new My-data endpoints. Older ones such as `/api/personal-details`, `/api/forms` and `/api/timetable` lack the explicit guard; the browser's CORS preflight is their only protection.
   - A look-alike sender alone gives a medium warning, unless it imitates PolyU or comes with another high sign.
-  - The "hides instructions aimed at an AI" warning appears on IT notices that say "MFA code" or "PowerShell".
-  - 2-character Chinese words alone cannot match in notes search (trigram index).
   - Chinese values are left blank in form fill.
   - Notes questions in Discord get "open the desktop app" unless `NOTES_IN_DISCORD=true`, which shows file and location only.
 - **Chat:** without the model, routing is by keyword. In the sandbox it handles the suggestion chips, deadlines, opportunities, finance, compliance, calendar and draft requests; free-form phrasing outside those keywords falls back to a help reply.

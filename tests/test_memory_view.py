@@ -1,6 +1,8 @@
 """B2 of docs/LOYAL_UPGRADES_SPEC.md: the Memory page and 'what do you remember about me'."""
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timezone
 
 from secretary import lessons, memory_view, prefs, undo
@@ -79,6 +81,7 @@ def test_chat_about_me_routes_to_memory_summary(tmp_path):
     assert "anything" in memory_view.summary_text(empty, settings)
 
 
+@pytest.mark.raw_client  # checks the cross-site guard: sends the header itself
 def test_memory_api_reads_and_forgets(tmp_path):
     from fastapi.testclient import TestClient
 

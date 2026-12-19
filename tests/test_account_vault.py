@@ -190,6 +190,7 @@ def test_collect_moves_only_when_the_switch_is_on(db):
     assert stats["vaulted"] == 1
 
 
+@pytest.mark.raw_client  # checks the cross-site guard: sends the header itself
 def test_accounts_api_lists_and_forgets_with_confirm(tmp_path):
     from secretary.dashboard.app import create_dashboard_app
 

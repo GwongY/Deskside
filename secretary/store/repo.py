@@ -1419,6 +1419,9 @@ def set_study_block_status(conn: sqlite3.Connection, block_id: int, status: str,
                  (status, utc_iso(now), row["uid"]))
     if status == "skipped":
         mark_study_plan_stale(conn, now=now, item_id=int(row["item_id"]), commit=False)
+        # Even when it was the item's last planned block, the skipped hours are unplaced again: offer a re-plan.
+        conn.execute("UPDATE item SET plan_stale_at = COALESCE(plan_stale_at, ?) WHERE id = ?",
+                     (utc_iso(now), int(row["item_id"])))
     audit(conn, "owner", f"study_block_{status}", {"block_id": block_id, "item_id": int(row["item_id"])},
           now=now, commit=False)
     conn.commit()

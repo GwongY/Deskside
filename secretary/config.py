@@ -56,6 +56,9 @@ class Settings(BaseSettings):
 
     discord_bot_token: str = ""  # SECRET: never log
     discord_owner_id: int = 0
+    # A DM from an account that is not approved (secretary/bot/pairing.py). "auto": a pairing code while no
+    # owner exists yet, then one polite decline; "pair" / "decline" / "ignore" fix one behaviour.
+    discord_unknown_dm: Literal["auto", "pair", "decline", "ignore"] = "auto"
     # Discord is a cloud service. "minimal": proactive DMs carry counts only, no mail-derived text.
     # The owner's choice in chat / dashboard Settings (setting `discord_detail`) wins over this value.
     discord_detail: Literal["full", "minimal"] = "full"

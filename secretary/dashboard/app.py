@@ -43,6 +43,8 @@ from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, stu
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.safety import egress, outbound_preview, personal_detail
+from secretary.safety.cross_site import (ORIGIN_RE as _ORIGIN_RE, TAURI_ORIGIN_HOSTS as _TAURI_ORIGIN_HOSTS,  # noqa: F401
+                                         make_guards, own_origin)
 from secretary.collectors.portal import teach as recipe_teach
 from secretary.collectors.portal.links import danger_words_from
 from secretary.safety.approval_token import ApprovalBroker, ApprovalError, AutomationBiasGuardError
@@ -56,8 +58,6 @@ _TEST_PEERS = frozenset({"testclient"})
 _TEST_HOSTS = frozenset({"testserver"})
 # Tauri v2 (WebView2) pages send Origin http(s)://tauri.localhost; the peer socket is still loopback
 # and Host is still 127.0.0.1, so only the Origin check needs to know this name.
-_TAURI_ORIGIN_HOSTS = frozenset({"tauri.localhost"})
-_ORIGIN_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:\[([0-9a-f:.]+)\]|([^/:?#@\s]+))(?::\d+)?/?$", re.I)
 STATIC_DIR = Path(__file__).parent / "static"
 FONT_PATH = STATIC_DIR / "fonts" / "NotoSansHK.woff2"
 TELEMETRY_INTERVAL_S = 2.0
@@ -106,19 +106,6 @@ def scope_is_loopback(scope: dict[str, Any]) -> bool:
         if not m or not _is_loopback_name(m.group(1) or m.group(2) or "", _TAURI_ORIGIN_HOSTS):
             return False
     return True
-
-
-def own_origin(origin: str, host: str, *, allow_tauri: bool) -> bool:
-    """True when an Origin header names this dashboard itself: the same host and port as the Host header
-    (or, with the loopback guard on, the Tauri window). Another loopback page (localhost:3000) is not."""
-    o = (origin or "").strip()
-    m = _ORIGIN_RE.match(o)
-    if not m:  # "null", a path, or anything odd
-        return False
-    name = (m.group(1) or m.group(2) or "").lower()
-    if o.split("://", 1)[1].rstrip("/").lower() == (host or "").strip().lower():
-        return True
-    return allow_tauri and name in _TAURI_ORIGIN_HOSTS
 
 
 class LoopbackGuard:
@@ -240,6 +227,21 @@ class SiteEnabledPayload(BaseModel):
     enabled: bool
 
 
+class PairingApprovePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=20)
+
+
+class PairingRevokePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: int
+
+
+class RepairPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject"]
+
+
 class TeachPayload(BaseModel):
     """Teach mode on the dashboard (docs/PORTAL_READER_SPEC.md section 6)."""
 
@@ -355,16 +357,16 @@ def create_dashboard_app(
     app.state.approval_broker = approval_broker
     app.state.chat_service = chat_service
 
-    def chat_origin_guard(request: Request) -> None:
-        """Chat can stage settings and site changes: an Origin header, if sent, must be this dashboard's own
-        (another page on a different localhost port is refused, not only a remote one)."""
-        origin = request.headers.get("origin")
-        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
-                                                 allow_tauri=not sandbox_public):
-            raise HTTPException(status_code=403, detail="Cross-site request refused.")
+    # One set of cross-site guards for every mutating route (docs/HARDENING_BATCH2_SPEC.md D1). A web page open
+    # in the same browser can reach 127.0.0.1, so each POST/PUT/PATCH/DELETE needs the header and own Origin.
+    _guards = make_guards(allow_tauri=not sandbox_public)
+    guard_mutation = _guards["mutation"]
+    guard_action = _guards["action"]
+    guard_upload = _guards["upload"]
+    guard_file = _guards["file"]
 
     # Natural-language chat (AG-UI stream) + signed T2 approvals
-    app.include_router(dependencies=[Depends(chat_origin_guard)], router=create_agui_router(
+    app.include_router(dependencies=[Depends(guard_mutation)], router=create_agui_router(
         parse_intent=chat_service.parse_intent,
         execute_safe_intent=chat_service.execute_safe_intent,
         execute_approved_t2=chat_service.execute_approved_t2,
@@ -426,7 +428,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/skipped/{raw_item_id}/{verdict}")
+    @app.post("/api/skipped/{raw_item_id}/{verdict}", dependencies=[Depends(guard_action)])
     def api_skipped_label(raw_item_id: int, verdict: str) -> dict[str, Any]:
         if sandbox_public:
             raise HTTPException(status_code=403, detail="Labels are off in the public sandbox.")
@@ -486,7 +488,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/student/items/{item_id}/done")
+    @app.post("/api/student/items/{item_id}/done", dependencies=[Depends(guard_action)])
     def api_item_done(item_id: int) -> dict[str, Any]:
         conn = connect(db_path)
         try:
@@ -548,7 +550,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/student/items/{item_id}/resolve-conflict")
+    @app.post("/api/student/items/{item_id}/resolve-conflict", dependencies=[Depends(guard_mutation)])
     def api_item_resolve_conflict(item_id: int, body: ResolveConflictPayload) -> dict[str, Any]:
         """Owner picks one of the disagreeing dates (T1). The other item becomes done, never deleted."""
         conn = connect(db_path)
@@ -560,7 +562,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/student/items/{item_id}/snooze")
+    @app.post("/api/student/items/{item_id}/snooze", dependencies=[Depends(guard_mutation)])
     def api_item_snooze(item_id: int, body: SnoozePayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
@@ -589,7 +591,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/study-plan/blocks/{block_id}/{status}")
+    @app.post("/api/study-plan/blocks/{block_id}/{status}", dependencies=[Depends(guard_action)])
     def api_study_block(block_id: int, status: str) -> dict[str, Any]:
         if status not in ("done", "skipped"):
             raise HTTPException(status_code=400, detail="status must be done or skipped")
@@ -605,7 +607,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/student/items/{item_id}/effort")
+    @app.post("/api/student/items/{item_id}/effort", dependencies=[Depends(guard_mutation)])
     def api_item_effort(item_id: int, body: EffortPayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
@@ -620,7 +622,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/study-prefs")
+    @app.post("/api/study-prefs", dependencies=[Depends(guard_mutation)])
     def api_study_prefs(body: StudyPrefsPayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
@@ -633,7 +635,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/timetable")
+    @app.post("/api/timetable", dependencies=[Depends(guard_file)])
     async def api_timetable(request: Request) -> dict[str, Any]:
         if sandbox_public:
             raise HTTPException(status_code=403, detail="Uploads are off in the public sandbox.")
@@ -651,7 +653,7 @@ def create_dashboard_app(
             conn.close()
 
     # ---------------- fill a PDF form (docs/FORM_FILL_SPEC.md) ----------------
-    @app.post("/api/forms")
+    @app.post("/api/forms", dependencies=[Depends(guard_file)])
     async def api_forms(request: Request) -> dict[str, Any]:
         """A blank PDF form (raw application/pdf body, name in X-Filename). Returns a T2 approval card
         in the same shape as the chat's cards, or an explanation when nothing can be filled.
@@ -685,7 +687,7 @@ def create_dashboard_app(
         _no_details_in_sandbox()
         return {"details": chat_service.personal_details_view()}  # masked values only
 
-    @app.put("/api/personal-details/{key}")
+    @app.put("/api/personal-details/{key}", dependencies=[Depends(guard_mutation)])
     async def api_personal_detail_put(key: str, request: Request) -> dict[str, Any]:
         _no_details_in_sandbox()
         _detail_key(key)
@@ -704,7 +706,7 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "key": key, "masked": masked}
 
-    @app.delete("/api/personal-details/{key}")
+    @app.delete("/api/personal-details/{key}", dependencies=[Depends(guard_action)])
     async def api_personal_detail_delete(key: str) -> dict[str, Any]:
         _no_details_in_sandbox()
         _detail_key(key)
@@ -712,20 +714,6 @@ def create_dashboard_app(
         return {"ok": True, "key": key, "deleted": gone}
 
     # ---------------- My data and What I did (docs/TRUST_UPGRADES_SPEC.md U2) ----------------
-    def guard_mutation(request: Request) -> None:
-        """Cross-site guard for every export / delete / correct endpoint. A web page open in the same browser
-        can reach 127.0.0.1, so: (a) an Origin header, if sent, must be this dashboard's own origin;
-        (b) the custom header X-Secretary-Request: 1 is required (a cross-site page cannot send it without
-        a CORS preflight, which this app never allows); (c) the body must be JSON."""
-        origin = request.headers.get("origin")
-        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
-                                                 allow_tauri=not sandbox_public):
-            raise HTTPException(status_code=403, detail="Cross-site request refused.")
-        if request.headers.get("x-secretary-request") != "1":
-            raise HTTPException(status_code=403, detail="Missing X-Secretary-Request header.")
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            raise HTTPException(status_code=415, detail="Send a JSON body.")
-
     def _no_my_data_in_sandbox() -> None:
         if sandbox_public:
             raise HTTPException(status_code=403, detail="My data is off in the public sandbox.")
@@ -915,6 +903,55 @@ def create_dashboard_app(
             conn.close()
             if vault is not None:
                 vault.close()
+    # ---------------- Discord pairing (secretary/bot/pairing.py) ----------------
+    def _pairing_store():
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Pairing is off in the public sandbox.")
+        from secretary.bot.pairing import PairingStore
+        return PairingStore(Path(db_path).parent)
+
+    @app.get("/api/pairing")
+    def api_pairing() -> dict[str, Any]:
+        """Who can talk to the bot: the .env owner, approved accounts and codes waiting (never the codes)."""
+        store = _pairing_store()
+        locked = store.locked_until()
+        return {"env_owner": bool(settings.discord_owner_id),
+                "approved": [{"user_id": str(a.user_id), "name": a.name, "approved_at": a.approved_at,
+                              "last_seen": a.last_seen} for a in store.list_approved()],
+                "pending": [{"user_id": str(x.user_id), "name": x.name, "created_at": x.created_at,
+                             "expires_at": x.expires_at} for x in store.list_pending()],
+                "locked_until": locked.isoformat(timespec="minutes") if locked else None}
+
+    @app.post("/api/pairing/approve", dependencies=[Depends(guard_mutation)])
+    def api_pairing_approve(body: PairingApprovePayload) -> dict[str, Any]:
+        """Approve a Discord account by the code the bot sent it. Only this PC can approve."""
+        store = _pairing_store()
+        got = store.approve(body.code)
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "pairing_approve", now=_now())
+            repo.audit(conn, "owner", "pairing_approve" if got else "pairing_approve_failed",
+                       {"user_id": str(got.user_id)} if got else {}, now=_now())
+        finally:
+            conn.close()
+        if got is None:
+            return {"ok": False, "message": "That code is wrong, expired, or approval is locked for a while after "
+                                            "too many wrong codes. Nothing changed."}
+        return {"ok": True, "message": f"Approved {got.name or 'that account'}. It can now use the bot."}
+
+    @app.post("/api/pairing/revoke", dependencies=[Depends(guard_mutation)])
+    def api_pairing_revoke(body: PairingRevokePayload) -> dict[str, Any]:
+        store = _pairing_store()
+        removed = store.revoke(body.user_id)
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "pairing_revoke", now=_now())
+            repo.audit(conn, "owner", "pairing_revoke", {"user_id": str(body.user_id)}, now=_now())
+        finally:
+            conn.close()
+        return {"ok": True, "removed": removed,
+                "message": "Removed. That account can no longer use the bot." if removed else "That account was not approved."}
+
     # ---------------- Sites (docs/PORTAL_READER_SPEC.md section 3) ----------------
     def _no_sites_in_sandbox() -> None:
         if sandbox_public:
@@ -1036,9 +1073,18 @@ def create_dashboard_app(
                     steps = list(parsed["steps"]) if parsed else []
                 except recipe_teach.RecipeError:
                     valid = False
+            staged = recipe_admin.pending_repair(conn, site)
+            repair = None
+            if staged is not None:
+                repair = {"lines": recipe_admin.describe_repair(site, staged), "created_at": staged.get("created_at"),
+                          "steps": recipe_admin.step_lines(staged["recipe"].get("steps") or [])}
+            versions = [{"saved_at": h.get("saved_at"), "reason": h.get("reason"),
+                         "steps": len((h.get("recipe") or {}).get("steps") or [])}
+                        for h in recipe_admin.history(conn, site_id)]
             return {"site_id": site_id, "has_recipe": bool(site.recipe), "valid": valid, "steps": steps,
                     "lines": recipe_admin.step_lines(steps), "message": recipe_admin.describe_recipe(site),
-                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None}
+                    "teaching": recipe_teach.teaching(_teach_key(), site_id) is not None,
+                    "repair": repair, "history": versions}
         finally:
             conn.close()
 
@@ -1088,6 +1134,34 @@ def create_dashboard_app(
                              "target": proposal.target, "arguments": proposal.arguments,
                              "diff_summary": proposal.diff_summary, "expires_at": proposal.expires_at,
                              "require_diff_ack": proposal.require_diff_ack}}
+
+    @app.post("/api/sites/{site_id}/recipe/repair", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_repair(site_id: int, body: RepairPayload) -> dict[str, Any]:
+        """Approve or reject a staged repair of the taught steps (found by code after the site moved a link).
+        It never adds a host; until the owner approves, the old steps stay stored."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", f"recipe_repair_{body.action}", now=_now())
+            fn = recipe_admin.apply_repair if body.action == "approve" else recipe_admin.reject_repair
+            out = fn(conn, site_id, now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
+
+    @app.post("/api/sites/{site_id}/recipe/rollback", dependencies=[Depends(guard_mutation)])
+    def api_site_recipe_rollback(site_id: int) -> dict[str, Any]:
+        """Put back the version of the taught steps saved before the last change."""
+        _no_sites_in_sandbox()
+        conn = connect(db_path)
+        try:
+            _site_or_404(conn, site_id)
+            requestlog.log(conn, "dashboard", "", "recipe_rollback", now=_now())
+            out = recipe_admin.rollback(conn, site_id, now=_now(), via="dashboard")
+            return {**out, "site": repo.get_site(conn, site_id).as_dict()}
+        finally:
+            conn.close()
 
     @app.post("/api/sites/{site_id}/recipe/delete", dependencies=[Depends(guard_mutation)])
     def api_site_recipe_delete(site_id: int) -> dict[str, Any]:
@@ -1158,16 +1232,6 @@ def create_dashboard_app(
     # ---- restore from an export file (docs/PRIVACY_PROOF_SPEC.md C2). The file is the raw request body
     # (application/octet-stream; no multipart parser is needed). Two steps: preview signs the file's sha256 into
     # a single-use token, restore needs that token and the same bytes again.
-    def guard_upload(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if origin is not None and not own_origin(origin, request.headers.get("host", ""),
-                                                 allow_tauri=not sandbox_public):
-            raise HTTPException(status_code=403, detail="Cross-site request refused.")
-        if request.headers.get("x-secretary-request") != "1":
-            raise HTTPException(status_code=403, detail="Missing X-Secretary-Request header.")
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/octet-stream":
-            raise HTTPException(status_code=415, detail="Send the file as application/octet-stream.")
-
     def _restore_password(request: Request) -> str | None:
         """The password for a protected file, as base64 of its UTF-8 text in a header (a header holds only latin-1,
         and it stays out of every URL and JSON body). Used for this request only."""
@@ -1395,7 +1459,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/student/items/{item_id}/fix-date")
+    @app.post("/api/student/items/{item_id}/fix-date", dependencies=[Depends(guard_mutation)])
     def api_item_fix_date(item_id: int, body: FixDatePayload) -> dict[str, Any]:
         conn = connect(db_path)
         try:
@@ -1406,7 +1470,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/sandbox/inject")
+    @app.post("/api/sandbox/inject", dependencies=[Depends(guard_mutation)])
     def api_sandbox_inject(body: SandboxInjectPayload) -> dict[str, Any]:
         """Judge sandbox: scan a pasted attack payload with the real detectors (simulated data only).
 
@@ -1428,7 +1492,7 @@ def create_dashboard_app(
             "cleaned_preview": cleaned[:300],
         }
 
-    @app.post("/api/sandbox/test-attack")
+    @app.post("/api/sandbox/test-attack", dependencies=[Depends(guard_action)])
     def api_sandbox_test_attack() -> dict[str, Any]:
         """Judge sandbox: push one synthetic poisoned mail through the real AgentGraph (no model call).
 
@@ -1534,7 +1598,7 @@ def create_dashboard_app(
         finally:
             conn.close()
 
-    @app.post("/api/dead-letters/{raw_item_id}/retry")
+    @app.post("/api/dead-letters/{raw_item_id}/retry", dependencies=[Depends(guard_action)])
     def retry_dead_letter(raw_item_id: int) -> dict[str, Any]:
         conn = connect(db_path)
         try:

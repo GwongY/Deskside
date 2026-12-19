@@ -150,6 +150,19 @@ def test_done_and_skip_checkoff(conn, add_item, settings):
         repo.set_study_block_status(conn, blocks[2]["id"], "deleted", now=NOW)
 
 
+def test_skipping_the_last_planned_block_still_offers_a_replan(conn, add_item, settings):
+    iid = add_item(title="Lab report", due=NOW + timedelta(days=4))
+    pid = study_flow.propose(conn, settings, now=NOW)
+    approve(conn, settings, pid)
+    blocks = repo.study_blocks(conn, pid)
+    for b in blocks[:-1]:
+        assert repo.set_study_block_status(conn, b["id"], "done", now=NOW)
+    assert repo.stale_study_items(conn) == []
+    assert repo.set_study_block_status(conn, blocks[-1]["id"], "skipped", now=NOW)   # nothing else planned is left
+    assert [r["id"] for r in repo.stale_study_items(conn)] == [iid]
+    assert "Lab report" in study_flow.replan_notice(conn)
+
+
 def test_marking_item_done_makes_plan_stale(conn, add_item, settings):
     iid = add_item(title="Lab report", due=NOW + timedelta(days=4))
     approve(conn, settings, study_flow.propose(conn, settings, now=NOW))

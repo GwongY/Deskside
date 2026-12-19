@@ -116,9 +116,12 @@ def test_ignored_messages(settings, item_id):
         from_bot = make_message("what's due today", bot=True)
         from_self = make_message("what's due today", author_id=BOT_ID)
         empty = make_message("   ")
-        for m in (stranger, guild_plain, from_bot, from_self, empty):
+        for m in (guild_plain, from_bot, from_self, empty):
             await bot.on_message(m)
             assert m.channel.sent == [] and m.author.sent == []
+        # a stranger's DM gets one decline from DM pairing, never data
+        await bot.on_message(stranger)
+        assert [t for t, _ in stranger.channel.sent] == ["Sorry, I only chat with my owner."]
 
     asyncio.run(go())
 

@@ -167,6 +167,7 @@ def test_minimal_digest_has_counts_and_no_titles(conn, add_item):
     assert "COMP9999" not in messages.build_minimal_alert("urgent", 1)
 
 
+@pytest.mark.raw_client
 def test_discord_detail_endpoints_and_sandbox(tmp_path):
     settings = settings_for(tmp_path)
     app = create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW)
@@ -240,6 +241,7 @@ def test_control_probe_reports_a_scope_that_does_not_hold(monkeypatch):
     assert c["blocked"] is False and "NOT blocked" in c["detail"]
 
 
+@pytest.mark.raw_client
 def test_privacy_report_endpoint_and_selftest_guard(tmp_path):
     settings = settings_for(tmp_path)
     c = TestClient(create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW))

@@ -217,6 +217,19 @@
   </main>
 
   <script>
+    // Every POST carries X-Secretary-Request: 1; the server refuses a mutating call without it (cross-site guard).
+    (() => {
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = (input, init = {}) => {
+        const method = String(init.method || "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") {
+          const h = new Headers(init.headers || {});
+          h.set("X-Secretary-Request", "1");
+          init = { ...init, headers: h };
+        }
+        return nativeFetch(input, init);
+      };
+    })();
     let BOOT = null;
     const STAGES = ["ingest", "triage", "extract", "verify", "scout_propose", "commit"];
 

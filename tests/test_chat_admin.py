@@ -661,6 +661,7 @@ def test_dashboard_edit_with_new_hosts_needs_the_card(env):
     assert "files.polyu.edu.hk" in site_names(env)["Canvas"].allowed_hosts
 
 
+@pytest.mark.raw_client
 def test_dashboard_edit_refuses_bad_values_and_cross_site(env):
     canvas = site_names(env)["Canvas"]
     assert env.client.post(f"/api/sites/{canvas.id}", json={"start_url": "http://x.example/"},
@@ -749,10 +750,14 @@ def test_discord_change_is_a_card_even_in_minimal_mode(dsettings):
 
 
 def test_discord_stranger_is_ignored(dsettings):
+    """A stranger gets one polite decline (DM pairing) and nothing changes."""
     bot = make_bot(dsettings)
     m = dm("turn egress blocking off", author_id=7)
     asyncio.run(bot.on_message(m))
-    assert m.channel.sent == [] and m.author.sent == []
+    assert [t for t, _ in m.channel.sent] == ["Sorry, I only chat with my owner."] and m.author.sent == []
+    again = dm("turn egress blocking off", author_id=7)
+    asyncio.run(bot.on_message(again))
+    assert again.channel.sent == []
 
 
 def test_discord_logs_follow_minimal_mode(dsettings):

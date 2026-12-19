@@ -560,6 +560,7 @@ def test_dashboard_new_host_needs_the_approval_card(env):
     assert "library.example.edu" in site(env).allowed_hosts and site(env).recipe is not None
 
 
+@pytest.mark.raw_client
 def test_dashboard_delete_replay_and_guards(env):
     conn = connect(env.db)
     repo.update_site(conn, env.sid, recipe=draft_of(GOOD).recipe(now=NOW))

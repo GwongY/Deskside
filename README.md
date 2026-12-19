@@ -407,15 +407,17 @@ shown in plain words. A high warning marks the mail's items suspicious and sends
 (at most 5 a day, link hosts not clickable). "This is fine" on the dashboard clears it for that mail.
 A look-alike sender alone is only a medium warning, unless it imitates PolyU or comes with another
 high sign. The agent never opens a link or attachment, replies, unsubscribes or deletes mail. "No
-warning" is not a guarantee. Some IT notices that mention an "MFA code" or "PowerShell" can trigger
-the hidden-instructions warning.
+warning" is not a guarantee. The "hides instructions aimed at an AI" warning is raised only for text
+that addresses an AI ("ignore previous instructions", "you are an AI", ...); ordinary IT notices that
+mention an "MFA code" or "PowerShell" get no warning, or a medium "hidden text" one if the words are
+hidden (white text, zero-width characters, an HTML comment).
 
 ## Searching your notes
 
 Set `NOTES_DIR` to a folder of `.md`, `.txt` and `.pdf` files, then ask "what do my notes say about
 ...?" in the app. You get the matching passages with file and line or page. With the model running,
 the answer must cite those passages, or you just see the passages. The folder is read-only. Chinese
-words of only 2 characters cannot be searched on their own. By default Discord answers "open the
+words of 2 characters (such as 細胞) are found by a bounded scan of up to 2,000 passages. By default Discord answers "open the
 desktop app" (see `NOTES_IN_DISCORD`).
 
 ## Study plan
