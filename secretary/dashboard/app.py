@@ -743,6 +743,32 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/promo-senders")
+    def api_promo_senders() -> dict[str, Any]:
+        """Promo and newsletter senders of the last 30 days, for the cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1)."""
+        from secretary import promo_cleanup
+
+        conn = connect(db_path)
+        try:
+            return {"senders": [p.as_dict() for p in promo_cleanup.list_promo_senders(conn, now=_now())]}
+        finally:
+            conn.close()
+
+    @app.post("/api/promo-senders", dependencies=[Depends(guard_mutation)])
+    def api_promo_sender_action(body: dict[str, Any]) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Changes are off in the public sandbox.")
+        from secretary import promo_cleanup
+
+        sender, action = str(body.get("sender") or ""), str(body.get("action") or "")
+        if action not in ("keep", "unsubscribe", "clear") or not sender:
+            raise HTTPException(status_code=400, detail="sender and action (keep, unsubscribe or clear) are needed")
+        conn = connect(db_path)
+        try:
+            return promo_cleanup.apply(conn, sender, action, now=_now())
+        finally:
+            conn.close()
+
     @app.get("/api/it-sheet")
     def api_it_sheet() -> HTMLResponse:
         """The security page for university IT, as a plain printable page (docs/LOYAL_UPGRADES_SPEC.md A2)."""

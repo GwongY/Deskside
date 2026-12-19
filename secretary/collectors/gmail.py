@@ -156,6 +156,40 @@ def _part_text(part: EmailMessage) -> str:
         return (part.get_payload(decode=True) or b"").decode("utf-8", errors="replace")
 
 
+_UNSUB_WORDS = ("unsubscribe", "opt out", "opt-out", "取消訂閱", "取消订阅", "退訂", "退订")
+_LIST_UNSUB_RE = re.compile(r"<\s*([^>\s]+)\s*>")
+MAX_UNSUB_URL = 500
+
+
+def _unsubscribe_info(msg: EmailMessage, anchors: list[tuple[str, str]]) -> dict | None:
+    """How to leave a mailing list (docs/LOYAL_UPGRADES_SPEC.md B1): the List-Unsubscribe header first, else an
+    unsubscribe link in the body. Stored for the promo cleanup card; never fetched, never sent to."""
+    url = mailto = ""
+    source = ""
+    try:
+        header = str(msg.get("List-Unsubscribe") or "")
+    except Exception:  # noqa: BLE001 - a malformed header must not stop the mail from being read
+        header = ""
+    for target in _LIST_UNSUB_RE.findall(header):
+        low = target.lower()
+        if low.startswith("https://") and not url and len(target) <= MAX_UNSUB_URL:
+            url, source = target, "header"
+        elif low.startswith("mailto:") and not mailto:
+            addr = target[7:].split("?", 1)[0].strip()
+            if "@" in addr and len(addr) <= 254:
+                mailto, source = addr, source or "header"
+    if not url:
+        for text, href in anchors:
+            blob = f"{text} {href}".lower()
+            if any(w in blob for w in _UNSUB_WORDS) and href.lower().startswith("https://") \
+                    and len(href) <= MAX_UNSUB_URL:
+                url, source = href, source or "body"
+                break
+    if not url and not mailto:
+        return None
+    return {"url": url or None, "mailto": mailto or None, "source": source}
+
+
 def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
     """What a warning needs but the body text no longer shows: each link as (visible text, host, scheme),
     the Reply-To domain and attachment file names (with the file names inside a .zip). Nothing is fetched
@@ -169,6 +203,7 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
             links.append(rec)
 
     html_part = msg.get_body(preferencelist=("html",))
+    anchors: list[tuple[str, str]] = []
     if html_part is not None:
         collector = _AnchorCollector()
         try:
@@ -176,6 +211,7 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
             collector.close()
         except Exception:  # noqa: BLE001 - broken HTML: keep the anchors read so far
             pass
+        anchors = list(collector.anchors)
         for text, href in collector.anchors:
             keep(phishing.link_record(text, href))
     else:
@@ -220,6 +256,7 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
             cleaning = None
     return {"v": 1,
             "cleaning": cleaning,
+            "unsubscribe": _unsubscribe_info(msg, anchors),
             "from_domain": phishing.clean_host(from_addr.rsplit("@", 1)[-1]) if "@" in from_addr else "",
             "reply_to_domain": phishing.clean_host(reply_to) or None,
             "links": links, "attachments": attachments}

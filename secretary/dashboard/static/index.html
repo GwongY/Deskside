@@ -1611,6 +1611,46 @@ function loadSetupChecklist(host) {
   }).catch(function (e) { loadError(body, e); });
 }
 
+/* Promo cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1). Sender names, subjects and links are mail text:
+   textContent only. The unsubscribe page opens in the student's own browser; the app never fetches it. */
+function loadPromoSenders(host) {
+  var s = sec(host, 'Newsletters and promo senders'), body = el('div'); s.appendChild(body);
+  getJSON('/api/promo-senders').then(function (d) {
+    var list = d.senders || []; if (!list.length) { empty(body, 'No promo senders in the last 30 days.'); return; }
+    body.appendChild(el('div', 'muted small', 'Keep: always show their mail. Unsubscribe: hide it from now on; leaving the list is your step.'));
+    var w = el('div', 'items');
+    list.forEach(function (p) {
+      var row = el('div', 'pl-item'), msg = el('div', 'sub');
+      row.appendChild(el('div', 't', p.sender));
+      row.appendChild(el('div', 'sub', plural(p.count, 'mail', 'mails') + ' in 30 days, ' + p.skipped + ' skipped. Latest: ' + (p.last_subject || '(no subject)')));
+      var state = el('div', 'sub', p.rule === 'keep' ? 'Kept.' : p.rule === 'skip' ? 'Hidden.' : '');
+      var bx = el('div', 'plan-btns'); bx.style.marginTop = '0';
+      var keep = btn('Keep'), uns = btn('Unsubscribe'), clr = btn('Reset');
+      uns.disabled = !p.can_skip;
+      if (!p.can_skip) uns.title = 'This sender has sent course mail, so it is never hidden.';
+      function send(action) {
+        keep.disabled = uns.disabled = clr.disabled = true;
+        sendJSON('POST', '/api/promo-senders', {sender: p.sender, action: action}).then(function (r) {
+          keep.disabled = clr.disabled = false; uns.disabled = !p.can_skip;
+          msg.textContent = r.message || '';
+          if (r.ok) state.textContent = action === 'keep' ? 'Kept.' : action === 'unsubscribe' ? 'Hidden.' : '';
+          if (r.ok && action === 'unsubscribe' && r.unsubscribe_url) {
+            var a = el('a', 'small', 'Open the unsubscribe page (' + (p.unsubscribe_host || 'link') + ') in my browser');
+            a.href = r.unsubscribe_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            msg.appendChild(el('br')); msg.appendChild(a);
+          }
+        }).catch(function (e) { keep.disabled = clr.disabled = false; uns.disabled = !p.can_skip; msg.textContent = 'Could not save: ' + e.message; });
+      }
+      keep.onclick = function () { send('keep'); }; uns.onclick = function () { send('unsubscribe'); }; clr.onclick = function () { send('clear'); };
+      bx.appendChild(keep); bx.appendChild(uns); bx.appendChild(clr); row.appendChild(bx);
+      if (p.link_warning) row.appendChild(el('div', 'sub', 'Its unsubscribe link looked unsafe, so it is not shown.'));
+      row.appendChild(state); row.appendChild(msg);
+      w.appendChild(row);
+    });
+    body.appendChild(w);
+  }).catch(function (e) { loadError(body, e); });
+}
+
 function loadSkippedReview(host) {
   var s = sec(host, 'Skipped mail — was this right?'), body = el('div'); s.appendChild(body);
   var head = s.querySelector('.sec-head'), cnt = el('span', 'tag quiet num'); head.appendChild(cnt);
@@ -3195,7 +3235,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
