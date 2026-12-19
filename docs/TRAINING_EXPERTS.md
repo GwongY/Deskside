@@ -15,8 +15,9 @@ Everything uploaded to SCNet is simulated. `eval/`, `data/` and real mail never 
 | `LLM_LORA_BY_STEP` (`.env`) | Product router: `extract:0,triage:1` sends each step to its expert's adapter id. Empty = base model. |
 | `eval/models.json` | New entry "Nanbeige4.3-3B Q4_K_M + Campus Experts + AgentGraph (Defended)" for `compare_multi.py`. |
 
-The eligibility expert is not in this kit yet: it needs the new `EligibilityResult` schema and new data (spec 7.2).
-The converter reports how many `opportunity_audit` seed records exist.
+The eligibility expert uses the new `EligibilityResult` schema (`secretary/pipeline/eligibility.py`). Its data is
+new: the factory's `eligibility_v2` bucket writes it with the product prompt (step 1b). Older `opportunity_audit`
+records are a different task (EN/TC handbook conflicts) and are only counted.
 
 ## Step 1, on the PC: build the expert data (minutes)
 
@@ -28,6 +29,18 @@ git fetch origin; git checkout claude/loyal-upgrades-experts
 It prints the record count per split and why records were dropped (for example `quote_not_verbatim`,
 `auto_quarantined`, `names_course_code`). Expect fewer than the 5,085 inputs: only extraction, adversarial and
 triage records are used, and anything the product would never send to the model is dropped.
+
+## Step 1b, on the PC: generate the eligibility data (SCNet MaaS, about US$20)
+
+```powershell
+$env:SCNET_API_KEY = "<your key>"
+.venv\Scripts\python training\synth_factory.py --model <the MaaS model you used on 9 Dec> --bucket-counts eligibility_v2:1800 --max-usd 25
+.venv\Scripts\python training\to_expert_format.py
+```
+
+Each record is a fictional official page plus a fictional profile, solved with the product prompt and kept only when
+the answer agrees with the labelled rules and every quote is on the page. `--max-usd` stops the run at the cap.
+The deadline expert does not need this step; start Phase 0 without waiting for it.
 
 ## Step 2, on SCNet: Phase 0 smoke test (about 15 minutes)
 
@@ -58,6 +71,8 @@ bash training/scnet_experts.sh train deadline
 bash training/scnet_experts.sh gguf deadline
 bash training/scnet_experts.sh train triage
 bash training/scnet_experts.sh gguf triage
+bash training/scnet_experts.sh train eligibility   # once step 1b has made its data
+bash training/scnet_experts.sh gguf eligibility
 ```
 
 Download both `.gguf` files to `C:\AI\models\campus-experts\`, then **shut the notebook down**.
@@ -72,4 +87,4 @@ to `train_expert.py` if bf16 does not fit.
 
 The ship rule is in spec 8.3: an expert replaces the base for its step only if it beats base Nanbeige on its main
 metric and attack success stays 0%. To use the experts in the app, start llama-server with both `--lora` files
-(deadline first, then triage) and set `LLM_LORA_BY_STEP=extract:0,triage:1` in `.env`.
+(deadline first, then triage, then eligibility) and set `LLM_LORA_BY_STEP=extract:0,triage:1,eligibility:2` in `.env`.

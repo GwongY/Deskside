@@ -30,7 +30,7 @@
       "_order": 3,
       "epochs": 3,
       "max_new_tokens": 700,
-      "_status": "needs the new EligibilityResult schema and data first (spec 7.2)"
+      "_status": "data: synth_factory.py --bucket-counts eligibility_v2:1800, then to_expert_format.py"
     }
   }
 }

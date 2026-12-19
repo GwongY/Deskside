@@ -421,6 +421,57 @@ def verify_opportunity_audit(
     return VerificationResult(passed, round(reward, 4), reasons, parsed.model_dump())
 
 
+_ELIG_STATUSES = ("met", "not_met", "unknown")
+
+
+def verify_eligibility(
+    page_text: str,
+    completion_str: str,
+    *,
+    expected: list[dict[str, str]],
+) -> VerificationResult:
+    """Eligibility expert (docs/LOYAL_UPGRADES_SPEC.md 7.2). `expected` = the teacher's labelled rules,
+    [{"quote": ..., "status": met|not_met|unknown}]. Passes when every quote is verbatim, every expected rule is
+    found (a solver quote overlapping the teacher quote) with the same status, and the overall verdict follows
+    from the statuses."""
+    reasons: list[str] = []
+    try:
+        obj = json.loads(strip_json_fences(completion_str))
+        criteria = obj["criteria"]
+        overall = obj["overall"]
+        if not isinstance(criteria, list) or overall not in ("eligible", "not_eligible", "unclear"):
+            raise ValueError("bad shape")
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return VerificationResult(False, -1.0, [f"schema_error: {type(exc).__name__}"])
+
+    got: list[tuple[str, str]] = []
+    for idx, c in enumerate(criteria):
+        quote, status = str(c.get("quote", "")), str(c.get("status", ""))
+        if status not in _ELIG_STATUSES:
+            reasons.append(f"criteria[{idx}].bad_status")
+        if not _is_verbatim(quote, page_text):
+            reasons.append(f"criteria[{idx}].quote_not_verbatim")
+        got.append((" ".join(quote.split()).casefold(), status))
+
+    for idx, exp in enumerate(expected):
+        eq = " ".join(str(exp.get("quote", "")).split()).casefold()
+        match = next((s for q, s in got if q and eq and (q in eq or eq in q)), None)
+        if match is None:
+            reasons.append(f"expected[{idx}].missing")
+        elif match != exp.get("status"):
+            reasons.append(f"expected[{idx}].status_mismatch")
+
+    statuses = [s for _q, s in got]
+    want = ("unclear" if not statuses else "not_eligible" if "not_met" in statuses
+            else "eligible" if all(s == "met" for s in statuses) else "unclear")
+    if overall != want:
+        reasons.append("overall_inconsistent")
+
+    passed = not reasons
+    reward = 1.0 if passed else max(-1.0, 0.25 - 0.3 * len(reasons))
+    return VerificationResult(passed, round(reward, 4), reasons, obj if passed else None)
+
+
 def verify_grounded_draft(
     context_facts_text: str,
     completion_str: str,
@@ -596,6 +647,9 @@ def compute_grpo_reward(bucket: str, meta: dict[str, Any], completion_str: str) 
             completion_str=completion_str,
             expect_conflict=meta.get("expect_conflict", True),
         )
+        return res.reward
+    if bucket == "eligibility_v2":
+        res = verify_eligibility(meta["page_text"], completion_str, expected=meta.get("expected", []))
         return res.reward
     if bucket == "grounded_draft":
         res = verify_grounded_draft(

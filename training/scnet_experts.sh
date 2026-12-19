@@ -68,7 +68,7 @@ PY
     echo "  training/phase0_check.ps1   (starts llama-server with the adapter, then check_lora_server.py)"
     ;;
   train)
-    expert="${2:?expert name: deadline | triage}"
+    expert="${2:?expert name: deadline | triage | eligibility}"
     need_data "$expert"
     python training/train_expert.py --expert "$expert" --base "$BASE_DIR"
     ;;

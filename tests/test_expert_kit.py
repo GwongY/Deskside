@@ -225,3 +225,57 @@ def test_benchmark_sends_the_same_adapter_list() -> None:
     assert extra_body_for(cfg, "extract") == {"reasoning_effort": "none",
                                               "lora": [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]}
     assert extra_body_for({}, "extract") is None
+
+
+# --- eligibility expert (spec 7.2) ---------------------------------------------------------------------------
+
+PAGE = ("Eligibility: Applicants must be full-time undergraduate students in Year 2 or above. "
+        "A cumulative GPA of 3.0 or above is required. Please upload proof of enrolment.")
+
+
+def _elig_answer(year_status: str = "not_met", overall: str = "not_eligible") -> dict:
+    return {"criteria": [
+        {"text": "full-time undergraduate", "quote": "full-time undergraduate students", "status": "met",
+         "profile_field": "degree_level"},
+        {"text": "Year 2 or above", "quote": "in Year 2 or above", "status": year_status, "profile_field": "year"},
+    ], "overall": overall, "missing_proof": ["proof of enrolment"], "suspicious": False}
+
+
+def test_product_verify_drops_invented_rules_and_recomputes_the_verdict() -> None:
+    from secretary.pipeline.eligibility import Criterion, EligibilityResult, combine_with_rules, verify
+
+    raw = EligibilityResult.model_validate(_elig_answer(year_status="met", overall="not_eligible"))
+    raw.criteria.append(Criterion(text="must live in Kowloon", quote="residents of Kowloon only", status="not_met"))
+    checked = verify(raw, PAGE)
+    assert checked.dropped_quotes == 1 and len(checked.result.criteria) == 2
+    assert checked.result.overall == "eligible"  # from the statuses, not the model's word
+    assert combine_with_rules(checked.result, "ineligible") == "not_eligible"  # the rule check wins
+
+
+def test_eligibility_verifier_needs_matching_labels_and_a_consistent_verdict() -> None:
+    from verifier import verify_eligibility
+
+    expected = [{"quote": "in Year 2 or above", "status": "not_met"}]
+    good = verify_eligibility(PAGE, json.dumps(_elig_answer()), expected=expected)
+    assert good.passed and good.reward == 1.0
+    wrong_status = verify_eligibility(PAGE, json.dumps(_elig_answer("met", "eligible")), expected=expected)
+    assert "expected[0].status_mismatch" in wrong_status.reasons
+    inconsistent = verify_eligibility(PAGE, json.dumps(_elig_answer("not_met", "eligible")), expected=expected)
+    assert "overall_inconsistent" in inconsistent.reasons
+
+
+def test_eligibility_records_become_the_third_expert(data_dir: Path, tmp_path: Path) -> None:
+    from secretary.pipeline.eligibility import build_eligibility_messages
+
+    system, user, _c = build_eligibility_messages(profile={"year": "1"}, page_text=PAGE, source="official:x")
+    rec = {"bucket": "eligibility_v2", "messages": [{"role": "system", "content": system},
+                                                    {"role": "user", "content": user},
+                                                    {"role": "assistant", "content": json.dumps(_elig_answer())}]}
+    with (data_dir / "sft_train.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+    with (data_dir / "grpo_prompts.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_grpo("eligibility_v2", user, {"page_text": PAGE, "expected": []})) + "\n")
+    manifest = tef.convert(data_dir, tmp_path / "out", seed=3, real_gold=None)
+    files = manifest["experts"]["eligibility"]["files"]
+    assert sum(f["records"] for f in files.values()) == 1
+    assert "- year: 1" in system

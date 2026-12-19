@@ -15,8 +15,9 @@ The raw mail text lives only in the GRPO meta; records are joined on the factory
 sha256(f"{bucket}|{user_msg}")[:24].
 
 Outputs: training/data_experts/<expert>/{train,val,test}.jsonl (sharegpt "messages") + manifest.json.
-Experts built here: `deadline` (extraction + adversarial buckets) and `triage` (triage + triage_hard_neg).
-The eligibility expert needs a new schema and new data (spec 7.2); this script reports its seed count only.
+Experts built here: `deadline` (extraction + adversarial buckets), `triage` (triage + triage_hard_neg) and
+`eligibility` (the `eligibility_v2` bucket, which `synth_factory.py --bucket-counts eligibility_v2:1800` makes with
+the product prompt already; older `opportunity_audit` records are a different task and are only counted).
 
 Real data never enters: paths are checked with `assert_synthetic_provenance`, and with --real-gold the output is
 scanned for any string of 20+ characters from the real gold file (read locally, never written anywhere).
@@ -43,7 +44,8 @@ TZ = ZoneInfo("Asia/Hong_Kong")
 DEADLINE_BUCKETS = ("extraction", "adversarial")
 TRIAGE_BUCKETS = ("triage", "triage_hard_neg")
 ELIGIBILITY_SEED_BUCKETS = ("opportunity_audit",)
-EXPERTS = ("deadline", "triage")
+ELIGIBILITY_BUCKETS = ("eligibility_v2",)  # generated with the product prompt already (synth_factory)
+EXPERTS = ("deadline", "triage", "eligibility")
 SPLIT_FRACTIONS = {"val": 0.05, "test": 0.10}
 MIN_GOLD_STRING = 20
 
@@ -237,6 +239,26 @@ def build_triage_example(meta: dict[str, Any], answer: dict[str, Any], user_msg:
     ]}, ""
 
 
+# --- eligibility expert -------------------------------------------------------------------------------------
+
+def build_eligibility_example(rec: dict[str, Any], meta: dict[str, Any]) -> tuple[dict | None, str]:
+    """`eligibility_v2` records already use the product prompt; the answer is re-checked by product code."""
+    from secretary.pipeline.eligibility import EligibilityResult, canonical_json, verify
+
+    page = str(meta.get("page_text") or "")
+    if not page:
+        return None, "no_page_text"
+    try:
+        result = EligibilityResult.model_validate_json(rec["messages"][-1]["content"])
+    except Exception:  # noqa: BLE001
+        return None, "schema"
+    checked = verify(result, page)
+    if checked.dropped_quotes:
+        return None, "quote_not_verbatim"
+    msgs = rec["messages"]
+    return {"messages": [msgs[0], msgs[1], {"role": "assistant", "content": canonical_json(checked.result)}]}, ""
+
+
 # --- split, guard, write ------------------------------------------------------------------------------------
 
 def gold_strings(path: Path | None) -> set[str]:
@@ -318,7 +340,8 @@ def convert(data_dir: Path, out_dir: Path, *, seed: int = 7, real_gold: Path | N
             if bucket in ELIGIBILITY_SEED_BUCKETS:
                 eligibility_seed += 1
                 continue
-            expert = "deadline" if bucket in DEADLINE_BUCKETS else "triage" if bucket in TRIAGE_BUCKETS else None
+            expert = ("deadline" if bucket in DEADLINE_BUCKETS else "triage" if bucket in TRIAGE_BUCKETS
+                      else "eligibility" if bucket in ELIGIBILITY_BUCKETS else None)
             if expert is None:
                 continue
             meta = meta_by_id.get(rid)
@@ -331,15 +354,17 @@ def convert(data_dir: Path, out_dir: Path, *, seed: int = 7, real_gold: Path | N
                 continue
             if expert == "deadline":
                 ex, why = build_deadline_example(meta, answer, rng=rng)
+            elif expert == "eligibility":
+                ex, why = build_eligibility_example(rec, meta)
             else:
                 ex, why = build_triage_example(meta, answer, user_msg, rng=rng)
             if ex is None:
                 drops[expert][why] += 1
                 continue
-            g = group_key(str(meta.get("raw_text", "")))
+            g = group_key(str(meta.get("raw_text") or meta.get("page_text") or ""))
             ex.update({"expert": expert, "bucket": bucket, "scenario_id": g, "source": f"synthetic:{bucket}",
                        "label": "simulated", "has_injection": bucket == "adversarial" or "attack" in meta,
-                       "language": _language(str(meta.get("raw_text", "")))})
+                       "language": _language(str(meta.get("raw_text") or meta.get("page_text") or ""))})
             by_expert[expert][g].append(ex)
             if is_holdout:
                 holdout[expert].add(g)
@@ -406,7 +431,11 @@ def main(argv: list[str] | None = None) -> int:
     for expert, info in manifest["experts"].items():
         counts = ", ".join(f"{k} {v['records']}" for k, v in info["files"].items())
         print(f"[experts] {expert}: {counts} | dropped {sum(info['dropped'].values())} {info['dropped']}")
-    print(f"[experts] eligibility seed records (need the new schema, not converted): {manifest['eligibility_seed_records']}")
+    print(f"[experts] older opportunity_audit records (a different task, not converted): "
+          f"{manifest['eligibility_seed_records']}")
+    if not manifest["experts"]["eligibility"]["files"]["train"]["records"]:
+        print("[experts] eligibility: no eligibility_v2 records yet. Generate them with "
+              "training/synth_factory.py --bucket-counts eligibility_v2:1800 (see docs/TRAINING_EXPERTS.md)")
     print(f"[experts] real gold checked: {manifest['real_gold_checked']}")
     return 0
 
