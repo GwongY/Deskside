@@ -1777,8 +1777,16 @@ class UnifiedChatService:
             if isinstance(intent_obj, ShowLessonsIntent):
                 text = lessons.list_text(conn, intent_obj.reply_language)
                 count = len(lessons.list_lessons(conn))
+                if intent_obj.about_me:
+                    from secretary import memory_view
+                    text = memory_view.summary_text(conn, self.settings, intent_obj.reply_language)
+                    count = sum(memory_view.counts(memory_view.sections(conn, self.settings)).values())
                 minimal = (f"我記住咗 {count} 個教訓。請打開桌面版睇。" if intent_obj.reply_language == "zh-HK"
                            else f"I have {count} lesson(s). Open the desktop app to see them.")
+                if intent_obj.about_me:
+                    minimal = (f"我記住咗 {count} 樣關於你嘅嘢。請打開桌面版「Memory」頁睇。"
+                               if intent_obj.reply_language == "zh-HK" else
+                               f"I remember {count} thing(s) about you. Open the Memory page in the desktop app.")
                 return IntentExecutionResult(
                     summary_text=text, card_tool_name="render_status_pill",
                     card_payload={"action": "lessons", "message": text, "minimal_message": minimal,

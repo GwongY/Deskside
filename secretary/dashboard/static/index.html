@@ -2622,6 +2622,64 @@ function confirmBox(host, opts) {
   return box;
 }
 
+function loadMemory(host) {
+  var s = sec(host, 'Memory', 'What I remember about you'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function forgetBtn(kind, key, label) {
+    var b = btn('Forget');
+    b.setAttribute('aria-label', 'Forget ' + label);
+    b.onclick = function () {
+      confirmBox(body, {title: 'Forget this?', lines: ['I will forget ' + label + '. You can undo this from the timeline.'], label: 'Forget', onConfirm: function () {
+        return sendJSON('POST', '/api/remembered/forget', {kind: kind, key: String(key)}).then(function (r) {
+          status.textContent = r.message || ''; if (r.ok) render(); return r;
+        });
+      }});
+    };
+    return b;
+  }
+  function row(text, button) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, text));
+    if (button) { var bt = el('div', 'pd-btns'); bt.appendChild(button); r.appendChild(bt); }
+    return r;
+  }
+  function block(title, rows) {
+    var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
+    if (!rows.length) b.appendChild(el('div', 'muted small', 'None.'));
+    rows.forEach(function (r) { b.appendChild(r); });
+    body.appendChild(b);
+  }
+  function pre(title, text) {
+    var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
+    var p = el('pre', 'small'); p.textContent = text || '(nothing)'; p.style.whiteSpace = 'pre-wrap'; b.appendChild(p);
+    body.appendChild(b);
+  }
+  function render() {
+    clear(body);
+    getJSON('/api/remembered').then(function (d) {
+      body.appendChild(el('div', 'muted small', d.rule || ''));
+      body.appendChild(status);
+      block('Profile', (d.profile || []).map(function (p) { return row(p.key.replace(/_/g, ' ') + ': ' + p.value, forgetBtn('profile', p.key, 'your ' + p.key.replace(/_/g, ' '))); }));
+      block('Interests', (d.interests.keep || []).map(function (t) { return row('Keep mail about: ' + t, forgetBtn('keep_term', t, '"' + t + '"')); })
+        .concat((d.interests.skip || []).map(function (t) { return row('Skip mail about: ' + t, forgetBtn('skip_term', t, '"' + t + '"')); })));
+      block('Lessons and sender rules', (d.lessons || []).map(function (l) { return row('#' + l.id + ' ' + l.text, forgetBtn('lesson', l.id, 'lesson #' + l.id)); }));
+      block('Saved contacts', (d.contacts || []).map(function (c) { return row((c.name ? c.name + ' ' : '') + c.address); }));
+      var sp = d.study_prefs;
+      block('Study preferences', sp ? [row(sp.window + ' on ' + sp.days + ', up to ' + sp.max_hours_per_day + ' h a day, ' + sp.block_minutes + '-minute blocks')] : []);
+      block('Settings you changed', (d.overrides || []).map(function (o) { return row(o.name.replace(/_/g, ' ') + ': ' + String(o.value)); }));
+      block('Sites', (d.sites || []).map(function (x) { return row(x.name + ' (' + x.kind + ')' + (x.enabled ? '' : ', off')); }));
+      block('Personal details (masked)', (d.personal_details || []).map(function (x) { return row(x.label + ': ' + x.masked); }));
+      var m = d.model_preview || {};
+      body.appendChild(el('h3', null, 'What the model is told about you'));
+      body.appendChild(el('div', 'muted small', m.note || ''));
+      pre('In the mail-sorting instructions', m.owner_block);
+      pre('Mail-sorting examples you approved', m.triage_lessons);
+      pre('Item-type examples you approved', m.extract_lessons);
+      body.appendChild(el('div', 'muted small', 'Contacts, sites and personal details are edited in My data and Settings.'));
+    }).catch(function (e) { loadError(body, e); });
+  }
+  render();
+}
+
 function loadMyData(host) {
   var s = sec(host, 'My data', 'On this PC'), body = el('div'); s.appendChild(body);
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
@@ -3236,7 +3294,7 @@ function loadSettings() {
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
   loadSetupChecklist(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
-  loadMyData(host); loadTimeline(host);
+  loadMemory(host); loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';

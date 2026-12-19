@@ -769,6 +769,39 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/remembered")
+    def api_remembered() -> dict[str, Any]:
+        """What I remember about you, and what the model is told about you (docs/LOYAL_UPGRADES_SPEC.md B2)."""
+        _no_my_data_in_sandbox()
+        from secretary import memory_view
+
+        vault = chat_service.open_vault()
+        conn = connect(db_path)
+        try:
+            return memory_view.sections(conn, settings, vault)
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
+
+    @app.post("/api/remembered/forget", dependencies=[Depends(guard_mutation)])
+    def api_memory_forget(body: dict[str, Any]) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary import memory_view
+        from secretary.pipeline.collect import requeue_after_prefs_change
+
+        kind, key = str(body.get("kind") or ""), str(body.get("key") or "")
+        if kind not in memory_view.FORGET_KINDS or not key:
+            raise HTTPException(status_code=400, detail="kind and key are needed")
+        conn = connect(db_path)
+        try:
+            result = memory_view.forget(conn, kind, key, now=_now())
+            if result["ok"] and kind != "profile":
+                requeue_after_prefs_change(conn, now=_now(), use_model=settings.llm_triage)
+            return result
+        finally:
+            conn.close()
+
     @app.get("/api/it-sheet")
     def api_it_sheet() -> HTMLResponse:
         """The security page for university IT, as a plain printable page (docs/LOYAL_UPGRADES_SPEC.md A2)."""
