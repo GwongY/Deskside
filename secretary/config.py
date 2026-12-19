@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     discord_detail: Literal["full", "minimal"] = "full"
     # Network ledger: block connections to destinations the app has no reason to use (secretary/safety/egress.py).
     egress_enforce: bool = True
+    # Offline switch (docs/LOYAL_UPGRADES_SPEC.md A3): loopback only. Gmail, Discord, the scout and portal reads through
+    # Chrome stop; the dashboard, local model, notes, timetable, study plan and exports keep working.
+    offline_mode: bool = False
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
     # Extra words the portal reader never clicks (comma separated). They add to the fixed danger list

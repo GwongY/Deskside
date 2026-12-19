@@ -238,6 +238,10 @@ SPECS: tuple[Spec, ...] = (
           "block unexpected connections"),
          safety=True, loosens=_bool_off,
          warn="With this off, connections to unexpected places are only counted, not blocked."),
+    Spec("offline_mode", "offline mode", "bool", "override",
+         ("offline", "offline mode", "offline switch", "airplane mode", "no internet", "offline_mode", "離線"),
+         safety=True, loosens=_bool_off,
+         warn="With offline mode off, the assistant can reach Gmail, Discord, the scout and your sites again."),
     Spec("retention_raw_days", "message retention", "int", "override",
          ("retention", "retention days", "raw retention", "retention_raw_days", "message retention",
           "keep message bodies"), lo=1, hi=365, unit=" days", safety=True, loosens=_more,
@@ -423,7 +427,7 @@ def apply_overrides(settings: Any, conn: sqlite3.Connection) -> list[str]:
         _LIVE.append((settings, db, base))
         del _LIVE[:-_MAX_LIVE]
     applied: list[str] = []
-    egress_before = getattr(settings, "egress_enforce", None)
+    egress_before = (getattr(settings, "egress_enforce", None), getattr(settings, "offline_mode", None))
     for spec in SPECS:
         if spec.store != "override" or spec.key not in base:
             continue
@@ -440,7 +444,8 @@ def apply_overrides(settings: Any, conn: sqlite3.Connection) -> list[str]:
             setattr(settings, spec.key, new)
         except (TypeError, ValueError, AttributeError):
             continue
-    if "egress_enforce" in base and getattr(settings, "egress_enforce", None) != egress_before:
+    egress_after = (getattr(settings, "egress_enforce", None), getattr(settings, "offline_mode", None))
+    if ("egress_enforce" in base or "offline_mode" in base) and egress_after != egress_before:
         from secretary.safety import egress
 
         egress.refresh_enforce(settings)
@@ -514,7 +519,7 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
                         "gmail_max_messages")),
            ("Discord", ("discord_detail", "notes_in_discord")),
-           ("Protections", ("egress_enforce", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
+           ("Protections", ("offline_mode", "egress_enforce", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
                             "outlook_send_account")),
            ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",

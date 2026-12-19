@@ -743,6 +743,18 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/it-sheet")
+    def api_it_sheet() -> HTMLResponse:
+        """The security page for university IT, as a plain printable page (docs/LOYAL_UPGRADES_SPEC.md A2)."""
+        _no_privacy_in_sandbox()
+        from secretary import it_sheet
+
+        conn = connect(db_path)
+        try:
+            return HTMLResponse(it_sheet.render_html(it_sheet.build_it_sheet(conn, settings, now=_now())))
+        finally:
+            conn.close()
+
     @app.post("/api/privacy-report/selftest", dependencies=[Depends(guard_mutation)])
     def api_privacy_selftest(body: ConfirmPayload) -> dict[str, Any]:
         """Run the offline self-test on a TEMPORARY copy of simulated data (never your real database)."""

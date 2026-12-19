@@ -519,7 +519,7 @@ def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
     from secretary.pipeline import deadlines  # lazy: deadlines imports this module
 
     row = conn.execute(
-        """SELECT i.*, r.title AS subject, r.fetched_at AS received_at, r.url AS url,
+        """SELECT i.*, r.title AS subject, r.fetched_at AS received_at, r.url AS url, r.meta_json AS meta_json,
                   s.kind AS source_kind, s.name AS source_name
            FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
            WHERE i.id = ?""",
@@ -547,7 +547,40 @@ def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
         "url": _safe_http_url(row["url"]) if group == "lms" else None,
         "authority": auth, "authority_name": deadlines.authority_name(auth),
         "revisions": revisions,
+        "cleaning": _cleaning_line(row["meta_json"]),
     }
+
+
+def _cleaning_line(meta_json: str | None) -> str | None:
+    """"Cleaned before the model read it: ..." from the mail's stored counts (docs/LOYAL_UPGRADES_SPEC.md A4)."""
+    from secretary.safety.mail_clean import summary_line
+
+    try:
+        meta = json.loads(meta_json) if meta_json else None
+    except (TypeError, ValueError):
+        return None
+    return summary_line(meta.get("cleaning")) if isinstance(meta, dict) and meta.get("cleaning") else None
+
+
+def cleaning_totals(conn: sqlite3.Connection, *, since: datetime) -> dict[str, int]:
+    """Counts removed from mail fetched since `since`, for Home: {"mails": n, "trackers": n, "scripts": n, ...}."""
+    totals = {"mails": 0, "trackers": 0, "remote_images": 0, "scripts": 0, "active_content": 0,
+              "hidden_instructions": 0}
+    for (meta_json,) in conn.execute("SELECT meta_json FROM raw_item WHERE fetched_at >= ? AND meta_json IS NOT NULL",
+                                     (since.isoformat(),)):
+        try:
+            c = (json.loads(meta_json) or {}).get("cleaning") or {}
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not c:
+            continue
+        totals["mails"] += 1
+        totals["trackers"] += int(c.get("tracking_pixels", 0)) + int(c.get("tracking_links", 0))
+        totals["remote_images"] += int(c.get("remote_images", 0))
+        totals["scripts"] += int(c.get("scripts", 0)) + int(c.get("script_links", 0)) + int(c.get("event_handlers", 0))
+        totals["active_content"] += int(c.get("active_content", 0))
+        totals["hidden_instructions"] += int(c.get("hidden_instructions", 0))
+    return totals
 
 
 def record_sender_feedback(conn: sqlite3.Connection, sender: str, *, kept: bool, now: datetime) -> sqlite3.Row:

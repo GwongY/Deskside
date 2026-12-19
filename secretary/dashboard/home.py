@@ -156,4 +156,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "quarantine_count": quarantine_count,
         # off | drafts | send: what the Trust pane says about outgoing email (never the account name)
         "email_send_mode": settings.email_send_mode,
+        "offline_mode": bool(getattr(settings, "offline_mode", False)),
+        # what was removed from mail before the model read it, last 7 days (counts only)
+        "cleaned_week": repo.cleaning_totals(conn, since=now - timedelta(days=7)),
     }

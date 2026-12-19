@@ -408,6 +408,11 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
         runs: list[tuple[Site, SiteRunReport, str, int]] = []
         if settings.fixture_pages_dir:
             pages = load_fixture_pages(settings.fixture_pages_dir)
+        elif live and getattr(settings, "offline_mode", False):
+            # Offline switch: nothing that reaches the internet runs. Chrome's own traffic is not ours to count,
+            # so the agent does not drive it either. Stored data, notes and local files still work.
+            for source in ("gmail", "sites"):
+                repo.audit(conn, "collector", "offline_skipped", {"source": source}, now=now)
         elif live:
             # 1. Forwarded Outlook via Gmail
             if settings.gmail_configured:

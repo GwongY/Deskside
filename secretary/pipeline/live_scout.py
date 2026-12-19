@@ -304,6 +304,8 @@ def run_scout(
         raise LookupError(f"No opportunity #{opp_id}")
     if not opp.official_url:
         raise ValueError("Opportunity has no URL")
+    if settings is not None and getattr(settings, "offline_mode", False):
+        raise PermissionError("Offline mode is on: the scout does not fetch pages.")
 
     _scheme, host, _port = check_url(opp.official_url)
     # outbound guard on the exact (normalised) link that will be fetched: the site sees this URL

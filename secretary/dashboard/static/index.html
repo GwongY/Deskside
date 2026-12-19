@@ -506,7 +506,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
         <button type="button" role="tab" id="tab-ask" aria-selected="true" aria-controls="pane-ask" data-pane="ask">Ask<i class="dot"></i></button>
         <button type="button" role="tab" id="tab-trust" aria-selected="false" aria-controls="pane-trust" data-pane="trust">Trust</button>
       </div>
-      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span></div>
+      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span></div>
     </div>
   </header>
 
@@ -516,6 +516,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
       <div class="scroll-in scroll" tabindex="0" id="today-scroll" aria-label="Today, scrollable">
         <div class="date" id="h-date">&nbsp;</div>
         <p class="brief" id="h-brief" hidden></p>
+        <p class="muted small" id="h-cleaned" hidden></p>
         <div class="next">
           <div class="label">Next deadline</div>
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
@@ -1101,6 +1102,7 @@ function renderProvenance(host, data, afterResolve) {
     host.appendChild(ul0);
   }
   var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
+  if (p.cleaning) host.appendChild(el('div', 'muted small', p.cleaning));
   if (p.revisions && p.revisions.length) {
     host.appendChild(el('div', 'muted', 'Date history'));
     var ul = el('ul', 'hist');
@@ -1217,6 +1219,16 @@ function sourceBlock(rec) {
   return [line, panel];
 }
 function renderHome(h) {
+  var off = $('offline-tag'); if (off) off.hidden = !(h && h.offline_mode);
+  var cw = h && h.cleaned_week, cl = $('h-cleaned');
+  if (cl) {
+    var bits = [];
+    if (cw && cw.trackers) bits.push(plural(cw.trackers, 'tracker', 'trackers'));
+    if (cw && cw.scripts) bits.push(plural(cw.scripts, 'script', 'scripts'));
+    if (cw && cw.hidden_instructions) bits.push(plural(cw.hidden_instructions, 'hidden instruction', 'hidden instructions'));
+    cl.textContent = bits.length ? 'This week I removed ' + bits.join(', ') + ' from your mail before reading it.' : '';
+    cl.hidden = !bits.length;
+  }
   var now = h && h.now ? Date.parse(h.now) : NaN;
   if (!isNaN(now)) S.skew = now - Date.now();
   var nowMs = Date.now() + S.skew;
@@ -2858,6 +2870,8 @@ function loadPrivacyCard() {
   var host = $('privacy-card'); if (!host) return;
   clear(host);
   var head = el('div', 'week-head'); head.appendChild(el('h2', null, 'Privacy report')); host.appendChild(head);
+  var it = el('a', 'small', 'For university IT'); it.href = '/api/it-sheet'; it.target = '_blank'; it.rel = 'noopener';
+  head.appendChild(it);
   var body = el('div'); host.appendChild(body);
   getJSON('/api/privacy-report').then(function (d) { drawPrivacy(body, d); })
     .catch(function (e) { body.appendChild(el('div', 'muted small', 'The privacy report could not be loaded (' + (e && e.message ? e.message : 'error') + ').')); });

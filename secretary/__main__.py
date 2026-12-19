@@ -228,6 +228,26 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def run_it_sheet(settings: Settings, *, now: datetime, out: str | None) -> int:
+    """Print the security page for university IT (docs/LOYAL_UPGRADES_SPEC.md A2); --out saves .md or .html."""
+    from secretary import it_sheet
+
+    conn = connect(settings.db_path)
+    try:
+        sheet = it_sheet.build_it_sheet(conn, settings, now=now)
+    finally:
+        conn.close()
+    text = it_sheet.render_markdown(sheet)
+    print(text)
+    if out:
+        path = Path(out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(it_sheet.render_html(sheet) if path.suffix.lower() in (".html", ".htm") else text,
+                        encoding="utf-8")
+        print(f"Saved to {path}")
+    return 0
+
+
 def run_privacy_report(settings: Settings, *, now: datetime, days: int, selftest: bool) -> int:
     """Print the privacy report and save it as Markdown in data/ (never in eval/)."""
     from secretary import privacy_report
@@ -342,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
-                                            "restore", "chrome"])
+                                            "restore", "chrome", "it-sheet"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to restore")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
@@ -351,6 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--selftest", action="store_true",
                         help="privacy-report: also run the offline self-test on simulated data")
     parser.add_argument("--days", type=int, default=7, help="privacy-report: days of the network ledger to show")
+    parser.add_argument("--out", help="it-sheet: also save the page here (.md or .html)")
     parser.add_argument("--autostart", action="store_true",
                         help="chrome: also start the agent Chrome when you sign in to Windows")
     parser.add_argument("--remove-autostart", action="store_true",
@@ -378,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
         from secretary.safety import egress
 
         egress.install(settings, process=args.command)
+    if args.command == "it-sheet":
+        return run_it_sheet(settings, now=now, out=args.out)
     if args.command == "privacy-report":
         return run_privacy_report(settings, now=now, days=args.days, selftest=args.selftest)
     if args.command == "restore":
@@ -414,6 +437,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{m.name}: {m.fmt(m.value)} ({'PASS' if m.passed else 'NOT RUN' if m.passed is None else 'FAIL'})")
         print("Report written to eval/report.md")
     else:
+        if settings.offline_mode:
+            print("Offline mode is on, so the Discord bot does not start. Turn it off in Settings or by chat "
+                  "(\"turn offline mode off\"), then start the bot again.", file=sys.stderr)
+            return 2
         run_bot(settings)
     return 0
 

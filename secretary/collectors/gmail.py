@@ -27,7 +27,8 @@ from typing import Callable, Protocol
 
 from secretary.collectors.attachments import extract_attachments_from_email
 from secretary.collectors.base import FetchedPage
-from secretary.safety import phishing
+from secretary.safety import mail_clean, phishing
+from secretary.safety.untrusted import strip_hidden_content
 from secretary.textutil import estimate_tokens, longest_prefix_within
 
 IMAP_HOST = "imap.gmail.com"
@@ -86,7 +87,9 @@ class ImapLike(Protocol):
 
 
 def _clean_html_text(html: str) -> str:
-    """Strip basic HTML tags and normalise whitespace."""
+    """Strip basic HTML tags and normalise whitespace. Active and tracking content (scripts, frames, forms,
+    remote images, event handlers, script links) is removed first by `safety/mail_clean.clean_html`."""
+    html, _report = mail_clean.clean_html(html)
     text = re.sub(r"<style[\s\S]*?</style>", "", html, flags=re.IGNORECASE)
     text = re.sub(r"<script[\s\S]*?</script>", "", text, flags=re.IGNORECASE)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
@@ -206,7 +209,17 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
     except Exception:  # noqa: BLE001
         reply_to = ""
     from_addr = parseaddr(sender)[1]
+    cleaning = None
+    if html_part is not None:
+        try:
+            html = _part_text(html_part)[:MAX_HTML_FOR_LINKS]
+            _cleaned, report = mail_clean.clean_html(html)
+            _text, _frags, hidden_hits = strip_hidden_content(html)
+            cleaning = {**report.as_dict(), "hidden_instructions": int(hidden_hits)}
+        except Exception:  # noqa: BLE001 - the report is for display; a broken mail is still read
+            cleaning = None
     return {"v": 1,
+            "cleaning": cleaning,
             "from_domain": phishing.clean_host(from_addr.rsplit("@", 1)[-1]) if "@" in from_addr else "",
             "reply_to_domain": phishing.clean_host(reply_to) or None,
             "links": links, "attachments": attachments}
