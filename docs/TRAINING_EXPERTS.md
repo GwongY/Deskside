@@ -51,6 +51,17 @@ trails (default: more than 10 points behind the best other model).
   `eval\compare_multi.py --no-prompt --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" --llama-bin ...`
   and read the date F1 column in `eval/model_comparison_multi.md`.
 
+- **Strict-format test (spec C1):** the same models with no JSON grammar and no repair step, on your real mail
+  (format numbers only, nothing leaves the PC):
+  ```powershell
+  .venv\Scripts\python eval\strict_format.py --data real `
+      --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Qwen4-35B-A3B Compact (Stock)" "Pack of Pups" `
+      --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+  ```
+  It writes `eval/strict_format.md` with JSON-valid, schema-valid and verbatim-quote rates. `--data synthetic`
+  runs the expert test sets instead. Keep the default model unless a challenger also beats it on exact date-time
+  F1 with 0% attack success.
+
 ## Step 1b, on the PC: generate the eligibility data (SCNet MaaS, about US$20)
 
 ```powershell

@@ -208,13 +208,15 @@ def _loopback(url: str) -> str:
     return url.rstrip("/")
 
 
-def ask(cfg: dict[str, Any], job: str, messages: list[dict[str, str]], timeout: float = 300.0) -> str:
-    """One chat call, OpenAI-compatible, stdlib only. Same json_schema and per-step adapter list as the product."""
+def ask(cfg: dict[str, Any], job: str, messages: list[dict[str, str]], timeout: float = 300.0, *,
+        grammar: bool = True) -> str:
+    """One chat call, OpenAI-compatible, stdlib only. Same json_schema and per-step adapter list as the product.
+    grammar=False sends no response_format, for the strict-format test (eval/strict_format.py)."""
     from compare_multi import extra_body_for  # local: compare_multi pulls in the bench extra
 
     body: dict[str, Any] = {"model": cfg["model_id"], "messages": messages[:2],
                             "temperature": cfg.get("temperature", 0.0), "max_tokens": MAX_TOKENS[job]}
-    if cfg.get("use_json_schema", True):
+    if grammar and cfg.get("use_json_schema", True):
         schema = SCHEMAS[job]
         body["response_format"] = {"type": "json_schema", "json_schema": {
             "name": schema.__name__, "strict": True, "schema": inline_refs(schema.model_json_schema())}}
