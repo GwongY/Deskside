@@ -169,6 +169,7 @@ def test_collect_stages_the_fix_tells_the_owner_once_and_changes_nothing(env):
     no_harm(env.browser)
 
 
+@pytest.mark.raw_client  # checks the cross-site guard: sends the header itself
 def test_approve_keeps_history_and_roll_back_restores(env):
     collect(env)
     old_steps = stored(env)["steps"]

@@ -189,6 +189,7 @@ def test_cli_approve_list_revoke(tmp_path):
     assert not commands.is_owner(STRANGER, s)
 
 
+@pytest.mark.raw_client  # checks the cross-site guard: sends the header itself
 def test_dashboard_pairing_endpoints(tmp_path):
     from secretary.dashboard.app import create_dashboard_app
 

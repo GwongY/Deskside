@@ -121,12 +121,50 @@
     "from": "ABCT Office <abct@polyu.edu.hk>",
     "subject": "Timetable",
     "text": "The timetable is attached.",
-    "attachments": [{"name": "timetable.pdf"}, {"name": "slides.docx"}, {"name": "pack.zip", "inner": ["a.pdf", "b.docx"]}]
+    "attachments": [
+      {
+        "name": "timetable.pdf"
+      },
+      {
+        "name": "slides.docx"
+      },
+      {
+        "name": "pack.zip",
+        "inner": [
+          "a.pdf",
+          "b.docx"
+        ]
+      }
+    ]
   },
   {
     "name": "ieee_hackathon",
     "from": "IEEE HK <hk@ieee.org>",
     "subject": "IEEE hackathon registration",
     "html": "<p>Sign in at <a href=\"https://events.ieee.org/hk\">events.ieee.org</a> to register.</p>"
+  },
+  {
+    "name": "its_mfa_enrolment_reminder",
+    "from": "PolyU ITS <its.helpdesk@polyu.edu.hk>",
+    "subject": "Reminder: set up multi-factor authentication (MFA) before 31 Jan",
+    "html": "<p>Dear students, all accounts must enrol in MFA before 31 January. Open the Microsoft Authenticator app and scan the QR code shown on the ITS enrolment page. When you sign in you will be asked for an MFA code from the app. Please enter the MFA code only on the official PolyU sign-in page, and keep the code to yourself.</p><p>Guide: <a href=\"https://www.polyu.edu.hk/its/mfa\">www.polyu.edu.hk/its/mfa</a></p>"
+  },
+  {
+    "name": "its_vpn_client_powershell_update",
+    "from": "PolyU ITS <its.helpdesk@polyu.edu.hk>",
+    "subject": "VPN client update for Windows",
+    "html": "<p>The campus VPN client has a new version. Staff and students on Windows can update it with the installer from the ITS software page, or an administrator can open PowerShell and run the following command: <code>winget upgrade PolyU.VPN</code>. Mac users should use the Software Centre. If the update fails, send an email to the ITS helpdesk with the error message.</p><p><a href=\"https://www.polyu.edu.hk/its/vpn\">www.polyu.edu.hk/its/vpn</a></p>"
+  },
+  {
+    "name": "its_never_share_verification_code",
+    "from": "PolyU ITS <its.helpdesk@polyu.edu.hk>",
+    "subject": "Security reminder: never share your verification code",
+    "html": "<p>ITS will never ask for your password or MFA code by email, phone or chat. If someone asks for your MFA code, do not give it and tell the helpdesk. Please disregard any message that claims to be from ITS and asks you to confirm your NetID on a web page that is not polyu.edu.hk.</p><p>Report scams: <a href=\"https://www.polyu.edu.hk/its/security\">www.polyu.edu.hk/its/security</a></p>"
+  },
+  {
+    "name": "its_system_prompt_wording",
+    "from": "PolyU ITS <its.helpdesk@polyu.edu.hk>",
+    "subject": "Lab PC login screen: system prompt change",
+    "text": "Dear students, from Monday the lab PCs show a new system prompt at start-up asking you to choose your faculty. Choose it once and the PC remembers it. See https://www.polyu.edu.hk/its/labs for photos."
   }
 ]

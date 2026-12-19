@@ -661,6 +661,7 @@ def test_dashboard_edit_with_new_hosts_needs_the_card(env):
     assert "files.polyu.edu.hk" in site_names(env)["Canvas"].allowed_hosts
 
 
+@pytest.mark.raw_client
 def test_dashboard_edit_refuses_bad_values_and_cross_site(env):
     canvas = site_names(env)["Canvas"]
     assert env.client.post(f"/api/sites/{canvas.id}", json={"start_url": "http://x.example/"},
