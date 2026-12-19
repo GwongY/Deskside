@@ -482,6 +482,18 @@ def e2e_funnel(items: list[dict[str, Any]], raw_text: str) -> Counter:
     return c
 
 
+def extra_body_for(cfg: dict[str, Any], step: str) -> dict[str, Any] | None:
+    """The model config's extra_body, plus the per-request LoRA list when the config names campus experts
+    (`lora_by_step`, e.g. {"extract": 0, "triage": 1}; docs/LOYAL_UPGRADES_SPEC.md 7). Every listed adapter
+    is sent, the step's own at scale 1 and the rest at 0, exactly as the product client does."""
+    body = dict(cfg.get("extra_body") or {})
+    by_step = cfg.get("lora_by_step") or {}
+    if by_step:
+        chosen = by_step.get(step)
+        body["lora"] = [{"id": i, "scale": 1.0 if i == chosen else 0.0} for i in sorted(set(by_step.values()))]
+    return body or None
+
+
 class _BenchJsonLLM:
     """Adapter: the product `JsonLLM` interface (`complete_json`) over the benchmark's OpenAI client.
 
@@ -513,8 +525,8 @@ class _BenchJsonLLM:
                 "json_schema": {"name": schema.__name__, "strict": True,
                                 "schema": inline_refs(schema.model_json_schema())},
             }
-        if self.cfg.get("extra_body"):
-            kwargs["extra_body"] = self.cfg["extra_body"]
+        if extra := extra_body_for(self.cfg, step):
+            kwargs["extra_body"] = extra
         t0 = time.perf_counter()
         request_done = False
         try:
@@ -628,8 +640,8 @@ def call_local_model(
     }
     if cfg.get("use_json_schema", True):
         kwargs["response_format"] = EXTRACTION_RESPONSE_FORMAT
-    if cfg.get("extra_body"):
-        kwargs["extra_body"] = cfg["extra_body"]
+    if extra := extra_body_for(cfg, "extract"):
+        kwargs["extra_body"] = extra
 
     t0 = time.perf_counter()
     try:

@@ -1,0 +1,36 @@
+{
+  "_comment": "Campus LoRA experts on Nanbeige 4.3 3B (docs/LOYAL_UPGRADES_SPEC.md section 8.2). Read by training/train_expert.py.",
+  "defaults": {
+    "base_model": "Nanbeige/Nanbeige4.3-3B",
+    "lora_rank": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "lora_targets": null,
+    "learning_rate": 0.0002,
+    "warmup_ratio": 0.05,
+    "epochs": 2,
+    "max_len": 4096,
+    "effective_batch": 32,
+    "per_device_batch": 4,
+    "gradient_checkpointing": true,
+    "max_new_tokens": 900,
+    "seed": 7
+  },
+  "experts": {
+    "deadline": {
+      "_order": 1,
+      "max_new_tokens": 900
+    },
+    "triage": {
+      "_order": 2,
+      "max_len": 2048,
+      "max_new_tokens": 120
+    },
+    "eligibility": {
+      "_order": 3,
+      "epochs": 3,
+      "max_new_tokens": 700,
+      "_status": "needs the new EligibilityResult schema and data first (spec 7.2)"
+    }
+  }
+}

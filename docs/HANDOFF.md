@@ -204,7 +204,13 @@
 - **Redesigned page in the Tauri window:** GPU use has not been checked in Task Manager (measured only in headless Chromium: about 1 W above idle).
 - **Low-VRAM mode is benchmark-only.** To run the product on Nanbeige, start `llama-server` with the args in `eval/models.json` and set `LLM_MODEL=nanbeige4.3-3b-q4_k_m`. There is no launcher or `doctor` check.
 
-### U4. Optional: Campus-SLM-9B fine-tune (skip if it threatens U1/U2)
+### U4. Campus experts on Nanbeige 4.3 3B (19 Dec, replaces the 9B plan below)
+- Spec: `docs/LOYAL_UPGRADES_SPEC.md` (sections 7 and 8). Commands: `docs/TRAINING_EXPERTS.md`.
+- Kit on branch `claude/loyal-upgrades-experts`: `training/to_expert_format.py` (5,085 records -> `deadline` and `triage` sets, product prompts), `training/train_expert.py` (+ `--smoke` for Phase 0), `training/configs/experts_nanbeige.json`, `training/scnet_experts.sh`, `training/phase0_check.ps1`, `LLM_LORA_BY_STEP` in the LLM client, a campus-experts entry in `eval/models.json`.
+- Not run yet: Phase 0 (does llama.cpp b13098 convert and switch adapters for Nanbeige's looped architecture?). Eligibility expert waits for its new schema and data.
+- SCNet: check the price per card-hour before the first run and write the hour cap here. Cap for training and evals: US$60.
+
+### U4b. Old plan: Campus-SLM-9B fine-tune (replaced by U4; keep the configs, don't run)
 - **Dataset done** (100% synthetic): `training/data_scnet/` holds 5,085 SFT, 5,352 GRPO prompts and 267 holdout records. Estimated MaaS spend is about USD 55.
 - **Blocker:** SCNet `APAC-1` GPU notebook activation fails ("Failed to apply for region activation"). The consultant was emailed on 9 Dec; contact details are in git-ignored `docs/HANDOFF.private.md`.
 - **Fallback:** local 4-bit QLoRA (`training/configs/sft_campus_slm_9b_qlora_local.yaml`), only if Bosco OKs the time.

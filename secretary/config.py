@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 300.0
     llm_context_tokens: int = 32768  # the context length the model is loaded with in Strata
     llm_reasoning_effort: str = "none"  # "none" turns off hidden thinking on reasoning models; empty = not sent
+    # Campus LoRA experts (docs/LOYAL_UPGRADES_SPEC.md 7): which llama-server adapter id each pipeline step uses,
+    # e.g. "extract:0,triage:1". Empty = no adapters (the base model for every step). Steps not listed run the base.
+    llm_lora_by_step: str = ""
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

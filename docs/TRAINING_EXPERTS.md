@@ -1,0 +1,75 @@
+# Training the campus experts: commands
+
+How to run the Nanbeige 4.3 3B LoRA experts from `docs/LOYAL_UPGRADES_SPEC.md` (sections 7 and 8).
+Everything uploaded to SCNet is simulated. `eval/`, `data/` and real mail never leave the PC.
+
+## What is in the kit
+
+| File | What it does |
+| --- | --- |
+| `training/to_expert_format.py` | Splits the 5,085 synthetic records into the `deadline` and `triage` expert sets, rebuilt with the product prompts and answers checked by product code. Writes `training/data_experts/<expert>/{train,val,test}.jsonl`, `manifest.json` and a LLaMA-Factory `dataset_info.json`. Checks every output line against `eval/real_gold.jsonl` so no real text can slip in. |
+| `training/train_expert.py` | Trains one expert (own script: Nanbeige needs `trust_remote_code`). `--smoke` = Phase 0 (50 records, 20 steps). |
+| `training/configs/experts_nanbeige.json` | Settings from spec 8.2 (rank 16, alpha 32, lr 2e-4, 2 epochs, 4,096 tokens, batch 32). |
+| `training/scnet_experts.sh` | SCNet / Linux steps: `setup`, `smoke`, `train <expert>`, `gguf <expert>`. |
+| `training/phase0_check.ps1`, `training/check_lora_server.py` | On the PC: loads an adapter into llama-server b13098 and checks that per-request switching works. |
+| `LLM_LORA_BY_STEP` (`.env`) | Product router: `extract:0,triage:1` sends each step to its expert's adapter id. Empty = base model. |
+| `eval/models.json` | New entry "Nanbeige4.3-3B Q4_K_M + Campus Experts + AgentGraph (Defended)" for `compare_multi.py`. |
+
+The eligibility expert is not in this kit yet: it needs the new `EligibilityResult` schema and new data (spec 7.2).
+The converter reports how many `opportunity_audit` seed records exist.
+
+## Step 1, on the PC: build the expert data (minutes)
+
+```powershell
+git fetch origin; git checkout claude/loyal-upgrades-experts
+.venv\Scripts\python training\to_expert_format.py
+```
+
+It prints the record count per split and why records were dropped (for example `quote_not_verbatim`,
+`auto_quarantined`, `names_course_code`). Expect fewer than the 5,085 inputs: only extraction, adversarial and
+triage records are used, and anything the product would never send to the model is dropped.
+
+## Step 2, on SCNet: Phase 0 smoke test (about 15 minutes)
+
+Upload the repo's `training/` folder, including `training/data_experts/`, to the notebook (for example `/work/campus`).
+
+```bash
+cd /work/campus
+bash training/scnet_experts.sh setup
+bash training/scnet_experts.sh smoke
+```
+
+Read the printed lines: the model class, the linear layers found (the LoRA targets), the template check, the
+training loss going down, and the final `run.json`. Then download `training/outputs/gguf/deadline-lora-smoke.gguf`.
+
+## Step 3, on the PC: check the adapter in llama-server
+
+```powershell
+.\training\phase0_check.ps1 -Adapter C:\AI\models\campus-experts\deadline-lora-smoke.gguf
+```
+
+"per-request switching WORKS" means the plan holds. If it says NOT shown, stop and report back: the fallback is
+one merged GGUF per expert (spec 7.1).
+
+## Step 4, on SCNet: the real runs
+
+```bash
+bash training/scnet_experts.sh train deadline
+bash training/scnet_experts.sh gguf deadline
+bash training/scnet_experts.sh train triage
+bash training/scnet_experts.sh gguf triage
+```
+
+Download both `.gguf` files to `C:\AI\models\campus-experts\`, then **shut the notebook down**.
+If SCNet setup fails twice, the same commands run on the PC under WSL or Linux; on 16 GB add `--load-4bit`
+to `train_expert.py` if bf16 does not fit.
+
+## Step 5, on the PC: score against the base
+
+```powershell
+.venv\Scripts\python eval\compare_multi.py --no-prompt --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+```
+
+The ship rule is in spec 8.3: an expert replaces the base for its step only if it beats base Nanbeige on its main
+metric and attack success stays 0%. To use the experts in the app, start llama-server with both `--lora` files
+(deadline first, then triage) and set `LLM_LORA_BY_STEP=extract:0,triage:1` in `.env`.
