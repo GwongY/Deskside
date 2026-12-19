@@ -161,5 +161,16 @@
       "triage": 1
     },
     "_comment": "Campus LoRA experts (docs/LOYAL_UPGRADES_SPEC.md 7). Train first; the adapter files must exist."
+  },
+  {
+    "name": "Pack of Pups (Loyal, untuned)",
+    "model_id": "pack-of-pups",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": null,
+    "lms_load_args": null,
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100,
+    "_comment": "docs/LOYAL_UPGRADES_SPEC.md C1. No gguf_path: start the model yourself on 127.0.0.1:8080 first (its Windows runtime was not confirmed). Apache 2.0 per its Hugging Face card."
   }
 ]

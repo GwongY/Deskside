@@ -30,6 +30,27 @@ It prints the record count per split and why records were dropped (for example `
 `auto_quarantined`, `names_course_code`). Expect fewer than the 5,085 inputs: only extraction, adversarial and
 triage records are used, and anything the product would never send to the model is dropped.
 
+## Step 1a, on the PC: measure before training (Bosco's choice, 19 Dec)
+
+Score the models you already have on each expert's job first. Train only the jobs where base Nanbeige clearly
+trails (default: more than 10 points behind the best other model).
+
+```powershell
+.venv\Scripts\python eval\expert_baseline.py --jobs deadline triage `
+    --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Qwen4-35B-A3B Compact (Stock)" "Pack of Pups" `
+    --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+```
+
+- Nanbeige starts by itself from its GGUF. For Qwen4 (Strata) and Pack of Pups the script pauses: start that model
+  on 127.0.0.1:8080, stop anything else on the port, then press Enter.
+- Pack of Pups: its Windows runtime was not confirmed. If its Hugging Face files include a GGUF, put the path in
+  its `gguf_path` in `eval/models.json`; if not, drop it from `--only` and compare against Qwen4 instead.
+- Output: `eval/expert_baseline.md` (the table for the deck) and `data/expert_baseline.json`. Add `--limit 0` to
+  use every held-out record (default 150 per job). Add `eligibility` to `--jobs` once step 1b has made its data.
+- `[Real]` numbers on your hand-checked mail: run the same models through
+  `eval\compare_multi.py --no-prompt --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" --llama-bin ...`
+  and read the date F1 column in `eval/model_comparison_multi.md`.
+
 ## Step 1b, on the PC: generate the eligibility data (SCNet MaaS, about US$20)
 
 ```powershell
