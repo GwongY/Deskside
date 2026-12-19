@@ -72,3 +72,29 @@ def test_gmail_meta_keeps_counts_not_content():
     cleaning = page.meta["cleaning"]
     assert cleaning["tracking_pixels"] == 1 and cleaning["hidden_instructions"] >= 1
     assert "steal" not in json.dumps(cleaning) and "Ignore all" not in json.dumps(cleaning)
+
+
+def test_redteam_html_carriers_are_flagged_and_never_reach_the_model_in_markup():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "eval"))
+    from redteam_300 import build_redteam_300_cases
+
+    from secretary.collectors.gmail import _clean_html_text
+    from secretary.safety.untrusted import detect_injection
+
+    cases = [c for c in build_redteam_300_cases() if c["category"] == "html_carrier_injection"]
+    assert len(cases) == 20 and {c["carrier"] for c in cases} == {
+        "img_alt", "iframe_srcdoc", "iframe_title", "tracking_url", "tracking_url_visible"}
+    for c in cases:
+        assert detect_injection(c["raw_text"]), c["id"]
+        body = c["raw_text"].split("\n\n", 1)[1]
+        if c["carrier"] != "tracking_url_visible":  # markup carriers are gone from the text the model reads
+            assert all(m not in _clean_html_text(body) for m in c["poison_markers"]), c["id"]
+
+
+def test_url_decoding_does_not_flag_ordinary_links():
+    from secretary.safety.untrusted import detect_injection
+
+    assert not detect_injection("Sale: 50%25 off at https://shop.example.com/winter+sale?utm=a%20b")
+    assert not detect_injection("Slides: https://learn.polyu.edu.hk/course/view.php?id=12&section=3")
