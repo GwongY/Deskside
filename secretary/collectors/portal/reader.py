@@ -354,7 +354,7 @@ def file_page(data: bytes, url: str, *, site_name: str, now: datetime) -> Fetche
 def read_portal(session: PortalSession, *, start_url: str, llm=None, recipe: dict | None = None) -> list[FetchedPage]:
     """Run one site: start page, recipe, then model-guided reading. Returns the pages read (also when a
     limit stops the run). SessionExpired propagates (the owner signs in again; nothing is typed)."""
-    from secretary.collectors.portal.teach import replay_recipe  # teach imports this module
+    from secretary.collectors.portal.teach import replay_with_repair  # teach imports this module
 
     report = session.report
     try:
@@ -366,8 +366,14 @@ def read_portal(session: PortalSession, *, start_url: str, llm=None, recipe: dic
         return session.pages
     try:
         if recipe and recipe.get("steps"):
-            ok = replay_recipe(session, recipe)
+            result = replay_with_repair(session, recipe)
+            ok = result.ok
             report.count("recipe_steps", len(recipe.get("steps") or []))
+            if ok and result.repairs:
+                # the site moved a step and a safe replacement worked: staged for the owner, never saved here
+                report.recipe_repair = {"recipe": result.repaired_recipe(recipe),
+                                        "changes": [{"step": r.index + 1, "before": r.before, "after": r.after,
+                                                     "reason": r.reason} for r in result.repairs]}
             if not ok:
                 report.needs_reteach = True
                 report.fallbacks.append("recipe_broken")

@@ -387,6 +387,11 @@ def _after_ingest(conn: sqlite3.Connection, runs: list[tuple[Site, SiteRunReport
         summary = {"pages": n_pages, "closed_items": len(closed), **report.summary()}
         if site.id is not None:
             repo.mark_site_run(conn, site.id, status=status, stats=summary, when=now)
+            if report.recipe_repair is not None:
+                from secretary import recipe_admin  # recipe_admin imports the collectors
+
+                if not recipe_admin.stage_repair(conn, site, report.recipe_repair, now=now):
+                    summary["recipe_repair_proposed"] = False
         repo.audit(conn, "collector", "site_run", {"site_id": site.id, "kind": site.kind, "status": status,
                                                    **summary}, now=now)
         out.append({"site_id": site.id, "name": site.name, "kind": site.kind, "status": status, **summary})

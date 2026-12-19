@@ -750,11 +750,11 @@ def test_discord_pdf_attachment_gets_the_desktop_app_reply_and_is_never_read(tmp
     asyncio.run(bot.on_message(m))
     assert m.channel.sent[0][0] == ("Forms with personal details are filled in the desktop app's Ask chat, "
                                     "so they never leave your PC.")
-    # a non-owner's PDF is ignored like any other message
+    # a non-owner's PDF is never read: the stranger only gets the one pairing decline
     stranger = make_message("", author_id=1)
     stranger.attachments = [Attachment()]
     asyncio.run(bot.on_message(stranger))
-    assert stranger.channel.sent == []
+    assert [t for t, _ in stranger.channel.sent] == ["Sorry, I only chat with my owner."]
     # an .ics attachment is not a form
     m2 = make_message("what is due today", author_id=4242)
     m2.attachments = [SimpleNamespace(content_type="text/calendar", filename="t.ics")]

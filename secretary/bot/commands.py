@@ -33,8 +33,24 @@ PLAIN_WORDS_TIP = ("You can just DM me in plain words, e.g. 'what's due this wee
 
 
 def is_owner(user_id: int, settings: Settings) -> bool:
-    """Nobody is the owner until discord_owner_id is configured (0 = unset)."""
-    return settings.discord_owner_id != 0 and user_id == settings.discord_owner_id
+    """The DISCORD_OWNER_ID account, or an account the owner approved on this PC (bot/pairing.py).
+    Nobody is the owner until one of the two exists."""
+    if settings.discord_owner_id != 0 and user_id == settings.discord_owner_id:
+        return True
+    if getattr(settings, "db_path", None) is None:
+        return False
+    from secretary.bot.pairing import PairingStore
+    return PairingStore.for_settings(settings).is_approved(user_id)
+
+
+def owner_id(settings: Settings) -> int:
+    """Where proactive DMs go: DISCORD_OWNER_ID, else the first account approved by pairing (0 = nobody)."""
+    if settings.discord_owner_id != 0:
+        return settings.discord_owner_id
+    if getattr(settings, "db_path", None) is None:
+        return 0
+    from secretary.bot.pairing import PairingStore
+    return PairingStore.for_settings(settings).first_approved_id()
 
 
 def cmd_today(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> str:
@@ -406,6 +422,17 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
         out.append(f"🧭 **{messages.esc(site.get('name') or 'A site')} needs re-teaching.** The steps you showed me "
                    "no longer match the site, so I read it from its start page instead. Teach it again from "
                    "Sites on the dashboard, or say \"teach " + messages.esc(site.get('name') or '') + "\".")
+    # A taught recipe that worked only after code found moved links: one DM until the owner decides.
+    for site in stats.get("sites") or []:
+        if not site.get("recipe_repair_proposed") or site.get("site_id") is None:
+            continue
+        key = f"repairdm:{site['site_id']}"
+        if repo.get_setting(conn, key):
+            continue
+        repo.set_setting(conn, key, now.isoformat())
+        out.append(f"🧭 **{messages.esc(site.get('name') or 'A site')} changed its layout.** I found the moved "
+                   "links and read it as usual, but I haven't changed your taught steps. Check the fix in Sites "
+                   "on the dashboard and approve it, or keep the old steps.")
     return out
 
 

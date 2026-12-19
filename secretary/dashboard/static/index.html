@@ -3055,9 +3055,32 @@ function loadSites(host) {
         if (!d.has_recipe) steps.appendChild(el('div', 'muted small', 'No taught steps yet.'));
         else if (!d.valid) steps.appendChild(el('div', 'muted small', 'The taught steps are no longer valid and are not run. Teach again or delete them.'));
         (d.lines || []).forEach(function (l) { steps.appendChild(el('div', 'small', l)); });
+        if (d.repair) {
+          var rb = el('div', 'card'); rb.appendChild(el('h3', null, x.name + ' changed its layout'));
+          rb.appendChild(el('div', 'muted small', 'I found the moved links and read the site as usual. Your steps stay as they are until you approve this fix.'));
+          (d.repair.lines || []).forEach(function (l) { rb.appendChild(el('div', 'small', l)); });
+          var rr = el('div', 'crow'), yes = btn('Use the fixed steps', 'primary'), no = btn('Keep my steps');
+          rr.appendChild(yes); rr.appendChild(no); rb.appendChild(rr); steps.appendChild(rb);
+          yes.onclick = function () { repairAct('approve'); }; no.onclick = function () { repairAct('reject'); };
+        }
+        if ((d.history || []).length) {
+          var hv = d.history[0], roll = btn('Put back the previous version');
+          var hr = el('div', 'crow'); hr.appendChild(el('span', 'muted small', 'Previous version: ' + hv.steps + ' steps, saved ' + String(hv.saved_at || '').slice(0, 16).replace('T', ' ') + ' (' + (hv.reason || '') + ')'));
+          hr.appendChild(roll); steps.appendChild(hr);
+          roll.onclick = function () {
+            roll.disabled = true;
+            sendJSON('POST', path(x.id, '/recipe/rollback'), {}).then(function (res) { out.textContent = res.message || ''; show(); })
+              .catch(function (err) { roll.disabled = false; out.textContent = 'Not changed: ' + err.message; });
+          };
+        }
         done.disabled = cancel.disabled = !d.teaching; start.disabled = !!d.teaching;
         replay.disabled = del.disabled = !d.has_recipe;
       }).catch(function (e) { loadError(steps, e); });
+    }
+    function repairAct(action) {
+      out.textContent = 'Working...';
+      sendJSON('POST', path(x.id, '/recipe/repair'), {action: action}).then(function (res) { out.textContent = res.message || ''; show(); })
+        .catch(function (err) { out.textContent = 'Not changed: ' + err.message; });
     }
     function teach(action, extra) {
       out.textContent = 'Working...';
@@ -3158,6 +3181,45 @@ function loadSites(host) {
   refresh();
 }
 
+/* Who can talk to the Discord bot (secretary/bot/pairing.py). Names come from Discord: textContent only. */
+function loadPairing(host) {
+  var s = sec(host, 'Who can talk to your bot'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Only accounts you approve here can use the Discord bot. Anyone else who DMs it gets a pairing code or a short decline, never your data.'));
+  var list = el('div'), msg = el('div', 'muted small'); body.appendChild(list);
+  var form = el('div', 'crow');
+  var code = el('input', 'field'); code.type = 'text'; code.maxLength = 12; code.placeholder = 'Pairing code from the bot'; code.setAttribute('aria-label', 'Pairing code');
+  var go = btn('Approve', 'primary'); form.appendChild(code); form.appendChild(go); body.appendChild(form); body.appendChild(msg);
+  go.onclick = function () {
+    go.disabled = true; msg.textContent = 'Checking...';
+    sendJSON('POST', '/api/pairing/approve', {code: code.value}).then(function (res) {
+      go.disabled = false; msg.textContent = res.message || ''; if (res.ok) { code.value = ''; refresh(); }
+    }).catch(function (e) { go.disabled = false; msg.textContent = 'Not approved: ' + e.message; });
+  };
+  function refresh() {
+    getJSON('/api/pairing').then(function (d) {
+      clear(list);
+      if (d.env_owner) list.appendChild(el('div', 'muted small', 'Your account from the setup file (.env) can always use the bot.'));
+      (d.approved || []).forEach(function (a) {
+        var r = el('div', 'crow'); r.appendChild(el('span', null, a.name || 'Discord account'));
+        r.appendChild(el('span', 'muted small', 'last used ' + (a.last_seen ? a.last_seen.slice(0, 16).replace('T', ' ') : 'never')));
+        var rm = btn('Remove'); rm.onclick = function () {
+          rm.disabled = true;
+          sendJSON('POST', '/api/pairing/revoke', {user_id: Number(a.user_id)}).then(function (res) { msg.textContent = res.message || ''; refresh(); })
+            .catch(function (e) { rm.disabled = false; msg.textContent = 'Not removed: ' + e.message; });
+        };
+        r.appendChild(rm); list.appendChild(r);
+      });
+      (d.pending || []).forEach(function (x) {
+        var r = el('div', 'crow'); r.appendChild(el('span', null, (x.name || 'Someone') + ' asked to pair'));
+        r.appendChild(el('span', 'muted small', 'code expires ' + x.expires_at.slice(11, 16) + ' UTC')); list.appendChild(r);
+      });
+      if (!d.env_owner && !(d.approved || []).length) list.appendChild(el('div', 'muted small', 'Nobody yet. DM the bot from your own Discord account and type the code it sends you here.'));
+      if (d.locked_until) list.appendChild(el('div', 'muted small', 'Approving is paused after too many wrong codes, until ' + d.locked_until.replace('T', ' ') + ' UTC.'));
+    }).catch(function (e) { clear(list); loadError(list, e); });
+  }
+  refresh();
+}
+
 /* Grades the Canvas reader stored (read only). Course and assignment names come from the site: textContent only. */
 function loadGrades(host) {
   var s = sec(host, 'Grades'), body = el('div'); s.appendChild(body);
@@ -3206,7 +3268,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMyData(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
