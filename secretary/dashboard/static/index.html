@@ -2419,6 +2419,10 @@ function loadSchedule() {
       row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
       if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
+      if (u.type === 'deadline' || u.type === 'event') {
+        var pb = btn('Prepare this'), pbox = el('div'); pb.onclick = function () { showPrepared(pbox, 'item_id=' + encodeURIComponent(u.id)); };
+        row.appendChild(pb); row.appendChild(pbox);
+      }
       rows.appendChild(row);
     });
     calBody.appendChild(rows);
@@ -2434,6 +2438,12 @@ function loadSchedule() {
       ['Status', 'status', function (v) { return cap(v || ''); }],
       ['Link', 'official_url']
     ], list, oppBody);
+    var pw = el('div', 'plan-btns'), pbox = el('div');
+    list.slice(0, 10).forEach(function (o) {
+      var b = btn('Prepare: ' + String(o.name || '').slice(0, 40)); b.onclick = function () { showPrepared(pbox, 'opp_id=' + encodeURIComponent(o.id)); };
+      pw.appendChild(b);
+    });
+    oppBody.appendChild(pw); oppBody.appendChild(pbox);
   }).catch(function (e) { loadError(oppBody, e); });
   var inbox = sec(host, 'Mail read'), inBody = el('div'); inbox.appendChild(inBody);
   getJSON('/api/inbox').then(function (d) {
@@ -2620,6 +2630,29 @@ function confirmBox(host, opts) {
   host.insertBefore(box, host.firstChild.nextSibling || null);
   go.focus();
   return box;
+}
+
+/* 'Prepare this' (docs/LOYAL_UPGRADES_SPEC.md B3): one card, one row per prepared step. Approve sends the step's own
+   chat words, so each step opens the same card it would if asked by hand. Nothing here submits, uploads or signs. */
+function showPrepared(box, params) {
+  clear(box); box.appendChild(el('div', 'muted small', 'Preparing…'));
+  getJSON('/api/prepare?' + params).then(function (b) {
+    clear(box);
+    var c = el('div', 'pl-item'); c.appendChild(el('div', 't', 'Prepared for you: ' + (b.title || '')));
+    (b.steps || []).forEach(function (st) {
+      var r = el('div', 'sub'); r.appendChild(el('b', null, st.title + '. ')); r.appendChild(document.createTextNode(st.detail));
+      (st.quotes || []).forEach(function (q) { var qq = el('div', 'small muted'); qq.appendChild(el('q', null, q)); r.appendChild(qq); });
+      if (st.status === 'ready' && st.command) {
+        var a = btn('Approve'); a.style.marginLeft = '6px';
+        a.onclick = function () { a.disabled = true; ask(st.command); };
+        r.appendChild(a);
+      } else if (st.status === 'not_possible') r.appendChild(el('span', 'tag quiet', 'Not possible'));
+      else r.appendChild(el('span', 'tag notice', 'Your step'));
+      c.appendChild(r);
+    });
+    c.appendChild(el('div', 'small muted', b.stays_with_you || ''));
+    box.appendChild(c);
+  }).catch(function (e) { clear(box); loadError(box, e); });
 }
 
 function loadMemory(host) {

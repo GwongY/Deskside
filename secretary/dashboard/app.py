@@ -460,6 +460,23 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/prepare")
+    def api_prepare(item_id: int | None = None, opp_id: int | None = None) -> dict[str, Any]:
+        """'Prepare this': every next step for one deadline or opportunity, ready to approve
+        (docs/LOYAL_UPGRADES_SPEC.md B3). Read-only: each step's approval goes through its own card."""
+        from secretary.pipeline import prepare
+
+        if (item_id is None) == (opp_id is None):
+            raise HTTPException(status_code=400, detail="Give item_id or opp_id.")
+        conn = connect(db_path)
+        try:
+            bundle = prepare.prepare(conn, settings, now=_now(), item_id=item_id, opp_id=opp_id)
+        finally:
+            conn.close()
+        if bundle is None:
+            raise HTTPException(status_code=404, detail="Not found.")
+        return bundle
+
     # ---------------- student workspace & compliance ----------------
     @app.get("/api/compliance")
     def api_compliance() -> dict[str, Any]:
