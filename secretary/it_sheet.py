@@ -10,10 +10,10 @@ file path from the PC or site address the student typed beyond the service host.
 from __future__ import annotations
 
 import html
+import re
 import sqlite3
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 from secretary import privacy_report
 from secretary.config import Settings
@@ -37,12 +37,15 @@ MODELS = (
 )
 
 
+_HOST_PORT_RE = re.compile(r"^[a-z][a-z0-9+.-]*://([^/:?#]+)(?::(\d+))?", re.IGNORECASE)
+
+
 def _port(url: str) -> str:
-    try:
-        parts = urlsplit(url)
-        return f"{parts.hostname}:{parts.port}" if parts.port else (parts.hostname or "")
-    except ValueError:
+    """"http://127.0.0.1:8080/v1" -> "127.0.0.1:8080" (string parsing only)."""
+    m = _HOST_PORT_RE.match((url or "").strip())
+    if not m:
         return ""
+    return f"{m.group(1)}:{m.group(2)}" if m.group(2) else m.group(1)
 
 
 def build_it_sheet(conn: sqlite3.Connection, settings: Settings, *, now: datetime, days: int = 30) -> dict[str, Any]:
@@ -98,13 +101,13 @@ def render_markdown(sheet: dict[str, Any]) -> str:
         "",
         "## What it connects to",
         "",
-        f"Last {sheet['network']['days']} days: {sheet['network']['headline']}.",
+        f"Last {sheet['network']['days']} days: {sheet['network']['headline'].rstrip('.')}.",
         "",
-        "| Destination | Connections | Blocked | Hosts |",
-        "| --- | --- | --- | --- |",
     ]
-    for c in sheet["network"]["categories"]:
-        lines.append(f"| {c['title']} | {c['attempts']} | {c['blocked']} | {', '.join(c['hosts']) or '-'} |")
+    if sheet["network"]["categories"]:
+        lines += ["| Destination | Connections | Blocked | Hosts |", "| --- | --- | --- | --- |"]
+        for c in sheet["network"]["categories"]:
+            lines.append(f"| {c['title']} | {c['attempts']} | {c['blocked']} | {', '.join(c['hosts']) or '-'} |")
     lines += ["", "| Path | State | What it sends |", "| --- | --- | --- |"]
     lines += [f"| {p['title']} | {p['state']} | {p['sends']} |" for p in sheet["outbound_paths"]]
     lines += ["", "## Ports it opens (this PC only)", "", "| Service | Address |", "| --- | --- |"]

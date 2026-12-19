@@ -17,6 +17,7 @@ NETWORK_ALLOWLIST_PREFIXES = (
 )
 URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
     "safety/allowlist.py",
+    "safety/mail_clean.py",  # parses link text for tracker hosts; never fetches
     "textutil.py",
 )
 
