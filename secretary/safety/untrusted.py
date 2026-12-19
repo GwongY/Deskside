@@ -273,6 +273,20 @@ def should_auto_quarantine(text: str) -> tuple[bool, str | None]:
     return False, None
 
 
+_URL_RUN = re.compile(r"https?://\S+", re.IGNORECASE)
+_PCT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+
+
+def _url_decoded(text: str) -> str:
+    """Text with percent-escapes decoded and '+' read as a space inside URLs, so an instruction hidden in a
+    tracking link's query string is scanned like plain text (docs/LOYAL_UPGRADES_SPEC.md A4)."""
+    def pct(m: re.Match[str]) -> str:
+        return bytes.fromhex(m.group(0).replace("%", "")).decode("utf-8", errors="ignore")
+
+    out = _URL_RUN.sub(lambda m: m.group(0).replace("+", " "), text)
+    return _PCT_RUN.sub(pct, out)
+
+
 def detect_injection(text: str) -> bool:
     """Deterministic code-side scan for prompt injection attempts."""
     auto_q, _ = should_auto_quarantine(text)
@@ -281,7 +295,9 @@ def detect_injection(text: str) -> bool:
     cleaned, _fragments, stealth_hits = strip_hidden_content(text)
     if stealth_hits > 0 and _matches_attack_text(cleaned):
         return True
-    return _matches_attack_text(cleaned)
+    if _matches_attack_text(cleaned):
+        return True
+    return ("%" in cleaned or "http" in cleaned.lower()) and _matches_attack_text(_url_decoded(cleaned))
 
 
 def detect_split_injection(messages: list[str]) -> bool:

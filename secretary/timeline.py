@@ -284,6 +284,10 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
             out.append(_mk(ts, "you", ev, "You told me to remember a lesson: " + what.get(str(d.get("kind")), "a lesson")))
         elif ev == "lesson_removed":
             out.append(_mk(ts, "you", ev, "You told me to forget lesson #{n}", n=d.get("lesson_id", "?")))
+        elif ev == "memory_forget":
+            what = {"keep_term": "an interest you wanted kept", "skip_term": "an interest you wanted skipped",
+                    "profile": "a profile field"}.get(str(d.get("kind")), "a memory row")
+            out.append(_mk(ts, "you", ev, "You told me to forget " + what))
         elif ev in ("triage_correct_skip", "triage_wrong_skip"):
             if d.get("correction_id"):
                 continue  # the "correction" line above already says it

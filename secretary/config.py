@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 300.0
     llm_context_tokens: int = 32768  # the context length the model is loaded with in Strata
     llm_reasoning_effort: str = "none"  # "none" turns off hidden thinking on reasoning models; empty = not sent
+    # Campus LoRA experts (docs/LOYAL_UPGRADES_SPEC.md 7): which llama-server adapter id each pipeline step uses,
+    # e.g. "extract:0,triage:1". Empty = no adapters (the base model for every step). Steps not listed run the base.
+    llm_lora_by_step: str = ""
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts
@@ -36,6 +39,9 @@ class Settings(BaseSettings):
     # Private Cortex (optional read-only local context; never leaves this PC)
     dev_repo_path: Path | None = None
     notes_dir: Path | None = None
+    # Lecture transcripts (docs/LOYAL_UPGRADES_SPEC.md C2): a local folder holding a CTranslate2 Whisper model,
+    # e.g. faster-whisper-large-v3-turbo. Loaded from disk only; nothing is downloaded at run time.
+    whisper_model_dir: Path | None = None
     # Discord is a cloud service: by default note questions get "open the desktop app". True = reply with
     # file name + location only (never a snippet or an answer).
     notes_in_discord: bool = False
@@ -58,6 +64,12 @@ class Settings(BaseSettings):
     discord_detail: Literal["full", "minimal"] = "full"
     # Network ledger: block connections to destinations the app has no reason to use (secretary/safety/egress.py).
     egress_enforce: bool = True
+    # Offline switch (docs/LOYAL_UPGRADES_SPEC.md A3): loopback only. Gmail, Discord, the scout and portal reads through
+    # Chrome stop; the dashboard, local model, notes, timetable, study plan and exports keep working.
+    offline_mode: bool = False
+    # Per-account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): processed message bodies move into one encrypted file per
+    # mail or portal account after each collect. Off until the owner runs `secretary vaults migrate`.
+    account_vaults: bool = False
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
     # Extra words the portal reader never clicks (comma separated). They add to the fixed danger list
@@ -89,7 +101,7 @@ class Settings(BaseSettings):
     def gmail_configured(self) -> bool:
         return bool(self.gmail_address.strip() and self.gmail_app_password.strip())
 
-    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", mode="before")
+    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", "whisper_model_dir", mode="before")
     @classmethod
     def _empty_dir_is_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v

@@ -508,7 +508,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
         <button type="button" role="tab" id="tab-ask" aria-selected="true" aria-controls="pane-ask" data-pane="ask">Ask<i class="dot"></i></button>
         <button type="button" role="tab" id="tab-trust" aria-selected="false" aria-controls="pane-trust" data-pane="trust">Trust</button>
       </div>
-      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span></div>
+      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span></div>
     </div>
   </header>
 
@@ -518,6 +518,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
       <div class="scroll-in scroll" tabindex="0" id="today-scroll" aria-label="Today, scrollable">
         <div class="date" id="h-date">&nbsp;</div>
         <p class="brief" id="h-brief" hidden></p>
+        <p class="muted small" id="h-cleaned" hidden></p>
         <div class="next">
           <div class="label">Next deadline</div>
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
@@ -1121,6 +1122,7 @@ function renderProvenance(host, data, afterResolve) {
     host.appendChild(ul0);
   }
   var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
+  if (p.cleaning) host.appendChild(el('div', 'muted small', p.cleaning));
   if (p.revisions && p.revisions.length) {
     host.appendChild(el('div', 'muted', 'Date history'));
     var ul = el('ul', 'hist');
@@ -1237,6 +1239,16 @@ function sourceBlock(rec) {
   return [line, panel];
 }
 function renderHome(h) {
+  var off = $('offline-tag'); if (off) off.hidden = !(h && h.offline_mode);
+  var cw = h && h.cleaned_week, cl = $('h-cleaned');
+  if (cl) {
+    var bits = [];
+    if (cw && cw.trackers) bits.push(plural(cw.trackers, 'tracker', 'trackers'));
+    if (cw && cw.scripts) bits.push(plural(cw.scripts, 'script', 'scripts'));
+    if (cw && cw.hidden_instructions) bits.push(plural(cw.hidden_instructions, 'hidden instruction', 'hidden instructions'));
+    cl.textContent = bits.length ? 'This week I removed ' + bits.join(', ') + ' from your mail before reading it.' : '';
+    cl.hidden = !bits.length;
+  }
   var now = h && h.now ? Date.parse(h.now) : NaN;
   if (!isNaN(now)) S.skew = now - Date.now();
   var nowMs = Date.now() + S.skew;
@@ -1618,6 +1630,46 @@ function loadSetupChecklist(host) {
       row.appendChild(tg);
       if (c.detail) row.appendChild(el('div', 'sub', c.detail));
       if (c.fix) row.appendChild(el('div', 'warnline', 'To fix: ' + c.fix));
+      w.appendChild(row);
+    });
+    body.appendChild(w);
+  }).catch(function (e) { loadError(body, e); });
+}
+
+/* Promo cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1). Sender names, subjects and links are mail text:
+   textContent only. The unsubscribe page opens in the student's own browser; the app never fetches it. */
+function loadPromoSenders(host) {
+  var s = sec(host, 'Newsletters and promo senders'), body = el('div'); s.appendChild(body);
+  getJSON('/api/promo-senders').then(function (d) {
+    var list = d.senders || []; if (!list.length) { empty(body, 'No promo senders in the last 30 days.'); return; }
+    body.appendChild(el('div', 'muted small', 'Keep: always show their mail. Unsubscribe: hide it from now on; leaving the list is your step.'));
+    var w = el('div', 'items');
+    list.forEach(function (p) {
+      var row = el('div', 'pl-item'), msg = el('div', 'sub');
+      row.appendChild(el('div', 't', p.sender));
+      row.appendChild(el('div', 'sub', plural(p.count, 'mail', 'mails') + ' in 30 days, ' + p.skipped + ' skipped. Latest: ' + (p.last_subject || '(no subject)')));
+      var state = el('div', 'sub', p.rule === 'keep' ? 'Kept.' : p.rule === 'skip' ? 'Hidden.' : '');
+      var bx = el('div', 'plan-btns'); bx.style.marginTop = '0';
+      var keep = btn('Keep'), uns = btn('Unsubscribe'), clr = btn('Reset');
+      uns.disabled = !p.can_skip;
+      if (!p.can_skip) uns.title = 'This sender has sent course mail, so it is never hidden.';
+      function send(action) {
+        keep.disabled = uns.disabled = clr.disabled = true;
+        sendJSON('POST', '/api/promo-senders', {sender: p.sender, action: action}).then(function (r) {
+          keep.disabled = clr.disabled = false; uns.disabled = !p.can_skip;
+          msg.textContent = r.message || '';
+          if (r.ok) state.textContent = action === 'keep' ? 'Kept.' : action === 'unsubscribe' ? 'Hidden.' : '';
+          if (r.ok && action === 'unsubscribe' && r.unsubscribe_url) {
+            var a = el('a', 'small', 'Open the unsubscribe page (' + (p.unsubscribe_host || 'link') + ') in my browser');
+            a.href = r.unsubscribe_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            msg.appendChild(el('br')); msg.appendChild(a);
+          }
+        }).catch(function (e) { keep.disabled = clr.disabled = false; uns.disabled = !p.can_skip; msg.textContent = 'Could not save: ' + e.message; });
+      }
+      keep.onclick = function () { send('keep'); }; uns.onclick = function () { send('unsubscribe'); }; clr.onclick = function () { send('clear'); };
+      bx.appendChild(keep); bx.appendChild(uns); bx.appendChild(clr); row.appendChild(bx);
+      if (p.link_warning) row.appendChild(el('div', 'sub', 'Its unsubscribe link looked unsafe, so it is not shown.'));
+      row.appendChild(state); row.appendChild(msg);
       w.appendChild(row);
     });
     body.appendChild(w);
@@ -2392,6 +2444,10 @@ function loadSchedule() {
       row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
       if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
+      if (u.type === 'deadline' || u.type === 'event') {
+        var pb = btn('Prepare this'), pbox = el('div'); pb.onclick = function () { showPrepared(pbox, 'item_id=' + encodeURIComponent(u.id)); };
+        row.appendChild(pb); row.appendChild(pbox);
+      }
       rows.appendChild(row);
     });
     calBody.appendChild(rows);
@@ -2407,6 +2463,12 @@ function loadSchedule() {
       ['Status', 'status', function (v) { return cap(v || ''); }],
       ['Link', 'official_url']
     ], list, oppBody);
+    var pw = el('div', 'plan-btns'), pbox = el('div');
+    list.slice(0, 10).forEach(function (o) {
+      var b = btn('Prepare: ' + String(o.name || '').slice(0, 40)); b.onclick = function () { showPrepared(pbox, 'opp_id=' + encodeURIComponent(o.id)); };
+      pw.appendChild(b);
+    });
+    oppBody.appendChild(pw); oppBody.appendChild(pbox);
   }).catch(function (e) { loadError(oppBody, e); });
   var inbox = sec(host, 'Mail read'), inBody = el('div'); inbox.appendChild(inBody);
   getJSON('/api/inbox').then(function (d) {
@@ -2593,6 +2655,117 @@ function confirmBox(host, opts) {
   host.insertBefore(box, host.firstChild.nextSibling || null);
   go.focus();
   return box;
+}
+
+/* 'Prepare this' (docs/LOYAL_UPGRADES_SPEC.md B3): one card, one row per prepared step. Approve sends the step's own
+   chat words, so each step opens the same card it would if asked by hand. Nothing here submits, uploads or signs. */
+function showPrepared(box, params) {
+  clear(box); box.appendChild(el('div', 'muted small', 'Preparing…'));
+  getJSON('/api/prepare?' + params).then(function (b) {
+    clear(box);
+    var c = el('div', 'pl-item'); c.appendChild(el('div', 't', 'Prepared for you: ' + (b.title || '')));
+    (b.steps || []).forEach(function (st) {
+      var r = el('div', 'sub'); r.appendChild(el('b', null, st.title + '. ')); r.appendChild(document.createTextNode(st.detail));
+      (st.quotes || []).forEach(function (q) { var qq = el('div', 'small muted'); qq.appendChild(el('q', null, q)); r.appendChild(qq); });
+      if (st.status === 'ready' && st.command) {
+        var a = btn('Approve'); a.style.marginLeft = '6px';
+        a.onclick = function () { a.disabled = true; ask(st.command); };
+        r.appendChild(a);
+      } else if (st.status === 'not_possible') r.appendChild(el('span', 'tag quiet', 'Not possible'));
+      else r.appendChild(el('span', 'tag notice', 'Your step'));
+      c.appendChild(r);
+    });
+    c.appendChild(el('div', 'small muted', b.stays_with_you || ''));
+    box.appendChild(c);
+  }).catch(function (e) { clear(box); loadError(box, e); });
+}
+
+function loadMemory(host) {
+  var s = sec(host, 'Memory', 'What I remember about you'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function forgetBtn(kind, key, label) {
+    var b = btn('Forget');
+    b.setAttribute('aria-label', 'Forget ' + label);
+    b.onclick = function () {
+      confirmBox(body, {title: 'Forget this?', lines: ['I will forget ' + label + '. You can undo this from the timeline.'], label: 'Forget', onConfirm: function () {
+        return sendJSON('POST', '/api/remembered/forget', {kind: kind, key: String(key)}).then(function (r) {
+          status.textContent = r.message || ''; if (r.ok) render(); return r;
+        });
+      }});
+    };
+    return b;
+  }
+  function row(text, button) {
+    var r = el('div', 'crow'); r.appendChild(el('span', null, text));
+    if (button) { var bt = el('div', 'pd-btns'); bt.appendChild(button); r.appendChild(bt); }
+    return r;
+  }
+  function block(title, rows) {
+    var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
+    if (!rows.length) b.appendChild(el('div', 'muted small', 'None.'));
+    rows.forEach(function (r) { b.appendChild(r); });
+    body.appendChild(b);
+  }
+  function pre(title, text) {
+    var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
+    var p = el('pre', 'small'); p.textContent = text || '(nothing)'; p.style.whiteSpace = 'pre-wrap'; b.appendChild(p);
+    body.appendChild(b);
+  }
+  function render() {
+    clear(body);
+    getJSON('/api/remembered').then(function (d) {
+      body.appendChild(el('div', 'muted small', d.rule || ''));
+      body.appendChild(status);
+      block('Profile', (d.profile || []).map(function (p) { return row(p.key.replace(/_/g, ' ') + ': ' + p.value, forgetBtn('profile', p.key, 'your ' + p.key.replace(/_/g, ' '))); }));
+      block('Interests', (d.interests.keep || []).map(function (t) { return row('Keep mail about: ' + t, forgetBtn('keep_term', t, '"' + t + '"')); })
+        .concat((d.interests.skip || []).map(function (t) { return row('Skip mail about: ' + t, forgetBtn('skip_term', t, '"' + t + '"')); })));
+      block('Lessons and sender rules', (d.lessons || []).map(function (l) { return row('#' + l.id + ' ' + l.text, forgetBtn('lesson', l.id, 'lesson #' + l.id)); }));
+      block('Saved contacts', (d.contacts || []).map(function (c) { return row((c.name ? c.name + ' ' : '') + c.address); }));
+      var sp = d.study_prefs;
+      block('Study preferences', sp ? [row(sp.window + ' on ' + sp.days + ', up to ' + sp.max_hours_per_day + ' h a day, ' + sp.block_minutes + '-minute blocks')] : []);
+      block('Settings you changed', (d.overrides || []).map(function (o) { return row(o.name.replace(/_/g, ' ') + ': ' + String(o.value)); }));
+      block('Sites', (d.sites || []).map(function (x) { return row(x.name + ' (' + x.kind + ')' + (x.enabled ? '' : ', off')); }));
+      block('Personal details (masked)', (d.personal_details || []).map(function (x) { return row(x.label + ': ' + x.masked); }));
+      var m = d.model_preview || {};
+      body.appendChild(el('h3', null, 'What the model is told about you'));
+      body.appendChild(el('div', 'muted small', m.note || ''));
+      pre('In the mail-sorting instructions', m.owner_block);
+      pre('Mail-sorting examples you approved', m.triage_lessons);
+      pre('Item-type examples you approved', m.extract_lessons);
+      body.appendChild(el('div', 'muted small', 'Contacts, sites and personal details are edited in My data and Settings.'));
+    }).catch(function (e) { loadError(body, e); });
+  }
+  render();
+}
+
+/* Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4). Forget asks first with the counts, then deletes for good. */
+function loadAccountVaults(host) {
+  var s = sec(host, 'Account vaults', 'One encrypted file per account'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function render() {
+    clear(body);
+    getJSON('/api/accounts').then(function (d) {
+      body.appendChild(el('div', 'muted small', (d.enabled ? 'On: ' : 'Off: ') + 'message text from each mail or portal account is kept in its own encrypted file. Forgetting an account deletes its file and key.' + (d.encryption ? '' : ' Encryption is not installed on this PC.')));
+      body.appendChild(status);
+      var list = d.accounts || []; if (!list.length) { empty(body, 'No account vaults yet.'); return; }
+      list.forEach(function (a) {
+        var r = el('div', 'crow');
+        r.appendChild(el('span', null, a.label + ': ' + plural(a.bodies, 'message', 'messages') + ', ' + Math.max(1, Math.round(a.size_bytes / 1024)) + ' KB, ' + a.state + ', key ' + a.key));
+        var b = btn('Forget this account');
+        b.onclick = function () {
+          sendJSON('POST', '/api/accounts/forget', {account: a.account, confirm: false}).then(function (p) {
+            if (p.httpOk === false) { status.textContent = p.message || 'Could not check that.'; return; }
+            var c = p.counts || {}, parts = Object.keys(c).filter(function (k) { return c[k]; }).map(function (k) { return c[k] + ' ' + k.replace(/_/g, ' '); });
+            confirmBox(body, {title: 'Forget ' + p.label + '?', lines: ['This deletes ' + (parts.join(', ') || 'no stored rows') + ', and the vault file and its key. It cannot be undone.'], label: 'Forget', onConfirm: function () {
+              return sendJSON('POST', '/api/accounts/forget', {account: a.account, confirm: true}).then(function (x) { status.textContent = x.message || ''; if (x.ok) render(); return x; });
+            }});
+          }).catch(function (e) { status.textContent = 'Could not check that: ' + e.message; });
+        };
+        var bt = el('div', 'pd-btns'); bt.appendChild(b); r.appendChild(bt); body.appendChild(r);
+      });
+    }).catch(function (e) { loadError(body, e); });
+  }
+  render();
 }
 
 function loadMyData(host) {
@@ -2883,6 +3056,8 @@ function loadPrivacyCard() {
   var host = $('privacy-card'); if (!host) return;
   clear(host);
   var head = el('div', 'week-head'); head.appendChild(el('h2', null, 'Privacy report')); host.appendChild(head);
+  var it = el('a', 'small', 'For university IT'); it.href = '/api/it-sheet'; it.target = '_blank'; it.rel = 'noopener';
+  head.appendChild(it);
   var body = el('div'); host.appendChild(body);
   getJSON('/api/privacy-report').then(function (d) { drawPrivacy(body, d); })
     .catch(function (e) { body.appendChild(el('div', 'muted small', 'The privacy report could not be loaded (' + (e && e.message ? e.message : 'error') + ').')); });
@@ -3268,8 +3443,8 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
-  loadMyData(host); loadTimeline(host);
+  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
+  loadMemory(host); loadMyData(host); loadAccountVaults(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';

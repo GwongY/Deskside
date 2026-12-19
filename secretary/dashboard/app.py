@@ -462,6 +462,23 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/prepare")
+    def api_prepare(item_id: int | None = None, opp_id: int | None = None) -> dict[str, Any]:
+        """'Prepare this': every next step for one deadline or opportunity, ready to approve
+        (docs/LOYAL_UPGRADES_SPEC.md B3). Read-only: each step's approval goes through its own card."""
+        from secretary.pipeline import prepare
+
+        if (item_id is None) == (opp_id is None):
+            raise HTTPException(status_code=400, detail="Give item_id or opp_id.")
+        conn = connect(db_path)
+        try:
+            bundle = prepare.prepare(conn, settings, now=_now(), item_id=item_id, opp_id=opp_id)
+        finally:
+            conn.close()
+        if bundle is None:
+            raise HTTPException(status_code=404, detail="Not found.")
+        return bundle
+
     # ---------------- student workspace & compliance ----------------
     @app.get("/api/compliance")
     def api_compliance() -> dict[str, Any]:
@@ -728,6 +745,107 @@ def create_dashboard_app(
         try:
             egress.flush(conn, _now())  # this process's own counts first
             return privacy_report.build_privacy_report(conn, settings, now=_now(), run_selftest=False, days=days)
+        finally:
+            conn.close()
+
+    @app.get("/api/promo-senders")
+    def api_promo_senders() -> dict[str, Any]:
+        """Promo and newsletter senders of the last 30 days, for the cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1)."""
+        from secretary import promo_cleanup
+
+        conn = connect(db_path)
+        try:
+            return {"senders": [p.as_dict() for p in promo_cleanup.list_promo_senders(conn, now=_now())]}
+        finally:
+            conn.close()
+
+    @app.post("/api/promo-senders", dependencies=[Depends(guard_mutation)])
+    def api_promo_sender_action(body: dict[str, Any]) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Changes are off in the public sandbox.")
+        from secretary import promo_cleanup
+
+        sender, action = str(body.get("sender") or ""), str(body.get("action") or "")
+        if action not in ("keep", "unsubscribe", "clear") or not sender:
+            raise HTTPException(status_code=400, detail="sender and action (keep, unsubscribe or clear) are needed")
+        conn = connect(db_path)
+        try:
+            return promo_cleanup.apply(conn, sender, action, now=_now())
+        finally:
+            conn.close()
+
+    @app.get("/api/remembered")
+    def api_remembered() -> dict[str, Any]:
+        """What I remember about you, and what the model is told about you (docs/LOYAL_UPGRADES_SPEC.md B2)."""
+        _no_my_data_in_sandbox()
+        from secretary import memory_view
+
+        vault = chat_service.open_vault()
+        conn = connect(db_path)
+        try:
+            return memory_view.sections(conn, settings, vault)
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
+
+    @app.post("/api/remembered/forget", dependencies=[Depends(guard_mutation)])
+    def api_memory_forget(body: dict[str, Any]) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary import memory_view
+        from secretary.pipeline.collect import requeue_after_prefs_change
+
+        kind, key = str(body.get("kind") or ""), str(body.get("key") or "")
+        if kind not in memory_view.FORGET_KINDS or not key:
+            raise HTTPException(status_code=400, detail="kind and key are needed")
+        conn = connect(db_path)
+        try:
+            result = memory_view.forget(conn, kind, key, now=_now())
+            if result["ok"] and kind != "profile":
+                requeue_after_prefs_change(conn, now=_now(), use_model=settings.llm_triage)
+            return result
+        finally:
+            conn.close()
+
+    @app.get("/api/accounts")
+    def api_accounts() -> dict[str, Any]:
+        """Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): label, size, encryption, key and last move. No path."""
+        _no_my_data_in_sandbox()
+        from secretary.store import account_vault
+
+        conn = connect(db_path)
+        try:
+            return {"enabled": bool(settings.account_vaults), "encryption": account_vault.encrypted(),
+                    "accounts": account_vault.list_accounts(conn, mail_address=settings.gmail_address)}
+        finally:
+            conn.close()
+
+    @app.post("/api/accounts/forget", dependencies=[Depends(guard_mutation)])
+    def api_accounts_forget(body: dict[str, Any]) -> dict[str, Any]:
+        """Forget one account: without confirm it only counts; with confirm it deletes its rows, vault and key."""
+        _no_my_data_in_sandbox()
+        from secretary.store import account_vault
+
+        account = str(body.get("account") or "")
+        conn = connect(db_path)
+        try:
+            r = account_vault.forget_account(conn, account, now=_now(), mail_address=settings.gmail_address,
+                                             confirm=body.get("confirm") is True)
+        finally:
+            conn.close()
+        if not r["ok"]:
+            raise HTTPException(status_code=404, detail=r["message"])
+        return r
+
+    @app.get("/api/it-sheet")
+    def api_it_sheet() -> HTMLResponse:
+        """The security page for university IT, as a plain printable page (docs/LOYAL_UPGRADES_SPEC.md A2)."""
+        _no_privacy_in_sandbox()
+        from secretary import it_sheet
+
+        conn = connect(db_path)
+        try:
+            return HTMLResponse(it_sheet.render_html(it_sheet.build_it_sheet(conn, settings, now=_now())))
         finally:
             conn.close()
 

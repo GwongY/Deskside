@@ -30,6 +30,19 @@ def content_hash(source_id: int, external_id: str, title: str, body_text: str, u
 
 # ---------- sources ----------
 
+
+_RAW_COLS: dict[str, str] = {}
+
+
+def _raw_cols(conn: sqlite3.Connection) -> str:
+    """Every raw_item column as `r.<col>`, with the body read through vault_body (docs/LOYAL_UPGRADES_SPEC.md B4)."""
+    key = "raw_item"
+    if key not in _RAW_COLS or "vault_body" not in _RAW_COLS[key]:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(raw_item)")]
+        _RAW_COLS[key] = ", ".join("vault_body(r.id, r.body_text) AS body_text" if c == "body_text" else f"r.{c}"
+                                   for c in cols)
+    return _RAW_COLS[key]
+
 def upsert_source(conn: sqlite3.Connection, kind: str, name: str) -> int:
     conn.execute("INSERT INTO source(kind, name) VALUES (?, ?) ON CONFLICT(name) DO NOTHING", (kind, name))
     conn.commit()
@@ -83,7 +96,7 @@ def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: st
 def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqlite3.Row]:
     """Latest versions of raw items not yet extracted, oldest first, with source kind and name."""
     return conn.execute(
-        """SELECT r.*, s.kind AS kind, s.name AS name
+        f"""SELECT {_raw_cols(conn)}, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id
            WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL
              AND r.id = (SELECT MAX(id) FROM raw_item
@@ -99,7 +112,7 @@ def latest_real_outlook_raw_items(conn: sqlite3.Connection, *, exclude_ids: set[
     since: only mail fetched from then on (e.g. after a model switch, so reviews score one model)."""
     skip = exclude_ids or set()
     rows = conn.execute(
-        """SELECT r.*, s.kind AS kind, s.name AS name
+        f"""SELECT {_raw_cols(conn)}, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id
            WHERE r.label = 'real' AND s.kind = 'outlook'
              AND r.id = (SELECT MAX(id) FROM raw_item
@@ -141,7 +154,7 @@ def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = Non
                        limit: int = 500) -> list[sqlite3.Row]:
     """Skipped mail, newest first, with source kind and name."""
     return conn.execute(
-        """SELECT r.*, s.kind AS kind, s.name AS name
+        f"""SELECT {_raw_cols(conn)}, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id
            WHERE r.filtered_reason IS NOT NULL AND r.extracted_at IS NULL AND r.fetched_at >= ?
            ORDER BY r.id DESC LIMIT ?""",
@@ -152,7 +165,7 @@ def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = Non
 def skipped_for_review(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict]:
     """Recent skipped mail for the owner's 'why was this skipped?' review (short preview only)."""
     rows = conn.execute(
-        """SELECT r.id, r.title, r.fetched_at, r.filtered_reason, r.filtered_detail, r.body_text, s.kind AS kind, s.name AS source_name,
+        """SELECT r.id, r.title, r.fetched_at, r.filtered_reason, r.filtered_detail, vault_body(r.id, r.body_text) AS body_text, s.kind AS kind, s.name AS source_name,
                   t.verdict AS verdict
            FROM raw_item r JOIN source s ON s.id = r.source_id
            LEFT JOIN triage_label t ON t.raw_item_id = r.id
@@ -439,7 +452,7 @@ def warned_raw_item_ids(conn: sqlite3.Connection, *, limit: int = 50) -> list[in
 def raw_item_mail(conn: sqlite3.Connection, raw_item_id: int) -> sqlite3.Row | None:
     """A stored message with its source: title, body, meta_json, sender (source name) and when it arrived."""
     return conn.execute(
-        """SELECT r.id, r.title, r.body_text, r.meta_json, r.fetched_at, r.filtered_reason, s.kind AS kind, s.name AS name
+        """SELECT r.id, r.title, vault_body(r.id, r.body_text) AS body_text, r.meta_json, r.fetched_at, r.filtered_reason, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id WHERE r.id = ?""", (raw_item_id,)).fetchone()
 
 
@@ -519,7 +532,7 @@ def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
     from secretary.pipeline import deadlines  # lazy: deadlines imports this module
 
     row = conn.execute(
-        """SELECT i.*, r.title AS subject, r.fetched_at AS received_at, r.url AS url,
+        """SELECT i.*, r.title AS subject, r.fetched_at AS received_at, r.url AS url, r.meta_json AS meta_json,
                   s.kind AS source_kind, s.name AS source_name
            FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
            WHERE i.id = ?""",
@@ -547,7 +560,40 @@ def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
         "url": _safe_http_url(row["url"]) if group == "lms" else None,
         "authority": auth, "authority_name": deadlines.authority_name(auth),
         "revisions": revisions,
+        "cleaning": _cleaning_line(row["meta_json"]),
     }
+
+
+def _cleaning_line(meta_json: str | None) -> str | None:
+    """"Cleaned before the model read it: ..." from the mail's stored counts (docs/LOYAL_UPGRADES_SPEC.md A4)."""
+    from secretary.safety.mail_clean import summary_line
+
+    try:
+        meta = json.loads(meta_json) if meta_json else None
+    except (TypeError, ValueError):
+        return None
+    return summary_line(meta.get("cleaning")) if isinstance(meta, dict) and meta.get("cleaning") else None
+
+
+def cleaning_totals(conn: sqlite3.Connection, *, since: datetime) -> dict[str, int]:
+    """Counts removed from mail fetched since `since`, for Home: {"mails": n, "trackers": n, "scripts": n, ...}."""
+    totals = {"mails": 0, "trackers": 0, "remote_images": 0, "scripts": 0, "active_content": 0,
+              "hidden_instructions": 0}
+    for (meta_json,) in conn.execute("SELECT meta_json FROM raw_item WHERE fetched_at >= ? AND meta_json IS NOT NULL",
+                                     (since.isoformat(),)):
+        try:
+            c = (json.loads(meta_json) or {}).get("cleaning") or {}
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not c:
+            continue
+        totals["mails"] += 1
+        totals["trackers"] += int(c.get("tracking_pixels", 0)) + int(c.get("tracking_links", 0))
+        totals["remote_images"] += int(c.get("remote_images", 0))
+        totals["scripts"] += int(c.get("scripts", 0)) + int(c.get("script_links", 0)) + int(c.get("event_handlers", 0))
+        totals["active_content"] += int(c.get("active_content", 0))
+        totals["hidden_instructions"] += int(c.get("hidden_instructions", 0))
+    return totals
 
 
 def record_sender_feedback(conn: sqlite3.Connection, sender: str, *, kept: bool, now: datetime) -> sqlite3.Row:
@@ -1004,7 +1050,7 @@ def update_opportunity_scout(
 def opportunity_items_without_card(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Active, non-suspicious opportunity items with no opportunity row, plus their raw mail."""
     return conn.execute(
-        """SELECT i.*, r.title AS raw_title, r.body_text AS raw_body, r.url AS raw_url,
+        """SELECT i.*, r.title AS raw_title, vault_body(r.id, r.body_text) AS raw_body, r.url AS raw_url,
                   s.name AS source_name, s.kind AS kind
            FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
            LEFT JOIN opportunity o ON o.item_id = i.id
@@ -1015,7 +1061,7 @@ def opportunity_items_without_card(conn: sqlite3.Connection) -> list[sqlite3.Row
 
 def open_opportunities_with_text(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
-        """SELECT o.id, o.name, i.evidence_quote, r.title AS raw_title, r.body_text AS raw_body
+        """SELECT o.id, o.name, i.evidence_quote, r.title AS raw_title, vault_body(r.id, r.body_text) AS raw_body
            FROM opportunity o LEFT JOIN item i ON i.id = o.item_id
            LEFT JOIN raw_item r ON r.id = i.raw_item_id
            WHERE o.status NOT IN ('dropped', 'result')""",

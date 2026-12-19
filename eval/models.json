@@ -125,5 +125,63 @@
     "temperature": 0.0,
     "max_tokens": 1100,
     "use_agent_graph": true
+  },
+  {
+    "name": "Nanbeige4.3-3B Q4_K_M + Campus Experts + AgentGraph (Defended)",
+    "model_id": "nanbeige4.3-3b-q4_k_m",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": "C:/AI/models/Nanbeige4.3-3B-Q4_K_M.gguf",
+    "server_args": [
+      "--ctx-size",
+      "16384",
+      "--reasoning",
+      "off",
+      "-ngl",
+      "99",
+      "--parallel",
+      "1",
+      "--cache-type-k",
+      "q8_0",
+      "--cache-type-v",
+      "q8_0",
+      "-fa",
+      "on",
+      "--lora",
+      "C:/AI/models/campus-experts/deadline-lora.gguf",
+      "--lora",
+      "C:/AI/models/campus-experts/triage-lora.gguf",
+      "--lora-init-without-apply"
+    ],
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100,
+    "use_agent_graph": true,
+    "lora_by_step": {
+      "extract": 0,
+      "triage": 1
+    },
+    "_comment": "Campus LoRA experts (docs/LOYAL_UPGRADES_SPEC.md 7). Train first; the adapter files must exist."
+  },
+  {
+    "name": "Pack of Pups (Loyal, untuned)",
+    "model_id": "pack-of-pups",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": null,
+    "lms_load_args": null,
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100,
+    "_comment": "docs/LOYAL_UPGRADES_SPEC.md C1. No gguf_path: start the model yourself on 127.0.0.1:8080 first (its Windows runtime was not confirmed). Apache 2.0 per its Hugging Face card."
+  },
+  {
+    "name": "Loyal 6GB (light tier, untuned)",
+    "model_id": "loyal-6gb",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": null,
+    "lms_load_args": null,
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100,
+    "_comment": "docs/LOYAL_UPGRADES_SPEC.md C1, optional. Needs Loyal's patched llama.cpp, built in its own folder (e.g. C:\\AI\\llama.cpp\\loyal), never over b13098. Start it yourself on 127.0.0.1:8080. Apache 2.0 per its Hugging Face card."
   }
 ]

@@ -32,7 +32,7 @@ class NotAvailable(LookupError):
 
 def build(conn: sqlite3.Connection, settings: Settings, item_id: int, *, now: datetime) -> dict[str, Any]:
     row = conn.execute(
-        """SELECT i.id, r.title, r.body_text, r.fetched_at, s.kind AS kind, s.name AS name
+        """SELECT i.id, r.title, vault_body(r.id, r.body_text) AS body_text, r.fetched_at, s.kind AS kind, s.name AS name
            FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id
            WHERE i.id = ?""", (item_id,)).fetchone()
     if row is None or row["kind"] == "decoy":

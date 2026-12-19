@@ -51,6 +51,7 @@ class _State:
     enforce: bool = False
     discord_ok: bool = False
     gmail_ok: bool = False
+    offline: bool = False  # OFFLINE_MODE: every non-loopback destination is unexpected and blocked
     process: str = "app"
     db_path: Path | None = None
     hook_added: bool = False
@@ -97,6 +98,8 @@ def classify(host: str, port: int | None = None) -> str:
     h = (host or "").strip().strip("[]").lower().rstrip(".")
     if is_loopback_host(h):
         return LOOPBACK
+    if _STATE.offline:
+        return UNEXPECTED
     if _is_discord_host(h):
         return DISCORD if _STATE.discord_ok else UNEXPECTED
     if h == "imap.gmail.com":
@@ -245,7 +248,7 @@ def _on_connect(args: tuple) -> None:
         return
     if host != ip and not loop:
         _remember_ip(ip, host)
-    block = _STATE.enforce and category == UNEXPECTED
+    block = (_STATE.enforce or _STATE.offline) and category == UNEXPECTED
     _record(category, host, port, block)
     if block:
         raise PermissionError(f"egress blocked: {host}")
@@ -290,15 +293,23 @@ def _ensure_hook() -> None:
 
 
 def refresh_enforce(settings: Any) -> None:
-    """A changed EGRESS_ENFORCE (owner's approved chat change, or its undo) takes effect in this process."""
+    """A changed EGRESS_ENFORCE or OFFLINE_MODE (owner's approved chat change, or its undo) takes effect in this
+    process."""
     if _STATE.active:
         _STATE.enforce = bool(getattr(settings, "egress_enforce", True))
+        _STATE.offline = bool(getattr(settings, "offline_mode", False))
+
+
+def is_offline() -> bool:
+    """True while this process runs with OFFLINE_MODE on (only loopback connections are allowed)."""
+    return _STATE.active and _STATE.offline
 
 
 def install(settings: Any, *, process: str, db_path: Path | str | None = None) -> None:
     """Start recording this process's connections. Idempotent; safe to call again to refresh settings."""
     _ensure_hook()
     _STATE.enforce = bool(getattr(settings, "egress_enforce", True))
+    _STATE.offline = bool(getattr(settings, "offline_mode", False))
     _STATE.discord_ok = bool(getattr(settings, "discord_bot_token", ""))
     _STATE.gmail_ok = bool(getattr(settings, "gmail_configured", False))
     _STATE.process = process

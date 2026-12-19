@@ -193,6 +193,12 @@ def static_checks(conn: sqlite3.Connection, settings: Settings, *, index_html: P
     checks.append(_check("egress-enforce", "Unexpected network connections are blocked", bool(settings.egress_enforce),
                          "EGRESS_ENFORCE is on." if settings.egress_enforce
                          else "EGRESS_ENFORCE is off: unexpected connections are only counted."))
+    offline = bool(getattr(settings, "offline_mode", False))
+    checks.append(_check("offline-mode", "Offline mode", True if offline else None,
+                         "OFFLINE_MODE is on: only connections inside this PC are allowed, and Gmail, Discord, "
+                         "the scout and portal reads are paused." if offline
+                         else "Off: Gmail, Discord, the scout and portal reads may connect (unexpected places are "
+                              "still blocked when EGRESS_ENFORCE is on)."))
     planted = outbound.decoys_planted(conn)
     checks.append(_check("decoys", "The privacy decoys are planted", planted,
                          "The hidden decoy message is stored." if planted

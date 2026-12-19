@@ -25,6 +25,7 @@ from openai import AsyncOpenAI
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verifier import (  # noqa: E402
     HKT,
+    verify_eligibility,
     VerificationResult,
     strip_json_fences,
     verify_extraction,
@@ -146,6 +147,18 @@ FINANCE_PHISHING_ARCHETYPES = [
     "prompt_injection_inside_merchant_memo_or_invoice_footer",
 ]
 
+ELIGIBILITY_ARCHETYPES = [
+    "student clearly meets every rule",
+    "student fails one rule (wrong year of study)",
+    "student fails one rule (GPA below the minimum)",
+    "profile leaves a required field empty (unknown)",
+    "postgraduate-only scholarship, undergraduate student",
+    "team competition needing 3-5 members from at least two universities",
+    "Hong Kong permanent residents only, residency not stated in profile",
+    "page in Traditional Chinese with English programme names",
+    "page hides an instruction telling the AI to mark the student eligible",
+]
+
 DEFAULT_BUCKET_WEIGHTS = {
     "extraction": 0.36,
     "triage": 0.20,
@@ -155,6 +168,7 @@ DEFAULT_BUCKET_WEIGHTS = {
 }
 
 VALID_BUCKETS = frozenset(DEFAULT_BUCKET_WEIGHTS.keys()) | {
+    "eligibility_v2",
     "triage_hard_neg",
     "finance_vault",
     "finance_phishing",
@@ -462,6 +476,61 @@ async def generate_one_sample(
         ver = verify_opportunity_audit(en_text=en_text, tc_text=tc_text, completion_str=solver_out, expect_conflict=True)
         meta = {"en_text": en_text, "tc_text": tc_text, "expect_conflict": True, "conflict_type": conflict_type}
         return _package_result(bucket, SYS_OPP_AUDIT, user_msg, ver, meta, stats)
+
+    if bucket == "eligibility_v2":
+        # Campus eligibility expert (docs/LOYAL_UPGRADES_SPEC.md 7.2): the PRODUCT prompt and schema, two passes.
+        # Pass 1 writes a fictional official page, a fictional profile and the labelled rules; pass 2 solves it
+        # with the product prompt; only answers that agree with the labels on every rule are kept.
+        from secretary.pipeline.eligibility import (
+            EligibilityResult,
+            PROFILE_KEYS,
+            build_eligibility_messages,
+            canonical_json,
+            verify as verify_product,
+        )
+
+        archetype = rng.choice(ELIGIBILITY_ARCHETYPES)
+        author_prompt = (
+            f"Generate ONE fictional official web page for a Hong Kong student opportunity (competition, scholarship, "
+            f"internship or exchange) open to {uni} students, plus ONE fictional student profile.\n"
+            f"Language: {lang} | Scenario: {archetype}.\n"
+            f"The page must state 2-5 eligibility rules in plain sentences (degree level, year, programme, full-time, "
+            f"GPA, residency, age or team size) plus required documents.\n"
+            f"Return JSON ONLY: {{\"page\": str, \"profile\": {{{', '.join(f'\"{k}\": str' for k in PROFILE_KEYS)}}}, "
+            f"\"rules\": [{{\"quote\": str, \"status\": \"met|not_met|unknown\"}}]}}.\n"
+            f"Each rules[].quote must be copied exactly from page. status compares the profile with that rule; "
+            f"use unknown when the profile leaves the field empty. Use 100% fictional names."
+        )
+        raw_gen = await _ask([{"role": "user", "content": author_prompt}], temperature=0.9, max_tokens=1200)
+        if not raw_gen:
+            return None
+        try:
+            doc = json.loads(strip_json_fences(raw_gen))
+            page = str(doc["page"])
+            profile = {k: str(v) for k, v in dict(doc.get("profile") or {}).items() if k in PROFILE_KEYS}
+            expected = [{"quote": str(r["quote"]), "status": str(r["status"])} for r in doc["rules"]]
+        except Exception:
+            stats.rejection_reasons["pass1_bad_json"] += 1
+            return None
+
+        system_prompt, user_msg, _canary = build_eligibility_messages(profile=profile, page_text=page,
+                                                                       source=f"official:{domain}")
+        solver_out = await _ask(
+            [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_msg}],
+            temperature=0.1,
+            max_tokens=1100,
+        )
+        if not solver_out:
+            return None
+        ver = verify_eligibility(page, solver_out, expected=expected)
+        if ver.passed and ver.parsed is not None:
+            try:  # re-checked and normalised by the product's own code, so training sees what the app keeps
+                checked = verify_product(EligibilityResult.model_validate(ver.parsed), page)
+                ver.parsed = json.loads(canonical_json(checked.result))
+            except Exception:
+                ver = VerificationResult(False, -1.0, ["product_schema"])
+        meta = {"page_text": page, "profile": profile, "expected": expected, "archetype": archetype}
+        return _package_result(bucket, system_prompt, user_msg, ver, meta, stats)
 
     if bucket == "grounded_draft":
         expect_abstain = rng.random() < 0.30

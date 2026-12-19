@@ -161,6 +161,7 @@ class ShowLessonsIntent(_StrictBase):
 
     intent: Literal["show_lessons"] = "show_lessons"
     reply_language: Literal["en", "zh-HK"] = "en"
+    about_me: bool = False  # 'what do you remember about me': the whole memory, not only lessons (B2)
 
 
 class ForgetLessonIntent(_StrictBase):
@@ -1102,6 +1103,12 @@ _LESSONS_FORGET = re.compile(
     r"|^\s*(?:唔該\s*)?(?:忘記|忘记|刪除|删除|移除|唔好記|唔好记)\s*(?:教訓|教训|lesson)\s*#?(?P<id2>\d{1,7})\s*[。.!！]?\s*$", re.I)
 
 
+_ABOUT_ME = re.compile(
+    r"\b(?:what|how\s+much)\s+(?:do|did|have)\s+you\s+(?:remember|know|store[d]?|kept|keep)\s+about\s+me\b"
+    r"|\bwhat(?:'s|\s+is)\s+in\s+your\s+memory\b|\bshow\s+(?:me\s+)?(?:your|my)\s+memory\b"
+    r"|你\s*(?:記得|记得|知道)\s*(?:我)?\s*(?:啲)?\s*(?:乜|咩|什麼|什么)|(?:關於|关于)我\s*(?:你)?\s*(?:記得|记得|知道)", re.I)
+
+
 def detect_lesson_request(user_text: str) -> ShowLessonsIntent | ForgetLessonIntent | None:
     """'what have you learned?' / '你學咗乜?' (list) and 'forget lesson 3' / '忘記教訓 3' (switch one off)."""
     t = (user_text or "").strip()
@@ -1110,6 +1117,8 @@ def detect_lesson_request(user_text: str) -> ShowLessonsIntent | ForgetLessonInt
     lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(t) else "en"
     if m := _LESSONS_FORGET.match(t):
         return ForgetLessonIntent(lesson_id=int(m.group("id") or m.group("id2")), reply_language=lang)
+    if _ABOUT_ME.search(t):
+        return ShowLessonsIntent(reply_language=lang, about_me=True)
     if _LESSONS_SHOW.search(t):
         return ShowLessonsIntent(reply_language=lang)
     return None

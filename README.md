@@ -100,7 +100,7 @@ Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the 
 .venv/Scripts/python -m secretary restore FILE                     # restore a My data export into a fresh start (type RESTORE)
 .venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
 .venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
-.venv/Scripts/python eval/redteam_300.py                           # 340-case bilingual red-team suite [Simulated]
+.venv/Scripts/python eval/redteam_300.py                           # 360-case bilingual red-team suite [Simulated]
 .venv/Scripts/python scripts/seed_sim_workstation.py               # fake demo DB + fake bank CSVs (data/sim_workstation.db)
 .venv/Scripts/python -m uvicorn sandbox.hosted:app --port 8000     # public judge sandbox, simulated data only (see below)
 ```
@@ -532,7 +532,7 @@ overwrites and deletes the databases, their key files and the Keychain entry (cr
 
 `sandbox/hosted.py` runs the workspace for judges on a public URL with **simulated data only**:
 the workspace at `/`, the Red-Team Playground at `/playground`, `GET /api/sandbox/redteam` (runs the
-340-case suite live, [Simulated]) and `POST /api/sandbox/reset`. It refuses to start with
+360-case suite live, [Simulated]) and `POST /api/sandbox/reset`. It refuses to start with
 `DATA_LABEL=real`, Gmail or Discord secrets, a model, or the real `data/` databases, and it never
 opens links. Every POST is rate-limited per visitor and overall.
 

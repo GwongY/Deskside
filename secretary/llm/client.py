@@ -96,14 +96,25 @@ class LLMClient:
     def __init__(self, base_url: str, model: str, timeout_s: float = 300.0, *,
                  on_log: Callable[[RunLogEntry], None] | None = None,
                  transport: httpx.BaseTransport | None = None, retry_wait_s: float = 5.0,
-                 reasoning_effort: str | None = None) -> None:
+                 reasoning_effort: str | None = None, lora_by_step: dict[str, int] | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         # "none" turns off a reasoning model's hidden thinking, which otherwise eats the reply budget
         self.reasoning_effort = reasoning_effort or None
+        # Campus experts: step -> llama-server LoRA adapter id. Every request then names every known adapter,
+        # the chosen one at scale 1 and the rest at 0, so an expert never leaks into another step.
+        self.lora_by_step = dict(lora_by_step or {})
         self._http = httpx.Client(timeout=timeout_s, transport=transport)
         self._on_log = on_log
         self._retry_wait_s = retry_wait_s
+
+    def lora_for_step(self, step: str) -> list[dict[str, float]]:
+        """The per-request adapter list for `step` (empty when no experts are configured)."""
+        if not self.lora_by_step:
+            return []
+        chosen = self.lora_by_step.get(step)
+        ids = sorted(set(self.lora_by_step.values()))
+        return [{"id": i, "scale": 1.0 if i == chosen else 0.0} for i in ids]
 
     @staticmethod
     def _is_schema_unsupported_error(exc: httpx.HTTPStatusError) -> bool:
@@ -153,6 +164,8 @@ class LLMClient:
         }
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
+        if lora := self.lora_for_step(step):
+            body["lora"] = lora
         started = datetime.now(timezone.utc)
         t0 = time.perf_counter()
         tokens_in = tokens_out = None

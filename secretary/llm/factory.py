@@ -30,7 +30,23 @@ def db_run_logger(db_path: Path) -> Callable[[RunLogEntry], None]:
     return on_log
 
 
+def parse_lora_by_step(spec: str) -> dict[str, int]:
+    """"extract:0, triage:1" -> {"extract": 0, "triage": 1}. A malformed entry is an error at start, not a
+    silent fallback, so a typo never sends a step to the wrong expert."""
+    out: dict[str, int] = {}
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        step, sep, raw_id = part.partition(":")
+        if not sep or not step.strip() or not raw_id.strip().isdigit():
+            raise ValueError(f"LLM_LORA_BY_STEP entry {part!r} must look like step:adapter_id")
+        out[step.strip()] = int(raw_id.strip())
+    return out
+
+
 def make_llm(settings: Settings, *, record: bool = True) -> LLMClient:
     return LLMClient(settings.llm_base_url, settings.llm_model, settings.llm_timeout_s,
                      on_log=db_run_logger(settings.db_path) if record else None,
-                     reasoning_effort=settings.llm_reasoning_effort)
+                     reasoning_effort=settings.llm_reasoning_effort,
+                     lora_by_step=parse_lora_by_step(settings.llm_lora_by_step))
