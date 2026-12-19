@@ -78,7 +78,7 @@ def needed_documents(text: str) -> list[dict[str, str]]:
 
 
 def _source(conn: sqlite3.Connection, raw_item_id: int) -> tuple[str, dict[str, Any], str]:
-    row = conn.execute("SELECT r.body_text, r.meta_json, s.name FROM raw_item r JOIN source s ON s.id = r.source_id "
+    row = conn.execute("SELECT vault_body(r.id, r.body_text) AS body_text, r.meta_json, s.name FROM raw_item r JOIN source s ON s.id = r.source_id "
                        "WHERE r.id = ?", (raw_item_id,)).fetchone()
     if row is None:
         return "", {}, ""

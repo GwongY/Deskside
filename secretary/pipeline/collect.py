@@ -293,6 +293,12 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                     stats["quarantined"] = stats.get("quarantined", 0) + 1
 
     stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
+    if settings.account_vaults:  # processed bodies go into their account vaults (docs/LOYAL_UPGRADES_SPEC.md B4)
+        from secretary.store import account_vault
+        try:
+            stats["vaulted"] = account_vault.move_processed(conn, now=now, mail_address=settings.gmail_address).total
+        except Exception as e:  # noqa: BLE001 - a vault problem must not lose the run; the bodies stay where they are
+            repo.audit(conn, "collector", "account_vault_error", {"error": type(e).__name__}, now=now)
     repo.audit(conn, "collector", "ingest", stats, now=now)
     return stats
 

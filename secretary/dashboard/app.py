@@ -819,6 +819,36 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.get("/api/accounts")
+    def api_accounts() -> dict[str, Any]:
+        """Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): label, size, encryption, key and last move. No path."""
+        _no_my_data_in_sandbox()
+        from secretary.store import account_vault
+
+        conn = connect(db_path)
+        try:
+            return {"enabled": bool(settings.account_vaults), "encryption": account_vault.encrypted(),
+                    "accounts": account_vault.list_accounts(conn, mail_address=settings.gmail_address)}
+        finally:
+            conn.close()
+
+    @app.post("/api/accounts/forget", dependencies=[Depends(guard_mutation)])
+    def api_accounts_forget(body: dict[str, Any]) -> dict[str, Any]:
+        """Forget one account: without confirm it only counts; with confirm it deletes its rows, vault and key."""
+        _no_my_data_in_sandbox()
+        from secretary.store import account_vault
+
+        account = str(body.get("account") or "")
+        conn = connect(db_path)
+        try:
+            r = account_vault.forget_account(conn, account, now=_now(), mail_address=settings.gmail_address,
+                                             confirm=body.get("confirm") is True)
+        finally:
+            conn.close()
+        if not r["ok"]:
+            raise HTTPException(status_code=404, detail=r["message"])
+        return r
+
     @app.get("/api/it-sheet")
     def api_it_sheet() -> HTMLResponse:
         """The security page for university IT, as a plain printable page (docs/LOYAL_UPGRADES_SPEC.md A2)."""

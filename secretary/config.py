@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     # Offline switch (docs/LOYAL_UPGRADES_SPEC.md A3): loopback only. Gmail, Discord, the scout and portal reads through
     # Chrome stop; the dashboard, local model, notes, timetable, study plan and exports keep working.
     offline_mode: bool = False
+    # Per-account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): processed message bodies move into one encrypted file per
+    # mail or portal account after each collect. Off until the owner runs `secretary vaults migrate`.
+    account_vaults: bool = False
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
     # Extra words the portal reader never clicks (comma separated). They add to the fixed danger list

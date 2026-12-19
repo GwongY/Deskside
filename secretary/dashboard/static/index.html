@@ -2713,6 +2713,36 @@ function loadMemory(host) {
   render();
 }
 
+/* Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4). Forget asks first with the counts, then deletes for good. */
+function loadAccountVaults(host) {
+  var s = sec(host, 'Account vaults', 'One encrypted file per account'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function render() {
+    clear(body);
+    getJSON('/api/accounts').then(function (d) {
+      body.appendChild(el('div', 'muted small', (d.enabled ? 'On: ' : 'Off: ') + 'message text from each mail or portal account is kept in its own encrypted file. Forgetting an account deletes its file and key.' + (d.encryption ? '' : ' Encryption is not installed on this PC.')));
+      body.appendChild(status);
+      var list = d.accounts || []; if (!list.length) { empty(body, 'No account vaults yet.'); return; }
+      list.forEach(function (a) {
+        var r = el('div', 'crow');
+        r.appendChild(el('span', null, a.label + ': ' + plural(a.bodies, 'message', 'messages') + ', ' + Math.max(1, Math.round(a.size_bytes / 1024)) + ' KB, ' + a.state + ', key ' + a.key));
+        var b = btn('Forget this account');
+        b.onclick = function () {
+          sendJSON('POST', '/api/accounts/forget', {account: a.account, confirm: false}).then(function (p) {
+            if (p.httpOk === false) { status.textContent = p.message || 'Could not check that.'; return; }
+            var c = p.counts || {}, parts = Object.keys(c).filter(function (k) { return c[k]; }).map(function (k) { return c[k] + ' ' + k.replace(/_/g, ' '); });
+            confirmBox(body, {title: 'Forget ' + p.label + '?', lines: ['This deletes ' + (parts.join(', ') || 'no stored rows') + ', and the vault file and its key. It cannot be undone.'], label: 'Forget', onConfirm: function () {
+              return sendJSON('POST', '/api/accounts/forget', {account: a.account, confirm: true}).then(function (x) { status.textContent = x.message || ''; if (x.ok) render(); return x; });
+            }});
+          }).catch(function (e) { status.textContent = 'Could not check that: ' + e.message; });
+        };
+        var bt = el('div', 'pd-btns'); bt.appendChild(b); r.appendChild(bt); body.appendChild(r);
+      });
+    }).catch(function (e) { loadError(body, e); });
+  }
+  render();
+}
+
 function loadMyData(host) {
   var s = sec(host, 'My data', 'On this PC'), body = el('div'); s.appendChild(body);
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
@@ -3327,7 +3357,7 @@ function loadSettings() {
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
   loadSetupChecklist(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPersonalDetails(host);
-  loadMemory(host); loadMyData(host); loadTimeline(host);
+  loadMemory(host); loadMyData(host); loadAccountVaults(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';

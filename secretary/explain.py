@@ -275,7 +275,7 @@ def _sender(source_name: str, kind: str) -> str:
 
 def explain_skipped(conn: sqlite3.Connection, raw_item_id: int, *, muted_after: int = 3) -> Explanation:
     row = conn.execute(
-        """SELECT r.id, r.title, r.body_text, r.filtered_reason, r.filtered_detail, s.kind AS kind, s.name AS name
+        """SELECT r.id, r.title, vault_body(r.id, r.body_text) AS body_text, r.filtered_reason, r.filtered_detail, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id WHERE r.id = ? AND s.kind != 'decoy'""",
         (raw_item_id,)).fetchone()
     if row is None:

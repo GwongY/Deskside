@@ -354,6 +354,79 @@ def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any, ask
         conn.close()
 
 
+def run_vaults(settings: Settings, action: str | None, *, now: datetime, dry_run: bool, account: str | None,
+               confirm: bool) -> int:
+    """`secretary vaults list|migrate|rollback|forget` (docs/LOYAL_UPGRADES_SPEC.md B4)."""
+    from secretary.store import account_vault
+
+    action = (action or "list").strip().lower()
+    locks: list[Any] = []
+    if action in ("migrate", "rollback", "forget") and not (action == "migrate" and dry_run):
+        try:  # holding both locks proves neither the dashboard nor the bot is writing to this database now
+            for role in ("dashboard", "bot"):
+                locks.append(acquire_db_lock(settings.db_path, role=role))
+        except DatabaseInUse as exc:
+            for lk in locks:
+                lk.release()
+            print(f"Close the dashboard and the bot first: {exc}", file=sys.stderr)
+            return 3
+    conn = connect(settings.db_path)
+    try:
+        if action == "list":
+            rows = account_vault.list_accounts(conn, mail_address=settings.gmail_address)
+            print(f"Account vaults: {'on' if settings.account_vaults else 'off'} (ACCOUNT_VAULTS), "
+                  f"encryption {'SQLCipher' if account_vault.encrypted() else 'NOT available (install the vault extra)'}")
+            if not rows:
+                print("No account vaults yet.")
+            for r in rows:
+                print(f"- {r['account']}: {r['label']}, {r['bodies']} message(s), {r['size_bytes'] // 1024} KB, "
+                      f"{r['state']}, key {r['key']}, last move {r['last_moved_at'] or '-'}")
+            return 0
+        if action == "migrate":
+            res = account_vault.move_processed(conn, now=now, mail_address=settings.gmail_address, dry_run=dry_run,
+                                               backup=not dry_run)
+            verb = "Would move" if dry_run else "Moved"
+            print(f"{verb} {res.total} message bod{'y' if res.total == 1 else 'ies'} into account vaults.")
+            for acc, n in sorted(res.per_account.items()):
+                print(f"- {acc}: {n}")
+            if res.backup:
+                print(f"Backup of the main database first: data/backup/{res.backup}")
+            if not dry_run and not settings.account_vaults:
+                print("Set ACCOUNT_VAULTS=true in .env so new mail moves after each collect.")
+            return 0
+        if action == "rollback":
+            r = account_vault.rollback(conn, now=now)
+            print(f"Put back {r['restored']} message bod{'y' if r['restored'] == 1 else 'ies'}; "
+                  f"{r['missing']} could not be found; deleted {r['deleted_vaults']} vault file(s).")
+            if r["missing"]:
+                print("Vault files were kept because some bodies were missing. Nothing else was changed.")
+                return 1
+            print("Set ACCOUNT_VAULTS=false in .env so nothing moves again.")
+            return 0
+        if action == "forget":
+            if not account:
+                print("Give the account: secretary vaults forget --account mail-1a2b3c4d (see `secretary vaults list`)")
+                return 2
+            r = account_vault.forget_account(conn, account, now=now, mail_address=settings.gmail_address,
+                                             confirm=confirm)
+            if not r["ok"]:
+                print(r["message"])
+                return 1
+            counts = ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "no stored rows"
+            if r.get("confirm_needed"):
+                print(f"This would forget {r['label']}: {counts}, and delete its vault file and key. "
+                      "It cannot be undone. Run again with --confirm to do it.")
+                return 0
+            print(r["message"] + f" ({counts})")
+            return 0
+        print("Use: secretary vaults list | migrate [--dry-run] | rollback | forget --account NAME [--confirm]")
+        return 2
+    finally:
+        conn.close()
+        for lk in locks:
+            lk.release()
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -362,8 +435,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
-                                            "restore", "chrome", "it-sheet"])
-    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to restore")
+                                            "restore", "chrome", "it-sheet", "vaults"])
+    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to restore; "
+                        "vaults: list, migrate, rollback or forget")
+    parser.add_argument("--dry-run", action="store_true", help="vaults migrate: count only, change nothing")
+    parser.add_argument("--account", help="vaults forget: the account name from `secretary vaults list`")
+    parser.add_argument("--confirm", action="store_true", help="vaults forget: really delete")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")
@@ -401,6 +478,9 @@ def main(argv: list[str] | None = None) -> int:
         egress.install(settings, process=args.command)
     if args.command == "it-sheet":
         return run_it_sheet(settings, now=now, out=args.out)
+    if args.command == "vaults":
+        return run_vaults(settings, args.file, now=now, dry_run=args.dry_run, account=args.account,
+                          confirm=args.confirm)
     if args.command == "privacy-report":
         return run_privacy_report(settings, now=now, days=args.days, selftest=args.selftest)
     if args.command == "restore":

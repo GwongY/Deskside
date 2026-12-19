@@ -46,6 +46,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
+    from secretary.store import account_vault  # vault_body(id, body_text): bodies kept in per-account vaults
+    account_vault.register(conn, path)
     conn.execute("PRAGMA foreign_keys = ON")
     if not in_memory:
         _enable_wal(conn)  # bot thread and collector thread can share the file
