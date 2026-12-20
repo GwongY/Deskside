@@ -1516,6 +1516,9 @@ class UnifiedChatService:
         at = now.astimezone(self.settings.tz).strftime("%H:%M")
         if outcome.status == "sent":
             msg = f"Sent {at} from Outlook ({email.from_account})."
+        elif outcome.status == "uncertain":
+            msg = (f"Uncertain: Outlook reported {outcome.error_type} while sending. "
+                   "Check your Sent Items before retrying so you do not send a duplicate.")
         elif outcome.status == "saved_to_drafts" and outcome.error_type:
             msg = (f"Not sent: Outlook reported {outcome.error_type}. The email was saved in your Outlook "
                    "Drafts; send it from there.")
@@ -1523,7 +1526,8 @@ class UnifiedChatService:
             msg = f"Saved {at} to your Outlook Drafts (not sent). Send it from Outlook."
         else:
             msg = f"Not sent: Outlook reported {outcome.error_type}. Nothing was saved."
-        return {"ok": outcome.status != "failed", "sent": outcome.status == "sent",
+        return {"ok": outcome.status in ("sent", "saved_to_drafts"), "sent": outcome.status == "sent",
+                "uncertain": outcome.status == "uncertain",
                 "saved_to_drafts": outcome.status == "saved_to_drafts", "sent_at": now.isoformat(timespec="seconds"),
                 "account": "Outlook", "from": email.from_account, "action_id": action_id, "item_id": tid,
                 "message": msg}

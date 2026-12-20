@@ -113,5 +113,5 @@ def test_run_job_collects_misses_when_requested(monkeypatch):
     misses = []
     out = eb.run_job({"name": "fake", "model_id": "m", "base_url": "http://127.0.0.1:1/v1"}, "deadline", [rec],
                      progress=lambda *_: None, misses_out=misses)
-    assert out["date_f1"] == 0.0
+    assert out["date_f1"] == 0.0 and out["date_only_f1"] == 100.0
     assert len(misses) == 1 and misses[0]["tags"] == ["type_mismatch"]

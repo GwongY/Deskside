@@ -148,6 +148,48 @@ class OutlookComClient:
     def save_draft(self, msg: OutgoingEmail) -> None:  # pragma: no cover - needs real Outlook
         self._run(msg, "save")
 
+    def reconcile(self, msg: OutgoingEmail, *, window_seconds: int = 300) -> Literal["sent", "not_sent", "unknown"]:  # pragma: no cover - needs real Outlook
+        """Check classic Outlook Sent Items for a recently sent copy matching subject and recipients.
+        Returns 'unknown' on any COM error so the caller never retries blindly."""
+        try:
+            import pythoncom
+            import win32com.client
+            from datetime import datetime, timedelta, timezone
+        except ImportError:
+            return "unknown"
+        pythoncom.CoInitialize()
+        try:
+            app = win32com.client.Dispatch("Outlook.Application")
+            ns = app.GetNamespace("MAPI")
+            sent_folder = ns.GetDefaultFolder(5)  # olFolderSentMail
+            items = sent_folder.Items
+            items.Sort("[SentOn]", True)
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=window_seconds)
+            want_to = {a.lower() for a in msg.to}
+            checked = 0
+            for item in items:
+                if checked >= 25:
+                    break
+                checked += 1
+                try:
+                    sent_on = item.SentOn
+                    if sent_on is not None:
+                        sent_dt = datetime(sent_on.year, sent_on.month, sent_on.day,
+                                           sent_on.hour, sent_on.minute, sent_on.second, tzinfo=timezone.utc)
+                        if sent_dt < cutoff:
+                            break
+                    if str(getattr(item, "Subject", "") or "") == msg.subject:
+                        got_to = {a.lower() for a in EMAIL_RE.findall(str(getattr(item, "To", "") or ""))}
+                        if want_to and want_to <= got_to:
+                            return "sent"
+                except Exception:
+                    continue
+            return "not_sent"
+        except Exception:
+            return "unknown"
+        finally:
+            pythoncom.CoUninitialize()
+
 
 @dataclass(frozen=True)
 class DeliveryResult:

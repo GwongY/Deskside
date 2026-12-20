@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlsplit
 from secretary.collectors.base import FetchedPage
 from secretary.collectors.cdp import SessionExpired, host_matches, is_identity_host, is_session_expired
 from secretary.collectors.portal.capture import PageCapture, capture_html
-from secretary.collectors.portal.chooser import choose_links
+from secretary.collectors.portal.chooser import choose_links, verify_choice_snapshot
 from secretary.collectors.portal.links import Candidate, SafeLinks, normalize_visit, safe_links
 from secretary.collectors.portal.readonly import ElementMissing, NavigationRefused, ReadOnlyPage
 from secretary.collectors.sites import GradeRecord, SiteRunReport
@@ -402,13 +402,16 @@ def _read_by_links(session: PortalSession, *, llm, start_url: str) -> None:
         session.check_time()
         shown = session.current[0] if session.current else None
         text = "\n\n".join(cap.text for cap in session.current)[:3_000]
+        origin = session.page.url()
         choice = choose_links(llm, fresh, page_title=(shown.title if shown else ""), page_text=text,
-                              source=f"portal:{session.site_name}")
+                              source=f"portal:{session.site_name}", page_url=origin)
         if choice.suspicious:
             report.count("suspicious_answers", choice.suspicious)
         if choice.used_model:
             report.count("model_choices")
-        origin = session.page.url()
+        if not verify_choice_snapshot(choice, current_url=session.page.url(), current_candidates=fresh):
+            report.count("stale_choices")
+            return
         for c in choice.picks:
             k = _key(c)
             if k in queued:

@@ -289,6 +289,7 @@ class ReplayResult:
     ok: bool
     repairs: list[StepRepair] = field(default_factory=list)
     broken_at: int | None = None  # 0-based step that could not be done, when ok is False
+    evidence: list[dict[str, Any]] = field(default_factory=list)
 
     def repaired_recipe(self, recipe: dict[str, Any]) -> dict[str, Any] | None:
         """The recipe with every repaired step swapped in, or None when nothing was repaired."""
@@ -387,6 +388,10 @@ def replay_with_repair(session, recipe: dict[str, Any], *, repair: bool = True) 
             result.ok = False
             result.broken_at = i
             return result
+        cur_text = "\n".join(getattr(c, "text", "") for c in (getattr(session, "current", None) or ()))
+        ev = record_observation(session.page.url(), cur_text, extracted_count=len(getattr(session, "current", None) or ()))
+        if has_valid_evidence(ev):
+            result.evidence.append(ev)
     return result
 
 
