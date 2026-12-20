@@ -1504,6 +1504,8 @@ _SETTINGS_GUIDE: tuple[tuple[str, str, str, str], ...] = (
      ""),
     (r"\bsites?\b|portal|estudent|blackboard|canvas|moodle", "Sites",
      "Your sites are listed there; you can add one by chat too.", "add my PolyU eStudent"),
+    (r"(?:start|stop|run|turn\s+on|turn\s+off|open|close)\s+(?:the\s+|my\s+)?(?:discord\s+)?bot|discord\s+bot",
+     "Discord bot", "Press Start the bot; it keeps running when you close the dashboard, and Stop closes it.", ""),
     (r"discord", "Discord detail", "Choose how much the bot may say in Discord.", "discord minimal"),
     (r"pair|bot\s+access|who\s+can\s+talk", "Who can talk to your bot", "Approve or remove the pairing code there.",
      ""),

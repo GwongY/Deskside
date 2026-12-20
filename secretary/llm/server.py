@@ -289,3 +289,26 @@ def stop_vision(settings: Any, *, alive: Callable[[int], bool] = _alive,
         waited += 0.5
     _state_path(settings, "vision").unlink(missing_ok=True)
     return 0, "Stopped the screen-reading helper."
+
+
+def resume_after_restart(settings: Any, *, alive: Callable[[int], bool] = _alive,
+                         probe: Callable[..., dict[str, Any]] = server_status,
+                         popen: Callable[..., Any] = subprocess.Popen) -> list[str]:
+    """When the dashboard starts: a model server (or the screen-reading helper) that was started here and never
+    stopped with Stop, but is gone now (a restart closed it, or Windows ended it with the dashboard), is started
+    again the same way. Stop removes the note, so a server the owner stopped stays stopped. Returns what restarted."""
+    done: list[str] = []
+    state = _read_state(settings)
+    pid = int(state.get("pid") or 0)
+    if state and not (pid and alive(pid)) and not probe(settings.llm_base_url).get("up"):
+        code, _msg = start(settings, experts=bool(state.get("experts")), popen=popen, probe=probe)
+        if code == 0:
+            done.append("model")
+    vstate = _read_state(settings, "vision")
+    vpid = int(vstate.get("pid") or 0)
+    if vstate and not (vpid and alive(vpid)) and not probe(settings.vision_base_url).get("up"):
+        code, _msg = start_vision(settings, popen=popen, probe=probe)
+        if code == 0:
+            done.append("vision")
+    return done
+

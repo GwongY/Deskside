@@ -779,9 +779,139 @@ def _score(r: sqlite3.Row) -> str:
 _NOTE_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
 
 
+_COURSE_LINE_RE = re.compile(r"\b([A-Z]{2,5}\s?\d{3,4}[A-Z]?)\b[\s:\-–|]*([^\n|]{3,80})")
+_GOAL_STOP = frozenset("""a an and the to my me i im i'm in on of for it its is are be with find suitable good course
+courses subject subjects recommend suggest open polyu estudent cart add please can you could which what some one
+interested into about look search show list get best""".split())
+_RECOMMEND_RE = re.compile(r"\b(?:recommend|suggest|suitable|which\s+(?:course|subject)|find\s+(?:me\s+)?a)\b|推薦|建議",
+                           re.IGNORECASE)
+
+
+_PROFILE_WORDS_RE = re.compile(r"\b(?:profile|portfolio|cv|résumé|resume)\b|作品集|個人資料|檔案", re.IGNORECASE)
+_OPP_WORDS_RE = re.compile(r"#\s?\d+|\b(?:opportunit\w*|competitions?|scholarships?|internships?|hackathons?|"
+                           r"challenges?|programmes?|programs?|events?|award|grant|exchange|volunteer\w*)\b|機會|比賽|獎學金|實習|活動",
+                           re.IGNORECASE)
+
+
+def _off_topic_route(parsed: Any, text: str) -> bool:
+    """True when the model picked a profile or opportunity card the owner's words do not name."""
+    if isinstance(parsed, ShowProfileIntent):
+        return not _PROFILE_WORDS_RE.search(text or "")
+    if isinstance(parsed, (MarkInterestedIntent, ShowOpportunityIntent, ListOpportunitiesIntent)):
+        return not _OPP_WORDS_RE.search(text or "")
+    return False
+
+
+def _page_end_summary(title: str, text: str, goal: str) -> dict[str, Any]:
+    """The page a run ended on, read by code: its title and the subjects listed on it (code and name), the ones
+    that share words with the goal first. Nothing here is pressed, and no model picks anything."""
+    words = {w for w in re.findall(r"[a-z]{2,}", (goal or "").lower()) if w not in _GOAL_STOP}
+    if "ai" in re.findall(r"\b[a-z]+\b", (goal or "").lower()):
+        words |= {"artificial", "intelligence"}
+    seen: dict[str, str] = {}
+    for m in _COURSE_LINE_RE.finditer(text or ""):
+        code = m.group(1).replace(" ", "")
+        if code not in seen:
+            seen[code] = " ".join(m.group(2).split())[:70]
+    courses = []
+    for code, name in seen.items():
+        low = name.lower()
+        score = sum(1 for w in words if re.search(rf"\b{re.escape(w)}", low))
+        courses.append({"code": code, "name": name, "match": score})
+    courses.sort(key=lambda c: -c["match"])
+    return {"title": " ".join((title or "").split())[:80], "courses": courses[:8],
+            "recommend": bool(_RECOMMEND_RE.search(goal or "")), "words": sorted(words)[:6]}
+
+
+def _page_end_lines(end: dict[str, Any], *, zh: bool) -> list[str]:
+    title = end.get("title") or ("呢頁" if zh else "this page")
+    courses = end.get("courses") or []
+    matched = [c for c in courses if c.get("match")]
+    lines: list[str] = []
+    if end.get("recommend") and matched:
+        lines.append((f"喺「{title}」同你講嘅（{', '.join(end.get('words') or [])}）最夾嘅科目：" if zh else
+                      f"On \"{title}\", these subjects match what you asked for ({', '.join(end.get('words') or [])}):"))
+        lines += [f"- {c['code']} {c['name']}" for c in matched[:5]]
+        lines.append("我只係用字眼配對，揀之前睇吓科目內容。加入購物車要你批准張卡。" if zh else
+                     "I matched them by their names only, so check each subject's details before you choose. "
+                     "Adding one to your cart waits for your OK on a card.")
+    elif courses:
+        lines.append((f"「{title}」列出嘅科目：" if zh else f"Subjects listed on \"{title}\":"))
+        lines += [f"- {c['code']} {c['name']}" for c in courses[:6]]
+        if end.get("recommend"):
+            lines.append("冇一科個名同你講嘅字眼夾，所以我冇推薦。" if zh else
+                         "None of their names match what you asked for, so I am not recommending one.")
+    else:
+        lines.append((f"我停喺「{title}」，嗰度冇科目清單。打開 Subject Search（選科搜尋）頁，再叫我喺嗰頁搵。" if zh else
+                      f"I stopped on \"{title}\" and found no list of subjects there. Open the subject search page in "
+                      "eStudent and ask me again on that page.") if end.get("recommend") else
+                     (f"我停喺「{title}」。" if zh else f"I stopped on \"{title}\"."))
+    return lines
+
+
+# timetable-like columns, in the order a student reads a class: what, which session, when, where
+_COL_ORDER = (
+    ("code", re.compile(r"subject\s*code|course\s*code|\bcode\b|subject|course", re.I)),
+    ("kind", re.compile(r"class|component|activity|type|session|group|section", re.I)),
+    ("day", re.compile(r"\bday\b|weekday|date", re.I)),
+    ("time", re.compile(r"time|start|end|period|hours?", re.I)),
+    ("venue", re.compile(r"venue|room|location|place|classroom", re.I)),
+    ("title", re.compile(r"title|name|description", re.I)),
+)
+_HEADER_WORD_RE = re.compile(r"^(?:subject(?:\s*code)?|course(?:\s*code)?|code|title|class|component|activity|type|"
+                             r"session|group|section|day|date|time|start|end|venue|room|location|lecturer|teacher|"
+                             r"instructor|week|remarks?)$", re.I)
+
+
+def _table_preview(rows: list[Any]) -> list[str]:
+    """Short lines for a read table, written by code: repeated header rows dropped, a subject code carried down to
+    its later sessions, and the columns a student reads first (code, class, day, time, venue) kept."""
+    out: list[str] = []
+    dict_rows = [r for r in rows if isinstance(r, dict)]
+    if not dict_rows:
+        for row in rows:
+            cells = [str(c)[:40] for c in list(row)[:5] if str(c).strip()]
+            if cells:
+                out.append(" | ".join(cells))
+        return out
+    keys: list[str] = []
+    for r in dict_rows:  # every column any row has (a header row may name fewer)
+        keys += [k for k in r if k not in keys]
+    picked: list[str] = []
+    for _name, rx in _COL_ORDER:
+        k = next((k for k in keys if rx.search(str(k)) and k not in picked), None)
+        if k is not None:
+            picked.append(k)
+    if len(picked) < 2:
+        picked = keys[:5]
+    carry: dict[str, str] = {}
+    for row in dict_rows:
+        vals = [str(v).strip() for v in row.values() if str(v).strip()]
+        if not vals:
+            continue
+        if sum(1 for v in vals if _HEADER_WORD_RE.match(v) or v in row) * 2 >= len(vals) \
+                and not any(ch.isdigit() for v in vals for ch in v):
+            continue  # a second header row, not a class
+        cells = []
+        for k in picked[:5]:
+            v = " ".join(str(row.get(k, "")).split())[:40]
+            if not v and k == picked[0] and carry.get(k):
+                v = carry[k]  # a later session of the same subject: the page leaves its code blank
+            if v:
+                carry[k] = v
+                cells.append(v)
+        if cells:
+            line = " | ".join(cells)
+            if not out or out[-1] != line:
+                out.append(line)
+    return out
+
+
 def _portal_findings(extracted: dict[str, Any], *, zh: bool) -> str:
     """What the browser agent read, written by code from the page data (never the model's words)."""
     lines: list[str] = []
+    if extracted.get("page_end"):
+        return "\n".join(_page_end_lines(extracted["page_end"], zh=zh))
     gpa = extracted.get("gpa_credits") or {}
     if gpa:
         bits = []
@@ -809,16 +939,11 @@ def _portal_findings(extracted: dict[str, Any], *, zh: bool) -> str:
                      f" {sec.get('venue', '')}".rstrip())
     rows = extracted.get("table_rows") or []
     if rows and not secs and not gpa:
+        shown = _table_preview(rows)
         lines.append(f"- 讀到 {len(rows)} 行表格資料：" if zh else f"- Read {len(rows)} table rows:")
-        for row in rows[:10]:  # the page's own cells, shortened; the full table stays in the tab
-            if isinstance(row, dict):
-                cells = [f"{str(k)[:20]}: {str(v)[:40]}" for k, v in list(row.items())[:5] if str(v).strip()]
-            else:
-                cells = [str(c)[:40] for c in list(row)[:5] if str(c).strip()]
-            if cells:
-                lines.append("  " + " | ".join(cells))
-        if len(rows) > 10:
-            lines.append("  ..." )
+        lines += ["  " + ln for ln in shown[:10]]  # the page's own cells, shortened; the full table stays in the tab
+        if len(shown) > 10:
+            lines.append("  ...")
     if not lines:
         return ""
     return ("讀到：\n" if zh else "What I read:\n") + "\n".join(lines)
@@ -992,6 +1117,11 @@ _NAMED_GOAL_RE = re.compile(
     r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|go\s+to|check|look\s+(?:at|in)|use|browse)\s+"
     r"(?:my\s+|the\s+)?(?P<site>[\w@.\- ]{2,40}?)\s*(?:,\s*|\s+)(?:and|to|then)\s+(?P<goal>.{3,300}?)\s*[.!?]*\s*$",
     re.IGNORECASE)
+_ON_SITE_RE = re.compile(r"\b(?:on|in|from|at|via|using)\s+(?:my\s+|the\s+)?(?:polyu\s+)?(?P<site>[A-Za-z][\w\-]{1,30})\b",
+                         re.IGNORECASE)
+_LOCAL_DATA_RE = re.compile(r"\b(?:due|deadlines?|mails?|emails?|inbox|announcements?)\b|截止|死線|電郵", re.IGNORECASE)
+_TASK_VERB_RE = re.compile(r"\b(?:find|recommend|suggest|search|look\s+for|list|show|check|get|read|browse|pick)\b|搵|推薦|睇",
+                           re.IGNORECASE)
 _WRITE_GOAL_RE = re.compile(
     r"\b(?:add|register|enrol|enroll|submit|swap|drop|withdraw|pay|apply|book|save|send|upload|cart|accept|"
     r"confirm|change|update|delete|remove|reserve)\b|加入|報名|提交|退修|付款|登記|預約|刪除",
@@ -1001,7 +1131,8 @@ _WRITE_GOAL_RE = re.compile(
 def _finish_read(res: Any, goal: str) -> Any:
     """A read goal ("show my timetable") whose page data was read is finished, even if the agent then found
     nothing more to press: the table is the answer. A goal that changes something is never finished this way."""
-    if res.status in ("stuck", "max_steps", "error") and res.extracted and not _WRITE_GOAL_RE.search(goal or ""):
+    read = set(res.extracted or {}) - {"page_end"}  # the last page's title alone is not page data
+    if res.status in ("stuck", "max_steps", "error") and read and not _WRITE_GOAL_RE.search(goal or ""):
         res.status = "done"
         res.reason = (res.reason + "; " if res.reason else "") + "read_finished"
     return res
@@ -1163,6 +1294,10 @@ class UnifiedChatService:
             envelope = _heuristic_route(user_text)  # only the owner's own words may correct or forget
         if isinstance(envelope.parsed, ResolveConflictIntent):
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
+        if _off_topic_route(envelope.parsed, user_text):
+            # The small router model sometimes jumps to an unrelated card ("open <Blackboard> and list my courses" ->
+            # portfolio; "I'm interested in AI ..." -> an opportunity). These intents need their own words.
+            envelope = _heuristic_route(user_text)
         if isinstance(envelope.parsed, UpdateProfileIntent):
             envelope = self._vet_profile_edit(envelope, user_text)
         if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
@@ -1209,15 +1344,24 @@ class UnifiedChatService:
             envelope = flat.to_envelope(user_text)
         except Exception:  # model down, bad JSON, out-of-range field, PrivacyError: keyword router
             return _heuristic_route(user_text)
+        # The reply language follows the owner's own words (Chinese characters or not), never the model's guess:
+        # an English "Hi" was answered in Chinese on Bosco's Dec 20 run.
+        lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        if envelope.reply_language != lang:
+            parsed = envelope.parsed
+            if "reply_language" in getattr(type(parsed), "model_fields", {}):
+                parsed = parsed.model_copy(update={"reply_language": lang})
+            envelope = IntentEnvelope(parsed=parsed, reply_language=lang, confidence=envelope.confidence)
         if isinstance(envelope.parsed, GeneralHelpIntent) and not detect_send_request(user_text):
-            # Not a request: answer like a chatbot (checked text only, no data, no actions).
-            lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else envelope.reply_language
-            reply = await asyncio.to_thread(chat_reply, self.llm, user_text, lang)
-            reply = reply or greeting_reply(user_text, lang)
+            # Not a request: answer like a chatbot (checked text only, no data, no actions). A reply in the other
+            # language is refused by chat_reply, and the fixed greeting in the owner's language is used instead.
+            reply = await asyncio.to_thread(chat_reply, self.llm, user_text, lang) or greeting_reply(user_text, lang)
             if reply:
                 envelope = IntentEnvelope(
                     parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
                     reply_language=lang, confidence=envelope.confidence)
+            elif bool(_ZH_RE.search(envelope.parsed.clarification_prompt or "")) != (lang == "zh-HK"):
+                envelope = _heuristic_route(user_text)  # the model's help text is in the other language
         return envelope
 
     @staticmethod
@@ -1372,6 +1516,14 @@ class UnifiedChatService:
             res.status = "signed_out"
         if res.status in ("stuck", "max_steps", "error") and not vision_on:
             res.reason = (res.reason + "; " if res.reason else "") + "vision_off"
+        if res.status in ("done", "stuck", "max_steps") and not res.extracted:
+            # Nothing was read into a table: look once more at the page it ended on, so the answer can name that
+            # page and the subjects listed there (read by code, never pressed).
+            try:
+                end = surface.observe()
+                res.extracted["page_end"] = _page_end_summary(end.title, end.text, goal)
+            except Exception:  # noqa: BLE001 - the page went away; the plain answer still stands
+                pass
         return _finish_read(res, goal)
 
     def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent,
@@ -1692,23 +1844,31 @@ class UnifiedChatService:
         own sites, named instead of pasted. It runs from that site's start page with the same limits as a pasted
         address (reads by itself, changes wait for a card, T3 never)."""
         m = _NAMED_GOAL_RE.match(text or "")
-        if not m:
-            return None
-        raw_name, goal = m.group("site").strip(" ,"), m.group("goal").strip()
-        if len(goal) < 3:
+        if m:
+            candidates, goal = [m.group("site").strip(" ,")], m.group("goal").strip()
+        else:
+            # "find a suitable course on eStudent and add it to my cart": a task verb and "on/in <site>"
+            if not _TASK_VERB_RE.search(text or "") or _LOCAL_DATA_RE.search(text or ""):
+                return None  # "show my deadlines on Canvas" is answered from mail and portal data already read
+            candidates = [x.group("site").strip(" ,") for x in _ON_SITE_RE.finditer(text or "")]
+            goal = (text or "").strip()
+        if len(goal) < 3 or not candidates:
             return None
         from secretary.collectors import sites as site_profiles
 
         conn = connect(self.db_path)
+        site = None
         try:
             repo.ensure_default_sites(conn, now=self._now())
-            key = " ".join(raw_name.casefold().replace("polyu", " ").replace("my ", " ").split())
-            site = next((x for x in repo.list_sites(conn) if x.enabled and x.name.casefold() in
-                         (key, raw_name.casefold())), None)
-            if site is None:
+            enabled = [x for x in repo.list_sites(conn) if x.enabled]
+            for raw_name in candidates:
+                key = " ".join(raw_name.casefold().replace("polyu", " ").replace("my ", " ").split())
+                site = next((x for x in enabled if x.name.casefold() in (key, raw_name.casefold())), None)
+                if site is not None:
+                    break
                 portal = site_profiles.polyu_portal(raw_name)
                 if portal is not None:
-                    site = next((x for x in repo.list_sites(conn) if x.enabled and
+                    site = next((x for x in enabled if
                                  site_profiles.host_of(x.start_url) == site_profiles.host_of(portal["start_url"])), None)
                     if site is None:
                         return GeneralHelpIntent(reply_language=lang, clarification_prompt=(
@@ -1716,6 +1876,7 @@ class UnifiedChatService:
                             if lang == "zh-HK" else
                             f"{portal['label']} is not in your Sites yet. Say \"add my PolyU {portal['label']}\", "
                             "approve the card, then ask me again."))
+                    break
         finally:
             conn.close()
         if site is None:

@@ -9,6 +9,7 @@ import asyncio
 import datetime as dt
 import io
 import logging
+import time
 from typing import Callable
 
 import discord
@@ -66,6 +67,7 @@ COMMAND_NAMES = (
     "sites",
 )
 NOT_AUTHORISED = "Not authorised."
+ALERT_QUIET_MIN = 5  # alerts wait while the owner has written to the bot in the last few minutes
 
 
 def _is_pdf_attachment(attachment) -> bool:
@@ -93,6 +95,7 @@ class SecretaryBot(discord.Client):
         self.natural = NaturalChat(settings, self.chat)
         self._rate = RateLimiter()
         self._rate_notified = False
+        self._last_owner_message: float | None = None
 
         async def collect_body() -> None:
             await self._guarded("collect", self._collect_tick)
@@ -486,6 +489,7 @@ class SecretaryBot(discord.Client):
                                    say("slow", "zh-HK" if any("一" <= c <= "鿿" for c in text) else "en"), fixed=True)
             return
         self._rate_notified = False
+        self._last_owner_message = time.monotonic()
         # a server message is answered in the owner's DMs: private data must not land in a channel
         target = message.channel if message.guild is None else message.author
         try:
@@ -638,6 +642,10 @@ class SecretaryBot(discord.Client):
                 text = "Request handled. Open the desktop app to see the details."
         await out.followup(self.settings, interaction, text, ephemeral=True)
 
+    def _owner_chatting(self) -> bool:
+        last = getattr(self, "_last_owner_message", None)
+        return last is not None and time.monotonic() - last < ALERT_QUIET_MIN * 60
+
     async def _collect_tick(self) -> None:
         now = self._now()
         stats = await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True) or {}
@@ -671,13 +679,18 @@ class SecretaryBot(discord.Client):
             finally:
                 conn.close()
 
+        if self._owner_chatting():
+            # The owner is in the middle of a DM conversation: alerts wait for the next tick (nothing is marked
+            # alerted, so nothing is lost) instead of landing between a question and its answer.
+            log.info("alerts held: the owner wrote in the last %s minutes", ALERT_QUIET_MIN)
+            return
         minimal = await self._is_minimal()
         for kind, text, ids in await asyncio.to_thread(build):
             if minimal and kind != "login":  # counts only: no title, sender or quote leaves the PC
                 text = messages.build_minimal_alert(kind, len(ids))
             # mark alerted only after this message was sent; a phishing DM has no item buttons
             no_buttons = kind == "phish" or (minimal and kind != "login")
-            await self._dm_owner(text, None if no_buttons else item_view(ids))
+            await self._dm_owner(text, None if no_buttons else item_view(ids, compact=True))
             await asyncio.to_thread(mark, kind, ids)
 
     async def _digest_tick(self) -> None:

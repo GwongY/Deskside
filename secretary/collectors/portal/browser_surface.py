@@ -107,11 +107,17 @@ class PlaywrightBrowserSurface:
                 self.blocked.append("beacon")
                 route.abort()
                 return
-            if self._spa_reads and not nav and kind in ("xhr", "fetch") and is_site_url_allowed(url, self._allowed):
-                # A single-page app (Blackboard Ultra) loads the page behind a plain nav link with POST calls to
-                # itself. Only inside a T0 link click, only same-site, never a document (form) post.
-                self.blocked.append("spa_read_post")
-                route.continue_()
+            if self._spa_reads and not nav and kind in ("xhr", "fetch"):
+                if is_site_url_allowed(url, self._allowed):
+                    # A single-page app (Blackboard Ultra, Canvas) loads the page behind a plain nav link with POST
+                    # calls to itself. Only inside a T0 link click, only same-site, never a document (form) post.
+                    self.blocked.append("spa_read_post")
+                    route.continue_()
+                    return
+                # an off-site background post (analytics, telemetry) during a plain nav click: dropped quietly,
+                # never sent and never a reason to ask
+                self.blocked.append("offsite_background_post")
+                route.abort()
                 return
             self._blocked_write = True
             self.blocked.append("non_get")
@@ -161,7 +167,11 @@ class PlaywrightBrowserSurface:
     def goto(self, url: str) -> None:
         """Open a start URL on an allowed host (checked before and after, the guard watches redirects)."""
         self._assert_host(url)
-        self._page.goto(url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+        self._spa_reads = True  # the start page of a single-page app reads its data with same-site POST calls
+        try:
+            self._page.goto(url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+        finally:
+            self._spa_reads = False
         self._assert_host(str(self._page.url))
 
     def _assert_host(self, url: str) -> None:
@@ -310,8 +320,13 @@ class PlaywrightBrowserSurface:
         self._assert_allowed_tier(ctrl, approved=approved)
         if ctrl.url and ctrl.kind == "link":
             self._assert_host(ctrl.url)
-            self._guarded(approved, lambda: self._page.goto(ctrl.url, wait_until="domcontentloaded",
-                                                            timeout=self._timeout_ms))
+            # opening a plain T0 link loads a page; a single-page app then reads its data with POST calls
+            self._spa_reads = ctrl.tier == "T0" and not ctrl.in_form
+            try:
+                self._guarded(approved, lambda: self._page.goto(ctrl.url, wait_until="domcontentloaded",
+                                                                timeout=self._timeout_ms))
+            finally:
+                self._spa_reads = False
             return
         if ctrl.kind == "link" and ctrl.tier == "T0" and not ctrl.in_form:
             self._spa_reads = True

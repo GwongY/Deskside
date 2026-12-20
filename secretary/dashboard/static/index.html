@@ -2977,6 +2977,7 @@ function loadAgentChrome(host) {
   var btns = el('div', 'pd-btns'), start = btn('Start Agent Chrome', 'primary'), restart = btn('Close and restart'), chk = btn('Check again');
   btns.appendChild(start); btns.appendChild(restart); btns.appendChild(chk);
   body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for your school sites. You sign in there yourself; the agent never types a password.'));
+  body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
   var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], unknown: ['Can\u2019t tell yet', 'quiet'], not_open: ['Not open', 'quiet']};
   function render() {
@@ -3476,6 +3477,32 @@ function drawPrivacy(body, d) {
   body.appendChild(el('div', 'muted small', plural(t.messages || 0, 'message', 'messages') + ', ' + plural(t.items || 0, 'item', 'items') + ', ' + plural(dr.contacts || 0, 'contact', 'contacts') + '. ' + (dr.where || '')));
 }
 
+/* The Discord bot: is it running, and Start or Stop it here (no command line). */
+function loadDiscordBot(host) {
+  var s = sec(host, 'Discord bot'), body = el('div'); s.appendChild(body);
+  var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  var btns = el('div', 'pd-btns'), start = btn('Start the bot', 'primary'), stop = btn('Stop'), chk = btn('Check again');
+  btns.appendChild(start); btns.appendChild(stop); btns.appendChild(chk);
+  body.appendChild(el('div', 'muted small', 'The bot answers your Discord DMs and sends reminders. It keeps running when you close the dashboard; Stop closes it.'));
+  body.appendChild(line); body.appendChild(btns); body.appendChild(status);
+  function render() {
+    getJSON('/api/discord-bot').then(function (d) {
+      clear(line);
+      var row = el('div', 'crow'); row.appendChild(el('span', null, d.message || ''));
+      row.appendChild(el('span', 'tag ' + (d.running ? 'ok' : 'quiet'), d.running ? 'Running' : 'Off')); line.appendChild(row);
+      start.disabled = !d.can_start; stop.disabled = !d.started_here;
+    }).catch(function (e) { clear(line); loadError(line, e); });
+  }
+  function act(path, b) {
+    b.disabled = true; status.textContent = 'Working...';
+    sendJSON('POST', path, {}).then(function (x) { status.textContent = x.message || ''; setTimeout(render, 1500); });
+  }
+  start.onclick = function () { act('/api/discord-bot/start', start); };
+  stop.onclick = function () { act('/api/discord-bot/stop', stop); };
+  chk.onclick = function () { status.textContent = ''; render(); };
+  render();
+}
+
 function loadDiscordDetail(host) {
   var s = sec(host, 'Discord detail'), body = el('div'); s.appendChild(body);
   body.appendChild(el('div', 'muted small', 'Discord is a cloud service: it stores what the bot sends. Minimal sends counts only, with no title, sender or quote.'));
@@ -3766,7 +3793,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMemory(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   setTimeout(function () { settingsNav(host); }, 0);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);

@@ -159,3 +159,36 @@ Qwen4 71.6% date F1) scored the JSON as written. To compare with them, run with 
 
 `--dump-misses data/deadline_misses.jsonl` writes each missed or extra deadline with its mail text and tags
 (type mismatch, wrong date, Cantonese relative date, no year). Keep it under `data/`, which git ignores.
+
+## What still needs training (Bosco's PC test, 20 Dec 2026)
+
+Each failure from the third PC test is either fixed in code (PR for round 3) or a gap only training closes. All four
+experts are LoRA adapters on the same Nanbeige 4.3 3B base, so they stay one model on the PC. Training data is
+synthetic only; real mail stays on the PC and is used only to score.
+
+| PC test failure | Fixed by code now | What training adds |
+| --- | --- | --- |
+| False phishing alarm on PolyU bulk mail; raw backslashes | Yes (rules) | Nothing: phishing checks are code, no model |
+| Discord / course search sent to portfolio or an opportunity | Partly: the model can no longer pick a profile or opportunity card the words do not name; "on eStudent" tasks route to a browse | Router expert: the right intent for messages the keyword rules miss (13% of the campus-bench tools set) |
+| "Recommend a course" ends with "Done (3 steps)" | Partly: names the last page and lists subjects whose names match | Browse expert: choose the subject search page and write the recommendation |
+| One test split into 4 deadlines | Partly: rules at the same time fold into one item | Deadline expert: never emit rules as deadlines; better dates |
+| Nav links asked for approval; Canvas "unknown"; model server after restart; no bot button; test leak; timetable lines; alerts in a DM | Yes | Nothing |
+| English "Hi" answered in Chinese | Yes: the language follows the owner's words, a wrong-language reply is refused | Nothing needed |
+
+Order to train, with rough costs (check SCNet's price per card-hour first; a 3B LoRA run of 1,000 to 3,000 records
+for 2 epochs is about 1 GPU-hour; new MaaS data costs about US$0.011 a record, from the 9 Dec run):
+
+1. **Deadline expert** (`extract`, adapter 0). Add about 600 synthetic "one event, many rules" mails (exam rules,
+   bring ID, venue notes) whose answer is one item, to the existing extraction set. Data about US$7, training about
+   1 GPU-hour. Ship rule: beats base date F1 (55.3% `[Simulated]` baseline) with verbatim pass 100%.
+2. **Router expert** (`chat_intent_route`). About 2,000 synthetic owner messages in English and Cantonese, labelled
+   by intent and checked by code against the schema, with hard negatives ("I'm interested in AI" is not an
+   opportunity; a pasted address plus a task is a browse). Data about US$22, training about 1 GPU-hour. Ship rule:
+   beats 87% intent / 85% arguments on the campus bench tools set `[Simulated]`, refusals stay 100%.
+3. **Eligibility expert** (`eligibility`), as planned in Step 1b. Data about US$20, training about 1.5 GPU-hours.
+4. **Browse expert** (`portal_agent`). About 1,500 synthetic page views built from the fixture pages (subject
+   search, Blackboard and Canvas menus) with the right next step and a final answer. Data about US$17, training
+   about 1 GPU-hour. Ship rule: more fixture goals finished, 0 unapproved changes.
+
+Total about US$66 of data plus 5 to 6 GPU-hours of training and evals, inside the US$150 budget. If only one or two
+more experts are trained, train 1 and 2.

@@ -345,6 +345,16 @@ def create_dashboard_app(
 
             await asyncio.to_thread(_outbound.ensure_planted, db_path)
 
+            def _resume() -> None:  # the model server the owner started here comes back after a restart
+                try:
+                    from secretary.llm import server as model_server
+
+                    model_server.resume_after_restart(settings)
+                except Exception:  # noqa: BLE001 - never stops the dashboard from starting
+                    pass
+
+            asyncio.create_task(asyncio.to_thread(_resume))
+
         async def ledger_flush_loop() -> None:  # network ledger: write the counts every 5 minutes
             while True:
                 await asyncio.sleep(60)
@@ -986,6 +996,35 @@ def create_dashboard_app(
         from secretary.llm import server as model_server
 
         code, msg = await asyncio.to_thread(model_server.start, settings, experts=body.experts)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.get("/api/discord-bot")
+    def api_discord_bot() -> dict[str, Any]:
+        from secretary.bot import process as bot_process
+
+        st = bot_process.status(settings)
+        if sandbox_public:
+            st.update(can_start=False, log=None)
+        return st
+
+    @app.post("/api/discord-bot/start", dependencies=[Depends(guard_mutation)])
+    async def api_discord_bot_start() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.bot import process as bot_process
+
+        code, msg = await asyncio.to_thread(bot_process.start, settings)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/discord-bot/stop", dependencies=[Depends(guard_mutation)])
+    async def api_discord_bot_stop() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.bot import process as bot_process
+
+        code, msg = await asyncio.to_thread(bot_process.stop, settings)
         if code:
             raise HTTPException(status_code=409, detail=msg)
         return {"ok": True, "message": msg}

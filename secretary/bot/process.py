@@ -1,0 +1,137 @@
+"""Start and stop the Discord bot from the dashboard (Settings -> Discord bot), so nobody needs a command line.
+
+It runs this same app (`python -m secretary bot`) as its own process, so closing or restarting the dashboard leaves
+the bot running. Its process id is kept in data/discord-bot.json; Stop only closes a bot started here. A bot started
+in a terminal is seen through its database lock and left alone (the page says to close that window).
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from secretary.procutil import NO_WINDOW, detached_kwargs
+
+STATE_NAME = "discord-bot.json"
+LOG_NAME = "discord-bot.log"
+
+
+def _state_path(settings: Any) -> Path:
+    return Path(settings.db_path).parent / STATE_NAME
+
+
+def _read_state(settings: Any) -> dict[str, Any]:
+    try:
+        return json.loads(_state_path(settings).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _alive(pid: int) -> bool:
+    from secretary.llm.server import _alive as alive
+
+    return alive(pid)
+
+
+def _lock_held(settings: Any) -> bool:
+    """True when some bot holds this database's bot lock (one started here or in a terminal)."""
+    from secretary.store.instance_lock import DatabaseInUse, acquire_db_lock
+
+    try:
+        lock = acquire_db_lock(settings.db_path, role="bot")
+    except DatabaseInUse:
+        return True
+    except OSError:
+        return False
+    lock.release()
+    return False
+
+
+def missing(settings: Any) -> list[str]:
+    out = []
+    if not str(getattr(settings, "discord_bot_token", "") or "").strip():
+        out.append("the Discord bot token (setup, step Discord)")
+    return out
+
+
+def status(settings: Any, *, alive: Callable[[int], bool] = _alive,
+           lock_held: Callable[[Any], bool] = _lock_held) -> dict[str, Any]:
+    state = _read_state(settings)
+    pid = int(state.get("pid") or 0)
+    mine = bool(pid) and alive(pid)
+    running = mine or lock_held(settings)
+    need = missing(settings)
+    if running and mine:
+        msg = "The Discord bot is running. It keeps running when you close the dashboard."
+    elif running:
+        msg = "A Discord bot is running, started outside the dashboard (for example in a terminal). Close it there."
+    elif need:
+        msg = "The Discord bot is off. To start it here, add " + ", ".join(need) + "."
+    else:
+        msg = "The Discord bot is off. Press Start to run it."
+    return {"running": running, "started_here": mine, "can_start": not running and not need, "missing": need,
+            "message": msg, "log": str(_state_path(settings).parent / LOG_NAME) if state else None}
+
+
+def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive: Callable[[int], bool] = _alive,
+          lock_held: Callable[[Any], bool] = _lock_held, python: str | None = None) -> tuple[int, str]:
+    st = status(settings, alive=alive, lock_held=lock_held)
+    if st["running"]:
+        return 1, "The Discord bot is already running."
+    if st["missing"]:
+        return 1, "Add " + ", ".join(st["missing"]) + " first."
+    exe = python or sys.executable
+    if os.name == "nt" and exe.lower().endswith("python.exe"):
+        quiet = exe[:-len("python.exe")] + "pythonw.exe"  # no console window for the bot
+        if Path(quiet).is_file():
+            exe = quiet
+    path = _state_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    args = [exe, "-m", "secretary", "bot"]
+    root = str(Path(__file__).resolve().parents[2])  # the app folder, where .env lives
+    log = open(path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
+    try:
+        try:  # its own process: closing the dashboard leaves the bot running (Stop closes it)
+            proc = popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=root,
+                         close_fds=True, **detached_kwargs())
+        except OSError:
+            proc = popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=root,
+                         close_fds=True, **detached_kwargs(breakaway=False))
+    finally:
+        log.close()
+    path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0),
+                                "started": datetime.now().astimezone().isoformat(timespec="seconds")}),
+                    encoding="utf-8")
+    return 0, "Starting the Discord bot. It is ready when it answers a DM (about 10 seconds)."
+
+
+def stop(settings: Any, *, alive: Callable[[int], bool] = _alive, kill: Callable[[int], None] | None = None,
+         lock_held: Callable[[Any], bool] = _lock_held, wait_s: float = 10.0,
+         sleep: Callable[[float], None] = time.sleep) -> tuple[int, str]:
+    state = _read_state(settings)
+    pid = int(state.get("pid") or 0)
+    if not pid or not alive(pid):
+        _state_path(settings).unlink(missing_ok=True)
+        if lock_held(settings):
+            return 1, "This Discord bot was not started from the dashboard. Close the window it runs in."
+        return 0, "The Discord bot is not running."
+    try:
+        if kill is not None:
+            kill(pid)
+        elif os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=20, **NO_WINDOW)
+        else:
+            os.kill(pid, 15)
+    except (OSError, subprocess.SubprocessError):
+        return 1, "Could not stop the Discord bot. Close it in Task Manager (python)."
+    waited = 0.0
+    while alive(pid) and waited < wait_s:
+        sleep(0.5)
+        waited += 0.5
+    _state_path(settings).unlink(missing_ok=True)
+    return 0, "Stopped the Discord bot."

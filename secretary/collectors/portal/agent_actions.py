@@ -68,8 +68,9 @@ _T2_FORCE_RE = re.compile(
 _T0_BUTTON_RE = re.compile(
     r"\b(next|prev|previous|more|load\s*more|show\s*more|expand|collapse|view|details?|open|search|"
     r"find|filter|sort|refresh|reset\s*filter|page\s*\d+|go|apply\s*filter|close|dismiss|back|all|"
-    r"academic|semester|term|gpa|grade|credit|timetable|schedule|course|timeslot|"
-    r"announcement|notice|deadline|calendar)\b|"
+    r"academic|semesters?|terms?|gpa|grades?|credits?|timetables?|schedules?|courses?|timeslots?|"
+    r"announcements?|notices?|deadlines?|calendars?|dashboard|home|menu|modules?|assignments?|"
+    r"activity\s*stream|organi[sz]ations?|tools|syllabus|content)\b|"
     r"下一頁|下一页|上一頁|上一页|展開|展开|收起|搜尋|搜索|查詢|查询|篩選|筛选|查看|詳情|详情|"
     r"返回|全部|學期|学期|成績|成绩|學分|学分|時間表|时间表|課程|课程|公告|通告",
     re.I,

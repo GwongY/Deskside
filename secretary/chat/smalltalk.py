@@ -23,6 +23,7 @@ from secretary.safety.untrusted import UNTRUSTED_RULES, detect_canary_leak, inje
 
 MAX_CHARS = 280  # GeneralHelpIntent.clarification_prompt max_length
 
+_CJK = re.compile(r"[\u3400-\u9fff]")
 _DIGIT = re.compile(r"\d|[〇一二三四五六七八九十百千萬万]+\s*(?:月|日|號|号|點|点|蚊|元)")
 _FORBIDDEN = re.compile(r"https?://|www\.|@|`|<<<|>>>|‹‹‹|›››|\bUNTRUSTED\b", re.IGNORECASE)
 # The model must not pretend it did something: no executor is reachable from this path.
@@ -105,4 +106,9 @@ def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"]) -> st
         text = " ".join(str(out.reply).split())
     except Exception:  # noqa: BLE001 - the fixed help text is shown instead
         return None
-    return text if safe_reply(text, canary) else None
+    if not safe_reply(text, canary):
+        return None
+    cjk = len(_CJK.findall(text))
+    if (lang == "en" and cjk) or (lang == "zh-HK" and not cjk):
+        return None  # the model answered in the other language: the fixed text in the owner's language instead
+    return text

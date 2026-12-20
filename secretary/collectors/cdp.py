@@ -214,6 +214,9 @@ _CONTROL_RE = re.compile(r"<(a|button)\b[^>]*>([\s\S]*?)</\1>|<input\b[^>]*\bval
                          re.IGNORECASE)
 _SIGNOUT_RE = re.compile(r"\b(?:log\s*-?\s*out|logout|sign\s*-?\s*out|signout|log\s*off)\b|登出|登出系統|退出登入",
                          re.IGNORECASE)
+# marks a page shows only to a signed-in user (Canvas: the Account link in the global nav, the user's id in ENV)
+_ACCOUNT_MARK_RE = re.compile(r"\bid\s*=\s*[\"']global_nav_profile_link[\"']|[\"']current_user_id[\"']\s*:\s*[\"']?\d+|"
+                              r"href\s*=\s*[\"'][^\"']*/logout[\"']", re.IGNORECASE)
 _SIGNIN_WORD_RE = re.compile(r"\b(?:log\s*-?\s*in|login|sign\s*-?\s*in|signin|netid)\b|登入|登錄|登录", re.IGNORECASE)
 
 
@@ -230,6 +233,8 @@ def page_signin_verdict(url: str, title: str = "", html: str | None = None, *, s
     controls = " ".join(_TAG_RE.sub(" ", (m.group(2) or m.group(3) or "")) for m in _CONTROL_RE.finditer(clean))
     if _SIGNOUT_RE.search(controls) or _SIGNOUT_RE.search(_TAG_RE.sub(" ", clean)[:200_000]):
         return "signed_in"
+    if _ACCOUNT_MARK_RE.search(html[:600_000]):
+        return "signed_in"  # Canvas keeps Log out inside the Account tray; its page names the signed-in user
     if _SIGNIN_WORD_RE.search(controls):
         return "signed_out"
     return "unknown"
