@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -74,9 +75,87 @@ def chrome_args(chrome: Path, profile_dir: Path, port: int) -> list[str]:
     ]
 
 
+def profile_in_use(profile: Path) -> bool:
+    """True when a Chrome process already holds this profile folder (Chrome's own lock file is there)."""
+    return (profile / "lockfile").exists() or os.path.lexists(profile / "SingletonLock")
+
+
+def devtools_port(profile: Path) -> int | None:
+    """The debugging port Chrome wrote into the profile the last time it opened one (DevToolsActivePort)."""
+    try:
+        first = (profile / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    return int(first) if first.isdigit() else None
+
+
+def agent_chrome_pids(profile: Path, *, run: Callable[..., Any] = subprocess.run) -> list[int]:
+    """The Chrome processes that use the agent profile folder (never your everyday Chrome, which uses another)."""
+    want = str(profile.resolve()).lower().rstrip("\\/")
+    pids: list[int] = []
+    try:
+        if os.name == "nt":
+            out = run(["powershell", "-NoProfile", "-Command",
+                       "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'chrome.exe' } | "
+                       "ForEach-Object { [string]$_.ProcessId + [char]9 + $_.CommandLine }"],
+                      capture_output=True, text=True, timeout=20, **NO_WINDOW).stdout or ""
+        else:
+            out = run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=20, **NO_WINDOW).stdout or ""
+            out = "\n".join("\t".join(line.strip().split(None, 1)) for line in out.splitlines() if line.strip())
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in out.splitlines():
+        pid, _, cmd = line.partition("\t")
+        low = cmd.lower().replace('"', "")
+        if pid.strip().isdigit() and "--user-data-dir=" in low:
+            used = low.split("--user-data-dir=", 1)[1].split(" --", 1)[0].strip().rstrip("\\/")
+            if used == want:
+                pids.append(int(pid.strip()))
+    return pids
+
+
+def close_agent_chrome(settings: Any, *, run: Callable[..., Any] = subprocess.run,
+                       kill: Callable[[int], None] | None = None) -> int:
+    """Close every window of the Agent Chrome (only the processes on its own profile). Returns how many."""
+    pids = agent_chrome_pids(Path(settings.chrome_profile_dir), run=run)
+    for pid in pids:
+        try:
+            if kill is not None:
+                kill(pid)
+            elif os.name == "nt":
+                run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=20, **NO_WINDOW)
+            else:
+                os.kill(pid, 15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return len(pids)
+
+
+def why_no_port(profile: Path, port: int, *, exited: bool) -> tuple[str, str]:
+    """(problem code, plain message) when Chrome started but the agent connection never opened."""
+    other = devtools_port(profile)
+    if profile_in_use(profile):
+        msg = ("An Agent Chrome window is already open without the agent connection, so the new one handed over to "
+               "it and closed. Close every Agent Chrome window (and its icon by the clock), or press "
+               "\"Close and restart\", then start it again.")
+        if other and other != port:
+            msg = (f"An Agent Chrome window is already open, but on port {other}, not {port}. Press \"Close and "
+                   "restart\", or set CHROME_CDP_URL to that port.")
+        return "profile_in_use", msg
+    if exited:
+        return "exited", ("Chrome closed straight away and the agent connection did not open. This usually means "
+                          "another Chrome window was still closing; wait a few seconds and press Start again.")
+    return "slow", (f"Chrome started but the agent connection (port {port}) is not open yet. Wait a few seconds "
+                    "and check again.")
+
+
 def launch(settings: Any, *, tcp_probe: Callable[[str, int], bool],
-           popen: Callable[..., Any] = subprocess.Popen) -> tuple[int, str]:
-    """Start the agent Chrome unless it is already running. Returns (exit code, message)."""
+           popen: Callable[..., Any] = subprocess.Popen, wait_s: float = 12.0,
+           sleep: Callable[[float], None] = time.sleep,
+           pids_fn: Callable[[Path], list[int]] | None = None) -> tuple[int, str]:
+    """Start the agent Chrome unless it is already running, then wait until its agent connection is open.
+    Returns (exit code, message)."""
+    pids_fn = pids_fn or agent_chrome_pids
     port = cdp_port(settings.chrome_cdp_url)
     if tcp_probe("127.0.0.1", port):
         return 0, f"The agent Chrome is already running (port {port})."
@@ -87,14 +166,64 @@ def launch(settings: Any, *, tcp_probe: Callable[[str, int], bool],
     profile = Path(settings.chrome_profile_dir)
     first_time = not profile.exists()
     profile.mkdir(parents=True, exist_ok=True)
-    popen(chrome_args(chrome, profile, port), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-          stderr=subprocess.DEVNULL, close_fds=True, **NO_WINDOW)
+    if profile_in_use(profile):
+        if pids_fn(profile):  # a window on this profile is open without the agent connection
+            _code, msg = why_no_port(profile, port, exited=True)
+            return 1, msg
+        for stale in ("lockfile", "SingletonLock"):  # left behind by a crash: Chrome would start fine anyway
+            try:
+                (profile / stale).unlink()
+            except OSError:
+                pass
+    proc = popen(chrome_args(chrome, profile, port), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL, close_fds=True, **NO_WINDOW)
+    waited, exited = 0.0, False
+    while not tcp_probe("127.0.0.1", port):
+        if waited >= wait_s:
+            _code, msg = why_no_port(profile, port, exited=exited)
+            return 1, msg
+        poll = getattr(proc, "poll", None)
+        exited = exited or (poll is not None and poll() is not None)
+        sleep(0.5)
+        waited += 0.5
     msg = f"Started the agent Chrome (port {port}, profile {profile.resolve()})."
     if first_time:
         msg += ("\nFirst time: sign in to Canvas, Blackboard and Outlook in that window yourself, and "
                 "choose 'Yes' when Microsoft asks 'Stay signed in?'. After that it stays signed in "
-                "when Chrome or the PC restarts, as long as you start it with `secretary chrome`.")
+                "when Chrome or the PC restarts, as long as you start it the same way (Settings -> Agent Chrome).")
     return 0, msg
+
+
+def status(settings: Any, *, tcp_probe: Callable[[str, int], bool]) -> dict[str, Any]:
+    """What the Settings page shows: is the Agent Chrome up, and if not, why."""
+    port = cdp_port(settings.chrome_cdp_url)
+    profile = Path(settings.chrome_profile_dir)
+    running = bool(tcp_probe("127.0.0.1", port))
+    folder = startup_folder()
+    out: dict[str, Any] = {"running": running, "port": port, "profile": str(profile.resolve()),
+                           "chrome_found": find_chrome(settings.chrome_path) is not None,
+                           "autostart": (folder / AUTOSTART_NAME).exists() if folder else None,
+                           "problem": None, "message": ""}
+    if running:
+        out["message"] = f"Agent Chrome is open and connected (port {port})."
+    elif not out["chrome_found"]:
+        out.update(problem="no_chrome", message="Chrome was not found. Install Google Chrome, or set CHROME_PATH.")
+    elif profile.exists() and profile_in_use(profile):
+        out["problem"], out["message"] = why_no_port(profile, port, exited=True)
+    else:
+        out.update(problem="not_running", message="Agent Chrome is not open. Press Start to open it.")
+    return out
+
+
+def restart(settings: Any, *, tcp_probe: Callable[[str, int], bool], **kw: Any) -> tuple[int, str]:
+    """Close the Agent Chrome windows (its own profile only) and start it again with the agent connection."""
+    closed = close_agent_chrome(settings)
+    for _ in range(20):  # give Chrome a moment to let go of the profile
+        if not profile_in_use(Path(settings.chrome_profile_dir)):
+            break
+        time.sleep(0.25)
+    code, msg = launch(settings, tcp_probe=tcp_probe, **kw)
+    return code, (f"Closed {closed} Agent Chrome process{'es' if closed != 1 else ''}. " if closed else "") + msg
 
 
 def startup_folder(env: dict[str, str] | None = None) -> Path | None:

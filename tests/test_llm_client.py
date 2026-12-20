@@ -192,3 +192,32 @@ def test_falls_back_to_json_object_when_schema_grammar_is_unsupported():
     res = call(_client(handler))
     assert res == Echo(answer="fallback", n=2)
     assert seen_formats == ["json_schema", "json_object"]
+
+
+def test_model_server_off_fails_fast_and_is_remembered():
+    """Bosco's PC: with nothing on 127.0.0.1:8080 a chat took ~9 s (two slow refusals and a 5 s wait)."""
+    import time as _time
+
+    from secretary.llm.client import ModelOfflineError
+
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        raise httpx.ConnectError("refused")
+
+    c = LLMClient("http://127.0.0.1:1234/v1", "m", retry_wait_s=5, transport=httpx.MockTransport(handler))
+    t0 = _time.perf_counter()
+    with pytest.raises(ModelOfflineError):
+        call(c)
+    assert _time.perf_counter() - t0 < 1.5 and len(calls) == 2  # one quick second try, no 5 s wait
+    assert c.offline()
+    t0 = _time.perf_counter()
+    with pytest.raises(httpx.ConnectError):  # still a ConnectError for callers that catch the network kind
+        call(c)
+    assert _time.perf_counter() - t0 < 0.05 and len(calls) == 2  # remembered: no new connection attempt
+
+
+def test_local_connect_timeout_is_short():
+    c = LLMClient("http://127.0.0.1:1234/v1", "m", timeout_s=300)
+    assert c._http.timeout.connect <= 2 and c._http.timeout.read == 300

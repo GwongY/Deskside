@@ -88,7 +88,7 @@ def sections(conn: sqlite3.Connection, settings: Settings, vault: Any | None = N
             details = _mask_view(vault)
         except Exception:  # noqa: BLE001 - a locked or missing vault shows no rows
             details = []
-    sites = [{"name": s["name"], "kind": s["kind"], "enabled": bool(s["enabled"])} for s in repo.list_sites(conn)]
+    sites = [{"name": s.name, "kind": s.kind, "enabled": bool(s.enabled)} for s in repo.list_sites(conn)]
     return {
         "profile": [{"key": k, "value": _mask_profile(k, v), "masked": k in MASKED_PROFILE}
                     for k, v in sorted(profile.items())],

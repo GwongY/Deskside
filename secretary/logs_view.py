@@ -23,7 +23,7 @@ _ERROR_EVENTS_EXTRA = {"session_expired", "cdp_error", "gmail_error", "decoy_err
 _SITE_STATUS_WHY = {
     "ok": "it read fine",
     "partial": "it read some parts; others failed",
-    "signed_out": "you were signed out. Open the site in the agent Chrome and sign in yourself, then collect again",
+    "signed_out": "you were signed out. Say \"open sign in for <site>\", sign in yourself in Agent Chrome, then say \"done\"",
     "chrome_closed": "the agent Chrome was not open. Start it and collect again",
     "error": "it hit an error",
     "not_built": "the reader for this kind of site is not built yet",

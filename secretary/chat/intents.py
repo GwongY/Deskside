@@ -549,6 +549,19 @@ class ShowBrowserStepIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class SignInHandbackIntent(_StrictBase):
+    """The sign-in hand-off: when a site needs the owner to sign in, the agent pauses with a sign-in card.
+    "open sign in" brings the sign-in page up in Agent Chrome, the owner signs in there by hand (the agent never
+    types a password or a code), "done" / "I've signed in" hands back and the agent checks before it carries on,
+    "cancel sign in" drops it. Built only by `detect_signin_handback` from the owner's own words."""
+
+    intent: Literal["sign_in_handback"] = "sign_in_handback"
+    action: Literal["open", "done", "cancel"] = "done"
+    site: str | None = Field(default=None, max_length=80)
+    bare: bool = False  # "done" / "cancel" alone: only a hand-back while a sign-in waits
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 # --- T2S / One Owner-Approved Email ------------------------------------------
 
 
@@ -638,6 +651,7 @@ IntentUnion = Annotated[
     | ReplayRecipeIntent
     | RunPortalGoalIntent
     | ShowBrowserStepIntent
+    | SignInHandbackIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -709,6 +723,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "replay_recipe": IntentTier.T1_STATE,
     "run_portal_goal": IntentTier.T0_READ,
     "show_browser_step": IntentTier.T0_READ,
+    "sign_in_handback": IntentTier.T0_READ,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -775,12 +790,14 @@ _T3_RULES: list[tuple[re.Pattern[str], _T3Action, str]] = [
     (
         re.compile(_EN_LEAD + r"(?:log\s*in|sign\s*in|enter\s+my\s+password)\b", re.IGNORECASE),
         "credential_login",
-        "The agent never types passwords or logs in automatically (T3).",
+        "The agent never types passwords or logs in for you (T3). Say \"open sign in for <site>\" and I open "
+        "the sign-in page in Agent Chrome; you sign in there yourself, then reply \"done\".",
     ),
     (
         re.compile(_ZH_LEAD + r"(?:登入|登录|login|log\s*in)|(?:幫|帮|替)我輸入密碼", re.IGNORECASE),
         "credential_login",
-        "The agent never types passwords or logs in automatically (T3).",
+        "The agent never types passwords or logs in for you (T3). Say \"open sign in for <site>\" and I open "
+        "the sign-in page in Agent Chrome; you sign in there yourself, then reply \"done\".",
     ),
 ]
 
@@ -1449,6 +1466,49 @@ def detect_browser_step_request(text: str) -> ShowBrowserStepIntent | None:
         return None
     lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
     return ShowBrowserStepIntent(reply_language=lang)
+
+
+_SIGNIN_DONE_RE = re.compile(
+    r"^\s*(?:ok(?:ay)?[,!\s]+)?(?:i(?:'ve|\s+have|'m|\s+am)\s+|all\s+)?(?:(?:signed|logged)\s+in|done\s+(?:signing|logging)\s+in"
+    r"|(?:sign|log)[\s-]?in\s+(?:is\s+)?done)(?:\s+now)?\s*[.!]*\s*$|"
+    r"^\s*(?:我)?(?:已經|已)?登入(?:咗|了|好咗|完成)\s*[。!！]*\s*$|^\s*我已經?登入\s*$",
+    re.IGNORECASE,
+)
+_SIGNIN_BARE_DONE_RE = re.compile(r"^\s*(?:ok(?:ay)?[,!\s]*)?(?:done|finished|ready|搞掂|好咗|完成)\s*[.!。！]*\s*$", re.IGNORECASE)
+_SIGNIN_OPEN_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:open|show|bring\s+up)\s+(?:the\s+|my\s+)?(?:sign[\s-]?in|log[\s-]?in)(?:\s+page)?"
+    r"(?:\s+(?:for|to|on)\s+(?P<site>.{1,60}?))?\s*[.!]*\s*$|"
+    r"^\s*(?:please\s+)?open\s+(?P<site2>.{1,60}?)\s+(?:so\s+i\s+can\s+(?:sign|log)\s+in|(?:sign|log)[\s-]?in(?:\s+page)?)\s*[.!]*\s*$|"
+    r"^\s*let\s+me\s+(?:sign|log)\s+in(?:\s+(?:to|on)\s+(?P<site3>.{1,60}?))?\s*[.!]*\s*$|"
+    r"^\s*(?:打開|開)(?P<site4>.{0,30}?)登入(?:頁|頁面)?\s*$",
+    re.IGNORECASE,
+)
+_SIGNIN_CANCEL_RE = re.compile(r"^\s*(?:cancel|stop|skip)\s+(?:the\s+)?(?:sign[\s-]?in|log[\s-]?in)\s*[.!]*\s*$|"
+                               r"^\s*(?:取消|唔使)登入\s*$", re.IGNORECASE)
+_SIGNIN_BARE_CANCEL_RE = re.compile(r"^\s*(?:cancel|never\s*mind|取消)\s*[.!。！]*\s*$", re.IGNORECASE)
+
+
+def detect_signin_handback(text: str) -> SignInHandbackIntent | None:
+    """Sign-in hand-off words, from the owner's own message only. Bare "done" / "cancel" are marked `bare`: the
+    chat service uses them only while a sign-in card is waiting."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 120:
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
+    m = _SIGNIN_OPEN_RE.match(raw)
+    if m:
+        site = next((g for g in (m.group("site"), m.group("site2"), m.group("site3"), m.group("site4")) if g), None)
+        site = (site or "").strip().strip("'\"") or None
+        return SignInHandbackIntent(action="open", site=site, reply_language=lang)
+    if _SIGNIN_DONE_RE.match(raw):
+        return SignInHandbackIntent(action="done", reply_language=lang)
+    if _SIGNIN_CANCEL_RE.match(raw):
+        return SignInHandbackIntent(action="cancel", reply_language=lang)
+    if _SIGNIN_BARE_DONE_RE.match(raw):
+        return SignInHandbackIntent(action="done", bare=True, reply_language=lang)
+    if _SIGNIN_BARE_CANCEL_RE.match(raw):
+        return SignInHandbackIntent(action="cancel", bare=True, reply_language=lang)
+    return None
 
 
 def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:

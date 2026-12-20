@@ -144,7 +144,8 @@ def describe_add(site: Site) -> str:
     if site.signin_hosts:
         lines.append(f"Sign-in pages it recognises (never fills): {', '.join(site.signin_hosts)}")
     lines.append(f"Up to {site.page_budget} requests and {site.time_limit_s} s per run. "
-                 "It only reads pages: no typing, signing in or submitting.")
+                 "The scheduled reader only reads pages: no typing, signing in or submitting. "
+                 "Browsing it from chat asks your approval before any step that changes the site.")
     if site.kind in _NOT_READ_YET:
         lines.append(f"Note: {site.kind} sites are stored but not read yet (that reader is not built).")
     return "\n".join(lines)

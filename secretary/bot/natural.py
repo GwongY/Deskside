@@ -254,6 +254,56 @@ class ApprovalView(discord.ui.View):
             await out.followup(self.handler.settings, interaction, reply.text, allowed_mentions=NO_MENTIONS)
 
 
+class SignInView(discord.ui.View):
+    """The sign-in hand-off in Discord: open the sign-in page in Agent Chrome on the owner's PC, then "I've signed
+    in" hands back (the agent checks before it carries on), or Cancel. Owner-only; nothing is typed for him."""
+
+    def __init__(self, handler: "NaturalChat", payload: dict[str, Any], lang: str) -> None:
+        from secretary.chat.service import SIGNIN_TTL_S
+
+        super().__init__(timeout=SIGNIN_TTL_S)
+        self.handler, self.sid, self.lang = handler, str(payload.get("id") or ""), lang
+        self.done_text = str(payload.get("done_text") or "I've signed in")
+        self.cancel_text = str(payload.get("cancel_text") or "cancel sign in")
+        for label, style, cb in ((str(payload.get("open_label") or "Open sign-in page"), discord.ButtonStyle.primary,
+                                  self.on_open),
+                                 (str(payload.get("done_label") or "I've signed in"), discord.ButtonStyle.success,
+                                  self.on_done),
+                                 (str(payload.get("cancel_label") or "Cancel"), discord.ButtonStyle.secondary,
+                                  self.on_cancel)):
+            b = discord.ui.Button(label=label[:80], style=style)
+            b.callback = cb  # type: ignore[method-assign]
+            self.add_item(b)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if commands.is_owner(interaction.user.id, self.handler.settings):
+            return True
+        await out.reply(self.handler.settings, interaction, "Not authorised.", fixed=True, ephemeral=True)
+        return False
+
+    async def on_open(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        res = await asyncio.to_thread(self.handler.chat.open_signin, self.sid)
+        await out.followup(self.handler.settings, interaction, defang(str(res.get("message") or "")),
+                           allowed_mentions=NO_MENTIONS)
+
+    async def _say(self, interaction: discord.Interaction, text: str) -> None:
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
+        await interaction.response.edit_message(view=self)
+        reply = await self.handler.respond(text)  # the same words the owner could type
+        kw: dict[str, Any] = {"allowed_mentions": NO_MENTIONS}
+        if reply.view is not None:
+            kw["view"] = reply.view
+        await out.followup(self.handler.settings, interaction, reply.text, **kw)
+
+    async def on_done(self, interaction: discord.Interaction) -> None:
+        await self._say(interaction, self.done_text)
+
+    async def on_cancel(self, interaction: discord.Interaction) -> None:
+        await self._say(interaction, self.cancel_text)
+
+
 def outcome_reply(outcome: dict[str, Any]) -> Reply:
     """The .ics as a file, a draft as the code block cmd_draft already built, else the message."""
     # a draft is a code block the owner copies, so it is left byte-exact; everything else is defanged
@@ -387,5 +437,8 @@ class NaturalChat:
             if result.card_tool_name == "render_status_pill":  # the text itself holds titles: counts instead
                 return Reply(await asyncio.to_thread(self._minimal_counts, pill_action == "status"))
             return Reply(messages.fit_message(result.summary_text + " " + messages.OPEN_APP))
+        if result.card_tool_name == "render_signin_card":  # paused for the owner's own sign-in
+            return Reply(messages.fit_message(defang(result.summary_text)),
+                         view=SignInView(self, dict(result.card_payload), lang))
         text, ids = render_result(result, self.settings)
         return Reply(messages.fit_message(text), view=item_view(ids))

@@ -164,3 +164,68 @@ def connect_cdp(cdp_url: str = "http://127.0.0.1:9333") -> Generator[Browser, No
         raise
     except Exception as e:
         raise CDPConnectionError(f"Playwright error connecting to {cdp_url}: {e}") from e
+
+
+def _cdp_http_base(cdp_url: str) -> str | None:
+    """Only the agent Chrome on this PC: http://127.0.0.1:<port> (or localhost)."""
+    p = urlparse(cdp_url or "")
+    if p.scheme not in ("http", "https") or (p.hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return f"http://127.0.0.1:{p.port or 9333}"
+
+
+def open_tabs(cdp_url: str, *, transport=None) -> list[dict[str, str]]:  # noqa: ANN001
+    """The pages open in the agent Chrome (address and title only). Read only: lists, never opens or clicks."""
+    import httpx
+
+    base = _cdp_http_base(cdp_url)
+    if base is None:
+        return []
+    try:
+        with httpx.Client(timeout=httpx.Timeout(2.0, connect=1.5), transport=transport) as h:
+            data = h.get(f"{base}/json/list").json()
+    except (httpx.HTTPError, ValueError):
+        raise CDPConnectionError("agent Chrome not reachable") from None
+    return [{"url": str(t.get("url") or ""), "title": str(t.get("title") or "")}
+            for t in data if isinstance(t, dict) and t.get("type") == "page"]
+
+
+def open_new_tab(cdp_url: str, url: str, *, transport=None) -> None:  # noqa: ANN001
+    """Open one page in a new agent Chrome tab, for the owner to sign in there by hand. The caller checks the
+    address is one of the owner's own sites; nothing is typed or clicked."""
+    import httpx
+    from urllib.parse import quote
+
+    base = _cdp_http_base(cdp_url)
+    if base is None or not url.startswith("https://"):
+        raise CDPConnectionError("not an allowed address")
+    try:
+        with httpx.Client(timeout=httpx.Timeout(5.0, connect=1.5), transport=transport) as h:
+            r = h.put(f"{base}/json/new?{quote(url, safe=':/?&=#%')}")
+            if r.status_code == 405:  # older Chrome: GET
+                r = h.get(f"{base}/json/new?{quote(url, safe=':/?&=#%')}")
+            r.raise_for_status()
+    except httpx.HTTPError:
+        raise CDPConnectionError("agent Chrome not reachable") from None
+
+
+def site_signin_states(sites: Iterable, tabs: list[dict[str, str]]) -> list[dict]:  # noqa: ANN001
+    """For each enabled site: is an agent Chrome tab open on it, and does that tab look signed in?
+    Judged from the address and title only (no page is read, nothing is clicked)."""
+    out = []
+    for s in sites:
+        if not getattr(s, "enabled", True):
+            continue
+        own = [h for h in s.allowed_hosts if h]
+        state, where = "not_open", None
+        for t in reversed(tabs):
+            host = (urlparse(t["url"]).hostname or "").lower()
+            if host and any(host_matches(host, h) for h in own):
+                expired = is_session_expired(t["url"], t["title"], signin_hosts=s.signin_hosts, site_hosts=own)
+                state, where = ("signed_out" if expired else "signed_in"), host
+                break
+            if host and any(host_matches(host, h) for h in s.signin_hosts if h):
+                state, where = "signing_in", host
+        out.append({"name": s.name, "kind": s.kind, "state": state, "host": where,
+                    "last_status": s.last_status, "last_run": s.last_run})
+    return out

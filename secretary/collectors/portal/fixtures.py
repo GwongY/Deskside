@@ -223,7 +223,7 @@ def capture_open_tab(settings, *, name: str, redact: str | None = None, scramble
     except CaptureError:
         raise
     except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused
-        raise CaptureError(f"Could not reach Agent Chrome ({type(exc).__name__}). Start it (port 9333) and try "
+        raise CaptureError(f"Could not reach Agent Chrome ({type(exc).__name__}). Start it in Settings -> Agent Chrome and try "
                            "again.") from None
     return {"name": folder.name, "folder": str(folder), "meta": meta, "report": check_capture(folder)}
 
