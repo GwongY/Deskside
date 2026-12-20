@@ -67,8 +67,51 @@ def test_run_job_with_a_fake_model(monkeypatch, tmp_path):
     assert out["date_f1"] == 100.0 and out["records"] == 1
 
 
+def test_run_job_applies_schema_defaults_for_omitted_optional_fields(monkeypatch):
+    omitted = {"items": [{"title": "ABCT2326 lab report", "due_date": "2026-10-20", "course_code": "ABCT2326",
+                          "evidence_quote": "lab report is due on 20 Oct 2026"}]}
+    rec = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": USER},
+                        {"role": "assistant", "content": json.dumps(GOLD)}]}
+    monkeypatch.setattr(eb, "ask", lambda cfg, job, msgs: json.dumps(omitted))
+    out = eb.run_job({"name": "fake", "model_id": "m", "base_url": "http://127.0.0.1:1/v1"}, "deadline", [rec],
+                     progress=lambda *_: None)
+    assert out["date_f1"] == 100.0 and out["json_valid"] == 100.0
+
 def test_models_list_has_pack_of_pups_and_loopback_only():
     models = json.loads((ROOT / "eval" / "models.json").read_text(encoding="utf-8"))
     assert any("Pack of Pups" in m["name"] for m in models)
     for m in models:
         assert eb._loopback(m["base_url"])
+
+
+def test_classify_deadline_miss_detects_type_mismatch_and_tags():
+    # Exact match -> None
+    assert eb.classify_deadline_miss(GOLD, GOLD, USER, model="m", index=1) is None
+    # Same date, different type (scorer problem!)
+    diff_type = {"items": [{"type": "event", "due_date": "2026-10-20", "title": "ABCT2326 lab report"}]}
+    m = eb.classify_deadline_miss(GOLD, diff_type, USER, model="m", index=2)
+    assert m is not None
+    assert m["date_only_matches"] == [{"date": "2026-10-20", "gold_type": "deadline", "pred_type": "event"}]
+    assert "type_mismatch" in m["tags"]
+    assert "wrong_date" not in m["tags"]
+    # Cantonese relative date + no year + multi-deadline
+    canto_user = "<<<UNTRUSTED-ab source=outlook>>>\n下星期五交功課，下禮拜一開會。\n<<<END-UNTRUSTED-ab>>>"
+    multi_gold = {"items": [{"type": "deadline", "due_date": "2026-11-27"}, {"type": "event", "due_date": "2026-11-30"}]}
+    got_one = {"items": [{"type": "deadline", "due_date": "2026-11-28"}]}
+    m2 = eb.classify_deadline_miss(multi_gold, got_one, canto_user, model="m", index=3)
+    assert m2 is not None
+    for tag in ("cantonese_relative_date", "no_year_in_mail", "multi_deadline", "wrong_date", "missing_item"):
+        assert tag in m2["tags"]
+
+
+def test_run_job_collects_misses_when_requested(monkeypatch):
+    rec = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": USER},
+                        {"role": "assistant", "content": json.dumps(GOLD)}]}
+    wrong = {"items": [{"type": "event", "title": "ABCT2326 lab report", "due_date": "2026-10-20",
+                        "evidence_quote": "lab report is due on 20 Oct 2026"}]}
+    monkeypatch.setattr(eb, "ask", lambda cfg, job, msgs: json.dumps(wrong))
+    misses = []
+    out = eb.run_job({"name": "fake", "model_id": "m", "base_url": "http://127.0.0.1:1/v1"}, "deadline", [rec],
+                     progress=lambda *_: None, misses_out=misses)
+    assert out["date_f1"] == 0.0 and out["date_only_f1"] == 100.0
+    assert len(misses) == 1 and misses[0]["tags"] == ["type_mismatch"]

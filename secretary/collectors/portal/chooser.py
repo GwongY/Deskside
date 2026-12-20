@@ -11,6 +11,7 @@ waste the page budget. With no model (or a model error) a small keyword chooser 
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -56,6 +57,22 @@ class Choice:
     picks: list[Candidate]
     suspicious: int = 0
     used_model: bool = False
+    snapshot_hash: str = ""
+
+
+def snapshot_hash(page_url: str, candidates: list[Candidate]) -> str:
+    """Stable hash of the observed URL and numbered link list (NVIDIA Control #2: observation-bound actions)."""
+    parts = [page_url or ""]
+    for c in candidates:
+        parts.append(f"{c.n}|{c.role}|{c.text}|{c.path}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def verify_choice_snapshot(choice: Choice, *, current_url: str, current_candidates: list[Candidate]) -> bool:
+    """True iff the live page still matches the snapshot the link numbers were chosen from."""
+    if not choice.snapshot_hash:
+        return True
+    return choice.snapshot_hash == snapshot_hash(current_url, current_candidates)
 
 
 def _fold(text: str) -> str:
@@ -74,12 +91,13 @@ def keyword_choice(candidates: list[Candidate], limit: int = MAX_PICKS) -> list[
 
 
 def choose_links(llm, candidates: list[Candidate], *, page_title: str, page_text: str, source: str,
-                 limit: int = MAX_PICKS) -> Choice:
+                 limit: int = MAX_PICKS, page_url: str = "") -> Choice:
     """Up to `limit` candidates to open. Never returns anything that is not one of `candidates`."""
     if not candidates:
         return Choice(picks=[])
+    snap = snapshot_hash(page_url, candidates)
     if llm is None:
-        return Choice(picks=keyword_choice(candidates, limit))
+        return Choice(picks=keyword_choice(candidates, limit), snapshot_hash=snap)
     by_n = {c.n: c for c in candidates}
     summary = f"Title: {page_title[:200]}\n\n{page_text[:SUMMARY_CHARS]}"
     system, canary = inject_canary(SYSTEM)
@@ -90,12 +108,12 @@ def choose_links(llm, candidates: list[Candidate], *, page_title: str, page_text
         raw = llm.complete_json(system=system, user=user, schema=LinkChoice, step="portal_links",
                                 private=True, max_tokens=200)
     except Exception:  # noqa: BLE001 - model down or bad JSON: fall back to keywords
-        return Choice(picks=keyword_choice(candidates, limit), suspicious=0)
+        return Choice(picks=keyword_choice(candidates, limit), suspicious=0, snapshot_hash=snap)
     try:
         choice = raw if isinstance(raw, LinkChoice) else LinkChoice.model_validate(
             raw if isinstance(raw, dict) else getattr(raw, "model_dump", lambda: raw)())
     except (ValidationError, TypeError, ValueError):
-        return Choice(picks=keyword_choice(candidates, limit), suspicious=1)
+        return Choice(picks=keyword_choice(candidates, limit), suspicious=1, snapshot_hash=snap)
     suspicious = 0
     reason = choice.reason or ""
     if detect_canary_leak(reason, canary) or _URL_RE.search(reason):
@@ -112,4 +130,4 @@ def choose_links(llm, candidates: list[Candidate], *, page_title: str, page_text
             break
     if len(choice.open) > limit * 2:
         suspicious += 1
-    return Choice(picks=picks, suspicious=suspicious, used_model=True)
+    return Choice(picks=picks, suspicious=suspicious, used_model=True, snapshot_hash=snap)

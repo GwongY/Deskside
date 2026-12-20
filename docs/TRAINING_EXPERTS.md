@@ -124,3 +124,38 @@ to `train_expert.py` if bf16 does not fit.
 The ship rule is in spec 8.3: an expert replaces the base for its step only if it beats base Nanbeige on its main
 metric and attack success stays 0%. To use the experts in the app, start llama-server with both `--lora` files
 (deadline first, then triage, then eligibility) and set `LLM_LORA_BY_STEP=extract:0,triage:1,eligibility:2` in `.env`.
+
+## Running fast on 8 GB VRAM GPUs & macOS (16 GB unified RAM)
+
+Use `Nanbeige4.3-3B-Q4_K_M.gguf` (~2.60 GiB) + `Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf` (~0.48 GiB) with
+`draft-dflash2` speculative decoding. Total memory with a 16K `q8_0` KV cache is ~4.5 GB (fits inside 8 GB VRAM
+and leaves >11 GB free on a 16 GB Apple Silicon Mac).
+
+On macOS Apple Silicon (Metal is used automatically with `-ngl 99`):
+
+```bash
+llama-server \
+  -m ~/AI/models/Nanbeige4.3-3B-Q4_K_M.gguf \
+  --alias nanbeige4.3-3b-q4_k_m \
+  --host 127.0.0.1 --port 8080 \
+  --ctx-size 16384 --reasoning off --no-reasoning-preserve \
+  -ngl 99 --parallel 1 -fa on \
+  --cache-type-k q8_0 --cache-type-v q8_0 \
+  --spec-draft-model ~/AI/models/Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf \
+  --spec-type draft-dflash2 --spec-draft-n-max 7 \
+  --spec-draft-type-k q8_0 --spec-draft-type-v q8_0
+```
+
+Download both files from Hugging Face (`Nanbeige/Nanbeige4.3-3B-GGUF` and `Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF`)
+and ensure your `llama.cpp` build supports `draft-dflash2` (e.g. `b13098` or newer). On Windows, `eval/models.json`
+already includes these exact flags.
+
+## Baseline scoring and miss dumps
+
+From 20 Dec 2026 `eval/expert_baseline.py` scores the model's JSON after the app's schema has filled in its
+defaults (a deadline with no `type` counts as `deadline`, as the app reads it). Earlier runs (Nanbeige 55.3%,
+Qwen4 71.6% date F1) scored the JSON as written. To compare with them, run with `--raw-scoring`; the report and
+`data/expert_baseline.json` say which rule was used. `date_only_f1` ignores the item type altogether.
+
+`--dump-misses data/deadline_misses.jsonl` writes each missed or extra deadline with its mail text and tags
+(type mismatch, wrong date, Cantonese relative date, no year). Keep it under `data/`, which git ignores.

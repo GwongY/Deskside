@@ -1,0 +1,417 @@
+"""Tiered, observation-bound browser action engine for generic website control.
+
+Instead of hardcoding one scraper per university page (GPA, credits, timeslots, announcements...),
+this module gives the agent a general set of safe, numbered interactive controls extracted from ANY
+page — links, tabs, menu items, pagination buttons, read-only dropdown filters (<select>), search
+inputs, and tables — while enforcing the repository's 4-tier permission model and NVIDIA NOCA's
+five out-of-model controls:
+
+- T0 (automatic): observe, scroll, extract_table, back, non-danger links/tabs/menus, read-only
+  filter dropdowns, and search/filter inputs.
+- T2 (exact-call approval card): general buttons or form inputs that may mutate state. The engine
+  pauses and emits an exact ApprovalRequest bound to the live URL and snapshot_hash.
+- T2 always (never automatic, even if other words look safe): submit, confirm, register, enrol,
+  accept, decline, swap, add / add to cart, join, book, apply, upload, send, save. The owner approves the
+  exact call; nothing in this group runs by itself.
+- T3 (hard-blocked, no executor): password/OTP/auth/payment fields, login/SSO, delete, drop,
+  withdraw, final submit / confirm registration, checkout, pay.
+
+Pure module: no Playwright import, no network, no LLM calls.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from html import unescape
+from html.parser import HTMLParser
+from typing import Any, Iterable, Literal
+from urllib.parse import urldefrag, urljoin
+
+from pydantic import BaseModel, ConfigDict
+
+from secretary.collectors.portal.capture import capture_html
+from secretary.collectors.portal.links import danger_hit
+from secretary.safety.untrusted import detect_injection, strip_hidden_content
+
+ControlKind = Literal["link", "tab", "menuitem", "treeitem", "button", "select", "input", "checkbox", "radio"]
+ActionKind = Literal["click", "select", "search", "scroll", "extract_table", "back", "ask_approval", "done", "blocked"]
+Tier = Literal["T0", "T2", "T3"]
+
+MAX_CONTROLS = 100
+MAX_LABEL_CHARS = 80
+MAX_VALUE_CHARS = 200
+MAX_OPTIONS = 60
+
+_T3_INPUT_TYPES = {"password", "file", "hidden"}
+_T3_FIELD_RE = re.compile(
+    r"\b(password|passwd|passcode|otp|2fa|mfa|pin|cvv|cvc|card\s*number|credit\s*card|bank\s*account|"
+    r"hkid|passport|secret|token|ssn)\b|密碼|密码|驗證碼|验证码|信用卡|銀行|银行|身份證|身份证",
+    re.I,
+)
+_T3_ACTION_RE = re.compile(
+    r"\b(sign\s*in|log\s*in|login|signin|sign\s*out|signout|log\s*out|logout|delete|remove|drop|"
+    r"withdraw|unenrol|unenroll|final\s*submit|confirm\s*(?:registration|submission|order|payment)|"
+    r"pay|payment|checkout|transfer|purchase|submit\s*(?:application|form|order|assignment))\b|"
+    r"登入|登录|登出|刪除|删除|退選|退选|付款|繳費|缴费|轉賬|转账|確認提交|确认提交|註銷|注销",
+    re.I,
+)
+# Never automatic, whatever kind of control or other words it has: these change something on the site
+# (sign up, add a course, accept an offer, send a form). They pause for an exact-call owner approval (T2).
+_T2_FORCE_RE = re.compile(
+    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|book|reserve|"
+    r"upload|send|save)\b|"
+    r"提交|確認|确认|註冊|注册|報名|报名|選課|选课|加入|預約|预约|申請|申请|上載|上传",
+    re.I,
+)
+_T0_BUTTON_RE = re.compile(
+    r"\b(next|prev|previous|more|load\s*more|show\s*more|expand|collapse|view|details?|open|search|"
+    r"find|filter|sort|refresh|reset\s*filter|page\s*\d+|go|apply\s*filter|close|dismiss|back|all|"
+    r"academic|semester|term|gpa|grade|credit|timetable|schedule|course|timeslot|"
+    r"announcement|notice|deadline|calendar)\b|"
+    r"下一頁|下一页|上一頁|上一页|展開|展开|收起|搜尋|搜索|查詢|查询|篩選|筛选|查看|詳情|详情|"
+    r"返回|全部|學期|学期|成績|成绩|學分|学分|時間表|时间表|課程|课程|公告|通告",
+    re.I,
+)
+_T0_INPUT_RE = re.compile(
+    r"\b(search|query|keyword|filter|course|subject|code|term|semester|year|dept|department|find|q)\b|"
+    r"搜尋|搜索|查詢|查询|關鍵字|关键字|篩選|筛选|科目|課程|课程|學期|学期",
+    re.I,
+)
+_WS = re.compile(r"[ \t\r\f\v\xa0]+")
+
+
+def _fold(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text or "").casefold().split())
+
+
+def _clean(text: str) -> str:
+    return _WS.sub(" ", unescape(text or "")).strip()
+
+
+@dataclass(frozen=True)
+class InteractiveControl:
+    """One visible, numbered interactive control extracted from a page."""
+
+    n: int
+    kind: ControlKind
+    label: str
+    url: str | None = None
+    tag: str = ""
+    type_attr: str = ""
+    name: str = ""
+    value: str = ""
+    options: tuple[str, ...] = ()
+    in_form: bool = False
+    frame_url: str = ""
+    tier: Tier = "T0"
+    block_reason: str = ""
+
+
+@dataclass
+class PageObservation:
+    """Fresh, snapshot-hashed view of a web page for observation-bound actions."""
+
+    url: str
+    title: str = ""
+    text: str = ""
+    tables: list[list[list[str]]] = field(default_factory=list)
+    controls: list[InteractiveControl] = field(default_factory=list)
+    has_password: bool = False
+    hidden_attack: bool = False
+    snapshot_hash: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.snapshot_hash:
+            self.snapshot_hash = compute_observation_hash(self.url, self.controls, self.text)
+
+
+def compute_observation_hash(url: str, controls: Iterable[InteractiveControl], text: str = "") -> str:
+    """Deterministic hash binding an action to the exact page URL, controls, and top content."""
+    parts = [url or "", (text or "")[:500]]
+    for c in controls:
+        parts.append(f"{c.n}|{c.kind}|{c.label}|{c.url or ''}|{c.tier}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def classify_control(
+    *,
+    kind: ControlKind,
+    label: str,
+    url: str | None = None,
+    type_attr: str = "",
+    name: str = "",
+    in_form: bool = False,
+    extra_danger: Iterable[str] = (),
+) -> tuple[Tier, str]:
+    """Classify one control into T0 (auto-safe), T2 (needs approval), or T3 (hard-blocked)."""
+    combined = f"{label} {name} {url or ''}".strip()
+    t = (type_attr or "").lower()
+
+    if kind == "input" and t in _T3_INPUT_TYPES:
+        return "T3", f"sensitive input type ({t})"
+    if kind in ("input", "select") and _T3_FIELD_RE.search(f"{label} {name}"):
+        return "T3", "sensitive credential or identity field"
+    if _T3_ACTION_RE.search(combined):
+        return "T3", "irreversible or authentication action"
+    if label and detect_injection(label):
+        return "T3", "label reads like an instruction to an AI"
+    if kind not in ("input", "select") and _T2_FORCE_RE.search(f"{label} {name}"):
+        return "T2", "changes something on the site (submit/register/add), so it needs your approval"
+
+    if kind in ("link", "tab", "menuitem", "treeitem"):
+        if danger_hit(label, (url or "").replace("/", " "), extra=extra_danger):
+            return "T2", "risky link label (requires approval)"
+        return "T0", ""
+
+    if kind == "select":
+        if danger_hit(label, extra=extra_danger):
+            return "T2", "dropdown requires approval"
+        return "T0", ""
+
+    if kind == "input":
+        if t == "search" or _T0_INPUT_RE.search(f"{label} {name}"):
+            return "T0", ""
+        return "T2", "form text input requires approval"
+
+    if kind == "button":
+        if t in ("submit", "reset") and not _T0_BUTTON_RE.search(label):
+            return "T2", "submit button requires approval"
+        if _T0_BUTTON_RE.search(label) and not danger_hit(label, extra=extra_danger):
+            return "T0", ""
+        return "T2", "general button click requires approval"
+
+    return "T2", "interactive control requires approval"
+
+
+class _ControlParser(HTMLParser):
+    def __init__(self, base_url: str, frame_url: str, extra_danger: tuple[str, ...]) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base = base_url
+        self.frame_url = frame_url
+        self.extra_danger = extra_danger
+        self.controls: list[InteractiveControl] = []
+        self._skip: list[str] = []
+        self._hidden: list[str] = []
+        self._form = 0
+        self._stack: list[dict[str, Any]] = []
+        self._select: dict[str, Any] | None = None
+        self._in_option = False
+        self._option_buf: list[str] = []
+
+    def _resolve(self, href: str) -> str | None:
+        h = (href or "").strip()
+        if not h or h.startswith("#") or h.lower().startswith(("javascript:", "mailto:", "tel:", "data:", "file:")):
+            return None
+        try:
+            return urldefrag(urljoin(self.base, h))[0]
+        except ValueError:
+            return None
+
+    def _add(self, *, kind: ControlKind, label: str, url: str | None = None, tag: str = "",
+             type_attr: str = "", name: str = "", value: str = "", options: tuple[str, ...] = ()) -> None:
+        if len(self.controls) >= MAX_CONTROLS:
+            return
+        clean_label = _clean(label)[:MAX_LABEL_CHARS]
+        if not clean_label and kind not in ("input", "select"):
+            return
+        if not clean_label:
+            clean_label = _clean(name or type_attr or kind)[:MAX_LABEL_CHARS]
+        tier, reason = classify_control(
+            kind=kind, label=clean_label, url=url, type_attr=type_attr,
+            name=name, in_form=self._form > 0, extra_danger=self.extra_danger,
+        )
+        self.controls.append(InteractiveControl(
+            n=len(self.controls) + 1,
+            kind=kind,
+            label=clean_label,
+            url=url,
+            tag=tag,
+            type_attr=type_attr,
+            name=name[:60],
+            value=value[:MAX_VALUE_CHARS],
+            options=options[:MAX_OPTIONS],
+            in_form=self._form > 0,
+            frame_url=self.frame_url,
+            tier=tier,
+            block_reason=reason,
+        ))
+
+    def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ANN001
+        t = tag.lower()
+        a = {k.lower(): (v or "") for k, v in attrs}
+        void = t in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+                     "track", "wbr", "frame"}
+        if self._hidden or self._skip:
+            if not void:
+                (self._hidden if self._hidden else self._skip).append(t)
+            return
+        if "hidden" in a or a.get("aria-hidden", "").lower() == "true":
+            if not void:
+                self._hidden.append(t)
+            return
+        if t in {"script", "style", "noscript", "template", "svg"}:
+            if not void:
+                self._skip.append(t)
+            return
+        if t == "form":
+            self._form += 1
+            return
+        if t == "select":
+            self._select = {
+                "label": a.get("aria-label") or a.get("title") or a.get("name") or a.get("id") or "dropdown",
+                "name": a.get("name") or "",
+                "options": [],
+            }
+            return
+        if t == "option" and self._select is not None:
+            self._in_option = True
+            self._option_buf = []
+            return
+        if t == "input":
+            itype = (a.get("type") or "text").lower()
+            if itype == "hidden":
+                return
+            kind: ControlKind = "checkbox" if itype == "checkbox" else "radio" if itype == "radio" else (
+                "button" if itype in ("button", "submit", "reset") else "input"
+            )
+            label = (a.get("aria-label") or a.get("placeholder") or a.get("title")
+                     or (a.get("value") if kind == "button" else "") or a.get("name") or itype)
+            self._add(kind=kind, label=label, tag="input", type_attr=itype,
+                      name=a.get("name") or "", value=a.get("value") or "")
+            return
+        role = (a.get("role") or "").lower()
+        if t == "a" and (a.get("href") or role in ("link", "tab", "menuitem", "treeitem", "button")):
+            k: ControlKind = role if role in ("tab", "menuitem", "treeitem", "button") else "link"  # type: ignore[assignment]
+            self._stack.append({"tag": t, "kind": k, "url": self._resolve(a.get("href") or ""),
+                                "aria": a.get("aria-label") or a.get("title") or "", "type": "",
+                                "name": a.get("name") or "", "buf": []})
+        elif t == "button" or role in ("button", "tab", "menuitem", "treeitem", "link"):
+            k = "button" if t == "button" else role  # type: ignore[assignment]
+            self._stack.append({"tag": t, "kind": k, "url": None,
+                                "aria": a.get("aria-label") or a.get("title") or "",
+                                "type": (a.get("type") or "").lower(),
+                                "name": a.get("name") or "", "buf": []})
+
+    def handle_data(self, data: str) -> None:
+        if self._hidden or self._skip:
+            return
+        if self._in_option:
+            self._option_buf.append(data)
+        for frame in self._stack:
+            frame["buf"].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._hidden:
+            if t == self._hidden[-1]:
+                self._hidden.pop()
+            return
+        if self._skip:
+            if t == self._skip[-1]:
+                self._skip.pop()
+            return
+        if t == "form" and self._form > 0:
+            self._form -= 1
+            return
+        if t == "option" and self._in_option and self._select is not None:
+            opt = _clean("".join(self._option_buf))
+            if opt and len(self._select["options"]) < MAX_OPTIONS:
+                self._select["options"].append(opt[:80])
+            self._in_option = False
+            self._option_buf = []
+            return
+        if t == "select" and self._select is not None:
+            sel = self._select
+            self._select = None
+            self._add(kind="select", label=sel["label"], tag="select", name=sel["name"],
+                      options=tuple(sel["options"]))
+            return
+        if self._stack and self._stack[-1]["tag"] == t:
+            item = self._stack.pop()
+            label = " ".join(item["buf"]) or item["aria"]
+            self._add(kind=item["kind"], label=label, url=item["url"], tag=t,
+                      type_attr=item["type"], name=item["name"])
+
+
+def extract_controls(
+    html: str,
+    base_url: str,
+    *,
+    frame_url: str = "",
+    extra_danger: Iterable[str] = (),
+) -> list[InteractiveControl]:
+    """Extract numbered, tier-classified interactive controls from raw HTML (hidden DOM stripped)."""
+    cleaned, _fragments, _hits = strip_hidden_content(html or "")
+    parser = _ControlParser(base_url, frame_url, tuple(extra_danger))
+    parser.feed(cleaned)
+    return parser.controls
+
+
+def observe_html(url: str, html: str, *, extra_danger: Iterable[str] = ()) -> PageObservation:
+    """Build a complete PageObservation (text, tables, controls, snapshot_hash) from raw HTML."""
+    cap = capture_html(html, url)
+    controls = extract_controls(html, url, extra_danger=extra_danger)
+    has_pw = cap.has_password or any(c.kind == "input" and c.type_attr == "password" for c in controls)
+    return PageObservation(
+        url=url,
+        title=cap.title,
+        text=cap.text,
+        tables=cap.tables,
+        controls=controls,
+        has_password=has_pw,
+        hidden_attack=cap.hidden_attack,
+    )
+
+
+def render_controls(controls: Iterable[InteractiveControl]) -> str:
+    """Compact numbered rendering shown to the local LLM inside the untrusted block."""
+    lines: list[str] = []
+    for c in controls:
+        tag = f"[{c.n}] ({c.kind}, {c.tier}) {c.label}"
+        if c.options:
+            tag += f"  options={list(c.options[:8])}"
+        lines.append(tag)
+    return "\n".join(lines)
+
+
+class AgentAction(BaseModel):
+    """Strict schema for a single browser action proposed by the local model or fallback planner."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ActionKind
+    target: int | None = None
+    value: str = ""
+    direction: Literal["up", "down", ""] = ""
+    table_index: int | None = None
+    answer: str = ""
+    reason: str = ""
+
+
+class WriteNeedsApproval(RuntimeError):
+    """A T0 action tried to send a non-GET request (a form post). The browser guard aborted it, so the
+    step has to come back to the owner as an exact-call approval instead of running on its own."""
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """Exact-call approval payload for a T2 browser action (NVIDIA Control #4)."""
+
+    url: str
+    snapshot_hash: str
+    action_kind: ActionKind
+    control_n: int
+    control_kind: ControlKind
+    control_label: str
+    value: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class ActionOutcome:
+    status: Literal["ok", "needs_approval", "blocked", "stale", "error"]
+    tier: Tier = "T0"
+    message: str = ""
+    approval_request: ApprovalRequest | None = None

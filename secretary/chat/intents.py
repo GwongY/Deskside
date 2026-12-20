@@ -528,6 +528,18 @@ class ReplayRecipeIntent(_StrictBase):
     name: str = Field(..., min_length=1, max_length=60)
 
 
+class RunPortalGoalIntent(_StrictBase):
+    """Run the hybrid browser agent (DOM + local Fara1.5-4B vision fallback) on a pasted URL
+    inside the owner's configured `allowed_hosts`. Built strictly by `detect_portal_goal` from
+    the owner's own words, never from model output. Only T0 actions run automatically; T2 pauses
+    for approval and T3 is permanently blocked."""
+
+    intent: Literal["run_portal_goal"] = "run_portal_goal"
+    url: str = Field(..., min_length=8, max_length=500)
+    goal: str = Field(..., min_length=3, max_length=400)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 # --- T2S / One Owner-Approved Email ------------------------------------------
 
 
@@ -615,6 +627,7 @@ IntentUnion = Annotated[
     | ShowRecipeIntent
     | DeleteRecipeIntent
     | ReplayRecipeIntent
+    | RunPortalGoalIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -684,6 +697,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_recipe": IntentTier.T0_READ,
     "delete_recipe": IntentTier.T2_APPROVAL,
     "replay_recipe": IntentTier.T1_STATE,
+    "run_portal_goal": IntentTier.T0_READ,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -1393,6 +1407,50 @@ def valid_window_days(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value if 1 <= value <= 60 else None
+
+
+_PORTAL_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_PORTAL_GOAL_HINT_RE = re.compile(
+    r"(?:\b(?:open|go\s+to|visit|check|read|find|get|extract|show|search|look\s+up|browse|scrape|grab)\b|"
+    r"開|打開|入去|睇|查|搵|讀|幫我|抓|攞)",
+    re.IGNORECASE,
+)
+
+
+_PORTAL_NOT_NOW_RE = re.compile(
+    r"\b(?:fyi|later|tomorrow|tonight|next\s+week|bookmark|remember|note\s+(?:this|that)|for\s+reference|"
+    r"scout|forwarded|fwd)\b|遲啲|稍後|晏啲|聽日|記住|留低|收藏",
+    re.IGNORECASE,
+)
+
+
+def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:
+    """Detect a pasted URL + goal instruction from the owner's own words (never model output).
+
+    Returns None for bare URLs with no instruction, or for add-site / scout / email-check
+    commands handled by their own detectors.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    m = _PORTAL_URL_RE.search(raw)
+    if not m:
+        return None
+    url = m.group(0).rstrip(".,;:!?)")
+    rest = (raw[:m.start()] + " " + raw[m.end():]).strip(" \t\r\n,.;:!?-–—")
+    # Exclude bare URLs, site-add commands, and scout/safety-check phrasing.
+    if len(rest) < 3:
+        return None
+    if re.search(r"^\s*(?:add|remove|delete|edit|save|is\s+this|check\s+if\s+this\s+link)\b", rest, re.IGNORECASE):
+        return None
+    # Not now: a note for later, a bookmark, or a scout request is not an ask to open the page now.
+    if _PORTAL_NOT_NOW_RE.search(rest):
+        return None
+    # The instruction must be in the owner's words, not inside the URL (".../find?x" is not an ask).
+    if not _PORTAL_GOAL_HINT_RE.search(rest):
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
+    return RunPortalGoalIntent(url=url[:500], goal=raw[:400], reply_language=lang)
 
 
 def build_intent_router_system_prompt(today_iso: str) -> str:

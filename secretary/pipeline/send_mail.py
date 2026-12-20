@@ -148,16 +148,76 @@ class OutlookComClient:
     def save_draft(self, msg: OutgoingEmail) -> None:  # pragma: no cover - needs real Outlook
         self._run(msg, "save")
 
+    def reconcile(self, msg: OutgoingEmail, *, window_seconds: int = 300) -> Literal["sent", "not_sent", "unknown"]:  # pragma: no cover - needs real Outlook
+        """Check classic Outlook Sent Items for a recently sent copy matching subject and recipients.
+        Returns 'unknown' on any COM error so the caller never retries blindly."""
+        try:
+            import pythoncom
+            import win32com.client
+            from datetime import datetime, timedelta, timezone
+        except ImportError:
+            return "unknown"
+        pythoncom.CoInitialize()
+        try:
+            app = win32com.client.Dispatch("Outlook.Application")
+            ns = app.GetNamespace("MAPI")
+            sent_folder = ns.GetDefaultFolder(5)  # olFolderSentMail
+            items = sent_folder.Items
+            items.Sort("[SentOn]", True)
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=window_seconds)
+            want_to = {a.lower() for a in msg.to}
+            checked = 0
+            for item in items:
+                if checked >= 25:
+                    break
+                checked += 1
+                try:
+                    sent_dt = com_time_to_utc(item.SentOn)
+                    if sent_dt is not None and sent_dt < cutoff:
+                        break
+                    if str(getattr(item, "Subject", "") or "") == msg.subject:
+                        got_to = {a.lower() for a in EMAIL_RE.findall(str(getattr(item, "To", "") or ""))}
+                        if want_to and want_to <= got_to:
+                            return "sent"
+                except Exception:
+                    continue
+            return "not_sent"
+        except Exception:
+            return "unknown"
+        finally:
+            pythoncom.CoUninitialize()
+
+
+def com_time_to_utc(value) -> "datetime | None":  # noqa: ANN001 - a pywintypes datetime or None
+    """Outlook's SentOn as UTC. pywin32 may hand back an aware time (then convert it) or a naive one,
+    which is this PC's local clock (then read it as local, never as UTC: in Hong Kong that would be
+    8 hours off and an older mail with the same subject could be taken for the one just sent)."""
+    from datetime import datetime as _dt, timezone as _tz
+    if value is None:
+        return None
+    try:
+        naive = _dt(value.year, value.month, value.day, value.hour, value.minute, value.second)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    tzinfo = getattr(value, "tzinfo", None)
+    if tzinfo is not None:
+        try:
+            return naive.replace(tzinfo=tzinfo).astimezone(_tz.utc)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return naive.astimezone(_tz.utc)  # naive = local time
+
 
 @dataclass(frozen=True)
 class DeliveryResult:
-    status: Literal["sent", "saved_to_drafts", "failed"]
+    status: Literal["sent", "saved_to_drafts", "uncertain", "failed"]
     error_type: str | None = None
 
 
 def deliver(msg: OutgoingEmail, *, mode: Literal["drafts", "send"], client: MailClient) -> DeliveryResult:
     """Send (or save to Drafts) the already-approved message. Never retries a send: if sending
-    fails, the same message is saved to Drafts so the owner can press Send himself."""
+    raises and the client supports `reconcile`, check actual state first (NVIDIA Control #3) so
+    we never save a duplicate draft or misreport an already-sent email as failed."""
     msg.validate()
     if mode == "drafts":
         try:
@@ -170,6 +230,16 @@ def deliver(msg: OutgoingEmail, *, mode: Literal["drafts", "send"], client: Mail
         return DeliveryResult("sent")
     except Exception as exc:
         send_error = type(exc).__name__
+    reconcile = getattr(client, "reconcile", None)
+    if callable(reconcile):
+        try:
+            state = reconcile(msg)
+        except Exception:
+            state = "unknown"
+        if state == "sent":
+            return DeliveryResult("sent", send_error)
+        if state == "unknown":
+            return DeliveryResult("uncertain", send_error)
     try:
         client.save_draft(msg)
         return DeliveryResult("saved_to_drafts", send_error)

@@ -37,7 +37,9 @@ to_gguf() {
   if [ ! -d "$LLAMA_CPP_DIR/.git" ]; then
     git clone --depth 1 --branch "$LLAMA_CPP_TAG" https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
   fi
-  pip install -q -r "$LLAMA_CPP_DIR/requirements/requirements-convert_lora_to_gguf.txt" || true
+  # Do NOT install requirements-convert_lora_to_gguf.txt unconditionally:
+  # on SCNet Hygon DCU it overwrites torch==2.5.1+das.opt1.dtk25042 with CPU-only torch.
+  pip install -q --no-deps gguf || true
   mkdir -p "$OUT/gguf"
   python "$LLAMA_CPP_DIR/convert_lora_to_gguf.py" --base "$BASE_DIR" --outtype f16 \
     --outfile "$out_file" "$adapter_dir"

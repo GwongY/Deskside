@@ -261,8 +261,12 @@ def build_eligibility_example(rec: dict[str, Any], meta: dict[str, Any]) -> tupl
 
 # --- split, guard, write ------------------------------------------------------------------------------------
 
+_ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$")
+
+
 def gold_strings(path: Path | None) -> set[str]:
-    """Every string of 20+ characters in the local real gold file (never written anywhere)."""
+    """Every string of 20+ characters in the local real gold file (never written anywhere).
+    Plain ISO timestamps are skipped because common deadlines collide with synthetic ones."""
     found: set[str] = set()
     if path is None or not path.exists():
         return found
@@ -270,7 +274,7 @@ def gold_strings(path: Path | None) -> set[str]:
     def walk(v: Any) -> None:
         if isinstance(v, str):
             s = " ".join(v.split())
-            if len(s) >= MIN_GOLD_STRING:
+            if len(s) >= MIN_GOLD_STRING and not _ISO_TIMESTAMP_RE.match(s):
                 found.add(s)
         elif isinstance(v, dict):
             for x in v.values():

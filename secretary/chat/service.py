@@ -29,8 +29,11 @@ from secretary.chat.admin_intents import (
     capabilities_text,
     detect_admin_request,
 )
+from secretary.collectors.cdp import connect_cdp
 from secretary.collectors.portal import teach as portal_teach
+from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
 from secretary.collectors.portal.links import danger_words_from
+from secretary.collectors.portal.vision_cua import ask_fara_vision, run_hybrid_goal
 from secretary.collectors.sites import SiteError
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
@@ -57,6 +60,7 @@ from secretary.chat.intents import (
     ListSitesIntent,
     RemoveSiteIntent,
     ReplayRecipeIntent,
+    RunPortalGoalIntent,
     SaveRecipeIntent,
     ShowGradesIntent,
     ShowLogsIntent,
@@ -108,6 +112,7 @@ from secretary.chat.intents import (
     detect_explain_request,
     detect_forget_request,
     detect_personal_detail_statement,
+    detect_portal_goal,
     detect_resolve_conflict,
     detect_save_contact,
     detect_send_request,
@@ -138,7 +143,7 @@ from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
 from secretary.safety import outbound, personal_detail, phishing
-from secretary.safety.allowlist import is_allowed_url, normalize_url
+from secretary.safety.allowlist import is_allowed_url, is_site_url_allowed, normalize_url
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
 from secretary.store import finance_db, repo
@@ -762,6 +767,52 @@ def _score(r: sqlite3.Row) -> str:
     return " ".join(parts) or "not graded yet"
 
 
+_NOTE_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
+
+
+def _portal_findings(extracted: dict[str, Any], *, zh: bool) -> str:
+    """What the browser agent read, written by code from the page data (never the model's words)."""
+    lines: list[str] = []
+    gpa = extracted.get("gpa_credits") or {}
+    if gpa:
+        bits = []
+        for key, en, hk in (("cgpa", "Cumulative GPA", "累積 GPA"), ("gpa", "GPA", "GPA"),
+                            ("credits_earned", "Credits earned", "已修學分"),
+                            ("credits_required", "Credits required", "所需學分")):
+            if gpa.get(key) is not None:
+                bits.append(f"{hk if zh else en}: {gpa[key]}")
+        if bits:
+            lines.append("- " + " | ".join(bits))
+        grades = gpa.get("grades") or []
+        if grades:
+            lines.append(("- 成績：" if zh else "- Grades: ") + str(len(grades)) + (" 科" if zh else " subjects"))
+    secs = extracted.get("course_sections") or []
+    seen: list[tuple[str, str]] = []
+    for sec in secs:
+        key = (str(sec.get("course_code", "")), str(sec.get("section", "")))
+        if key in seen:
+            continue
+        seen.append(key)
+        if len(seen) > 12:
+            lines.append("- ...")
+            break
+        lines.append(f"- {key[0]} {key[1]} {sec.get('day', '')} {sec.get('start_hhmm', '')}-{sec.get('end_hhmm', '')}"
+                     f" {sec.get('venue', '')}".rstrip())
+    rows = extracted.get("table_rows") or []
+    if rows and not secs and not gpa:
+        lines.append(f"- 讀到 {len(rows)} 行表格資料" if zh else f"- Read {len(rows)} table rows")
+    if not lines:
+        return ""
+    return ("讀到：\n" if zh else "What I read:\n") + "\n".join(lines)
+
+
+def _portal_model_note(answer: str, suspicious: int) -> str:
+    """The model's own summary, only when nothing about it looked odd, with links removed."""
+    if suspicious or not answer:
+        return ""
+    return _NOTE_URL_RE.sub("", answer).strip()[:300]
+
+
 class UnifiedChatService:
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
@@ -866,6 +917,9 @@ class UnifiedChatService:
         ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
         if ask_notes is not None:
             return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
+        portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
+        if portal_goal is not None:
+            return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
         envelope = await self._route(user_text)
         if isinstance(envelope.parsed, ADMIN_CHANGE_INTENTS):
             # a settings or site change the code did not read from the owner's own words: never staged
@@ -1052,6 +1106,102 @@ class UnifiedChatService:
                                           extra_danger=danger_words_from(self.settings.portal_danger_words))
             return plan.target, plan.arguments(), recipe_admin.describe_save(site, plan)
         raise SiteError("That is not a settings or site change.")
+
+    def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent, now: datetime) -> str:
+        """Run the hybrid browser agent (DOM + local Fara1.5-4B vision fallback) for a pasted URL
+        inside configured `allowed_hosts`. T0 auto, T2 pauses for approval, T3 stays blocked."""
+        zh = intent.reply_language == "zh-HK"
+        if not self.allow_network:
+            return ("公開 sandbox 唔開瀏覽器操作。" if zh else
+                    "Live browser actions are off in the public sandbox.")
+        target_url = normalize_url(intent.url)
+        if not target_url:
+            return ("呢條連結格式唔啱，未有打開。" if zh else "That URL is not valid, so I did not open it.")
+        repo.ensure_default_sites(conn, now=now)
+        sites = repo.list_sites(conn)
+        allowed_hosts = tuple(dict.fromkeys(h for s in sites if s.enabled for h in s.allowed_hosts if h))
+        if not is_site_url_allowed(target_url, allowed_hosts):
+            return (
+                f"呢個網址唔喺你設定嘅 allowed_hosts 入面：{target_url}。請先喺 Sites 加入呢個網站先再試。"
+                if zh else
+                f"That URL is not in your configured allowed_hosts: {target_url}. Add the site in Sites first."
+            )
+        extra_danger = danger_words_from(self.settings.portal_danger_words)
+        try:
+            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                page = ctx.new_page()
+                res = None
+                surface = None
+                try:
+                    # The guard (no form posts, no off-site moves) is on before the first page loads.
+                    surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger)
+                    surface.goto(target_url)
+                    res = run_hybrid_goal(
+                        intent.goal,
+                        surface=surface,
+                        allowed_hosts=allowed_hosts,
+                        llm=self.llm,
+                        screenshot_fn=lambda: page.screenshot(type="png"),
+                        vision_fn=lambda g, png, u: ask_fara_vision(g, png, page_url=u),
+                    )
+                    if surface.signin_seen and res.status not in ("done", "needs_approval"):
+                        res.status = "signed_out"
+                finally:
+                    # Keep the tab open only when the owner has something to do in it: sign in, or do
+                    # the step that waits for approval. Every other ending closes it.
+                    if res is None or res.status not in ("signed_out", "needs_approval"):
+                        try:
+                            page.close()
+                        except Exception:
+                            pass
+        except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused / timeout
+            return (
+                f"連唔到 Agent Chrome 或執行失敗（{type(exc).__name__}）。請先開 Agent Chrome（port 9333）再試。"
+                if zh else
+                f"Could not run on Agent Chrome ({type(exc).__name__}). Start Agent Chrome (port 9333) and try again."
+            )
+        steps_n = len(res.steps)
+        found = _portal_findings(res.extracted, zh=zh)
+        note = _portal_model_note(res.answer, res.suspicious)
+        if res.status == "done":
+            head = f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps)."
+            return "\n".join(x for x in (head, found, note) if x)
+        if res.status == "unverified":
+            head = (f"視覺模型話做完，但頁面冇資料證明，請自己核對（{steps_n} 步）。" if zh else
+                    f"The vision model says it is done, but the page gave no data to prove it, "
+                    f"so check this yourself ({steps_n} steps).")
+            seen = (("未核實讀數：" if zh else "Unverified reading: ") + note) if note else ""
+            return "\n".join(x for x in (head, seen, found) if x)
+        if res.status == "needs_approval":
+            req = res.approval_request
+            what = ((f"「{req.control_label}」（{req.action_kind}）" if zh else f"'{req.control_label}' ({req.action_kind})")
+                    if req is not None else "")
+            head = (
+                f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。個分頁仲開住喺嗰一步，你可以自己撳。"
+                if zh else
+                f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
+                "The tab is still open at that step, so you can press it yourself."
+            )
+            return "\n".join(x for x in (head, found) if x)
+        if res.status == "signed_out":
+            return (
+                "呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。個分頁仲開住，登入完再叫我。"
+                if zh else
+                "You need to sign in first (login is T3). The tab is open for you to sign in manually."
+            )
+        if res.status == "blocked":
+            return (
+                f"已攔截 T3／受保護操作：{res.reason}"
+                if zh else
+                f"Blocked a protected/T3 action: {res.reason}"
+            )
+        tail = (
+            f"未完成（status={res.status}，{steps_n} 步）：{res.reason}"
+            if zh else
+            f"Did not finish (status={res.status}, {steps_n} steps): {res.reason}"
+        )
+        return "\n".join(x for x in (tail, found) if x)
 
     def _recipe_command(self, conn: sqlite3.Connection, intent: IntentUnion, now: datetime) -> str:
         """Show (T0), start or cancel teaching, replay (T1): nothing here stores a recipe."""
@@ -1516,6 +1666,9 @@ class UnifiedChatService:
         at = now.astimezone(self.settings.tz).strftime("%H:%M")
         if outcome.status == "sent":
             msg = f"Sent {at} from Outlook ({email.from_account})."
+        elif outcome.status == "uncertain":
+            msg = (f"Uncertain: Outlook reported {outcome.error_type} while sending. "
+                   "Check your Sent Items before retrying so you do not send a duplicate.")
         elif outcome.status == "saved_to_drafts" and outcome.error_type:
             msg = (f"Not sent: Outlook reported {outcome.error_type}. The email was saved in your Outlook "
                    "Drafts; send it from there.")
@@ -1523,7 +1676,8 @@ class UnifiedChatService:
             msg = f"Saved {at} to your Outlook Drafts (not sent). Send it from Outlook."
         else:
             msg = f"Not sent: Outlook reported {outcome.error_type}. Nothing was saved."
-        return {"ok": outcome.status != "failed", "sent": outcome.status == "sent",
+        return {"ok": outcome.status in ("sent", "saved_to_drafts"), "sent": outcome.status == "sent",
+                "uncertain": outcome.status == "uncertain",
                 "saved_to_drafts": outcome.status == "saved_to_drafts", "sent_at": now.isoformat(timespec="seconds"),
                 "account": "Outlook", "from": email.from_account, "action_id": action_id, "item_id": tid,
                 "message": msg}
@@ -1858,6 +2012,8 @@ class UnifiedChatService:
                 return self._text_result(text, "site_enabled")
             if isinstance(intent_obj, (ShowRecipeIntent, TeachSiteIntent, ReplayRecipeIntent)):
                 return self._text_result(self._recipe_command(conn, intent_obj, now), "recipe")
+            if isinstance(intent_obj, RunPortalGoalIntent):
+                return self._text_result(self._run_portal_goal(conn, intent_obj, now), "portal_goal")
 
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
                 text = capabilities_text(intent_obj.reply_language)
