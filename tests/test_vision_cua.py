@@ -67,7 +67,8 @@ def test_hybrid_falls_back_to_vision_when_dom_stalls():
         screenshot_fn=lambda: b"fake-png",
         vision_fn=lambda g, png, url: VisionAction(kind="done", answer="CGPA is 3.72", label="chart"),
     )
-    assert res.status == "done" and "3.72" in res.answer
+    # A chart on a blank page gives no page data, so the vision reading is kept but marked unverified.
+    assert res.status == "unverified" and "3.72" in res.answer
     assert any(s.get("engine") == "vision_fara1.5" for s in res.steps)
 
     # Blocked if vision tries a T3 click

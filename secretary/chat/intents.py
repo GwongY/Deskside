@@ -1417,6 +1417,13 @@ _PORTAL_GOAL_HINT_RE = re.compile(
 )
 
 
+_PORTAL_NOT_NOW_RE = re.compile(
+    r"\b(?:fyi|later|tomorrow|tonight|next\s+week|bookmark|remember|note\s+(?:this|that)|for\s+reference|"
+    r"scout|forwarded|fwd)\b|遲啲|稍後|晏啲|聽日|記住|留低|收藏",
+    re.IGNORECASE,
+)
+
+
 def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:
     """Detect a pasted URL + goal instruction from the owner's own words (never model output).
 
@@ -1436,7 +1443,11 @@ def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:
         return None
     if re.search(r"^\s*(?:add|remove|delete|edit|save|is\s+this|check\s+if\s+this\s+link)\b", rest, re.IGNORECASE):
         return None
-    if not _PORTAL_GOAL_HINT_RE.search(raw):
+    # Not now: a note for later, a bookmark, or a scout request is not an ask to open the page now.
+    if _PORTAL_NOT_NOW_RE.search(rest):
+        return None
+    # The instruction must be in the owner's words, not inside the URL (".../find?x" is not an ask).
+    if not _PORTAL_GOAL_HINT_RE.search(rest):
         return None
     lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
     return RunPortalGoalIntent(url=url[:500], goal=raw[:400], reply_language=lang)

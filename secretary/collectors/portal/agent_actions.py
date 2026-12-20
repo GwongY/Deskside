@@ -10,8 +10,11 @@ five out-of-model controls:
   filter dropdowns, and search/filter inputs.
 - T2 (exact-call approval card): general buttons or form inputs that may mutate state. The engine
   pauses and emits an exact ApprovalRequest bound to the live URL and snapshot_hash.
+- T2 always (never automatic, even if other words look safe): submit, confirm, register, enrol,
+  accept, decline, swap, add / add to cart, join, book, apply, upload, send, save. The owner approves the
+  exact call; nothing in this group runs by itself.
 - T3 (hard-blocked, no executor): password/OTP/auth/payment fields, login/SSO, delete, drop,
-  withdraw, enrol/register final confirmation, submit, checkout, pay.
+  withdraw, final submit / confirm registration, checkout, pay.
 
 Pure module: no Playwright import, no network, no LLM calls.
 """
@@ -52,6 +55,14 @@ _T3_ACTION_RE = re.compile(
     r"withdraw|unenrol|unenroll|final\s*submit|confirm\s*(?:registration|submission|order|payment)|"
     r"pay|payment|checkout|transfer|purchase|submit\s*(?:application|form|order|assignment))\b|"
     r"登入|登录|登出|刪除|删除|退選|退选|付款|繳費|缴费|轉賬|转账|確認提交|确认提交|註銷|注销",
+    re.I,
+)
+# Never automatic, whatever kind of control or other words it has: these change something on the site
+# (sign up, add a course, accept an offer, send a form). They pause for an exact-call owner approval (T2).
+_T2_FORCE_RE = re.compile(
+    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|book|reserve|"
+    r"upload|send|save)\b|"
+    r"提交|確認|确认|註冊|注册|報名|报名|選課|选课|加入|預約|预约|申請|申请|上載|上传",
     re.I,
 )
 _T0_BUTTON_RE = re.compile(
@@ -146,6 +157,8 @@ def classify_control(
         return "T3", "irreversible or authentication action"
     if label and detect_injection(label):
         return "T3", "label reads like an instruction to an AI"
+    if kind not in ("input", "select") and _T2_FORCE_RE.search(f"{label} {name}"):
+        return "T2", "changes something on the site (submit/register/add), so it needs your approval"
 
     if kind in ("link", "tab", "menuitem", "treeitem"):
         if danger_hit(label, (url or "").replace("/", " "), extra=extra_danger):
@@ -375,6 +388,11 @@ class AgentAction(BaseModel):
     table_index: int | None = None
     answer: str = ""
     reason: str = ""
+
+
+class WriteNeedsApproval(RuntimeError):
+    """A T0 action tried to send a non-GET request (a form post). The browser guard aborted it, so the
+    step has to come back to the owner as an exact-call approval instead of running on its own."""
 
 
 @dataclass(frozen=True)

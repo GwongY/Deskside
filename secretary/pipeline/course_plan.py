@@ -10,7 +10,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable
 
+import re
+
 from secretary.collectors.portal.extract_data import CourseSection
+
+# On a registration page only these controls are opened without asking: they show more, they add nothing.
+_READ_ONLY_LABEL_RE = re.compile(
+    r"\b(details?|view|info|information|expand|show|more|syllabus|outline|class\s+schedule|timetable)\b|"
+    r"詳情|详情|查看|展開|展开|課程資料|课程资料",
+    re.I,
+)
+_SEARCH_LABEL_RE = re.compile(r"\b(search|course|subject|code|keyword|find|q)\b|搜尋|搜索|課程|课程|科目", re.I)
 
 
 def sections_clash(a: CourseSection, b: CourseSection) -> bool:
@@ -140,7 +150,19 @@ def stage_registration_plan(
     - Selecting a matching course/section control pauses with `ApprovalRequest` if it is T2.
     - Any T3 control (confirm/submit/pay/drop/withdraw) is refused and never clicked.
     """
-    from secretary.collectors.portal.agent_actions import ApprovalRequest
+    from secretary.collectors.portal.agent_actions import ApprovalRequest, WriteNeedsApproval
+
+    def _approval(obs, ctrl, kind: str, reason: str, value: str = "") -> ApprovalRequest:
+        return ApprovalRequest(
+            url=obs.url,
+            snapshot_hash=obs.snapshot_hash,
+            action_kind=kind,  # type: ignore[arg-type]
+            control_n=ctrl.n,
+            control_label=ctrl.label,
+            control_kind=ctrl.kind,
+            value=value,
+            reason=reason,
+        )
 
     secs = list(selected.sections if isinstance(selected, ScheduleOption) else selected)
     if not secs:
@@ -157,13 +179,21 @@ def stage_registration_plan(
 
     for sec in secs:
         code = sec.course_code.upper()
-        # 1) Search for the course code using a T0 search box if one is visible.
+        # 1) Search for the course code, only in a T0 box that reads as a search/course box.
         search_ctrl = next(
-            (c for c in obs.controls if c.kind == "input" and c.tier == "T0"),
+            (c for c in obs.controls if c.kind == "input" and c.tier == "T0"
+             and (c.type_attr == "search" or _SEARCH_LABEL_RE.search(f"{c.label} {c.name}"))),
             None,
         )
         if search_ctrl is not None:
-            surface.search(search_ctrl, code)
+            try:
+                surface.search(search_ctrl, code)
+            except WriteNeedsApproval:
+                req = _approval(obs, search_ctrl, "search", f"Search for {code}: the page sends a form to search.",
+                                value=code)
+                steps.append(StageStep(code, sec.section, "needs_approval", f"approve search for {code}", approval=req))
+                return StagePlanResult(status="needs_approval", steps=steps, submitted=False,
+                                       message=f"Paused: searching for {code} sends a form, so it needs your approval.")
             obs = surface.observe()
             if obs.has_password:
                 return StagePlanResult(
@@ -192,16 +222,11 @@ def stage_registration_plan(
                 submitted=False,
                 message=f"Stopped before protected/T3 control '{match.label}'.",
             )
-        if match.tier == "T2":
-            req = ApprovalRequest(
-                url=obs.url,
-                snapshot_hash=obs.snapshot_hash,
-                action_kind="click",
-                control_n=match.n,
-                control_label=match.label,
-                control_kind=match.kind,
-                reason=f"Stage {code} ({sec.section}); final submit stays manual (T3).",
-            )
+        read_only = match.tier == "T0" and match.kind in ("link", "tab", "button", "treeitem", "menuitem") \
+            and bool(_READ_ONLY_LABEL_RE.search(match.label))
+        if not read_only:
+            # Anything that may pick, add or change a course waits for the owner, even if it looked T0.
+            req = _approval(obs, match, "click", f"Stage {code} ({sec.section}); final submit stays manual (T3).")
             steps.append(StageStep(code, sec.section, "needs_approval", f"approve click '{match.label}'", approval=req))
             return StagePlanResult(
                 status="needs_approval",
@@ -209,9 +234,21 @@ def stage_registration_plan(
                 submitted=False,
                 message=f"Paused for approval to select '{match.label}' ({code} {sec.section}).",
             )
-        # T0 safe control (e.g. open course detail / expand group)
-        surface.click(match)
+        # Read-only control (course details / expand group)
+        try:
+            surface.click(match)
+        except WriteNeedsApproval:
+            req = _approval(obs, match, "click", f"Opening '{match.label}' sends a form.")
+            steps.append(StageStep(code, sec.section, "needs_approval", f"approve click '{match.label}'", approval=req))
+            return StagePlanResult(status="needs_approval", steps=steps, submitted=False,
+                                   message=f"Paused: opening '{match.label}' sends a form, so it needs your approval.")
         obs = surface.observe()
+        if obs.has_password:
+            return StagePlanResult(
+                status="signed_out",
+                steps=steps + [StageStep(code, sec.section, "signed_out", "sign in required")],
+                message="Session expired; please sign in manually (login is T3).",
+            )
         steps.append(StageStep(code, sec.section, "searched", f"opened '{match.label}'"))
 
     return StagePlanResult(

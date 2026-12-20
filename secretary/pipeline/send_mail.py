@@ -172,12 +172,9 @@ class OutlookComClient:
                     break
                 checked += 1
                 try:
-                    sent_on = item.SentOn
-                    if sent_on is not None:
-                        sent_dt = datetime(sent_on.year, sent_on.month, sent_on.day,
-                                           sent_on.hour, sent_on.minute, sent_on.second, tzinfo=timezone.utc)
-                        if sent_dt < cutoff:
-                            break
+                    sent_dt = com_time_to_utc(item.SentOn)
+                    if sent_dt is not None and sent_dt < cutoff:
+                        break
                     if str(getattr(item, "Subject", "") or "") == msg.subject:
                         got_to = {a.lower() for a in EMAIL_RE.findall(str(getattr(item, "To", "") or ""))}
                         if want_to and want_to <= got_to:
@@ -189,6 +186,26 @@ class OutlookComClient:
             return "unknown"
         finally:
             pythoncom.CoUninitialize()
+
+
+def com_time_to_utc(value) -> "datetime | None":  # noqa: ANN001 - a pywintypes datetime or None
+    """Outlook's SentOn as UTC. pywin32 may hand back an aware time (then convert it) or a naive one,
+    which is this PC's local clock (then read it as local, never as UTC: in Hong Kong that would be
+    8 hours off and an older mail with the same subject could be taken for the one just sent)."""
+    from datetime import datetime as _dt, timezone as _tz
+    if value is None:
+        return None
+    try:
+        naive = _dt(value.year, value.month, value.day, value.hour, value.minute, value.second)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    tzinfo = getattr(value, "tzinfo", None)
+    if tzinfo is not None:
+        try:
+            return naive.replace(tzinfo=tzinfo).astimezone(_tz.utc)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return naive.astimezone(_tz.utc)  # naive = local time
 
 
 @dataclass(frozen=True)

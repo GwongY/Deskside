@@ -24,12 +24,13 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from secretary.collectors.portal.agent_actions import (
     _T0_BUTTON_RE,
     _T0_INPUT_RE,
+    _T2_FORCE_RE,
     _T3_ACTION_RE,
     _T3_FIELD_RE,
     Tier,
 )
 from secretary.collectors.portal.agent_loop import BrowserSurface, GoalRunResult, run_goal
-from secretary.collectors.portal.teach import record_observation
+from secretary.collectors.portal.teach import has_valid_evidence, record_observation
 from secretary.safety.untrusted import detect_injection
 
 DEFAULT_FARA_MODEL = r"C:\AI\models\fara1.5-4b\Fara1.5-4B-Q4_K_M.gguf"
@@ -111,6 +112,9 @@ def classify_vision_action(action: VisionAction) -> VisionDecision:
         return VisionDecision("blocked", "T3", action, "label reads like an instruction to an AI")
     if _T3_FIELD_RE.search(text_blob) or _T3_ACTION_RE.search(text_blob):
         return VisionDecision("blocked", "T3", action, "irreversible or credential action is forbidden")
+
+    if action.kind in ("click", "type") and _T2_FORCE_RE.search(text_blob):
+        return VisionDecision("needs_approval", "T2", action, "this changes something on the site, so it needs your approval")
 
     if action.kind == "click":
         if action.x is None or action.y is None or not (0 <= action.x <= 1000 and 0 <= action.y <= 1000):
@@ -224,7 +228,10 @@ def run_hybrid_goal(
         "tier": decision.tier,
         "status": decision.status,
     })
-    dom_res.evidence.append(record_observation(obs.url, f"vision:{v_act.kind}:{v_act.label}", extracted_count=1))
+    # Evidence is the real page text, never the model's own label (Control #5).
+    page_ev = record_observation(obs.url, obs.text, extracted_count=len(obs.tables))
+    if has_valid_evidence(page_ev):
+        dom_res.evidence.append(page_ev)
     if decision.status == "blocked":
         dom_res.status = "blocked"
         dom_res.reason = decision.message
@@ -232,8 +239,15 @@ def run_hybrid_goal(
         dom_res.status = "needs_approval"
         dom_res.reason = decision.message
     elif decision.status == "ok" and v_act.kind == "done":
-        dom_res.status = "done"
-        dom_res.answer = v_act.answer or "Completed via vision fallback."
+        # The vision model saying "done" is a claim, not proof. Accept it only when the page agent
+        # actually captured data from a page with content; otherwise report it as unverified.
+        if dom_res.extracted and has_valid_evidence(page_ev):
+            dom_res.status = "done"
+            dom_res.reason = "vision model said done; page data was captured"
+        else:
+            dom_res.status = "unverified"
+            dom_res.reason = "the vision model says it is done, but the page gave no data to prove it"
+        dom_res.answer = (v_act.answer or "")[:300]
     else:
         dom_res.reason = decision.message
     return dom_res

@@ -264,6 +264,7 @@ def record_observation(
     return {
         "url": str(url or "")[:500],
         "content_sha256": digest,
+        "content_chars": len((content or "").strip()),
         "extracted_count": max(0, int(extracted_count)),
         "observed_at": ts,
     }
@@ -281,7 +282,16 @@ def has_valid_evidence(evidence: dict[str, Any] | None) -> bool:
         return False
     if not all(ch in "0123456789abcdef" for ch in digest.lower()):
         return False
-    return isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    if not (isinstance(count, int) and not isinstance(count, bool) and count >= 0):
+        return False
+    # A hash of an empty page proves nothing: the page must have shown text or extracted rows.
+    chars = evidence.get("content_chars")
+    if chars is not None:
+        if not isinstance(chars, int) or isinstance(chars, bool) or chars < 0:
+            return False
+        if chars == 0 and count == 0:
+            return False
+    return True
 
 
 @dataclass

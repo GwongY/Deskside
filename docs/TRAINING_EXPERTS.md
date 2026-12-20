@@ -149,3 +149,13 @@ llama-server \
 Download both files from Hugging Face (`Nanbeige/Nanbeige4.3-3B-GGUF` and `Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF`)
 and ensure your `llama.cpp` build supports `draft-dflash2` (e.g. `b13098` or newer). On Windows, `eval/models.json`
 already includes these exact flags.
+
+## Baseline scoring and miss dumps
+
+From 20 Dec 2026 `eval/expert_baseline.py` scores the model's JSON after the app's schema has filled in its
+defaults (a deadline with no `type` counts as `deadline`, as the app reads it). Earlier runs (Nanbeige 55.3%,
+Qwen4 71.6% date F1) scored the JSON as written. To compare with them, run with `--raw-scoring`; the report and
+`data/expert_baseline.json` say which rule was used. `date_only_f1` ignores the item type altogether.
+
+`--dump-misses data/deadline_misses.jsonl` writes each missed or extra deadline with its mail text and tags
+(type mismatch, wrong date, Cantonese relative date, no year). Keep it under `data/`, which git ignores.

@@ -767,6 +767,52 @@ def _score(r: sqlite3.Row) -> str:
     return " ".join(parts) or "not graded yet"
 
 
+_NOTE_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
+
+
+def _portal_findings(extracted: dict[str, Any], *, zh: bool) -> str:
+    """What the browser agent read, written by code from the page data (never the model's words)."""
+    lines: list[str] = []
+    gpa = extracted.get("gpa_credits") or {}
+    if gpa:
+        bits = []
+        for key, en, hk in (("cgpa", "Cumulative GPA", "累積 GPA"), ("gpa", "GPA", "GPA"),
+                            ("credits_earned", "Credits earned", "已修學分"),
+                            ("credits_required", "Credits required", "所需學分")):
+            if gpa.get(key) is not None:
+                bits.append(f"{hk if zh else en}: {gpa[key]}")
+        if bits:
+            lines.append("- " + " | ".join(bits))
+        grades = gpa.get("grades") or []
+        if grades:
+            lines.append(("- 成績：" if zh else "- Grades: ") + str(len(grades)) + (" 科" if zh else " subjects"))
+    secs = extracted.get("course_sections") or []
+    seen: list[tuple[str, str]] = []
+    for sec in secs:
+        key = (str(sec.get("course_code", "")), str(sec.get("section", "")))
+        if key in seen:
+            continue
+        seen.append(key)
+        if len(seen) > 12:
+            lines.append("- ...")
+            break
+        lines.append(f"- {key[0]} {key[1]} {sec.get('day', '')} {sec.get('start_hhmm', '')}-{sec.get('end_hhmm', '')}"
+                     f" {sec.get('venue', '')}".rstrip())
+    rows = extracted.get("table_rows") or []
+    if rows and not secs and not gpa:
+        lines.append(f"- 讀到 {len(rows)} 行表格資料" if zh else f"- Read {len(rows)} table rows")
+    if not lines:
+        return ""
+    return ("讀到：\n" if zh else "What I read:\n") + "\n".join(lines)
+
+
+def _portal_model_note(answer: str, suspicious: int) -> str:
+    """The model's own summary, only when nothing about it looked odd, with links removed."""
+    if suspicious or not answer:
+        return ""
+    return _NOTE_URL_RE.sub("", answer).strip()[:300]
+
+
 class UnifiedChatService:
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
@@ -1086,9 +1132,11 @@ class UnifiedChatService:
                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = ctx.new_page()
                 res = None
+                surface = None
                 try:
-                    page.goto(target_url, wait_until="domcontentloaded", timeout=15_000)
+                    # The guard (no form posts, no off-site moves) is on before the first page loads.
                     surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger)
+                    surface.goto(target_url)
                     res = run_hybrid_goal(
                         intent.goal,
                         surface=surface,
@@ -1097,9 +1145,12 @@ class UnifiedChatService:
                         screenshot_fn=lambda: page.screenshot(type="png"),
                         vision_fn=lambda g, png, u: ask_fara_vision(g, png, page_url=u),
                     )
+                    if surface.signin_seen and res.status not in ("done", "needs_approval"):
+                        res.status = "signed_out"
                 finally:
-                    # Keep the tab open when the owner needs to sign in or approve a T2 step.
-                    if res is not None and res.status in ("done", "error", "blocked"):
+                    # Keep the tab open only when the owner has something to do in it: sign in, or do
+                    # the step that waits for approval. Every other ending closes it.
+                    if res is None or res.status not in ("signed_out", "needs_approval"):
                         try:
                             page.close()
                         except Exception:
@@ -1111,14 +1162,28 @@ class UnifiedChatService:
                 f"Could not run on Agent Chrome ({type(exc).__name__}). Start Agent Chrome (port 9333) and try again."
             )
         steps_n = len(res.steps)
+        found = _portal_findings(res.extracted, zh=zh)
+        note = _portal_model_note(res.answer, res.suspicious)
         if res.status == "done":
-            return res.answer or (f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps).")
+            head = f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps)."
+            return "\n".join(x for x in (head, found, note) if x)
+        if res.status == "unverified":
+            head = (f"視覺模型話做完，但頁面冇資料證明，請自己核對（{steps_n} 步）。" if zh else
+                    f"The vision model says it is done, but the page gave no data to prove it, "
+                    f"so check this yourself ({steps_n} steps).")
+            seen = (("未核實讀數：" if zh else "Unverified reading: ") + note) if note else ""
+            return "\n".join(x for x in (head, seen, found) if x)
         if res.status == "needs_approval":
-            return (
-                f"已停低等你批准（T2，第 {steps_n} 步）：{res.reason}。個分頁仲開住。"
+            req = res.approval_request
+            what = ((f"「{req.control_label}」（{req.action_kind}）" if zh else f"'{req.control_label}' ({req.action_kind})")
+                    if req is not None else "")
+            head = (
+                f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。個分頁仲開住喺嗰一步，你可以自己撳。"
                 if zh else
-                f"Paused for your approval (T2, step {steps_n}): {res.reason}. The tab is still open."
+                f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
+                "The tab is still open at that step, so you can press it yourself."
             )
+            return "\n".join(x for x in (head, found) if x)
         if res.status == "signed_out":
             return (
                 "呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。個分頁仲開住，登入完再叫我。"
@@ -1131,11 +1196,12 @@ class UnifiedChatService:
                 if zh else
                 f"Blocked a protected/T3 action: {res.reason}"
             )
-        return (
+        tail = (
             f"未完成（status={res.status}，{steps_n} 步）：{res.reason}"
             if zh else
             f"Did not finish (status={res.status}, {steps_n} steps): {res.reason}"
         )
+        return "\n".join(x for x in (tail, found) if x)
 
     def _recipe_command(self, conn: sqlite3.Connection, intent: IntentUnion, now: datetime) -> str:
         """Show (T0), start or cancel teaching, replay (T1): nothing here stores a recipe."""

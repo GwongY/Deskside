@@ -29,6 +29,7 @@ from secretary.collectors.portal.agent_actions import (
     ApprovalRequest,
     InteractiveControl,
     PageObservation,
+    WriteNeedsApproval,
     render_controls,
 )
 from secretary.collectors.portal.extract_data import (
@@ -70,7 +71,7 @@ class BrowserSurface(Protocol):
 
 @dataclass
 class GoalRunResult:
-    status: str  # "done" | "needs_approval" | "signed_out" | "blocked" | "max_steps" | "error"
+    status: str  # "done" | "unverified" | "needs_approval" | "signed_out" | "blocked" | "max_steps" | "error"
     goal: str
     answer: str = ""
     extracted: dict[str, Any] = field(default_factory=dict)
@@ -91,6 +92,11 @@ def _goal_tokens(goal: str) -> list[str]:
 def _extract_course_code(goal: str) -> str:
     m = re.search(r"\b([A-Z]{2,5}\d{3,4}[A-Z]?)\b", goal or "", re.I)
     return m.group(1).upper() if m else ""
+
+
+def _visit_key(ctrl: InteractiveControl) -> str:
+    """One key for 'already used on this page', the same when it is checked and when it is saved."""
+    return f"{ctrl.kind}:{ctrl.label}"
 
 
 def _fallback_plan(
@@ -114,7 +120,7 @@ def _fallback_plan(
     code = _extract_course_code(goal)
     if code:
         for c in obs.controls:
-            if c.kind == "input" and c.tier == "T0" and (obs.url, f"search:{c.label}") not in visited_controls:
+            if c.kind == "input" and c.tier == "T0" and (obs.url, _visit_key(c)) not in visited_controls:
                 return AgentAction(kind="search", target=c.n, value=code, reason="search_course_code")
 
     tokens = _goal_tokens(goal)
@@ -122,7 +128,7 @@ def _fallback_plan(
     for c in obs.controls:
         if c.tier != "T0" or c.kind not in ("link", "tab", "menuitem", "treeitem", "button", "select"):
             continue
-        if (obs.url, f"{c.kind}:{c.label}") in visited_controls:
+        if (obs.url, _visit_key(c)) in visited_controls:
             continue
         lbl = c.label.lower()
         score = sum(2 for tok in tokens if tok in lbl)
@@ -245,6 +251,22 @@ def execute_action(
         else:
             return ActionOutcome(status="error", tier="T0", message=f"unsupported action kind: {action.kind}")
         return ActionOutcome(status="ok", tier="T0", message=f"{action.kind}:{ctrl.label}")
+    except WriteNeedsApproval as exc:
+        return ActionOutcome(
+            status="needs_approval",
+            tier="T2",
+            message=str(exc) or "this step sends a form, so it needs owner approval",
+            approval_request=ApprovalRequest(
+                url=obs.url,
+                snapshot_hash=obs.snapshot_hash,
+                action_kind=action.kind,
+                control_n=ctrl.n,
+                control_kind=ctrl.kind,
+                control_label=ctrl.label,
+                value=action.value[:200],
+                reason="the page tried to send a form (not a plain read)",
+            ),
+        )
     except Exception as exc:
         return ActionOutcome(status="error", tier="T0", message=type(exc).__name__)
 
@@ -276,7 +298,7 @@ def run_goal(
             return res
 
         # Control #5: record verifiable observation evidence every step
-        ev = record_observation(obs.url, obs.text, extracted_count=len(obs.tables) or len(obs.controls))
+        ev = record_observation(obs.url, obs.text, extracted_count=len(obs.tables))
         if has_valid_evidence(ev):
             res.evidence.append(ev)
 
@@ -341,7 +363,7 @@ def run_goal(
         if action.target is not None:
             ctrl = next((c for c in obs.controls if c.n == action.target), None)
             if ctrl is not None:
-                visited_controls.add((obs.url, f"{ctrl.kind}:{ctrl.label}"))
+                visited_controls.add((obs.url, _visit_key(ctrl)))
 
     res.reason = f"reached max_steps ({max_steps})"
     return res
