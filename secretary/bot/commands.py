@@ -397,13 +397,16 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
     """'Please sign in' DMs for sites that sent the agent Chrome to a login page, or for a closed
     agent Chrome; each at most once per LOGIN_ALERT_EVERY. The agent never signs in itself."""
     names = stats.get("site_names") or {}
-    wanted = [(f"login:{s}", f"🔑 **{messages.esc(names.get(s) or _SITE_NAMES.get(s, s))} needs you to sign in "
-               "again.** Open the agent Chrome window, sign in yourself, and the next collect picks it up.")
-              for s in stats.get("needs_login", [])]
+    def _signin(s: str) -> str:
+        site = messages.esc(names.get(s) or _SITE_NAMES.get(s, s))
+        return (f"🔑 **{site} needs you to sign in again.** Reply `open sign in for {site}` and I bring its sign-in "
+                "page up in Agent Chrome on your PC. Sign in there yourself (I never type passwords), then reply "
+                "`done` and I check it. The next collect picks it up.")
+    wanted = [(f"login:{s}", _signin(s)) for s in stats.get("needs_login", [])]
     if stats.get("chrome_closed"):
         wanted.append(("login:chrome", "🌐 **The agent Chrome window is not open**, so your sites (Canvas, "
-                       "Blackboard and any others you added) were skipped. Start it with `secretary chrome` "
-                       "(it keeps you signed in)."))
+                       "Blackboard and any others you added) were skipped. Press **Start Agent Chrome** in the "
+                       "dashboard (Settings → Agent Chrome), or reply `open sign in for <site>` and I start it."))
     out = []
     for key, text in wanted:
         last = repo.get_setting(conn, key)

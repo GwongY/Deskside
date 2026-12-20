@@ -1631,6 +1631,27 @@ function helpCard(d) {
   c.appendChild(row); return c;
 }
 
+/* The sign-in hand-off: the agent paused because a site needs you to sign in. Open brings the page up in Agent
+   Chrome; you sign in there yourself (the agent never types a password or a code); "I've signed in" hands back and
+   the agent checks before it carries on. The site name is from your own Sites list; the rest is fixed text. */
+function signinCard(d) {
+  var c = card((d.kind === 'your_step' ? 'Your step on ' : 'Sign in to ') + (d.site || 'the site'));
+  c.appendChild(el('div', 'muted', d.message || ''));
+  if (d.goal) c.appendChild(el('div', 'muted small', 'Then I carry on with: ' + d.goal));
+  var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  var row = el('div', 'plan-btns'), open = btn(d.open_label || 'Open sign-in page', 'primary'),
+      done = btn(d.done_label || "I've signed in"), cancel = btn(d.cancel_label || 'Cancel');
+  open.onclick = function () {
+    open.disabled = true; msg.textContent = 'Opening Agent Chrome...';
+    sendJSON('POST', '/api/signin/' + encodeURIComponent(d.id || '') + '/open', {}).then(function (x) { msg.textContent = x.message || ''; open.disabled = false; });
+  };
+  done.onclick = function () { open.disabled = done.disabled = cancel.disabled = true; ask(d.done_text || "I've signed in"); };
+  cancel.onclick = function () { open.disabled = done.disabled = cancel.disabled = true; ask(d.cancel_text || 'cancel sign in'); };
+  row.appendChild(open); row.appendChild(done); row.appendChild(cancel); c.appendChild(row); c.appendChild(msg);
+  c.appendChild(el('div', 'muted small', 'This card lasts ' + (d.expires_in_min || 15) + ' minutes.'));
+  return c;
+}
+
 var CHECK_STATE = {ok: 'Ready', warn: 'Needs attention', off: 'Off'};
 function loadSetupChecklist(host) {
   var s = sec(host, 'Setup checklist'), body = el('div'); s.appendChild(body);
@@ -1821,6 +1842,7 @@ var RENDER = {
   },
   render_plan_card: planCard,
   render_help_card: helpCard,
+  render_signin_card: signinCard,
   render_finance_card: function (d) {
     var c = card('Finance, aggregates only'), p = d.panel || {};
     c.appendChild(el('div', p.configured ? 'muted' : 'muted', p.configured ? 'Vault configured, read-only.' : 'Not configured. ' + (p.reason || '')));

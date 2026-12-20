@@ -999,6 +999,17 @@ def create_dashboard_app(
             raise HTTPException(status_code=409, detail=msg)
         return {"ok": True, "message": msg}
 
+    # ---- the sign-in card in Ask: bring the sign-in page up in Agent Chrome (the owner signs in by hand) ----
+    @app.post("/api/signin/{sid}/open", dependencies=[Depends(guard_mutation)])
+    async def api_signin_open(sid: str) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        if not re.fullmatch(r"[0-9a-f]{12}", sid or ""):
+            raise HTTPException(status_code=404, detail="No such sign-in card.")
+        res = await asyncio.to_thread(chat_service.open_signin, sid)
+        if not res.get("ok"):
+            raise HTTPException(status_code=409, detail=str(res.get("message") or "Not done."))
+        return res
+
     # ---- the Agent Chrome (Settings -> Agent Chrome): status, Start, Close and restart, sign-in per site ----
     def _tcp_up(host: str, port: int) -> bool:
         import socket

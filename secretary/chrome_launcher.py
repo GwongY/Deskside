@@ -190,7 +190,7 @@ def launch(settings: Any, *, tcp_probe: Callable[[str, int], bool],
     if first_time:
         msg += ("\nFirst time: sign in to Canvas, Blackboard and Outlook in that window yourself, and "
                 "choose 'Yes' when Microsoft asks 'Stay signed in?'. After that it stays signed in "
-                "when Chrome or the PC restarts, as long as you start it with `secretary chrome`.")
+                "when Chrome or the PC restarts, as long as you start it the same way (Settings -> Agent Chrome).")
     return 0, msg
 
 

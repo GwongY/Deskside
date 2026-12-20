@@ -64,6 +64,7 @@ from secretary.chat.intents import (
     ReplayRecipeIntent,
     RunPortalGoalIntent,
     ShowBrowserStepIntent,
+    SignInHandbackIntent,
     SaveRecipeIntent,
     ShowGradesIntent,
     ShowLogsIntent,
@@ -116,6 +117,7 @@ from secretary.chat.intents import (
     detect_forget_request,
     detect_personal_detail_statement,
     detect_browser_step_request,
+    detect_signin_handback,
     detect_portal_goal,
     detect_resolve_conflict,
     detect_save_contact,
@@ -823,6 +825,80 @@ class PendingBrowserStep:
     created: datetime
 
 
+SIGNIN_TTL_S = 15 * 60
+
+
+@dataclass
+class PendingSignIn:
+    """A site that needs the owner to sign in by hand before the agent can carry on (login stays T3)."""
+    id: str
+    site_name: str
+    start_url: str                 # the site's own page, opened when no sign-in tab is left
+    signin_url: str | None         # the sign-in page the agent was sent to, if known
+    site_hosts: tuple[str, ...]
+    signin_hosts: tuple[str, ...]
+    goal: str | None               # the task to carry on after the hand-back (None: only sign in)
+    target_url: str | None
+    zh: bool
+    created: datetime
+    kind: str = "sign_in"          # "sign_in", or "your_step": a T3 step (confirm, pay, drop) only the owner does
+    step: str = ""                 # what the owner's step is, in fixed words (your_step only)
+
+
+def signin_card(p: PendingSignIn, *, note: str = "") -> dict[str, Any]:
+    """The sign-in card (dashboard) and its words (Discord). Buttons: open the page, I've signed in, cancel."""
+    zh = p.zh
+    if p.kind == "your_step":
+        msg = (f"呢一步要你自己做：{p.step}（{p.site_name}）。我唔會代你做（T3）。撳「打開頁面」，想做就自己做，"
+               "然後撳「我做完」或者回覆「搞掂」。" if zh else
+               f"This step is yours: {p.step} on {p.site_name}. I never do it for you (T3). Press \"Open the page\", "
+               "do it yourself if you want to, then press \"I've done it\" or reply \"done\".")
+        return {"id": p.id, "site": p.site_name, "kind": p.kind, "message": (note + "\n" + msg).strip() if note else msg,
+                "goal": p.goal or "", "expires_in_min": SIGNIN_TTL_S // 60,
+                "open_label": "打開頁面" if zh else "Open the page", "done_label": "我做完" if zh else "I've done it",
+                "cancel_label": "唔做" if zh else "Not now", "done_text": "搞掂" if zh else "done",
+                "cancel_text": "取消" if zh else "cancel"}
+    if zh:
+        msg = (f"{p.site_name} 要你自己登入（我唔會打密碼或者驗證碼）。撳「打開登入頁」，喺 Agent Chrome 登入，"
+               "然後撳「我登入咗」或者回覆「登入咗」，我會檢查再繼續。")
+    else:
+        msg = (f"{p.site_name} needs you to sign in yourself (I never type passwords or codes). Press "
+               "\"Open sign-in page\", sign in in Agent Chrome, then press \"I've signed in\" or reply \"done\". "
+               "I check it before I carry on.")
+    return {"id": p.id, "site": p.site_name, "kind": p.kind, "message": (note + "\n" + msg).strip() if note else msg,
+            "goal": p.goal or "", "expires_in_min": SIGNIN_TTL_S // 60,
+            "open_label": "打開登入頁" if zh else "Open sign-in page",
+            "done_label": "我登入咗" if zh else "I've signed in", "cancel_label": "取消" if zh else "Cancel",
+            "done_text": "登入咗" if zh else "I've signed in", "cancel_text": "取消登入" if zh else "cancel sign in"}
+
+
+_T3_STEP_WORDS = (("confirm", "confirming the registration", "確認登記"), ("pay", "the payment", "付款"),
+                  ("drop", "dropping the course", "退修"), ("withdraw", "the withdrawal", "退出"),
+                  ("submit", "the final submit", "最後提交"))
+
+
+def _t3_step_words(reason: str, *, zh: bool) -> str:
+    """Fixed words for the owner's step, picked by code from the block reason (never page text)."""
+    low = (reason or "").lower()
+    for key, en, zh_w in _T3_STEP_WORDS:
+        if key in low:
+            return zh_w if zh else en.capitalize()
+    return "呢個受保護步驟" if zh else "This protected step"
+
+
+def signin_text(p: PendingSignIn) -> str:
+    """The same hand-off in words, for Discord (no buttons there): open, sign in by hand, reply done."""
+    if p.kind == "your_step":
+        return (f"呢一步要你自己做：{p.step}。回覆「開登入頁」我會喺 Agent Chrome 打開嗰頁，你做完回覆「搞掂」。" if p.zh else
+                f"This step is yours: {p.step}. Reply \"open sign in\" and I bring that page up in Agent Chrome on "
+                "your PC; do it yourself, then reply \"done\".")
+    if p.zh:
+        return (f"{p.site_name} 要你自己登入。回覆「開登入頁」我會喺你部電腦嘅 Agent Chrome 打開登入頁；"
+                "你自己登入，然後回覆「登入咗」。回覆「取消登入」就唔做。")
+    return (f"{p.site_name} needs you to sign in yourself. Reply \"open sign in\" and I bring the sign-in page up in "
+            "Agent Chrome on your PC; sign in there by hand, then reply \"done\". Reply \"cancel sign in\" to stop.")
+
+
 def browser_step_arguments(approval: Any) -> dict[str, Any]:
     """The exact call the owner approves; the signed card carries these and they are compared again."""
     return {
@@ -886,9 +962,9 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
                     "The tab is still open at that step, so you can press it yourself.")
         return "\n".join(x for x in (head, found) if x)
     if res.status == "signed_out":
-        return ("呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。個分頁仲開住，登入完再叫我。"
+        return ("呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。我停喺登入頁等你。"
                 if zh else
-                "You need to sign in first (login is T3). The tab is open for you to sign in manually.")
+                "You need to sign in first (login is T3, so I never type it). I paused at the sign-in page.")
     if res.status == "blocked":
         return f"已攔截 T3／受保護操作：{res.reason}" if zh else f"Blocked a protected/T3 action: {res.reason}"
     tail = (f"未完成（status={res.status}，{steps_n} 步）：{res.reason}" if zh else
@@ -918,6 +994,8 @@ class UnifiedChatService:
         # browser steps that wait for the owner's signed approval: id -> PendingBrowserStep (in memory:
         # the tab they belong to lives in this run of Agent Chrome)
         self._browser_steps: dict[str, PendingBrowserStep] = {}
+        # sites waiting for the owner to sign in by hand: id -> PendingSignIn (newest one is the live one)
+        self._signins: dict[str, PendingSignIn] = {}
 
     def mail_client(self) -> MailClient:
         return self._mail_client or OutlookComClient()
@@ -1010,6 +1088,9 @@ class UnifiedChatService:
         ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
         if ask_notes is not None:
             return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
+        signin = detect_signin_handback(user_text)  # "open sign in" / "done" / "cancel sign in": the owner's words
+        if signin is not None and (not signin.bare or self.pending_signin() is not None):
+            return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
         browser_step = detect_browser_step_request(user_text)  # shows a card; nothing runs without approval
         if browser_step is not None:
             return IntentEnvelope(parsed=browser_step, reply_language=browser_step.reply_language, confidence=1.0)
@@ -1223,38 +1304,45 @@ class UnifiedChatService:
 
     def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent,
                          now: datetime) -> tuple[str, dict[str, Any] | None]:
+        text, offer, _signin = self._run_portal_goal_full(conn, intent, now)
+        return text, offer
+
+    def _run_portal_goal_full(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent, now: datetime
+                              ) -> tuple[str, dict[str, Any] | None, PendingSignIn | None]:
         """Run the hybrid browser agent (DOM + local Fara1.5-4B vision fallback) for a pasted URL
         inside configured `allowed_hosts`. T0 auto, T2 pauses with a signed approval card, T3 stays blocked.
         Returns the reply and, when a step waits for the owner, the card offer for that exact step."""
         zh = intent.reply_language == "zh-HK"
         if not self.allow_network:
             return ("公開 sandbox 唔開瀏覽器操作。" if zh else
-                    "Live browser actions are off in the public sandbox."), None
+                    "Live browser actions are off in the public sandbox."), None, None
         target_url = normalize_url(intent.url)
         if not target_url:
-            return ("呢條連結格式唔啱，未有打開。" if zh else "That URL is not valid, so I did not open it."), None
+            return ("呢條連結格式唔啱，未有打開。" if zh else "That URL is not valid, so I did not open it."), None, None
         allowed_hosts = self._portal_hosts(conn, now)
         if not is_site_url_allowed(target_url, allowed_hosts):
             return (
                 f"呢個網址唔喺你設定嘅 allowed_hosts 入面：{target_url}。請先喺 Sites 加入呢個網站先再試。"
                 if zh else
                 f"That URL is not in your configured allowed_hosts: {target_url}. Add the site in Sites first."
-            ), None
+            ), None, None
         extra_danger = danger_words_from(self.settings.portal_danger_words)
         try:
             with connect_cdp(self.settings.chrome_cdp_url) as browser:
                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = ctx.new_page()
                 res = None
+                last_url = None
                 try:
                     # The guard (no form posts, no off-site moves) is on before the first page loads.
                     surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger)
                     surface.goto(target_url)
                     res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
+                    last_url = str(getattr(page, "url", "") or "") or None
                 finally:
                     # Keep the tab open only when the owner has something to do in it: sign in, or the
                     # step that waits for approval. Every other ending closes it.
-                    if res is None or res.status not in ("signed_out", "needs_approval"):
+                    if res is None or res.status not in ("signed_out", "needs_approval", "blocked"):
                         try:
                             page.close()
                         except Exception:
@@ -1263,10 +1351,177 @@ class UnifiedChatService:
             return (
                 f"連唔到 Agent Chrome 或執行失敗（{type(exc).__name__}）。請先開 Agent Chrome（port 9333）再試。"
                 if zh else
-                f"Could not run on Agent Chrome ({type(exc).__name__}). Start Agent Chrome (port 9333) and try again."
-            ), None
+                f"Could not run on Agent Chrome ({type(exc).__name__}). Start it in Settings -> Agent Chrome "
+                "(or say \"open sign in\") and try again."
+            ), None, None
         offer = self._remember_browser_step(res, intent.goal, allowed_hosts, zh=zh, now=now)
-        return _portal_reply(res, zh=zh, card=offer is not None), offer
+        signin = None
+        if res.status == "signed_out":
+            signin = self._remember_signin(conn, target_url, now=now, goal=intent.goal, signin_url=last_url, zh=zh)
+        elif res.status == "blocked":  # a T3 step (confirm, pay, drop, withdraw): the owner may do it by hand
+            signin = self._remember_signin(conn, target_url, now=now, goal=intent.goal, signin_url=last_url, zh=zh,
+                                           kind="your_step", step=_t3_step_words(res.reason, zh=zh))
+        return _portal_reply(res, zh=zh, card=offer is not None), offer, signin
+
+    # -- the sign-in hand-off: the agent pauses, the owner signs in by hand in Agent Chrome, then says "done" --
+
+    def _site_for(self, conn: sqlite3.Connection, url: str | None = None, name: str | None = None, *,
+                  now: datetime):  # noqa: ANN202
+        repo.ensure_default_sites(conn, now=now)
+        sites = [x for x in repo.list_sites(conn) if x.enabled]
+        if name:
+            found = site_admin.find_site(conn, name)
+            return found if found is not None and found.enabled else None
+        host = (read_url(url or "")[1] or "").lower()
+        from secretary.collectors.cdp import host_matches
+
+        return next((x for x in sites if any(host_matches(host, h) for h in x.allowed_hosts if h)), None)
+
+    def _remember_signin(self, conn: sqlite3.Connection, url: str | None, *, now: datetime, goal: str | None,
+                         signin_url: str | None, zh: bool, site=None, kind: str = "sign_in",  # noqa: ANN001
+                         step: str = "") -> PendingSignIn:
+        site = site or self._site_for(conn, url, now=now)
+        host = (read_url(url or "")[1] or "").lower()
+        p = PendingSignIn(
+            id=secrets.token_hex(6), site_name=site.name if site else (host or "this site"),
+            start_url=site.start_url if site else (url or ""),
+            signin_url=signin_url if signin_url and signin_url.startswith("https://") else None,
+            site_hosts=tuple(site.allowed_hosts) if site else ((host,) if host else ()),
+            signin_hosts=tuple(site.signin_hosts) if site else (), goal=goal, target_url=url, zh=zh,
+            created=self._now(), kind=kind, step=step)
+        self._signins.clear()  # one hand-off at a time: the newest replaces any older one
+        self._signins[p.id] = p
+        return p
+
+    def pending_signin(self, sid: str | None = None) -> PendingSignIn | None:
+        now = self._now()
+        for k in [k for k, v in self._signins.items() if (now - v.created).total_seconds() > SIGNIN_TTL_S]:
+            self._signins.pop(k, None)
+        if sid is not None:
+            return self._signins.get(sid)
+        return max(self._signins.values(), key=lambda v: v.created) if self._signins else None
+
+    def open_signin(self, sid: str | None = None) -> dict[str, Any]:
+        """Bring the sign-in page up in Agent Chrome (start Agent Chrome first if it is closed). Opens only the
+        site's own sign-in tab or start page; never types, never clicks."""
+        p = self.pending_signin(sid)
+        if p is None:
+            return {"ok": False, "message": "That sign-in card has expired. Ask me again and I make a new one."}
+        if not self.allow_network:
+            return {"ok": False, "message": "The public sandbox does not open a browser."}
+        import socket
+
+        from secretary import chrome_launcher
+
+        def up(host: str, port: int) -> bool:
+            try:
+                with socket.create_connection((host, port), timeout=1.0):
+                    return True
+            except OSError:
+                return False
+        code, msg = chrome_launcher.launch(self.settings, tcp_probe=up)
+        if code:
+            return {"ok": False, "message": msg}
+        from secretary.collectors.cdp import host_matches
+
+        hosts = tuple(p.site_hosts) + tuple(p.signin_hosts)
+        try:
+            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+                mine = [pg for pg in pages if p.signin_url and str(getattr(pg, "url", "")) == p.signin_url]
+                if not mine:
+                    mine = [pg for pg in pages
+                            if any(host_matches((read_url(str(getattr(pg, "url", "")))[1] or "").lower(), h)
+                                   for h in hosts if h)]
+                if mine:
+                    page = mine[-1]
+                else:
+                    if not p.start_url.startswith("https://"):
+                        return {"ok": False, "message": "This site has no https start page to open."}
+                    ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                    page = ctx.new_page()
+                    page.goto(p.start_url, wait_until="domcontentloaded", timeout=20_000)
+                page.bring_to_front()
+        except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused / timeout
+            return {"ok": False, "message": f"Could not reach Agent Chrome ({type(exc).__name__}). Start it in "
+                                            "Settings -> Agent Chrome and press the button again."}
+        return {"ok": True, "message": ("Agent Chrome 已經打開咗登入頁。你自己登入，然後撳「我登入咗」或者回覆「登入咗」。"
+                                        if p.zh else
+                                        f"{p.site_name} is open in Agent Chrome. Sign in there yourself, then press "
+                                        "\"I've signed in\" or reply \"done\".")}
+
+    def _signin_state(self, p: PendingSignIn) -> str:
+        """signed_in | signed_out | signing_in | not_open | no_chrome, from the open tabs' address and title."""
+        from secretary.collectors import cdp as cdp_mod
+        from secretary.collectors.sites import Site
+
+        try:
+            tabs = cdp_mod.open_tabs(self.settings.chrome_cdp_url)
+        except cdp_mod.CDPConnectionError:
+            return "no_chrome"
+        fake = Site(id=None, name=p.site_name, start_url=p.start_url or "https://invalid/", kind="other",
+                    allowed_hosts=p.site_hosts, signin_hosts=p.signin_hosts)
+        states = cdp_mod.site_signin_states([fake], tabs)
+        return states[0]["state"] if states else "not_open"
+
+    def _signin_handback(self, conn: sqlite3.Connection, intent: SignInHandbackIntent,
+                         now: datetime) -> IntentExecutionResult:
+        zh = intent.reply_language == "zh-HK"
+        p = self.pending_signin()
+        if intent.action == "open":
+            if intent.site:  # "open sign in for Blackboard": a new hand-off for that site, no task to resume
+                site = self._site_for(conn, name=intent.site, now=now)
+                if site is None:
+                    return self._text_result(site_admin.unknown_site_text(conn, intent.site), "sign_in")
+                if p is None or p.site_name != site.name:
+                    p = self._remember_signin(conn, site.start_url, now=now, goal=None, signin_url=None, zh=zh,
+                                              site=site)
+            if p is None:
+                return self._text_result("冇網站等緊你登入。講「開 <網站> 登入頁」。" if zh else
+                                         "No site is waiting for you to sign in. Say \"open sign in for <site>\".",
+                                         "sign_in")
+            out = self.open_signin(p.id)
+            return IntentExecutionResult(summary_text=out["message"], card_tool_name="render_signin_card",
+                                         card_payload=signin_card(p, note="" if out["ok"] else out["message"]))
+        if p is None:
+            return self._text_result("冇登入等緊你，或者張登入卡已經過咗 15 分鐘。再叫我做一次就得。" if zh else
+                                     "No sign-in is waiting (a sign-in card lasts 15 minutes). Ask me again and I "
+                                     "pause at the sign-in page.", "sign_in")
+        if intent.action == "cancel":
+            self._signins.pop(p.id, None)
+            return self._text_result("好，取消咗，我冇再做嗰件事。" if zh else
+                                     f"Cancelled. I did not carry on with {p.site_name}.", "sign_in")
+        if p.kind == "your_step":  # the owner did (or skipped) the T3 step by hand: nothing is pressed by the agent
+            self._signins.pop(p.id, None)
+            return self._text_result("多謝，嗰一步係你自己做，我冇撳任何嘢。" if zh else
+                                     f"Thanks. {p.step} was yours to do; I did not press anything.", "sign_in")
+        # hand-back ("done"): check, then carry on with the same task
+        if p.goal and p.target_url:
+            self._signins.pop(p.id, None)
+            text, offer, again = self._run_portal_goal_full(
+                conn, RunPortalGoalIntent(url=p.target_url, goal=p.goal, reply_language="zh-HK" if zh else "en"), now)
+            if again is not None:
+                note = ("我仲見到登入頁，即係未登入好。" if zh else
+                        f"You still look signed out of {again.site_name}: the tab is on the sign-in page.")
+                return IntentExecutionResult(summary_text=note + "\n" + signin_text(again),
+                                             card_tool_name="render_signin_card",
+                                             card_payload=signin_card(again, note=note))
+            head = "多謝，你已經登入，我繼續做。" if zh else "Thanks, you're signed in. I carried on:"
+            return dc_replace(self._text_result(head + "\n" + text, "portal_goal"), offer=offer)
+        state = self._signin_state(p)
+        if state == "signed_in":
+            self._signins.pop(p.id, None)
+            return self._text_result(f"已確認你登入咗 {p.site_name}。下次收集會讀佢。" if zh else
+                                     f"Checked: you're signed in to {p.site_name}. The next collect reads it.",
+                                     "sign_in")
+        note = {"no_chrome": "Agent Chrome is not open, so I can't see the sign-in.",
+                "not_open": f"I can't see a {p.site_name} tab in Agent Chrome.",
+                }.get(state, f"You still look signed out of {p.site_name}: the tab is on the sign-in page.")
+        if zh:
+            note = {"no_chrome": "Agent Chrome 未開，我睇唔到你登入咗未。",
+                    "not_open": f"Agent Chrome 冇 {p.site_name} 嘅分頁。"}.get(state, "我仲見到登入頁，即係未登入好。")
+        return IntentExecutionResult(summary_text=note + "\n" + signin_text(p), card_tool_name="render_signin_card",
+                                     card_payload=signin_card(p, note=note))
 
     # -- browser steps that wait for the owner (signed T2 card, then carried on in the same tab) --
 
@@ -2141,8 +2396,13 @@ class UnifiedChatService:
             if isinstance(intent_obj, (ShowRecipeIntent, TeachSiteIntent, ReplayRecipeIntent)):
                 return self._text_result(self._recipe_command(conn, intent_obj, now), "recipe")
             if isinstance(intent_obj, RunPortalGoalIntent):
-                text, offer = self._run_portal_goal(conn, intent_obj, now)
+                text, offer, signin = self._run_portal_goal_full(conn, intent_obj, now)
+                if signin is not None:  # paused for the owner's own sign-in: the sign-in card, then "done"
+                    return IntentExecutionResult(summary_text=text + "\n" + signin_text(signin),
+                                                 card_tool_name="render_signin_card", card_payload=signin_card(signin))
                 return dc_replace(self._text_result(text, "portal_goal"), offer=offer)
+            if isinstance(intent_obj, SignInHandbackIntent):
+                return self._signin_handback(conn, intent_obj, now)
 
             if isinstance(intent_obj, ShowBrowserStepIntent):
                 zh = intent_obj.reply_language == "zh-HK"
