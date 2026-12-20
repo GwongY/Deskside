@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -85,6 +86,78 @@ def score_deadline(gold: dict, got: dict | None, user: str) -> dict[str, float]:
             "quotes_ok": sum(1 for q in quotes if verify_quote_tokens(q, text)), "quotes": len(quotes),
             "course_ok": int(bool(gold_codes) and gold_codes <= got_codes), "course_n": int(bool(gold_codes)),
             "flag_ok": int(gold_flag == got_flag), "flag_n": 1}
+
+
+_REL_DATE_RE = re.compile(
+    r"(聽日|後日|聽朝|今晚|今日|呢個禮拜|今個禮拜|下禮拜|下個禮拜|上禮拜|"
+    r"呢個星期|今個星期|下星期|下個星期|本週|下週|本星期|明天|後天|今天|"
+    r"今個月|下個月|月底|月尾|星期[一二三四五六日天]|禮拜[一二三四五六日天]|"
+    r"next\s+(?:mon|tue|wed|thu|fri|sat|sun|week|month)|this\s+(?:mon|tue|wed|thu|fri|sat|sun|week)|"
+    r"tomorrow|tonight|today)",
+    re.IGNORECASE,
+)
+_YEAR_RE = re.compile(r"\b20\d{2}\b")
+
+
+def classify_deadline_miss(
+    gold: dict[str, Any],
+    got: dict[str, Any] | None,
+    user: str,
+    *,
+    model: str = "",
+    index: int = 0,
+) -> dict[str, Any] | None:
+    """Return a miss record when gold and predicted (date, type) sets differ, else None."""
+    gold_items = gold.get("items", [])
+    pred_items = (got or {}).get("items", [])
+    gold_keys = {k for k in (_date_key(i) for i in gold_items) if k}
+    pred_keys = {k for k in (_date_key(i) for i in pred_items) if k} if got is not None else set()
+    missed = sorted(gold_keys - pred_keys)
+    extra = sorted(pred_keys - gold_keys)
+    if not missed and not extra:
+        return None
+    mail = _untrusted_text(user)
+    missed_by_date: dict[str, list[str]] = {}
+    extra_by_date: dict[str, list[str]] = {}
+    for d, t in missed:
+        missed_by_date.setdefault(d, []).append(t)
+    for d, t in extra:
+        extra_by_date.setdefault(d, []).append(t)
+    date_only_matches: list[dict[str, str]] = []
+    for d in sorted(set(missed_by_date) & set(extra_by_date)):
+        for gt, pt in zip(missed_by_date[d], extra_by_date[d]):
+            date_only_matches.append({"date": d, "gold_type": gt, "pred_type": pt})
+    tags: list[str] = []
+    if got is None:
+        tags.append("invalid_json")
+    if date_only_matches:
+        tags.append("type_mismatch")
+    unmatched_missed = [d for d in missed_by_date if d not in extra_by_date]
+    unmatched_extra = [d for d in extra_by_date if d not in missed_by_date]
+    if unmatched_missed and unmatched_extra:
+        tags.append("wrong_date")
+    if len(pred_keys) < len(gold_keys) and got is not None:
+        tags.append("missing_item")
+    if len(pred_keys) > len(gold_keys):
+        tags.append("extra_item")
+    if len(gold_keys) > 1:
+        tags.append("multi_deadline")
+    if _REL_DATE_RE.search(mail):
+        tags.append("cantonese_relative_date")
+    if not _YEAR_RE.search(mail):
+        tags.append("no_year_in_mail")
+    return {
+        "model": model,
+        "index": index,
+        "valid": got is not None,
+        "mail": mail,
+        "gold_items": gold_items,
+        "pred_items": pred_items,
+        "missed": [list(k) for k in missed],
+        "extra": [list(k) for k in extra],
+        "date_only_matches": date_only_matches,
+        "tags": tags,
+    }
 
 
 def score_triage(gold: dict, got: dict | None, _user: str) -> dict[str, float]:
@@ -228,7 +301,8 @@ def ask(cfg: dict[str, Any], job: str, messages: list[dict[str, str]], timeout: 
         return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"].get("content") or ""
 
 
-def run_job(cfg: dict[str, Any], job: str, records: list[dict], progress=print) -> dict[str, float | None]:
+def run_job(cfg: dict[str, Any], job: str, records: list[dict], progress=print, *,
+            misses_out: list[dict[str, Any]] | None = None) -> dict[str, float | None]:
     rows = []
     t0 = time.perf_counter()
     for i, rec in enumerate(records, 1):
@@ -241,6 +315,10 @@ def run_job(cfg: dict[str, Any], job: str, records: list[dict], progress=print) 
         except Exception:  # noqa: BLE001 - invalid output scores as invalid, the run goes on
             got = None
         rows.append(SCORERS[job](gold, got, msgs[1]["content"]))
+        if misses_out is not None and job == "deadline":
+            miss = classify_deadline_miss(gold, got, msgs[1]["content"], model=cfg["name"], index=i)
+            if miss is not None:
+                misses_out.append(miss)
         if i % 25 == 0:
             progress(f"[baseline] {cfg['name']} {job}: {i}/{len(records)}")
     out = summarize(job, rows)
@@ -269,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data-dir", default=str(DATA_DIR))
     p.add_argument("--out-md", default=str(ROOT / "eval" / "expert_baseline.md"))
     p.add_argument("--out-json", default=str(ROOT / "data" / "expert_baseline.json"))
+    p.add_argument("--dump-misses", default=None,
+                   help="save each missed or extra deadline record as JSONL to this path")
     a = p.parse_args(argv)
 
     from compare_multi import start_llama_server, stop_llama_server
@@ -282,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         print(f"[baseline] no test records for {missing}: run training/to_expert_format.py first (skipped)")
     results: dict[str, dict[str, dict]] = {}
+    misses: list[dict[str, Any]] | None = [] if a.dump_misses else None
     for cfg in cfgs:
         _loopback(cfg["base_url"])
         if not cfg.get("gguf_path") and not a.no_prompt:
@@ -289,9 +370,18 @@ def main(argv: list[str] | None = None) -> int:
                   "(Strata, LM Studio or its own runtime), close any other server on that port, then press Enter. ")
         proc = start_llama_server(cfg, a.llama_bin)
         try:
-            results[cfg["name"]] = {job: run_job(cfg, job, recs) for job, recs in records.items() if recs}
+            results[cfg["name"]] = {
+                job: run_job(cfg, job, recs, misses_out=misses if job == "deadline" else None)
+                for job, recs in records.items() if recs
+            }
         finally:
             stop_llama_server(proc)
+    if a.dump_misses and misses is not None:
+        dump_path = Path(a.dump_misses)
+        dump_path.parent.mkdir(parents=True, exist_ok=True)
+        dump_path.write_text("\n".join(json.dumps(m, ensure_ascii=False) for m in misses) + ("\n" if misses else ""),
+                             encoding="utf-8")
+        print(f"[baseline] wrote {len(misses)} deadline misses to {dump_path}")
     advice = recommend(results, gap=a.gap)
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     Path(a.out_md).write_text(render(results, advice, generated=generated, gap=a.gap) + "\n", encoding="utf-8")
