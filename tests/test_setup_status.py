@@ -34,7 +34,7 @@ def test_every_check_in_order_with_the_expected_shape(tmp_path: Path):
     assert by["model"]["state"] == "ok" and by["lms"]["state"] == "ok"
     assert calls == [("127.0.0.1", 8080), ("127.0.0.1", 9333)]
     assert by["email_send"] == {**by["email_send"], "state": "ok", "detail": "Drafts only"}
-    assert by["gmail"]["state"] == "warn" and by["gmail"]["fix"] == "Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to .env"
+    assert by["gmail"]["state"] == "warn" and by["gmail"]["fix"] == "Settings -> Mail account: add your Gmail and an app password"
     assert by["discord"]["state"] == "off" and by["timetable"]["state"] == "warn"
     assert by["study_plan"]["state"] == "off"
     assert by["triage_labels"]["state"] == "warn"

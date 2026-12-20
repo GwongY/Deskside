@@ -2899,6 +2899,15 @@ function openSettingsSection(title) {  // jump to one Settings section by its he
 }
 
 function settingValues() { return getJSON('/api/setting-values').then(function (d) { return d.settings || {}; }); }
+/* One path setting with Save: the change opens a card in Ask, nothing changes before it is approved. */
+function settingPathRow(body, key, label, ph, phrase) {
+  var holder = el('div'); body.appendChild(holder);
+  settingValues().then(function (v) {
+    var cur = v[key] || {}, f = fieldRow(holder, label, cur.raw === 'off' ? '' : cur.raw, ph), sv = btn('Save');
+    sv.onclick = function () { var val = f.input.value.trim(); openAsk('set ' + phrase + ' to ' + (val || 'off')); };
+    var b = el('div', 'pd-btns'); b.appendChild(sv); f.row.appendChild(b);
+  }).catch(function () {});
+}
 function fieldRow(body, label, value, ph) {
   var r = el('div', 'pd-row'), i = el('input', 'field'); i.type = 'text'; i.value = value || ''; i.placeholder = ph || ''; i.setAttribute('aria-label', label);
   r.appendChild(el('label', null, label)); r.appendChild(i); body.appendChild(r); return {row: r, input: i};
@@ -2979,6 +2988,7 @@ function loadAgentChrome(host) {
   body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for your school sites. You sign in there yourself; the agent never types a password.'));
   body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
+  settingPathRow(body, 'chrome_path', 'Chrome program (only if Chrome is not found)', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'chrome program');
   var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], unknown: ['Can\u2019t tell yet', 'quiet'], not_open: ['Not open', 'quiet']};
   function render() {
     getJSON('/api/agent-chrome').then(function (d) {
@@ -3016,6 +3026,56 @@ function loadAgentChrome(host) {
 }
 
 /* Email sending (default off) and the notes folder: shown with buttons; a card in Ask saves the change. */
+/* The Gmail that PolyU Outlook forwards to: address and app password, pasted here once (never in chat).
+   The page shows the address and whether a password is saved, never the password. */
+function loadMailAccount(host) {
+  var s = sec(host, 'Mail account'), body = el('div'); s.appendChild(body);
+  var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  body.appendChild(el('div', 'muted small', 'Your PolyU Outlook forwards mail to a Gmail; I read that Gmail read-only (nothing is marked read, moved or deleted). Google needs an app password, not your normal password: Google Account, Security, 2-Step Verification, App passwords.'));
+  body.appendChild(line);
+  var addr = fieldRow(body, 'Gmail address', '', 'you@gmail.com'); addr.input.type = 'email'; addr.input.autocomplete = 'off';
+  var pw = fieldRow(body, 'App password', '', '16 letters from Google'); pw.input.type = 'password'; pw.input.autocomplete = 'off'; pw.input.spellcheck = false;
+  var btns = el('div', 'pd-btns'), test = btn('Test connection'), save = btn('Save', 'primary'), remove = btn('Remove saved account');
+  btns.appendChild(test); btns.appendChild(save); btns.appendChild(remove); body.appendChild(btns);
+  var confirmRow = el('div', 'pd-btns'), confirmMsg = el('span', 'muted small'), yes = btn('Confirm', 'primary'), no = btn('Cancel');
+  confirmRow.appendChild(confirmMsg); confirmRow.appendChild(yes); confirmRow.appendChild(no); confirmRow.hidden = true;
+  body.appendChild(confirmRow); body.appendChild(status);
+  var pending = null;
+  function payload() { return {address: addr.input.value.trim(), app_password: pw.input.value.trim()}; }
+  test.onclick = function () {
+    test.disabled = true; status.textContent = 'Signing in to Gmail (read-only)...';
+    sendJSON('POST', '/api/mail-account/test', payload()).then(function (x) { test.disabled = false; status.textContent = x.message || ''; });
+  };
+  save.onclick = function () {
+    if (!addr.input.value.trim()) { status.textContent = 'Type the Gmail address first.'; return; }
+    pending = 'save'; confirmRow.hidden = false;
+    confirmMsg.textContent = 'Save this mail account? It replaces the one saved before.';
+  };
+  remove.onclick = function () { pending = 'remove'; confirmRow.hidden = false; confirmMsg.textContent = 'Remove the saved mail account? Mail is not collected until you add one again.'; };
+  no.onclick = function () { pending = null; confirmRow.hidden = true; status.textContent = 'Nothing changed.'; };
+  yes.onclick = function () {
+    var body2 = pending === 'remove' ? {remove: true, confirm: true} : Object.assign(payload(), {confirm: true});
+    yes.disabled = true; status.textContent = 'Working...';
+    sendJSON('POST', '/api/mail-account', body2).then(function (x) {
+      yes.disabled = false; status.textContent = x.message || '';
+      if (x.httpOk) { pw.input.value = ''; confirmRow.hidden = true; pending = null; }
+      render();
+    });
+  };
+  function render() {
+    getJSON('/api/mail-account').then(function (d) {
+      clear(line);
+      var row = el('div', 'crow'), p = d.password || {};
+      row.appendChild(el('span', null, d.configured ? ('Reading ' + d.address) : (d.address ? (d.address + ': app password needed') : 'No mail account yet')));
+      row.appendChild(el('span', 'tag ' + (d.configured ? 'ok' : 'notice'), d.configured ? (p.protection === 'windows' ? 'Sealed with Windows' : p.protection === 'env' ? 'From .env' : 'Saved') : 'Not set up'));
+      line.appendChild(row);
+      if (d.address && !addr.input.value) addr.input.value = d.address;
+      remove.disabled = !d.saved_here;
+    }).catch(function (e) { clear(line); loadError(line, e); });
+  }
+  render();
+}
+
 function loadSendingAndNotes(host) {
   var s = sec(host, 'Email sending and notes folder'), body = el('div'); s.appendChild(body);
   settingValues().then(function (v) {
@@ -3078,6 +3138,7 @@ function loadTranscripts(host) {
   var go = btn('Transcribe new recordings', 'primary'), b = el('div', 'pd-btns'), status = el('div', 'pl-msg');
   status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   b.appendChild(go); body.appendChild(b); body.appendChild(status);
+  settingPathRow(body, 'whisper_model_dir', 'Speech model folder', 'C:\\AI\\models\\faster-whisper-large-v3', 'speech model folder');
   function poll() {
     getJSON('/api/transcribe').then(function (d) {
       if (d.message) status.textContent = d.message;
@@ -3826,7 +3887,7 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadModelServer(host); loadAgentChrome(host); loadMailAccount(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMemory(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   setTimeout(function () { settingsNav(host); }, 0);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);

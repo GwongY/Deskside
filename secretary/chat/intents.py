@@ -1488,6 +1488,9 @@ _HOWTO_RE = re.compile(
     re.IGNORECASE)
 # (words, Settings section, what to do there, chat words that do the same). Fixed text written here.
 _SETTINGS_GUIDE: tuple[tuple[str, str, str, str], ...] = (
+    (r"\bgmail\b|mail\s+account|app\s+password|(?:collect|read|fetch|connect)\s+(?:my\s+)?(?:e-?)?mails?|"
+     r"forward(?:ing|ed)?\s+(?:my\s+)?(?:e-?)?mails?|連接.*郵箱", "Mail account",
+     "Type your Gmail address and a Google app password, press Test connection, then Save and Confirm.", ""),
     (r"e-?mail\s+(?:send|sending)|send(?:ing)?\s+e-?mails?|outlook|drafts?\b|電郵|寄", "Email sending and notes folder",
      "Press Off, Save drafts or Send; a card in Ask shows the change before it is saved.",
      "set email sending to drafts"),

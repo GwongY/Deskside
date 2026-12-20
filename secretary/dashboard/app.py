@@ -180,6 +180,14 @@ class SecretPayload(BaseModel):
     confirm: bool = False
 
 
+class MailAccountPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    address: str | None = Field(default=None, max_length=260)
+    app_password: str | None = Field(default=None, max_length=100)
+    confirm: bool = False
+    remove: bool = False
+
+
 class ModelStartPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     experts: bool = False
@@ -963,7 +971,7 @@ def create_dashboard_app(
 
     _SHOWN_SETTINGS = ("email_send_mode", "email_send_max_per_day", "outlook_send_account", "notes_dir",
                        "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model",
-                       "vision_model_file", "vision_mmproj_file")
+                       "vision_model_file", "vision_mmproj_file", "chrome_path", "whisper_model_dir")
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:
@@ -1023,6 +1031,84 @@ def create_dashboard_app(
             st.update(can_start=False, log=None)
         return st
 
+    def _mail_account() -> dict[str, Any]:
+        from secretary import secret_store
+
+        pw = secret_store.describe(settings, "gmail_app_password")
+        return {"address": settings.gmail_address.strip(), "configured": bool(settings.gmail_configured),
+                "password": pw, "saved_here": secret_store.describe(settings, "gmail_address")["source"] == "app"}
+
+    @app.get("/api/mail-account")
+    def api_mail_account() -> dict[str, Any]:
+        """The Gmail that PolyU Outlook forwards to: its address and whether an app password is saved (never the
+        password or any part of it)."""
+        if sandbox_public:
+            return {"address": "", "configured": False, "password": {"set": False}, "saved_here": False}
+        return _mail_account()
+
+    @app.post("/api/mail-account/test", dependencies=[Depends(guard_mutation)])
+    async def api_mail_account_test(body: MailAccountPayload) -> dict[str, Any]:
+        """Sign in to Gmail read-only with what is typed (or what is saved), open All Mail, sign out."""
+        _no_my_data_in_sandbox()
+        from secretary import secret_store
+        from secretary.collectors import gmail
+        from secretary.safety import egress
+
+        try:
+            address = secret_store.check("gmail_address", body.address) if (body.address or "").strip() \
+                else settings.gmail_address.strip()
+            password = secret_store.check("gmail_app_password", body.app_password) \
+                if (body.app_password or "").strip() else settings.gmail_app_password
+        except secret_store.SecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        if not address or not password:
+            raise HTTPException(status_code=400, detail="Type the Gmail address and the app password first.")
+        trial = settings.model_copy(update={"gmail_address": address, "gmail_app_password": password})
+        egress.refresh_accounts(trial)  # this one sign-in to Gmail is expected
+        try:
+            ok, msg = await asyncio.to_thread(gmail.test_login, address, password)
+        finally:
+            egress.refresh_accounts(settings)
+        return {"ok": ok, "message": msg}
+
+    @app.post("/api/mail-account", dependencies=[Depends(guard_mutation)])
+    async def api_mail_account_save(body: MailAccountPayload) -> dict[str, Any]:
+        """Save (or remove) the Gmail account pasted in Settings. Confirmed on the page first; sealed with Windows;
+        the app password is never sent back, logged or audited."""
+        _no_my_data_in_sandbox()
+        from secretary import secret_store
+        from secretary.safety import egress
+
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm the change first.")
+        try:
+            if body.remove:
+                env = Settings()
+                secret_store.clear(settings, "gmail_app_password", env_value=env.gmail_app_password)
+                secret_store.clear(settings, "gmail_address", env_value=env.gmail_address)
+                msg = "Removed the saved mail account. Mail is not collected until you add one again."
+                if settings.gmail_configured:
+                    msg = "Removed the saved mail account. The one in .env is used now."
+            else:
+                values = {"gmail_address": body.address or ""}
+                if (body.app_password or "").strip() or not settings.gmail_app_password:
+                    values["gmail_app_password"] = body.app_password or ""
+                secret_store.save_many(settings, values, now=_now())
+                sealed = secret_store.describe(settings, "gmail_app_password")["protection"] == "windows"
+                msg = ("Saved. The app password is sealed with Windows so only your account on this PC can read it."
+                       if sealed else "Saved in a file only your account can read (Windows sealing is not available "
+                       "here).") + " The next collect reads your mail."
+        except secret_store.SecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        egress.refresh_accounts(settings)
+        conn = connect(db_path)
+        try:
+            repo.audit(conn, "owner", "secret_changed", {"name": "mail_account", "cleared": bool(body.remove)},
+                       now=_now())
+        finally:
+            conn.close()
+        return {"ok": True, "message": msg, **_mail_account()}
+
     @app.post("/api/discord-bot/token", dependencies=[Depends(guard_mutation)])
     async def api_discord_bot_token(body: SecretPayload) -> dict[str, Any]:
         """Save or clear the bot token pasted in Settings. The page asks the owner to confirm first; the value is
@@ -1050,6 +1136,9 @@ def create_dashboard_app(
                        now=_now())
         finally:
             conn.close()
+        from secretary.safety import egress
+
+        egress.refresh_accounts(settings)
         if bot_process.status(settings)["running"]:
             msg += " Stop and start the bot to use it."
         return {"ok": True, "message": msg, "token": info}

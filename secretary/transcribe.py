@@ -112,10 +112,10 @@ def run_for_settings(settings, *, language: str | None = None, force: bool = Fal
     message for the owner). Shared by
     `secretary transcribe` and the dashboard button; nothing leaves this PC."""
     if settings.notes_dir is None or not Path(settings.notes_dir).is_dir():
-        return 2, "Set NOTES_DIR in .env to the folder with your notes and recordings."
+        return 2, "Set your notes folder in Settings -> Email sending and notes folder (where your recordings are)."
     if settings.whisper_model_dir is None:
-        return 2, ("Set WHISPER_MODEL_DIR in .env to the folder of a downloaded faster-whisper model "
-                       "(see docs/LECTURE_TRANSCRIPTS.md).")
+        return 2, ("Set the speech model folder in Settings -> Lecture transcripts to the folder of a downloaded "
+                       "faster-whisper model (see docs/LECTURE_TRANSCRIPTS.md).")
     try:
         run = load_faster_whisper(Path(settings.whisper_model_dir))
     except ImportError:

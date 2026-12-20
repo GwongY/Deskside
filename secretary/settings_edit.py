@@ -37,7 +37,7 @@ _ENV_ONLY = {
     "dev_repo_path": "dev repo folder", "fixture_pages_dir": "fixture pages folder",
     "chrome_cdp_url": "Chrome debugging address", "portal_danger_words": "extra portal danger words",
     "discord_owner_id": "Discord owner id",
-    "gmail_address": "Gmail address", "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
+    "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
 }
 
 
@@ -133,7 +133,7 @@ class Spec:
     def parse(self, raw: str) -> Any:
         raw = (raw or "").strip().strip("\"'`")
         if not raw or len(raw) > (1200 if self.kind == "gguf_list" else 260 if self.kind in
-                                  ("folder", "llama_exe", "gguf") else 200):
+                                  ("folder", "llama_exe", "gguf", "chrome_exe") else 200):
             raise SettingEditError("Give the new value after 'to'.")
         if self.kind == "bool":
             return _parse_bool(raw)
@@ -177,6 +177,14 @@ class Spec:
             p = Path(raw).expanduser()
             if p.name.casefold() not in ("llama-server", "llama-server.exe") or not p.is_absolute() or not p.is_file():
                 raise SettingEditError("Give the full path of llama-server.exe on this PC, or off.")
+            return str(p)
+        if self.kind == "chrome_exe":
+            if raw.casefold() in ("off", "none", "no", "auto"):
+                return "off"
+            p = Path(raw).expanduser()
+            if p.name.casefold() not in ("chrome.exe", "chrome", "google-chrome", "google chrome", "chromium",
+                                         "chromium.exe", "msedge.exe") or not p.is_absolute() or not p.is_file():
+                raise SettingEditError("Give the full path of chrome.exe on this PC, or auto to find it.")
             return str(p)
         if self.kind in ("gguf", "gguf_list"):
             if raw.casefold() in ("off", "none", "no"):
@@ -271,6 +279,13 @@ SPECS: tuple[Spec, ...] = (
     Spec("vision_mmproj_file", "vision projector file", "gguf", "override",
          ("vision projector file", "mmproj", "mmproj file", "vision mmproj", "vision projector")),
     # --- notes (read-only local folder) ---
+    Spec("whisper_model_dir", "speech model folder", "folder", "override",
+         ("speech model folder", "whisper model folder", "whisper model dir", "whisper_model_dir",
+          "transcription model folder", "transcript model folder")),
+    Spec("chrome_path", "Chrome program", "chrome_exe", "override",
+         ("chrome program", "chrome path", "chrome_path", "chrome exe", "chrome.exe"),
+         safety=True, loosens=lambda o, n: bool(n) and o != n,
+         warn="Agent Chrome is started with this program. It must be Chrome (or Chromium/Edge)."),
     Spec("notes_dir", "notes folder", "folder", "override",
          ("notes folder", "notes dir", "notes directory", "notes_dir", "transcripts folder", "筆記"),
          restart=True),
@@ -360,8 +375,9 @@ _BUILT_IN = re.compile(
     r"egress\s+hosts?|allowed\s+hosts?|safety|protections?|injection|decoy|canary|audit\s+log)\b", re.I)
 BUILT_IN_REPLY = ("That protection has no off switch: it is built into the code, so chat cannot change it. "
                   "Paying, submitting, signing in and other irreversible actions stay impossible.")
-SECRET_REPLY = ("I never read, show or change secrets by chat. Paste the Discord bot token in Settings -> Discord "
-                "bot (it is sealed on this PC); other secrets are set during setup.")
+SECRET_REPLY = ("I never read, show or change secrets or accounts by chat. Paste the Discord bot token in Settings -> "
+                "Discord bot, and your Gmail address and app password in Settings -> Mail account (both are sealed "
+                "on this PC).")
 SITE_HOSTS_REPLY = ("A site's hosts are changed with the site: say \"add host <host> to <site>\" and approve "
                     "the card.")
 
@@ -394,6 +410,7 @@ def classify_name(name: str) -> tuple[str, Spec | None]:
     if spec is not None:
         return "spec", spec
     if is_secret_name(n) or n in ("discord bot token", "bot token", "gmail password", "app password", "vault key",
+                                  "gmail address", "gmail", "mail account", "gmail account",
                                   "approval key", "hmac key"):
         return "secret", None
     if re.search(r"\b(?:allowed|site)\s+hosts?\b", n):
@@ -476,7 +493,7 @@ def _coerce(settings: Any, key: str, value: Any) -> Any:
     spec = _BY_KEY.get(key)
     if spec is not None and spec.kind == "folder":
         return None if str(value) == "off" else Path(str(value))
-    if spec is not None and spec.kind in ("llama_exe", "gguf", "gguf_list"):
+    if spec is not None and spec.kind in ("llama_exe", "gguf", "gguf_list", "chrome_exe"):
         return "" if str(value) == "off" else str(value)
     if isinstance(cur, bool):
         return bool(value)

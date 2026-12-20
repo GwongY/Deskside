@@ -74,7 +74,7 @@ def test_cli_explains_missing_settings(tmp_path, monkeypatch, capsys):
     from secretary.config import Settings
 
     assert run_transcribe(Settings(_env_file=None, db_path=tmp_path / "s.db"), language=None, force=False) == 2
-    assert "NOTES_DIR" in capsys.readouterr().out
+    assert "notes folder" in capsys.readouterr().out
     s = Settings(_env_file=None, db_path=tmp_path / "s.db", notes_dir=tmp_path)
     assert run_transcribe(s, language=None, force=False) == 2
-    assert "WHISPER_MODEL_DIR" in capsys.readouterr().out
+    assert "speech model folder" in capsys.readouterr().out

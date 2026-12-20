@@ -50,7 +50,7 @@ def test_launch_does_nothing_when_already_running(tmp_path):
 def test_launch_reports_missing_chrome(tmp_path):
     code, msg = cl.launch(_settings(tmp_path, str(tmp_path / "nope.exe")), tcp_probe=lambda h, p: False,
                           popen=lambda a, **kw: None)
-    assert code == 1 and "CHROME_PATH" in msg
+    assert code == 1 and "Settings -> Agent Chrome" in msg
 
 
 def test_find_chrome_checks_program_files(tmp_path):
