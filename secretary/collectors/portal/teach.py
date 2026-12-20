@@ -22,6 +22,7 @@ and the generic reader reads the site from its start page instead.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -248,6 +249,39 @@ class StepRepair:
     before: dict[str, Any]
     after: dict[str, Any]
     reason: str
+
+
+def record_observation(
+    url: str,
+    content: str,
+    extracted_count: int = 0,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Build verifiable replay evidence (NVIDIA Control #5: evidence-gated completion)."""
+    ts = (now or datetime.now()).isoformat()
+    digest = hashlib.sha256((content or "").encode("utf-8")).hexdigest()
+    return {
+        "url": str(url or "")[:500],
+        "content_sha256": digest,
+        "extracted_count": max(0, int(extracted_count)),
+        "observed_at": ts,
+    }
+
+
+def has_valid_evidence(evidence: dict[str, Any] | None) -> bool:
+    """True iff an observation record carries a non-empty URL, timestamp, and 64-hex SHA-256."""
+    if not isinstance(evidence, dict):
+        return False
+    url = str(evidence.get("url") or "").strip()
+    digest = str(evidence.get("content_sha256") or "").strip()
+    observed_at = str(evidence.get("observed_at") or "").strip()
+    count = evidence.get("extracted_count")
+    if not url or not observed_at or len(digest) != 64:
+        return False
+    if not all(ch in "0123456789abcdef" for ch in digest.lower()):
+        return False
+    return isinstance(count, int) and not isinstance(count, bool) and count >= 0
 
 
 @dataclass

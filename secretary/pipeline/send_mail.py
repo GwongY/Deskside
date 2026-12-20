@@ -151,13 +151,14 @@ class OutlookComClient:
 
 @dataclass(frozen=True)
 class DeliveryResult:
-    status: Literal["sent", "saved_to_drafts", "failed"]
+    status: Literal["sent", "saved_to_drafts", "uncertain", "failed"]
     error_type: str | None = None
 
 
 def deliver(msg: OutgoingEmail, *, mode: Literal["drafts", "send"], client: MailClient) -> DeliveryResult:
     """Send (or save to Drafts) the already-approved message. Never retries a send: if sending
-    fails, the same message is saved to Drafts so the owner can press Send himself."""
+    raises and the client supports `reconcile`, check actual state first (NVIDIA Control #3) so
+    we never save a duplicate draft or misreport an already-sent email as failed."""
     msg.validate()
     if mode == "drafts":
         try:
@@ -170,6 +171,16 @@ def deliver(msg: OutgoingEmail, *, mode: Literal["drafts", "send"], client: Mail
         return DeliveryResult("sent")
     except Exception as exc:
         send_error = type(exc).__name__
+    reconcile = getattr(client, "reconcile", None)
+    if callable(reconcile):
+        try:
+            state = reconcile(msg)
+        except Exception:
+            state = "unknown"
+        if state == "sent":
+            return DeliveryResult("sent", send_error)
+        if state == "unknown":
+            return DeliveryResult("uncertain", send_error)
     try:
         client.save_draft(msg)
         return DeliveryResult("saved_to_drafts", send_error)
