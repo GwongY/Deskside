@@ -549,6 +549,17 @@ class ShowBrowserStepIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class SettingsGuideIntent(_StrictBase):
+    """"how do I turn on email sending?": where in Settings it is done (with a button that jumps there), and the
+    chat words that do the same. Built only by `detect_settings_guide` from the owner's own question."""
+
+    intent: Literal["settings_guide"] = "settings_guide"
+    section: str = Field(..., min_length=1, max_length=60)
+    how: str = Field(default="", max_length=200)
+    say: str = Field(default="", max_length=120)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class SignInHandbackIntent(_StrictBase):
     """The sign-in hand-off: when a site needs the owner to sign in, the agent pauses with a sign-in card.
     "open sign in" brings the sign-in page up in Agent Chrome, the owner signs in there by hand (the agent never
@@ -652,6 +663,7 @@ IntentUnion = Annotated[
     | RunPortalGoalIntent
     | ShowBrowserStepIntent
     | SignInHandbackIntent
+    | SettingsGuideIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -724,6 +736,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "run_portal_goal": IntentTier.T0_READ,
     "show_browser_step": IntentTier.T0_READ,
     "sign_in_handback": IntentTier.T0_READ,
+    "settings_guide": IntentTier.T0_READ,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -1466,6 +1479,56 @@ def detect_browser_step_request(text: str) -> ShowBrowserStepIntent | None:
         return None
     lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
     return ShowBrowserStepIntent(reply_language=lang)
+
+
+_HOWTO_RE = re.compile(
+    r"^\s*(?:(?:how|where)\s+(?:do|can|should|would)\s+i|how\s+(?:to|can\s+i)|where\s+(?:is|are|to)|"
+    r"can\s+i|is\s+there\s+a\s+way\s+to|i\s+want\s+to|help\s+me)\s+(?P<what>.{3,120}?)\s*[?？.!]*\s*$|"
+    r"^\s*(?P<zh>.{0,40}?)(?:點樣|點)(?:開|設定|設|改|轉|用|整)(?P<zh2>.{0,30}?)[?？]?\s*$",
+    re.IGNORECASE)
+# (words, Settings section, what to do there, chat words that do the same). Fixed text written here.
+_SETTINGS_GUIDE: tuple[tuple[str, str, str, str], ...] = (
+    (r"e-?mail\s+(?:send|sending)|send(?:ing)?\s+e-?mails?|outlook|drafts?\b|電郵|寄", "Email sending and notes folder",
+     "Press Off, Save drafts or Send; a card in Ask shows the change before it is saved.",
+     "set email sending to drafts"),
+    (r"notes?\s+(?:folder|dir)|my\s+notes|transcripts?\s+folder|筆記", "Email sending and notes folder",
+     "Type the folder's full path and press Save; approve the card in Ask, then restart the app.",
+     "set notes folder to C:\\Users\\you\\Notes"),
+    (r"\bmodel\b|llama|\bexperts?\b|lora|vision|fara|screen-?reading|模型", "Model",
+     "Set the program and model files, then press Start (base model) or Start with campus experts.", ""),
+    (r"agent\s+chrome|\bchrome\b|9333|sign\s*in|log\s*in|登入", "Agent Chrome",
+     "Press Start Agent Chrome, then Open to sign in on a site and sign in there yourself.",
+     "open sign in for <site>"),
+    (r"vaults?|encrypt", "Account vaults", "Preview the move, then Move old mail; Put back undoes it.", ""),
+    (r"transcri|recording|lecture", "Lecture transcripts", "Choose the language and press Transcribe new recordings.",
+     ""),
+    (r"\bsites?\b|portal|estudent|blackboard|canvas|moodle", "Sites",
+     "Your sites are listed there; you can add one by chat too.", "add my PolyU eStudent"),
+    (r"discord", "Discord detail", "Choose how much the bot may say in Discord.", "discord minimal"),
+    (r"pair|bot\s+access|who\s+can\s+talk", "Who can talk to your bot", "Approve or remove the pairing code there.",
+     ""),
+    (r"memory|forget\s+what|remember", "Memory", "See what I remember and press Forget on any line.", ""),
+    (r"my\s+data|export|download\s+my|delete\s+(?:all|everything)", "My data",
+     "Show what is in the file before any download; deleting asks you first.", ""),
+    (r"promo|newsletter|unsubscribe", "Newsletters and promo senders", "Keep or hide each sender.", ""),
+)
+
+
+def detect_settings_guide(text: str) -> SettingsGuideIntent | None:
+    """"how do I turn on email sending?" / "how do I set my notes folder?": the Settings section that does it
+    (never "edit .env"). Only questions; a command ("set email sending to drafts") is not caught here."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 160:
+        return None
+    m = _HOWTO_RE.match(raw)
+    if not m:
+        return None
+    what = m.group("what") or ((m.group("zh") or "") + (m.group("zh2") or ""))
+    lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
+    for words, section, how, say in _SETTINGS_GUIDE:
+        if re.search(words, what, re.IGNORECASE):
+            return SettingsGuideIntent(section=section, how=how, say=say, reply_language=lang)
+    return None
 
 
 _SIGNIN_DONE_RE = re.compile(

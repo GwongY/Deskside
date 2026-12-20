@@ -159,7 +159,13 @@ def test_open_sign_in_for_a_named_site_without_a_task(tmp_path, monkeypatch):
     assert ctx.pages and ctx.pages[-1].url.startswith("https://") and ctx.pages[-1].front
     # hand-back with no task: checked from the open tabs
     from secretary.collectors import cdp
-    monkeypatch.setattr(cdp, "open_tabs", lambda url: [{"url": f"https://{HOST}/ultra/stream", "title": "Activity"}])
+    tab = {"url": f"https://{HOST}/ultra/stream", "title": "Activity"}
+    monkeypatch.setattr(cdp, "open_tabs", lambda url: [tab])
+    monkeypatch.setattr(cdp, "tabs_with_pages", lambda url, hosts: [dict(tab, html="<h1>Activity</h1>")])
+    _parsed, res = _ask(svc, "done")
+    assert "can't tell yet" in res.summary_text  # no Sign out on the page: not claimed as signed in
+    monkeypatch.setattr(cdp, "tabs_with_pages",
+                        lambda url, hosts: [dict(tab, html='<h1>Activity</h1><a href="/logout">Sign out</a>')])
     _parsed, res = _ask(svc, "done")
     assert "Checked: you're signed in to" in res.summary_text
     _parsed, res = _ask(svc, "open sign in for Nowhere")

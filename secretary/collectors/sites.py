@@ -206,12 +206,33 @@ def presets() -> list[dict[str, str]]:
     return out
 
 
+_POLYU_SIGNIN = tuple(sorted(EXPIRED_HOSTS))
+
+# PolyU's own student portals, by the names students call them, so "add my PolyU eStudent" needs no address.
+# Written here by hand (checked against the address on Bosco's PC, 20 Dec 2026); never looked up on the web.
+POLYU_PORTALS: tuple[dict, ...] = (
+    {"code": "PolyU-eStudent", "label": "eStudent", "kind": "generic", "university": "PolyU",
+     "start_url": "https://www38.polyu.edu.hk/eStudent/", "names": ("estudent", "e-student", "e student")},
+    {"code": "PolyU-Blackboard", "label": "Blackboard", "kind": "blackboard", "university": "PolyU",
+     "start_url": "https://learn.polyu.edu.hk", "names": ("blackboard", "learn@polyu", "learn")},
+    {"code": "PolyU-Canvas", "label": "PolyU Canvas", "kind": "canvas", "university": "PolyU",
+     "start_url": "https://canvas.polyu.edu.hk", "names": ("canvas",)},
+)
+
+
+def polyu_portal(name: str) -> dict | None:
+    """A PolyU portal by the name a student uses ("eStudent", "PolyU Blackboard"), or None."""
+    key = " ".join((name or "").casefold().replace("polyu", " ").replace("my", " ").split())
+    return next((p for p in POLYU_PORTALS if key in p["names"] or key == p["label"].casefold()), None)
+
+
 def preset(code: str) -> dict[str, str] | None:
     key = (code or "").strip().casefold()
-    return next((p for p in presets() if p["code"].casefold() == key), None)
-
-
-_POLYU_SIGNIN = tuple(sorted(EXPIRED_HOSTS))
+    found = next((p for p in presets() if p["code"].casefold() == key), None)
+    if found is None:
+        found = next((dict(p, signin_hosts=_POLYU_SIGNIN) for p in POLYU_PORTALS if p["code"].casefold() == key),
+                     None)
+    return found
 
 # What the reader did before site profiles existed: PolyU Canvas, then PolyU Blackboard. Seeded when the
 # `site` table is empty, so an existing install keeps working with no setup.

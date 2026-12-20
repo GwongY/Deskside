@@ -209,9 +209,67 @@ def open_new_tab(cdp_url: str, url: str, *, transport=None) -> None:  # noqa: AN
         raise CDPConnectionError("agent Chrome not reachable") from None
 
 
+_SCRIPT_RE = re.compile(r"<(script|style|noscript|template)\b[\s\S]*?</\1>", re.IGNORECASE)
+_CONTROL_RE = re.compile(r"<(a|button)\b[^>]*>([\s\S]*?)</\1>|<input\b[^>]*\bvalue\s*=\s*[\"']([^\"']*)[\"'][^>]*>",
+                         re.IGNORECASE)
+_SIGNOUT_RE = re.compile(r"\b(?:log\s*-?\s*out|logout|sign\s*-?\s*out|signout|log\s*off)\b|登出|登出系統|退出登入",
+                         re.IGNORECASE)
+_SIGNIN_WORD_RE = re.compile(r"\b(?:log\s*-?\s*in|login|sign\s*-?\s*in|signin|netid)\b|登入|登錄|登录", re.IGNORECASE)
+
+
+def page_signin_verdict(url: str, title: str = "", html: str | None = None, *, signin_hosts: Iterable[str] = (),
+                        site_hosts: Iterable[str] = ()) -> str:
+    """signed_out | signed_in | unknown for one tab. A sign-in page (address, title, heading, password box) is
+    signed_out. Otherwise the page must show a way to sign out to count as signed in; a page that offers only a
+    Login link or button (eStudent's start page) is signed_out, and a page with neither is unknown. Read only."""
+    if is_session_expired(url, title, signin_hosts=signin_hosts, site_hosts=site_hosts, html=html):
+        return "signed_out"
+    if not html:
+        return "unknown"
+    clean = _SCRIPT_RE.sub(" ", html[:600_000])
+    controls = " ".join(_TAG_RE.sub(" ", (m.group(2) or m.group(3) or "")) for m in _CONTROL_RE.finditer(clean))
+    if _SIGNOUT_RE.search(controls) or _SIGNOUT_RE.search(_TAG_RE.sub(" ", clean)[:200_000]):
+        return "signed_in"
+    if _SIGNIN_WORD_RE.search(controls):
+        return "signed_out"
+    return "unknown"
+
+
+def _same_school(host: str, site_hosts: Iterable[str]) -> bool:
+    """A sign-in host of the same school as the site (adfs.polyu.edu.hk for www38.polyu.edu.hk)."""
+    for h in site_hosts:
+        parts = (h or "").lstrip("*.").lower().split(".")
+        base = ".".join(parts[1:]) if len(parts) > 3 else ".".join(parts)
+        if base and (host == base or host.endswith("." + base)):
+            return True
+    return False
+
+
+def tabs_with_pages(cdp_url: str, hosts: Iterable[str]) -> list[dict[str, str]]:
+    """The agent Chrome tabs on these hosts (or a sign-in host), with each page's HTML. Read only: it never
+    navigates, clicks or types."""
+    want = [h for h in hosts if h]
+    out: list[dict[str, str]] = []
+    with connect_cdp(cdp_url) as browser:
+        for ctx in browser.contexts:
+            for pg in ctx.pages:
+                url = str(getattr(pg, "url", "") or "")
+                host = (urlparse(url).hostname or "").lower()
+                if not host or not (any(host_matches(host, h) for h in want) or is_identity_host(host)
+                                    or any(e in host for e in EXPIRED_HOSTS)):
+                    continue
+                try:
+                    title, html = pg.title(), pg.content()
+                except Exception:  # noqa: BLE001 - a tab that is loading is read as unknown
+                    title, html = "", ""
+                out.append({"url": url, "title": title or "", "html": html or ""})
+    return out
+
+
 def site_signin_states(sites: Iterable, tabs: list[dict[str, str]]) -> list[dict]:  # noqa: ANN001
-    """For each enabled site: is an agent Chrome tab open on it, and does that tab look signed in?
-    Judged from the address and title only (no page is read, nothing is clicked)."""
+    """For each enabled site: is an agent Chrome tab open on it, and is it signed in? A tab with its page HTML
+    is judged by page_signin_verdict; a tab known only by address and title is "unknown" unless it is plainly a
+    sign-in page. Nothing is clicked."""
     out = []
     for s in sites:
         if not getattr(s, "enabled", True):
@@ -221,10 +279,13 @@ def site_signin_states(sites: Iterable, tabs: list[dict[str, str]]) -> list[dict
         for t in reversed(tabs):
             host = (urlparse(t["url"]).hostname or "").lower()
             if host and any(host_matches(host, h) for h in own):
-                expired = is_session_expired(t["url"], t["title"], signin_hosts=s.signin_hosts, site_hosts=own)
-                state, where = ("signed_out" if expired else "signed_in"), host
+                verdict = page_signin_verdict(t["url"], t.get("title", ""), t.get("html") or None,
+                                              signin_hosts=s.signin_hosts, site_hosts=own)
+                state, where = verdict, host
                 break
-            if host and any(host_matches(host, h) for h in s.signin_hosts if h):
+            if host and state == "not_open" and (any(host_matches(host, h) for h in s.signin_hosts if h)
+                                                 or ((is_identity_host(host) or any(e in host for e in EXPIRED_HOSTS))
+                                                     and _same_school(host, own))):
                 state, where = "signing_in", host
         out.append({"name": s.name, "kind": s.kind, "state": state, "host": where,
                     "last_status": s.last_status, "last_run": s.last_run})

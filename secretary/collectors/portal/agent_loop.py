@@ -30,6 +30,7 @@ from secretary.collectors.portal.agent_actions import (
     InteractiveControl,
     PageObservation,
     WriteNeedsApproval,
+    compute_stable_signature,
     render_controls,
 )
 from secretary.collectors.portal.extract_data import (
@@ -249,6 +250,7 @@ def execute_action(
             approval_request=ApprovalRequest(
                 url=obs.url,
                 snapshot_hash=obs.snapshot_hash,
+                stable_sig=compute_stable_signature(obs.url, obs.controls),
                 action_kind=action.kind,
                 control_n=ctrl.n,
                 control_kind=ctrl.kind,
@@ -280,6 +282,7 @@ def execute_action(
             approval_request=ApprovalRequest(
                 url=obs.url,
                 snapshot_hash=obs.snapshot_hash,
+                stable_sig=compute_stable_signature(obs.url, obs.controls),
                 action_kind=action.kind,
                 control_n=ctrl.n,
                 control_kind=ctrl.kind,

@@ -111,13 +111,22 @@ def _site(name, hosts, signin=()):
 
 
 def test_signin_states_from_open_tabs():
-    sites = [_site("Blackboard", ["learn.polyu.edu.hk"]), _site("eStudent", ["www.polyu.edu.hk"]),
-             _site("Canvas", ["canvas.example.edu"])]
-    tabs = [{"url": "https://learn.polyu.edu.hk/ultra/course", "title": "Courses"},
-            {"url": "https://login.microsoftonline.com/x", "title": "Sign in to your account"},
-            {"url": "https://www.polyu.edu.hk/login", "title": "Login"}]
+    sites = [_site("Blackboard", ["learn.polyu.edu.hk"]), _site("eStudent", ["www38.polyu.edu.hk"]),
+             _site("Canvas", ["canvas.example.edu"]), _site("Moodle", ["moodle.example.edu"])]
+    tabs = [{"url": "https://learn.polyu.edu.hk/ultra/course", "title": "Courses",
+             "html": '<h1>Courses</h1><button>Sign Out</button>'},
+            # Bosco's PC: eStudent's start page offers only a Login button: that is not signed in
+            {"url": "https://www38.polyu.edu.hk/eStudent/", "title": "eStudent",
+             "html": '<h2>Welcome to eStudent</h2><a href="/eStudent/login">Login</a>'},
+            {"url": "https://moodle.example.edu/my", "title": "Dashboard", "html": "<h1>Dashboard</h1>"}]
     got = {x["name"]: x["state"] for x in site_signin_states(sites, tabs)}
-    assert got == {"Blackboard": "signed_in", "eStudent": "signed_out", "Canvas": "not_open"}
+    assert got == {"Blackboard": "signed_in", "eStudent": "signed_out", "Canvas": "not_open", "Moodle": "unknown"}
+    # the PolyU sign-in page (adfs) with no eStudent tab: on the sign-in page
+    adfs = [{"url": "https://adfs.polyu.edu.hk/adfs/ls/?wa=x", "title": "Sign In"}]
+    assert site_signin_states([_site("eStudent", ["www38.polyu.edu.hk"])], adfs)[0]["state"] == "signing_in"
+    # without the page itself, an address and title are not proof of a sign-in
+    bare = [{"url": "https://learn.polyu.edu.hk/ultra/course", "title": "Courses"}]
+    assert site_signin_states([_site("Blackboard", ["learn.polyu.edu.hk"])], bare)[0]["state"] == "unknown"
 
 
 @pytest.mark.raw_client

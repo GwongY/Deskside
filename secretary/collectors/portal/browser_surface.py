@@ -26,6 +26,7 @@ from secretary.collectors.portal.agent_actions import (
     InteractiveControl,
     PageObservation,
     WriteNeedsApproval,
+    compute_stable_signature,
     control_from_point,
     observe_parts,
 )
@@ -75,6 +76,7 @@ class PlaywrightBrowserSurface:
         if not self._allowed:
             raise ActionRefused("at least one allowed host is required")
         self._writes_allowed = False
+        self._spa_reads = False  # inside a T0 link click: same-site XHR/fetch posts are a single-page app reading
         self._blocked_write = False
         self.blocked: list[str] = []  # reasons only, never URLs from the page
         self.signin_seen = False
@@ -98,6 +100,17 @@ class PlaywrightBrowserSurface:
         if verdict == "abort" and method not in READ_METHODS:
             # A form post. Allowed only inside an owner-approved step, and only to the site itself.
             if self._writes_allowed and is_site_url_allowed(url, self._allowed):
+                route.continue_()
+                return
+            kind = (getattr(request, "resource_type", "") or "").lower()
+            if kind in ("ping", "beacon", "csp_report"):  # analytics: dropped quietly, never a reason to ask
+                self.blocked.append("beacon")
+                route.abort()
+                return
+            if self._spa_reads and not nav and kind in ("xhr", "fetch") and is_site_url_allowed(url, self._allowed):
+                # A single-page app (Blackboard Ultra) loads the page behind a plain nav link with POST calls to
+                # itself. Only inside a T0 link click, only same-site, never a document (form) post.
+                self.blocked.append("spa_read_post")
                 route.continue_()
                 return
             self._blocked_write = True
@@ -300,6 +313,13 @@ class PlaywrightBrowserSurface:
             self._guarded(approved, lambda: self._page.goto(ctrl.url, wait_until="domcontentloaded",
                                                             timeout=self._timeout_ms))
             return
+        if ctrl.kind == "link" and ctrl.tier == "T0" and not ctrl.in_form:
+            self._spa_reads = True
+            try:
+                self._guarded(approved, lambda: self._locate(ctrl).click(timeout=self._timeout_ms))
+            finally:
+                self._spa_reads = False
+            return
         self._guarded(approved, lambda: self._locate(ctrl).click(timeout=self._timeout_ms))
 
     def select(self, ctrl: InteractiveControl, value: str, *, approved: bool = False) -> None:
@@ -326,14 +346,28 @@ class PlaywrightBrowserSurface:
         self._guarded(False, lambda: self._page.go_back(wait_until="domcontentloaded", timeout=self._timeout_ms))
 
 
+def _same_page(live: str, approved: str) -> bool:
+    """The same page for an approved step: identical address, or the same https host and path where only the
+    part after # differs (a single-page app updates that while you look)."""
+    if live == approved:
+        return True
+    a, b = live.split("#", 1)[0], approved.split("#", 1)[0]
+    return a == b and a.startswith("https://")
+
+
 def execute_approved_action(
     surface: PlaywrightBrowserSurface,
     approval: ApprovalRequest,
 ) -> ActionOutcome:
     """Execute a single owner-approved T2 action ONLY if the live page still matches `approval`."""
     obs = surface.observe()
-    if obs.url != approval.url or obs.snapshot_hash != approval.snapshot_hash:
+    if not _same_page(obs.url, approval.url):
         return ActionOutcome(status="stale", tier="T2", message="page changed since approval was shown")
+    if obs.snapshot_hash != approval.snapshot_hash:
+        # A single-page app redraws while you read the card. Same page, same controls in the same order: go on.
+        # Anything else (a new or moved button, a re-sorted list, another page): stale, nothing is pressed.
+        if not approval.stable_sig or compute_stable_signature(obs.url, obs.controls) != approval.stable_sig:
+            return ActionOutcome(status="stale", tier="T2", message="page changed since approval was shown")
     if approval.point is not None:
         # A vision step: the element under the point must still be the one that was approved.
         x, y = approval.point
@@ -352,7 +386,8 @@ def execute_approved_action(
             return ActionOutcome(status="blocked", tier="T3", message=str(exc))
         except Exception as exc:  # noqa: BLE001
             return ActionOutcome(status="error", tier="T2", message=type(exc).__name__)
-    ctrl = next((c for c in obs.controls if c.n == approval.control_n and c.label == approval.control_label), None)
+    ctrl = next((c for c in obs.controls if c.n == approval.control_n and c.label == approval.control_label
+                 and c.kind == approval.control_kind), None)
     if ctrl is None:
         return ActionOutcome(status="stale", tier="T2", message="approved control is no longer present")
     if ctrl.tier == "T3":

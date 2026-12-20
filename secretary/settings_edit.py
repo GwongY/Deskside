@@ -266,6 +266,10 @@ SPECS: tuple[Spec, ...] = (
          ("model file", "base model file", "gguf", "llm model file")),
     Spec("llm_lora_files", "expert files", "gguf_list", "override",
          ("expert files", "lora files", "campus expert files", "llm lora files")),
+    Spec("vision_model_file", "vision model file", "gguf", "override",
+         ("vision model file", "vision model", "vision helper", "fara model", "screen reading model")),
+    Spec("vision_mmproj_file", "vision projector file", "gguf", "override",
+         ("vision projector file", "mmproj", "mmproj file", "vision mmproj", "vision projector")),
     # --- notes (read-only local folder) ---
     Spec("notes_dir", "notes folder", "folder", "override",
          ("notes folder", "notes dir", "notes directory", "notes_dir", "transcripts folder", "筆記"),
@@ -585,7 +589,7 @@ def describe_one(conn: sqlite3.Connection, settings: Any, name: str) -> str:
 
 _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort",
                       "llm_triage", "llm_digest_summary", "llm_lora_by_step", "llama_server_bin", "llm_model_file",
-                      "llm_lora_files")),
+                      "llm_lora_files", "vision_model_file", "vision_mmproj_file")),
            ("Notes", ("notes_dir",)),
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
                         "gmail_max_messages")),

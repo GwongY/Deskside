@@ -29,7 +29,7 @@ from secretary.collectors.portal.agent_actions import (
     _T3_FIELD_RE,
     Tier,
 )
-from secretary.collectors.portal.agent_actions import ApprovalRequest, WriteNeedsApproval
+from secretary.collectors.portal.agent_actions import ApprovalRequest, WriteNeedsApproval, compute_stable_signature
 from secretary.collectors.portal.agent_loop import BrowserSurface, GoalRunResult, _collect_extracted, run_goal
 from secretary.safety.allowlist import is_site_url_allowed
 from secretary.collectors.portal.teach import has_valid_evidence, record_observation
@@ -288,6 +288,7 @@ def run_hybrid_goal(
             if real is not None and v_act.x is not None and v_act.y is not None:
                 dom_res.approval_request = ApprovalRequest(
                     url=obs.url, snapshot_hash=obs.snapshot_hash,
+                    stable_sig=compute_stable_signature(obs.url, obs.controls),
                     action_kind="search" if v_act.kind == "type" else "click",
                     control_n=0, control_kind=real.kind, control_label=real.label,
                     value=v_act.text[:200] if v_act.kind == "type" else "",
@@ -328,6 +329,7 @@ def run_hybrid_goal(
             if real is not None:
                 dom_res.approval_request = ApprovalRequest(
                     url=obs.url, snapshot_hash=obs.snapshot_hash,
+                    stable_sig=compute_stable_signature(obs.url, obs.controls),
                     action_kind="search" if v_act.kind == "type" else "click",
                     control_n=0, control_kind=real.kind, control_label=real.label,
                     value=v_act.text[:200] if v_act.kind == "type" else "",

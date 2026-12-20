@@ -88,6 +88,9 @@ _COURSE = re.compile(r"\b([A-Z]{2,5}\s?\d{3,4}[A-Z]?)\b", re.I)
 
 _LIST_SITES = re.compile(_POLITE + r"(?:(?:show|list|see|view|what\s+are)\s+(?:me\s+)?(?:all\s+)?(?:my\s+|the\s+)?"
                          r"sites|my\s+sites|sites|which\s+sites(?:\s+do\s+you\s+read)?)" + _TAIL, re.I)
+TAB_PRESET = "@agent-chrome-tab"  # not a real preset: the address of the page open in Agent Chrome
+_ADD_TAB = re.compile(r"^(?:(?:this|the|open|current|my)\s+)*(?:agent\s+chrome\s+)?(?:tab|page)"
+                      r"(?:\s+(?:in|from)\s+agent\s+chrome)?(?:\s+(?:as|called|named)\s+(?P<name>.{1,40}))?$", re.I)
 _ADD_SITE = re.compile(_POLITE + r"add\s+(?:a\s+|my\s+|the\s+|new\s+)?(?:site\s+)?(?P<rest>[^\n]{1,400}?)" + _TAIL, re.I)
 _PRESET_FOR = re.compile(r"^(?P<kind>canvas|moodle|blackboard)\s+(?:for|at|of|from)\s+(?P<uni>[a-z\-]{2,12})$", re.I)
 _UNI_KIND = re.compile(r"^(?P<uni>[a-z\-]{2,12})\s+(?P<kind>canvas|moodle|blackboard)$", re.I)
@@ -177,16 +180,19 @@ CAPABILITIES_EN = (
     "\"turn egress blocking off\" (each change shows a card with the old and new value; safety settings are marked).\n"
     "- Logs: \"show recent errors\", \"what did you do today\", \"show the audit log for canvas\", \"privacy report\", "
     "\"why didn't the Canvas run work\".\n"
-    "- Sites: \"show my sites\", \"add my eStudent https://...\", \"add Canvas for CityU\", \"turn off Blackboard\", "
-    "\"change the page limit for eStudent to 60\", \"remove site eStudent\" (adding a site or a host needs your approval).\n"
+    "- Sites: \"show my sites\", \"add my PolyU eStudent\", \"add this tab as eStudent\", \"add Canvas for CityU\", "
+    "\"add my eStudent https://...\", \"turn off Blackboard\", \"remove site eStudent\". A site whose https address "
+    "you typed is added at once (\"undo that\" takes it off for 7 days); one I work out from a name or a tab, and "
+    "any extra host, shows a card first.\n"
     "- Teach a portal: \"teach eStudent\", then click through in the agent Chrome and say \"done teaching eStudent\" "
     "(you approve the steps); \"show the recipe for eStudent\", \"replay the recipe for eStudent\", "
     "\"delete the recipe for eStudent\".\n"
     "- Grades: \"what are my grades\".\n"
-    "- Browse a site: \"open https://... and show my timetable\". I read pages, follow links and type in search "
+    "- Browse a site: \"open https://... and show my timetable\" or \"open eStudent and ...\". I read pages, follow links and type in search "
     "boxes by myself; a step that changes the site (Submit, Register, Add, Save) waits for your approval card, and "
     "\"continue browser step\" shows it again.\n"
     "- Undo: \"undo that\" within 10 minutes, or What I did in the dashboard for 7 days.\n"
+    "- How do I...: \"how do I turn on email sending?\" opens the right Settings section.\n"
     "I never pay, sign in, type passwords, drop a course or confirm a registration for you."
 )
 CAPABILITIES_ZH = (
@@ -194,9 +200,10 @@ CAPABILITIES_ZH = (
     "- 死線同計劃：「今個星期要交咩」、「plan my week」、「mark #12 done」。\n"
     "- 設定：「show my settings」、「set digest time to 07:30」（每個改動都會出卡片俾你批准）。\n"
     "- 紀錄：「show recent errors」、「你今日做咗咩」、「privacy report」。\n"
-    "- 網站：「show my sites」、「add my eStudent https://...」、「turn off Blackboard」（加網站要你批准）。\n"
+    "- 網站：「show my sites」、「add my PolyU eStudent」、「add this tab as eStudent」、「add my eStudent https://...」。"
+    "你自己打嘅 https 網址即刻加（7 日內講「undo that」可以取消）；我由名或者分頁搵到嘅網址，同埋額外網域，會先出卡俾你批准。\n"
     "- 成績：「我啲成績」。\n"
-    "- 瀏覽網站：「幫我開 https://... 睇我個時間表」。我會自己睇網頁、撳連結同喺搜尋格打字；"
+    "- 瀏覽網站：「幫我開 https://... 睇我個時間表」或者「open eStudent and ...」。我會自己睇網頁、撳連結同喺搜尋格打字；"
     "會改到網站嘅一步（提交、登記、加入、儲存）要你喺批准卡撳批准，講「繼續瀏覽器步驟」可以再睇張卡。\n"
     "我唔會幫你付款、登入、打密碼、退選或者確認登記。"
 )
@@ -329,8 +336,18 @@ def _add_site(text: str) -> IntentUnion | None:
                          f"for example \"add my {uni} {kind} https://...\".", zh)
         return AddSiteIntent(preset=code)
     if not urls:
-        if re.search(r"\bsite\b", text, re.I) or re.search(r"\b(?:canvas|moodle|blackboard|portal|estudent)\b", rest, re.I):
-            return _help("Give the site's https address, for example \"add my eStudent https://...\".", zh)
+        from secretary.collectors import sites as site_profiles
+
+        if m3 := _ADD_TAB.match(rest):  # "add this tab as eStudent": the page the owner opened in Agent Chrome
+            return AddSiteIntent(name=_clean_name(m3.group("name") or "")[:60] or None, preset=TAB_PRESET)
+        portal = site_profiles.polyu_portal(rest)
+        if portal is not None:  # "add my PolyU eStudent": a built-in address, shown on a card before it is added
+            return AddSiteIntent(preset=portal["code"])
+        if re.search(r"\bsite\b", text, re.I) or re.search(r"\b(?:canvas|moodle|blackboard|portal|estudent|polyu)\b",
+                                                         rest, re.I):
+            return _help(f"I don't know where \"{rest[:30]}\" is, and I don't search the web for it. Open it in "
+                         "Agent Chrome and say \"add this tab as <name>\", or give its https address. I know PolyU "
+                         "eStudent, Blackboard and Canvas by name.", zh)
         return None
     if len(urls) > 1:
         return _help("Give one start address per site.", zh)

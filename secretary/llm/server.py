@@ -17,10 +17,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from secretary.llm.client import server_status
-from secretary.procutil import NO_WINDOW
+from secretary.procutil import NO_WINDOW, detached_kwargs
 
 STATE_NAME = "model-server.json"
 LOG_NAME = "model-server.log"
+VISION_STATE_NAME = "vision-server.json"
+VISION_LOG_NAME = "vision-server.log"
 
 
 def host_port(base_url: str) -> tuple[str, int]:
@@ -34,13 +36,13 @@ def host_port(base_url: str) -> tuple[str, int]:
     return host or "127.0.0.1", int(port) if port.isdigit() else 8080
 
 
-def _state_path(settings: Any) -> Path:
-    return Path(settings.db_path).parent / STATE_NAME
+def _state_path(settings: Any, role: str = "chat") -> Path:
+    return Path(settings.db_path).parent / (VISION_STATE_NAME if role == "vision" else STATE_NAME)
 
 
-def _read_state(settings: Any) -> dict[str, Any]:
+def _read_state(settings: Any, role: str = "chat") -> dict[str, Any]:
     try:
-        return json.loads(_state_path(settings).read_text(encoding="utf-8"))
+        return json.loads(_state_path(settings, role).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -147,8 +149,13 @@ def start(settings: Any, *, experts: bool, popen: Callable[..., Any] = subproces
     state_path.parent.mkdir(parents=True, exist_ok=True)
     log = open(state_path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
     try:
-        proc = popen(server_args(settings, experts=experts), stdin=subprocess.DEVNULL, stdout=log,
-                     stderr=subprocess.STDOUT, cwd=str(exe.parent), close_fds=True, **NO_WINDOW)
+        try:  # its own process: a dashboard restart leaves the model loaded (Stop closes it)
+            proc = popen(server_args(settings, experts=experts), stdin=subprocess.DEVNULL, stdout=log,
+                         stderr=subprocess.STDOUT, cwd=str(exe.parent), close_fds=True, **detached_kwargs())
+        except OSError:
+            proc = popen(server_args(settings, experts=experts), stdin=subprocess.DEVNULL, stdout=log,
+                         stderr=subprocess.STDOUT, cwd=str(exe.parent), close_fds=True,
+                         **detached_kwargs(breakaway=False))
     finally:
         log.close()
     state_path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0), "experts": experts,
@@ -184,3 +191,101 @@ def stop(settings: Any, *, alive: Callable[[int], bool] = _alive,
         waited += 0.5
     _state_path(settings).unlink(missing_ok=True)
     return 0, "Stopped the model server."
+
+
+# ---------------------------------------------------------------- the screen-reading helper (vision model)
+
+def vision_args(settings: Any) -> list[str]:
+    """llama-server for the vision helper: the model and its projector, loopback only, its own port."""
+    _host, port = host_port(settings.vision_base_url)
+    return [str(settings.llama_server_bin), "-m", str(settings.vision_model_file), "--mmproj",
+            str(settings.vision_mmproj_file), "--alias", "fara1.5-4b", "--host", "127.0.0.1", "--port", str(port),
+            "--ctx-size", "8192", "-ngl", "99"]
+
+
+def vision_missing(settings: Any) -> list[str]:
+    out = []
+    exe = str(getattr(settings, "llama_server_bin", "") or "")
+    if not exe or not Path(exe).is_file():
+        out.append("the model server program (llama-server.exe)")
+    for key, label in (("vision_model_file", "the vision model file (.gguf)"),
+                       ("vision_mmproj_file", "the vision projector file (mmproj .gguf)")):
+        f = str(getattr(settings, key, "") or "")
+        if not f or not Path(f).is_file():
+            out.append(label)
+    return out
+
+
+def vision_status(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_status,
+                  alive: Callable[[int], bool] = _alive) -> dict[str, Any]:
+    st = probe(settings.vision_base_url)
+    state = _read_state(settings, "vision")
+    pid = int(state.get("pid") or 0)
+    mine = bool(pid) and alive(pid)
+    need = vision_missing(settings)
+    out = {"up": bool(st.get("up")), "loading": st.get("error") == "loading", "address": settings.vision_base_url,
+           "started_here": mine, "can_start": not need, "missing": need}
+    if out["up"]:
+        out["message"] = ("The screen-reading helper is running. When a page's text is not enough, the browser "
+                          "agent looks at a screenshot on this PC.")
+    elif out["loading"] or mine:
+        out["message"] = "The screen-reading helper is starting. This can take a minute."
+    else:
+        out["message"] = ("The screen-reading helper is off. The browser agent still reads pages from their text; "
+                          "only pages it can't read that way need it.")
+    return out
+
+
+def start_vision(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen,
+                 probe: Callable[..., dict[str, Any]] = server_status) -> tuple[int, str]:
+    if probe(settings.vision_base_url).get("up"):
+        return 1, "The screen-reading helper is already running."
+    need = vision_missing(settings)
+    if need:
+        return 1, "Set " + ", ".join(need) + " first (Settings -> Model)."
+    exe = Path(settings.llama_server_bin)
+    if exe.name.casefold() not in ("llama-server", "llama-server.exe"):
+        return 1, "The model server program must be llama-server."
+    path = _state_path(settings, "vision")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(path.parent / VISION_LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
+    try:
+        try:
+            proc = popen(vision_args(settings), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         cwd=str(exe.parent), close_fds=True, **detached_kwargs())
+        except OSError:
+            proc = popen(vision_args(settings), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         cwd=str(exe.parent), close_fds=True, **detached_kwargs(breakaway=False))
+    finally:
+        log.close()
+    path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0),
+                                "started": datetime.now().astimezone().isoformat(timespec="seconds")}),
+                    encoding="utf-8")
+    return 0, "Starting the screen-reading helper. It takes up to a minute; this page updates by itself."
+
+
+def stop_vision(settings: Any, *, alive: Callable[[int], bool] = _alive,
+                kill: Callable[[int], None] | None = None, probe: Callable[..., dict[str, Any]] = server_status,
+                wait_s: float = 10.0, sleep: Callable[[float], None] = time.sleep) -> tuple[int, str]:
+    state = _read_state(settings, "vision")
+    pid = int(state.get("pid") or 0)
+    if not pid or not alive(pid):
+        _state_path(settings, "vision").unlink(missing_ok=True)
+        if probe(settings.vision_base_url).get("up"):
+            return 1, "This helper was not started from the dashboard. Close it where you started it."
+        return 0, "The screen-reading helper is not running."
+    try:
+        if kill is not None:
+            kill(pid)
+        elif os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=20, **NO_WINDOW)
+        else:
+            os.kill(pid, 15)
+    except (OSError, subprocess.SubprocessError):
+        return 1, "Could not stop the helper. Close llama-server in Task Manager."
+    waited = 0.0
+    while alive(pid) and waited < wait_s:
+        sleep(0.5)
+        waited += 0.5
+    _state_path(settings, "vision").unlink(missing_ok=True)
+    return 0, "Stopped the screen-reading helper."

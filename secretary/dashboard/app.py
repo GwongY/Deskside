@@ -941,7 +941,8 @@ def create_dashboard_app(
         return {"value": val if val and val.lower() not in ("off", "none") else "off"}
 
     _SHOWN_SETTINGS = ("email_send_mode", "email_send_max_per_day", "outlook_send_account", "notes_dir",
-                       "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model")
+                       "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model",
+                       "vision_model_file", "vision_mmproj_file")
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:
@@ -1010,6 +1011,36 @@ def create_dashboard_app(
             raise HTTPException(status_code=409, detail=str(res.get("message") or "Not done."))
         return res
 
+    # ---- the screen-reading helper (vision model) the browser agent asks when page text is not enough ----
+    @app.get("/api/vision-server")
+    def api_vision_server() -> dict[str, Any]:
+        from secretary.llm import server as model_server
+
+        st = model_server.vision_status(settings)
+        if sandbox_public:
+            st.update(can_start=False)
+        return st
+
+    @app.post("/api/vision-server/start", dependencies=[Depends(guard_mutation)])
+    async def api_vision_server_start() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.llm import server as model_server
+
+        code, msg = await asyncio.to_thread(model_server.start_vision, settings)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/vision-server/stop", dependencies=[Depends(guard_mutation)])
+    async def api_vision_server_stop() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.llm import server as model_server
+
+        code, msg = await asyncio.to_thread(model_server.stop_vision, settings)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
     # ---- the Agent Chrome (Settings -> Agent Chrome): status, Start, Close and restart, sign-in per site ----
     def _tcp_up(host: str, port: int) -> bool:
         import socket
@@ -1021,12 +1052,12 @@ def create_dashboard_app(
             return False
 
     @app.get("/api/agent-chrome")
-    def api_agent_chrome() -> dict[str, Any]:
+    async def api_agent_chrome() -> dict[str, Any]:
         _no_my_data_in_sandbox()
         from secretary import chrome_launcher
         from secretary.collectors import cdp
 
-        st = chrome_launcher.status(settings, tcp_probe=_tcp_up)
+        st = await asyncio.to_thread(chrome_launcher.status, settings, tcp_probe=_tcp_up)
         conn = connect(db_path)
         try:
             sites = repo.list_sites(conn)
@@ -1034,10 +1065,14 @@ def create_dashboard_app(
             conn.close()
         tabs: list[dict[str, str]] = []
         if st["running"]:
-            try:
-                tabs = cdp.open_tabs(settings.chrome_cdp_url)
-            except cdp.CDPConnectionError:
-                tabs = []
+            hosts = [h for x in sites if x.enabled for h in (*x.allowed_hosts, *x.signin_hosts)]
+            try:  # each matching tab's page is read (never clicked) to tell a sign-in page from a signed-in one
+                tabs = await asyncio.to_thread(cdp.tabs_with_pages, settings.chrome_cdp_url, hosts)
+            except Exception:  # noqa: BLE001 - fall back to addresses and titles only
+                try:
+                    tabs = cdp.open_tabs(settings.chrome_cdp_url)
+                except cdp.CDPConnectionError:
+                    tabs = []
         st["tabs"] = len(tabs)
         st["sites"] = cdp.site_signin_states(sites, tabs)
         return st
