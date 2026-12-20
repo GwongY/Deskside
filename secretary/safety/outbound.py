@@ -87,7 +87,10 @@ def ensure_decoys(conn: sqlite3.Connection) -> dict[str, str]:
                 return {"student_id": str(data["student_id"]), "email": str(data["email"])}
         except (ValueError, AttributeError):
             pass
-    data = {"student_id": f"DECOY-{secrets.token_hex(4)}", "email": f"decoy-{secrets.token_hex(4)}@invalid.example"}
+    sid = secrets.token_hex(4)
+    while sid.isdigit():  # all-digit hex reads as a phone number to the shape check; keep a letter in it
+        sid = secrets.token_hex(4)
+    data = {"student_id": f"DECOY-{sid}", "email": f"decoy-{secrets.token_hex(4)}@invalid.example"}
     conn.execute("INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                  (DECOY_SETTING, json.dumps(data)))
     conn.commit()

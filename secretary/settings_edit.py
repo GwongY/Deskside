@@ -30,6 +30,8 @@ from secretary.store import repo
 OVERRIDE_PREFIX = "override."
 SECRET_WORDS = ("password", "token", "secret", "key")
 _SECRET_LABELS = {"discord_bot_token": "Discord bot token", "gmail_app_password": "Gmail app password"}
+_SECRET_WHERE = {"discord_bot_token": "Settings -> Discord bot (Bot token)",
+                 "gmail_app_password": "Settings -> Mail account (App password)"}
 # Read-only facts: shown, never changed by chat (paths and identity: changed in .env only)
 _ENV_ONLY = {
     "db_path": "database file", "finance_db_path": "private vault file", "vault_drop_dir": "vault drop folder",
@@ -586,9 +588,11 @@ def describe_one(conn: sqlite3.Connection, settings: Any, name: str) -> str:
         field = next((f for f in _SECRET_LABELS if _norm_name(f) in _norm_name(name) or
                       _SECRET_LABELS[f].casefold() in _norm_name(name)), None)
         if field is not None:
+            where = _SECRET_WHERE.get(field, "")
             return f"{_SECRET_LABELS[field]}: {'set' if getattr(settings, field, '') else 'not set'}. " \
-                   "I never show secrets."
-        return "I never show secrets. " + "; ".join(_secret_lines(settings)) + "."
+                   "I never show secrets." + (f" To change it, paste it in {where}." if where else "")
+        return "I never show secrets. " + "; ".join(_secret_lines(settings)) + ". " + \
+            "Change them in Settings -> Discord bot and Settings -> Mail account."
     if spec is None:
         return describe_settings(conn, settings)
     val = current_value(conn, settings, spec)

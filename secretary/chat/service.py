@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import base64
 import hashlib
 import math
@@ -46,6 +47,8 @@ from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
+    ArchiveMailIntent,
+    detect_archive_request,
     AgentStatusIntent,
     AskNotesIntent,
     ComplianceReportIntent,
@@ -878,10 +881,17 @@ def _table_preview(rows: list[Any]) -> list[str]:
     for r in dict_rows:  # every column any row has (a header row may name fewer)
         keys += [k for k in r if k not in keys]
     picked: list[str] = []
-    for _name, rx in _COL_ORDER:
-        k = next((k for k in keys if rx.search(str(k)) and k not in picked), None)
-        if k is not None:
-            picked.append(k)
+    time_key = None
+    clock = re.compile(r"\b\d{1,2}[:.]\d{2}\b")
+    for name, rx in _COL_ORDER:
+        cands = [k for k in keys if rx.search(str(k)) and k not in picked]
+        if name == "time" and len(cands) > 1:
+            # "Period" (a number) and "Time" (08:30-10:20) may both be there: take the one holding clock times
+            cands.sort(key=lambda k: -sum(1 for r in dict_rows if clock.search(str(r.get(k, "")))))
+        if cands:
+            picked.append(cands[0])
+            if name == "time":
+                time_key = cands[0]
     if len(picked) < 2:
         picked = keys[:5]
     carry: dict[str, str] = {}
@@ -897,6 +907,8 @@ def _table_preview(rows: list[Any]) -> list[str]:
             v = " ".join(str(row.get(k, "")).split())[:40]
             if not v and k == picked[0] and carry.get(k):
                 v = carry[k]  # a later session of the same subject: the page leaves its code blank
+            if k == time_key and re.fullmatch(r"\d{1,2}", v):
+                v = f"period {v}"  # the page gives a period number, not a clock time
             if v:
                 carry[k] = v
                 cells.append(v)
@@ -1009,6 +1021,8 @@ def signin_card(p: PendingSignIn, *, note: str = "") -> dict[str, Any]:
             "done_text": "登入咗" if zh else "I've signed in", "cancel_text": "取消登入" if zh else "cancel sign in"}
 
 
+_AUTH_BLOCK_RE = re.compile(r"authentication|sign[\s-]*in|log[\s-]*in|login|password|credential|identity|登入",
+                            re.IGNORECASE)
 _T3_STEP_WORDS = (("confirm", "confirming the registration", "確認登記"), ("pay", "the payment", "付款"),
                   ("drop", "dropping the course", "退修"), ("withdraw", "the withdrawal", "退出"),
                   ("submit", "the final submit", "最後提交"))
@@ -1229,6 +1243,14 @@ class UnifiedChatService:
         undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
         if undo_req is not None:
             return IntentEnvelope(parsed=undo_req, reply_language=lang, confidence=1.0)
+        archive = detect_archive_request(user_text)  # "archive #12": a card first; never the model's choice
+        if archive is not None:
+            problem = await asyncio.to_thread(self._archive_problem, archive)
+            if problem is not None:
+                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=archive.reply_language,
+                                                               clarification_prompt=problem),
+                                      reply_language=archive.reply_language, confidence=1.0)
+            return IntentEnvelope(parsed=archive, reply_language=archive.reply_language, confidence=1.0)
         contact = detect_save_contact(user_text)  # owner's own command; never model-built
         if contact is not None:
             return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
@@ -1418,6 +1440,8 @@ class UnifiedChatService:
                     return self._admin_plan(conn, intent)[0]
                 except (settings_edit.SettingEditError, SiteError):
                     return None
+            if isinstance(intent, ArchiveMailIntent):
+                return intent.item_id if self._archive_source(conn, int(intent.item_id)) else None
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
             elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
@@ -1436,9 +1460,54 @@ class UnifiedChatService:
             return await asyncio.to_thread(self._bind_forget, target)
         if isinstance(intent, ADMIN_CARD_INTENTS):
             return await asyncio.to_thread(self._bind_admin, intent, target)
+        if isinstance(intent, ArchiveMailIntent):
+            return await asyncio.to_thread(self._bind_archive, target)
         if not isinstance(intent, ScoutOpportunityIntent):
             return {}
         return await asyncio.to_thread(self._bind_scout_url, target)
+
+    # -- archive one mail in Gmail (T2): the Inbox label comes off, nothing is deleted --
+
+    def _archive_source(self, conn: sqlite3.Connection, item_id: int) -> dict[str, Any] | None:
+        """The mail an item came from, when it came from Gmail and carries its own Message-ID."""
+        row = conn.execute("SELECT r.title AS subject, r.meta_json AS meta, s.kind AS kind FROM item i "
+                           "JOIN raw_item r ON r.id = i.raw_item_id JOIN source s ON s.id = r.source_id "
+                           "WHERE i.id = ?", (item_id,)).fetchone()
+        if row is None or row["kind"] != "outlook":
+            return None
+        try:
+            meta = json.loads(row["meta"] or "{}") or {}
+        except ValueError:
+            meta = {}
+        mid = meta.get("message_id")
+        account = meta.get("account") if isinstance(meta.get("account"), int) else 0
+        return ({"subject": str(row["subject"] or "")[:200], "message_id": str(mid), "account": account}
+                if mid else None)
+
+    def _archive_problem(self, intent: ArchiveMailIntent) -> str | None:
+        zh = intent.reply_language == "zh-HK"
+        if not self.settings.gmail_configured:
+            return ("未有郵箱。喺 Settings → Mail account 加你嘅 Gmail。" if zh else
+                    "No mail account yet. Add your Gmail in Settings -> Mail account first.")
+        conn = connect(self.db_path)
+        try:
+            if conn.execute("SELECT 1 FROM item WHERE id = ?", (int(intent.item_id),)).fetchone() is None:
+                return (f"搵唔到 #{intent.item_id}。" if zh else f"There is no item #{intent.item_id}.")
+            if self._archive_source(conn, int(intent.item_id)) is None:
+                return ("呢項唔係由 Gmail 嚟，或者係加入封存功能之前讀嘅，所以搵唔到嗰封信。" if zh else
+                        f"#{intent.item_id} did not come from your Gmail, or it was read before archiving was "
+                        "added, so I cannot find that exact mail. Mail collected from now on can be archived.")
+        finally:
+            conn.close()
+        return None
+
+    def _bind_archive(self, target: str) -> dict[str, Any]:
+        conn = connect(self.db_path)
+        try:
+            src = self._archive_source(conn, int(target)) or {}
+        finally:
+            conn.close()
+        return {"message_id": src.get("message_id", ""), "subject": src.get("subject", "")}
 
     # -- settings and sites by chat (secretary/settings_edit.py, secretary/site_admin.py) --
 
@@ -1516,7 +1585,7 @@ class UnifiedChatService:
             res.status = "signed_out"
         if res.status in ("stuck", "max_steps", "error") and not vision_on:
             res.reason = (res.reason + "; " if res.reason else "") + "vision_off"
-        if res.status in ("done", "stuck", "max_steps") and not res.extracted:
+        if res.status in ("done", "stuck", "max_steps", "error") and not res.extracted:
             # Nothing was read into a table: look once more at the page it ended on, so the answer can name that
             # page and the subjects listed there (read by code, never pressed).
             try:
@@ -1581,6 +1650,9 @@ class UnifiedChatService:
         offer = self._remember_browser_step(res, intent.goal, allowed_hosts, zh=zh, now=now)
         signin = None
         if res.status == "signed_out":
+            signin = self._remember_signin(conn, target_url, now=now, goal=intent.goal, signin_url=last_url, zh=zh)
+        elif res.status == "blocked" and _AUTH_BLOCK_RE.search(res.reason or ""):
+            # the blocked control was a sign-in (a Login button next to a password box): the owner signs in
             signin = self._remember_signin(conn, target_url, now=now, goal=intent.goal, signin_url=last_url, zh=zh)
         elif res.status == "blocked":  # a T3 step (confirm, pay, drop, withdraw): the owner may do it by hand
             signin = self._remember_signin(conn, target_url, now=now, goal=intent.goal, signin_url=last_url, zh=zh,
@@ -1798,6 +1870,11 @@ class UnifiedChatService:
                 page = pages[-1]
                 surface = PlaywrightBrowserSurface(page, allowed_hosts=step.allowed_hosts, extra_danger=extra_danger)
                 outcome = execute_approved_action(surface, step.approval)
+                if outcome.status != "ok" and surface.signin_seen:
+                    return {"ok": False, "message": (
+                        "PolyU 要你打密碼（之前嘅登入已經過期）。喺 Agent Chrome 自己登入，再叫我。" if zh else
+                        "PolyU asked for your password (the saved sign-in has ended). Sign in yourself in Agent "
+                        "Chrome (Settings -> Agent Chrome -> Open to sign in), then ask me again.")}
                 if outcome.status != "ok":
                     msg = {"stale": "The page changed since you approved, so I did not press it.",
                            "blocked": "That step is blocked (T3), so I did not press it."}.get(
@@ -2072,6 +2149,11 @@ class UnifiedChatService:
                     text += (" This link came from an email and has not been checked; "
                              "opening it tells the sender you read the mail.")
                 return text
+            if isinstance(intent, ArchiveMailIntent):
+                src = self._archive_source(conn, int(target)) or {}
+                return (f"Archive in Gmail the mail \"{src.get('subject', '')}\" (item #{target}). It leaves your "
+                        "Gmail inbox and stays in All Mail; nothing is deleted, sent or marked read. You can move it "
+                        "back to the inbox in Gmail.")
             row = repo.item_with_source(conn, int(target))
             label = f"#{target} {('[' + row['course'] + '] ') if row and row['course'] else ''}{row['title'] if row else ''}"
             if isinstance(intent, StageDraftIntent):
@@ -3168,6 +3250,23 @@ class UnifiedChatService:
                     from secretary.pipeline.collect import requeue_after_prefs_change
                     requeue_after_prefs_change(conn, now=now, use_model=self.settings.llm_triage)
                 return {"ok": ok, "lesson_id": lid, "correction_id": tid, "message": msg}
+
+            if action_type == "archive_mail":
+                src = self._archive_source(conn, tid)
+                if src is None or src["message_id"] != str(arguments.get("message_id") or ""):
+                    return {"ok": False, "message": "That mail changed since the card was shown, so nothing was done."}
+                from secretary import secret_store
+                from secretary.collectors import gmail as gmail_mod
+
+                accounts = secret_store.mail_accounts(self.settings)
+                if not 0 <= src["account"] < len(accounts):
+                    return {"ok": False, "message": "The Gmail this mail came from is no longer set up, so nothing "
+                                                    "was done (Settings -> Mail account)."}
+                address, app_password = accounts[src["account"]]
+                ok, msg = gmail_mod.archive_message(address, app_password, src["message_id"])
+                repo.audit(conn, "owner", "gmail_archived" if ok else "gmail_archive_failed", {"item_id": tid},
+                           now=now)
+                return {"ok": ok, "item_id": tid, "message": msg}
 
             if action_type == "stage_draft":
                 draft = commands.cmd_draft(conn, tid, now=now, tz=self.settings.tz)

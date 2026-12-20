@@ -336,9 +336,12 @@ html.flatview #switch, html.graphmode #switch { visibility: hidden; }
 .page-in { flex: 1; min-height: 0; padding: 30px 40px 36px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; border-radius: inherit; }
 .page-in > h1 { font-size: 32px; font-weight: 650; letter-spacing: -.01em; }
 .sec { margin-top: 30px; scroll-margin-top: 64px; }
-.sec-nav { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; background: var(--bg, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.sec-nav { position: sticky; top: 8px; z-index: 3; display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 8px 0 14px; padding: 12px 16px; border-radius: var(--r); background: var(--glass); border: 1px solid var(--line); -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
+html.frost .sec-nav { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--glass-strong); }
+.sec-nav .grp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sec-nav .grp-label { font-size: 16px; color: var(--text2); margin-right: 2px; }
 .sec-nav button { font-size: 16px; padding: 4px 12px; min-height: 36px; border-radius: var(--r); border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
-.sec-nav button:hover, .sec-nav button:focus-visible { border-color: var(--text2); }
+.sec-nav button:hover, .sec-nav button:focus-visible { border-color: var(--text2); background: var(--glass-strong); }
 .sec:first-of-type { margin-top: 22px; }
 .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; }
 .tscroll { overflow-x: auto; scrollbar-width: thin; }
@@ -522,6 +525,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
         <div class="date" id="h-date">&nbsp;</div>
         <p class="brief" id="h-brief" hidden></p>
         <p class="muted small" id="h-cleaned" hidden></p>
+        <div class="pd-btns"><button type="button" class="btn" id="collect-now">Collect now</button><span class="muted small" id="collect-msg" role="status" aria-live="polite"></span></div>
         <div class="next">
           <div class="label">Next deadline</div>
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
@@ -1321,6 +1325,22 @@ function tick() {
   tag.className = 'tag num ' + (ms < 48 * 3600e3 ? 'notice' : 'quiet');
 }
 var homeTimer = 0;
+/* Collect now: read new mail (read-only) and your sites, the same run the bot does on its timer. */
+(function () {
+  var b = $('collect-now'), m = $('collect-msg'), timer = null;
+  if (!b) return;
+  function poll() {
+    getJSON('/api/collect').then(function (d) {
+      if (d.message) m.textContent = d.message;
+      b.disabled = d.running;
+      if (d.running) { clearTimeout(timer); timer = setTimeout(poll, 3000); } else if (S.view === 'home') loadHome();
+    }).catch(function () { b.disabled = false; });
+  }
+  b.onclick = function () {
+    b.disabled = true; m.textContent = 'Collecting...';
+    sendJSON('POST', '/api/collect', {}).then(function (x) { m.textContent = x.message || ''; if (x.httpOk) poll(); else b.disabled = false; });
+  };
+})();
 function loadHome() {
   clearTimeout(homeTimer);
   getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); });
@@ -2877,13 +2897,28 @@ function settingsNav(host) {
   var secs = Array.prototype.slice.call(host.querySelectorAll('.sec'));
   if (secs.length < 4) return;
   var nav = el('nav', 'sec-nav'); nav.setAttribute('aria-label', 'Jump to a Settings section');
+  // grouped so the bar reads in a glance: what to set up first, then your sites and mail, Discord, then data
+  var GROUPS = [['Set up', ['Setup checklist', 'Model', 'Agent Chrome', 'Mail account', 'Email sending and notes folder', 'Lecture transcripts']],
+                ['School', ['Sites', 'Grades', 'Portal test pages']],
+                ['Mail', ['Newsletters and promo senders', 'Skipped mail \u2014 was this right?', 'What I\u2019ve learned', 'Mail sorting expert']],
+                ['Discord', ['Discord bot', 'Discord detail', 'Who can talk to your bot']],
+                ['Your data', ['Personal details', 'Memory', 'My data', 'Account vaults']]];
+  var groups = {}, order = [];
+  function group(name) {
+    if (!groups[name]) { var g = el('div', 'grp'); g.appendChild(el('span', 'grp-label', name)); groups[name] = g; order.push(name); }
+    return groups[name];
+  }
+  GROUPS.forEach(function (g) { group(g[0]); });
   secs.forEach(function (sx, i) {
     var h = sx.querySelector('h2'); if (!h) return;
     if (!sx.id) sx.id = 'set-sec-' + i;
-    var b = el('button', null, h.textContent); b.type = 'button';
+    var name = h.textContent, home = 'More';
+    GROUPS.forEach(function (g) { if (g[1].indexOf(name) >= 0) home = g[0]; });
+    var b = el('button', null, name); b.type = 'button';
     b.onclick = function () { sx.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = sx.querySelector('button, input, select, a[href]'); if (f) f.focus({preventScroll: true}); };
-    nav.appendChild(b);
+    group(home).appendChild(b);
   });
+  order.forEach(function (n) { if (groups[n].children.length > 1) nav.appendChild(groups[n]); });
   host.insertBefore(nav, host.firstChild);
 }
 
@@ -3031,7 +3066,20 @@ function loadAgentChrome(host) {
 function loadMailAccount(host) {
   var s = sec(host, 'Mail account'), body = el('div'); s.appendChild(body);
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  body.appendChild(el('div', 'muted small', 'Your PolyU Outlook forwards mail to a Gmail; I read that Gmail read-only (nothing is marked read, moved or deleted). Google needs an app password, not your normal password: Google Account, Security, 2-Step Verification, App passwords.'));
+  body.appendChild(el('div', 'muted small', 'Your PolyU Outlook forwards mail to a Gmail; I read that Gmail read-only (nothing is marked read, moved or deleted). The only change I ever make is archiving a mail you approve on a card.'));
+  /* first-time guide: how to get the app password, step by step (the Google page opens in this browser) */
+  var guide = el('details'), sum = el('summary', null, 'How to set it up (5 steps)'); guide.appendChild(sum);
+  var ol = el('ol'), guideLink = null;  /* its address comes from the app (this page holds no web address) */
+  [['In PolyU Outlook: Settings, Mail, Forwarding: forward your mail to your Gmail and keep a copy.'],
+   ['In your Google Account, turn on 2-Step Verification (Security). Google only makes app passwords after that.'],
+   ['Open Google\u2019s App passwords page: ', true, 'myaccount.google.com/apppasswords'],
+   ['Name it Campus Secretary and press Create. Google shows 16 letters in four groups.'],
+   ['Copy them into App password below, type your Gmail address, press Test connection, then Save and Confirm.']].forEach(function (st) {
+    var li = el('li', null, st[0]);
+    if (st[1]) { guideLink = el('a', null, st[2]); guideLink.target = '_blank'; guideLink.rel = 'noopener noreferrer'; li.appendChild(guideLink); }
+    ol.appendChild(li);
+  });
+  guide.appendChild(ol); body.appendChild(guide);
   body.appendChild(line);
   var addr = fieldRow(body, 'Gmail address', '', 'you@gmail.com'); addr.input.type = 'email'; addr.input.autocomplete = 'off';
   var pw = fieldRow(body, 'App password', '', '16 letters from Google'); pw.input.type = 'password'; pw.input.autocomplete = 'off'; pw.input.spellcheck = false;
@@ -3040,6 +3088,20 @@ function loadMailAccount(host) {
   var confirmRow = el('div', 'pd-btns'), confirmMsg = el('span', 'muted small'), yes = btn('Confirm', 'primary'), no = btn('Cancel');
   confirmRow.appendChild(confirmMsg); confirmRow.appendChild(yes); confirmRow.appendChild(no); confirmRow.hidden = true;
   body.appendChild(confirmRow); body.appendChild(status);
+  /* more Gmail accounts (read the same way; each is sealed) */
+  var moreHead = el('div', 'muted small', 'Read another Gmail too (for example a second forwarding address):');
+  var moreList = el('div'), ma = fieldRow(body, 'Another Gmail', '', 'other@gmail.com'), mp = fieldRow(body, 'Its app password', '', '16 letters');
+  ma.input.type = 'email'; ma.input.autocomplete = 'off'; mp.input.type = 'password'; mp.input.autocomplete = 'off';
+  body.insertBefore(moreHead, ma.row); body.insertBefore(moreList, ma.row);
+  var moreBtns = el('div', 'pd-btns'), mTest = btn('Test'), mAdd = btn('Add account'); moreBtns.appendChild(mTest); moreBtns.appendChild(mAdd); body.appendChild(moreBtns);
+  mTest.onclick = function () {
+    mTest.disabled = true; status.textContent = 'Signing in to Gmail (read-only)...';
+    sendJSON('POST', '/api/mail-account/test', {address: ma.input.value.trim(), app_password: mp.input.value.trim()}).then(function (x) { mTest.disabled = false; status.textContent = x.message || ''; });
+  };
+  mAdd.onclick = function () {
+    if (!ma.input.value.trim() || !mp.input.value.trim()) { status.textContent = 'Type the Gmail and its app password first.'; return; }
+    pending = 'more'; confirmRow.hidden = false; confirmMsg.textContent = 'Add this mail account? I will read it the same way, read-only.';
+  };
   var pending = null;
   function payload() { return {address: addr.input.value.trim(), app_password: pw.input.value.trim()}; }
   test.onclick = function () {
@@ -3054,11 +3116,15 @@ function loadMailAccount(host) {
   remove.onclick = function () { pending = 'remove'; confirmRow.hidden = false; confirmMsg.textContent = 'Remove the saved mail account? Mail is not collected until you add one again.'; };
   no.onclick = function () { pending = null; confirmRow.hidden = true; status.textContent = 'Nothing changed.'; };
   yes.onclick = function () {
-    var body2 = pending === 'remove' ? {remove: true, confirm: true} : Object.assign(payload(), {confirm: true});
+    var path = '/api/mail-account', body2;
+    if (pending === 'remove') body2 = {remove: true, confirm: true};
+    else if (pending === 'more') { path = '/api/mail-account/more'; body2 = {address: ma.input.value.trim(), app_password: mp.input.value.trim(), confirm: true}; }
+    else if (pending && pending.indexOf('drop:') === 0) { path = '/api/mail-account/more'; body2 = {address: pending.slice(5), remove: true, confirm: true}; }
+    else body2 = Object.assign(payload(), {confirm: true});
     yes.disabled = true; status.textContent = 'Working...';
-    sendJSON('POST', '/api/mail-account', body2).then(function (x) {
+    sendJSON('POST', path, body2).then(function (x) {
       yes.disabled = false; status.textContent = x.message || '';
-      if (x.httpOk) { pw.input.value = ''; confirmRow.hidden = true; pending = null; }
+      if (x.httpOk) { pw.input.value = ''; mp.input.value = ''; if (pending === 'more') ma.input.value = ''; confirmRow.hidden = true; pending = null; }
       render();
     });
   };
@@ -3069,8 +3135,16 @@ function loadMailAccount(host) {
       row.appendChild(el('span', null, d.configured ? ('Reading ' + d.address) : (d.address ? (d.address + ': app password needed') : 'No mail account yet')));
       row.appendChild(el('span', 'tag ' + (d.configured ? 'ok' : 'notice'), d.configured ? (p.protection === 'windows' ? 'Sealed with Windows' : p.protection === 'env' ? 'From .env' : 'Saved') : 'Not set up'));
       line.appendChild(row);
+      if (guideLink && d.guide_url) guideLink.href = d.guide_url;
       if (d.address && !addr.input.value) addr.input.value = d.address;
       remove.disabled = !d.saved_here;
+      clear(moreList);
+      (d.more || []).forEach(function (a) {
+        var r = el('div', 'crow'), x = btn('Remove'); r.appendChild(el('span', null, 'Also reading ' + a)); r.appendChild(x);
+        x.onclick = function () { pending = 'drop:' + a; confirmRow.hidden = false; confirmMsg.textContent = 'Stop reading ' + a + '?'; };
+        moreList.appendChild(r);
+      });
+      mAdd.disabled = !d.configured || (d.more || []).length >= (d.max_more || 4);
     }).catch(function (e) { clear(line); loadError(line, e); });
   }
   render();

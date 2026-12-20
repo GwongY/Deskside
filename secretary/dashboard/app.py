@@ -320,6 +320,10 @@ def _assert_safe_public_sandbox(db_path: Path, settings: Settings, llm: Any) -> 
         raise RuntimeError("Refusing public sandbox: cannot mount data/secretary.db or data/finance.db.")
 
 
+# Google's own page where an app password is made; the Mail account guide links to it (opened in a normal browser tab).
+GMAIL_APP_PASSWORD_URL = "https://myaccount.google.com/apppasswords"
+
+
 def create_dashboard_app(
     db_path: Path | str,
     *,
@@ -369,6 +373,9 @@ def create_dashboard_app(
                     from secretary.llm import server as model_server
 
                     model_server.resume_after_restart(settings)
+                    from secretary.bot import process as bot_process
+
+                    bot_process.resume_after_restart(settings)  # the bot the owner started here, unless stopped
                 except Exception:  # noqa: BLE001 - never stops the dashboard from starting
                     pass
 
@@ -1036,14 +1043,17 @@ def create_dashboard_app(
 
         pw = secret_store.describe(settings, "gmail_app_password")
         return {"address": settings.gmail_address.strip(), "configured": bool(settings.gmail_configured),
-                "password": pw, "saved_here": secret_store.describe(settings, "gmail_address")["source"] == "app"}
+                "password": pw, "saved_here": secret_store.describe(settings, "gmail_address")["source"] == "app",
+                "more": secret_store.more_account_addresses(settings),
+                "max_more": secret_store.MAX_MORE_ACCOUNTS, "guide_url": GMAIL_APP_PASSWORD_URL}
 
     @app.get("/api/mail-account")
     def api_mail_account() -> dict[str, Any]:
         """The Gmail that PolyU Outlook forwards to: its address and whether an app password is saved (never the
         password or any part of it)."""
         if sandbox_public:
-            return {"address": "", "configured": False, "password": {"set": False}, "saved_here": False}
+            return {"address": "", "configured": False, "password": {"set": False}, "saved_here": False,
+                    "guide_url": GMAIL_APP_PASSWORD_URL}
         return _mail_account()
 
     @app.post("/api/mail-account/test", dependencies=[Depends(guard_mutation)])
@@ -1071,6 +1081,31 @@ def create_dashboard_app(
             egress.refresh_accounts(settings)
         return {"ok": ok, "message": msg}
 
+    @app.post("/api/mail-account/more", dependencies=[Depends(guard_mutation)])
+    async def api_mail_account_more(body: MailAccountPayload) -> dict[str, Any]:
+        """Add (or remove) another Gmail to read. Confirmed on the page first; sealed like the first one."""
+        _no_my_data_in_sandbox()
+        from secretary import secret_store
+
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm the change first.")
+        try:
+            if body.remove:
+                gone = secret_store.remove_more_account(settings, body.address or "", now=_now())
+                msg = "Removed that mail account." if gone else "That mail account was not in the list."
+            else:
+                secret_store.add_more_account(settings, body.address or "", body.app_password or "", now=_now())
+                msg = "Added. The next collect reads this Gmail too."
+        except secret_store.SecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        conn = connect(db_path)
+        try:
+            repo.audit(conn, "owner", "secret_changed", {"name": "more_mail_account", "cleared": bool(body.remove)},
+                       now=_now())
+        finally:
+            conn.close()
+        return {"ok": True, "message": msg, **_mail_account()}
+
     @app.post("/api/mail-account", dependencies=[Depends(guard_mutation)])
     async def api_mail_account_save(body: MailAccountPayload) -> dict[str, Any]:
         """Save (or remove) the Gmail account pasted in Settings. Confirmed on the page first; sealed with Windows;
@@ -1083,9 +1118,8 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail="Confirm the change first.")
         try:
             if body.remove:
-                env = Settings()
-                secret_store.clear(settings, "gmail_app_password", env_value=env.gmail_app_password)
-                secret_store.clear(settings, "gmail_address", env_value=env.gmail_address)
+                secret_store.clear(settings, "gmail_app_password")
+                secret_store.clear(settings, "gmail_address")
                 msg = "Removed the saved mail account. Mail is not collected until you add one again."
                 if settings.gmail_configured:
                     msg = "Removed the saved mail account. The one in .env is used now."
@@ -1121,7 +1155,7 @@ def create_dashboard_app(
             raise HTTPException(status_code=400, detail="Confirm the change first.")
         try:
             if body.clear:
-                info = secret_store.clear(settings, "discord_bot_token", env_value=Settings().discord_bot_token)
+                info = secret_store.clear(settings, "discord_bot_token")
                 msg = "Removed the saved bot token." + (" The token in .env is used now." if info["set"] else "")
             else:
                 info = secret_store.save(settings, "discord_bot_token", body.value or "", now=_now())
@@ -1338,6 +1372,54 @@ def create_dashboard_app(
         if not gone:
             raise HTTPException(status_code=404, detail="No saved page with that name.")
         return {"ok": True}
+
+    collect_state: dict[str, Any] = {"running": False, "message": "", "finished": None}
+
+    def _collect_message(stats: dict[str, Any]) -> str:
+        parts = [f"Read {int(stats.get('pages', 0))} messages and pages ({int(stats.get('new', 0))} new); "
+                 f"found {int(stats.get('items', 0))} deadlines and events."]
+        if stats.get("needs_login"):
+            names = stats.get("site_names") or {}
+            parts.append("Sign in needed: " + ", ".join(str(names.get(x, x)) for x in stats["needs_login"])[:200] +
+                         " (Settings -> Agent Chrome).")
+        if stats.get("chrome_closed"):
+            parts.append("Agent Chrome was closed, so your sites were skipped (Settings -> Agent Chrome).")
+        if int(stats.get("errors", 0)):
+            parts.append(f"{int(stats['errors'])} could not be read.")
+        return " ".join(parts)
+
+    @app.post("/api/collect", dependencies=[Depends(guard_mutation)])
+    async def api_collect() -> dict[str, Any]:
+        """Collect now: read new mail (read-only) and your sites, the same run the bot does on its timer."""
+        _no_my_data_in_sandbox()
+        if collect_state["running"]:
+            return {"ok": True, "running": True, "message": "Already collecting. This page updates when it is done."}
+        model = llm
+        if model is None:
+            from secretary.llm.factory import make_llm
+
+            model = make_llm(settings)
+        collect_state.update(running=True, message="Collecting…")
+
+        def work() -> None:
+            from secretary.pipeline.collect import collect_all
+
+            try:
+                stats = collect_all(settings, model, now=_now(), live=True) or {}
+                collect_state["message"] = _collect_message(stats)
+            except Exception as exc:  # noqa: BLE001 - type only: a message may hold private text
+                collect_state["message"] = f"Collect stopped ({type(exc).__name__}). Check Settings -> Model and Mail account."
+            finally:
+                collect_state.update(running=False, finished=_now().isoformat(timespec="seconds"))
+
+        asyncio.get_running_loop().run_in_executor(None, work)
+        return {"ok": True, "running": True, "message": "Collecting new mail and your sites. This can take a minute."}
+
+    @app.get("/api/collect")
+    def api_collect_status() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        return {"running": bool(collect_state["running"]), "message": str(collect_state["message"]),
+                "finished": collect_state["finished"]}
 
     transcribe_state: dict[str, Any] = {"running": False, "message": ""}
 

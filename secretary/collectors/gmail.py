@@ -32,6 +32,7 @@ from secretary.safety.untrusted import strip_hidden_content
 from secretary.textutil import estimate_tokens, longest_prefix_within
 
 IMAP_HOST = "imap.gmail.com"
+_MSGID_RE = re.compile(r"[^\x21-\x7e]")  # a Message-ID is printable ASCII with no spaces
 TOKEN_BUDGET = 6000  # safety cap; extract.py chunks long mail to fit the model's context
 TRUNCATED_MARK = "\n[... rest of a very long message not read ...]"
 
@@ -259,7 +260,9 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
             "unsubscribe": _unsubscribe_info(msg, anchors),
             "from_domain": phishing.clean_host(from_addr.rsplit("@", 1)[-1]) if "@" in from_addr else "",
             "reply_to_domain": phishing.clean_host(reply_to) or None,
-            "links": links, "attachments": attachments}
+            "links": links, "attachments": attachments,
+            # the mail's own id, so an archive the owner approves finds exactly this message in Gmail
+            "message_id": _MSGID_RE.sub("", str(msg.get("Message-ID") or "").strip())[:300] or None}
 
 
 def parse_email_bytes(raw: bytes, *, uid: str, now: datetime) -> FetchedPage:
@@ -347,6 +350,43 @@ def test_login(address: str, app_password: str, *,
         return True, "Connected to Gmail. I can read your mail (read-only); nothing is marked read or moved."
     except OSError:
         return False, "The connection to Gmail broke off. Check the internet connection, then try again."
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001 - the connection may already be closed
+            pass
+
+
+def archive_message(address: str, app_password: str, message_id: str, *,
+                    imap_factory: Callable[[str], ImapLike] | None = None) -> tuple[bool, str]:
+    """Archive one message the owner approved on a card: Gmail's Inbox label is taken off, so it leaves the inbox
+    and stays in All Mail. Nothing is deleted, moved to Trash, marked read or sent. It acts only when the search by
+    the mail's own Message-ID finds exactly one message. The answer is a plain sentence (no Google error)."""
+    mid = _MSGID_RE.sub("", message_id or "")
+    if not mid or '"' in mid or len(mid) > 300:
+        return False, "This mail has no id I can use to find it in Gmail, so nothing was changed."
+    try:
+        imap = (imap_factory or imaplib.IMAP4_SSL)(IMAP_HOST)
+    except (OSError, imaplib.IMAP4.error):
+        return False, "Could not reach Gmail. Nothing was changed."
+    try:
+        imap.login(address, "".join((app_password or "").split()))
+        typ, _ = imap.select(_all_mail_folder(imap), readonly=False)
+        if typ != "OK":
+            return False, "Gmail's All Mail could not be opened. Nothing was changed."
+        typ, data = imap.uid("SEARCH", "X-GM-RAW", _quote("rfc822msgid:" + mid))
+        uids = (data[0] or b"").split() if typ == "OK" and data else []
+        if len(uids) != 1:
+            return False, ("I could not find exactly one matching mail in Gmail, so nothing was changed."
+                           if uids else "That mail is no longer in Gmail, so nothing was changed.")
+        typ, _ = imap.uid("STORE", uids[0], "-X-GM-LABELS", "(\\Inbox)")
+        if typ != "OK":
+            return False, "Gmail did not take the change. Nothing else was changed."
+        return True, "Archived in Gmail: it left your inbox and is still in All Mail (nothing was deleted)."
+    except imaplib.IMAP4.error:
+        return False, "Google refused the sign-in or the change. Check Settings -> Mail account. Nothing was changed."
+    except OSError:
+        return False, "The connection to Gmail broke off. Nothing was changed."
     finally:
         try:
             imap.logout()

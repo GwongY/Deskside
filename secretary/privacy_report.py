@@ -118,7 +118,9 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    "Every message goes through the outbound guard first.")},
         {"key": "gmail_imap", "title": "Gmail IMAP", "on": settings.gmail_configured,
          "state": "on (read-only)" if settings.gmail_configured else "off (not set up)",
-         "sends": ("Mail is fetched read-only. Nothing is sent. Your Google app password goes to Google to sign in.")},
+         "sends": ("Mail is fetched read-only. Nothing is sent. Your Google app password goes to Google to sign in. "
+                   "The one change: a mail you approve on an Archive card leaves the inbox (a label change; it stays "
+                   "in All Mail).")},
         {"key": "outlook_send", "title": "Outlook send (T2S)", "on": mode != "off" and settings.email_send_ready,
          "state": {"off": "off", "drafts": "saves to Outlook Drafts after your approval",
                    "send": "sends after your approval"}.get(mode, mode),
