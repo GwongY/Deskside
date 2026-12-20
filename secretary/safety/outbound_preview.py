@@ -73,6 +73,11 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result(f"Sent from {sender} through Outlook to {recipients}.", True, rows,
                        "Only the fields above go out. No stored mail, LMS text or personal detail is added.")
 
+    if kind == "archive_mail":
+        return _result("A label change in your Gmail (it leaves the inbox; nothing else is sent).", True,
+                       [_field("Mail", args.get("subject") or "")],
+                       "Only the Archive change reaches Gmail. Nothing is deleted, sent or marked read.")
+
     if kind in ("draft_email", "stage_draft"):
         return _result("Nothing is sent; text for you to copy.", False, extra,
                        "The draft stays on this PC until you paste it into your own mail program.")

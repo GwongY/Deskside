@@ -27,6 +27,23 @@ _APP_PASSWORD_RE = re.compile(r"^[a-z]{16}$")
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 
 
+# What .env (or the environment) gave each field before a saved value replaced it, per database, so Remove goes
+# back to that and never re-reads .env from the current folder.
+_ENV_VALUES: dict[tuple[str, str], str] = {}
+
+
+def _key(settings: Any, name: str) -> tuple[str, str]:
+    try:
+        db = str(Path(settings.db_path).resolve())
+    except (OSError, TypeError):
+        db = str(settings.db_path)
+    return db, name
+
+
+def _remember_env(settings: Any, name: str) -> None:
+    _ENV_VALUES.setdefault(_key(settings, name), str(getattr(settings, name, "") or ""))
+
+
 class SecretError(ValueError):
     """A fixed, owner-facing sentence. It never holds the value."""
 
@@ -80,6 +97,7 @@ def check(name: str, value: str) -> str:
 
 def save(settings: Any, name: str, value: str, *, now: datetime) -> dict[str, Any]:
     v = check(name, value)
+    _remember_env(settings, name)
     data = _read(settings)
     data[name] = {"value": seal(v), "saved": now.isoformat(timespec="seconds")}
     _write(settings, data)
@@ -90,6 +108,8 @@ def save(settings: Any, name: str, value: str, *, now: datetime) -> dict[str, An
 def save_many(settings: Any, values: dict[str, str], *, now: datetime) -> None:
     """Check every value first, then save them together (nothing is saved if one is wrong)."""
     checked = {name: check(name, value) for name, value in values.items()}
+    for name in checked:
+        _remember_env(settings, name)
     data = _read(settings)
     for name, v in checked.items():
         data[name] = {"value": seal(v), "saved": now.isoformat(timespec="seconds")}
@@ -104,13 +124,15 @@ def stored_value(settings: Any, name: str) -> str:
     return unseal(str(entry["value"])) if entry.get("value") else ""
 
 
-def clear(settings: Any, name: str, *, env_value: str = "") -> dict[str, Any]:
+def clear(settings: Any, name: str, *, env_value: str | None = None) -> dict[str, Any]:
     if name not in NAMES:
         raise SecretError("That setting can't be cleared here.")
     data = _read(settings)
     data.pop(name, None)
     _write(settings, data)
-    setattr(settings, name, env_value)  # back to what .env says, if anything
+    if env_value is None:
+        env_value = _ENV_VALUES.get(_key(settings, name), "")
+    setattr(settings, name, env_value)  # back to what .env gave when the app started, if anything
     return describe(settings, name)
 
 
@@ -122,7 +144,7 @@ def describe(settings: Any, name: str) -> dict[str, Any]:
                 "protection": "windows" if str(entry["value"]).startswith(_DPAPI_PREFIX) else "file",
                 "saved": entry.get("saved")}
     if str(getattr(settings, name, "") or "").strip():
-        return {"set": True, "source": "env", "protection": "env", "saved": None}
+        return {"set": True, "source": "env", "protection": "env", "saved": None}  # from .env (Remove keeps it)
     return {"set": False, "source": None, "protection": None, "saved": None}
 
 
@@ -131,9 +153,70 @@ def apply(settings: Any) -> list[str]:
     done = []
     for name, entry in _read(settings).items():
         if name in NAMES and isinstance(entry, dict) and entry.get("value"):
+            _remember_env(settings, name)
             try:
                 setattr(settings, name, unseal(str(entry["value"])))
                 done.append(name)
             except (OSError, ValueError):
                 pass  # sealed by another Windows account: the page shows it as not usable
     return done
+
+
+# ---------------------------------------------------------------- more Gmail accounts (after the first one)
+
+MAX_MORE_ACCOUNTS = 4
+_MORE = "gmail_more_accounts"
+
+
+def _more(settings: Any) -> list[dict[str, str]]:
+    entry = _read(settings).get(_MORE) or {}
+    try:
+        rows = json.loads(unseal(str(entry["value"]))) if entry.get("value") else []
+    except (OSError, ValueError, KeyError):
+        rows = []
+    return [r for r in rows if isinstance(r, dict) and r.get("address") and r.get("password")]
+
+
+def _write_more(settings: Any, rows: list[dict[str, str]], now: datetime) -> None:
+    data = _read(settings)
+    if rows:
+        data[_MORE] = {"value": seal(json.dumps(rows)), "saved": now.isoformat(timespec="seconds")}
+    else:
+        data.pop(_MORE, None)
+    _write(settings, data)
+
+
+def add_more_account(settings: Any, address: str, password: str, *, now: datetime) -> None:
+    """Another Gmail to read besides the first one (for example a second forwarding address)."""
+    addr, pw = check("gmail_address", address), check("gmail_app_password", password)
+    if not str(getattr(settings, "gmail_address", "") or "").strip():
+        raise SecretError("Add your first mail account above first.")
+    if addr == str(settings.gmail_address).strip().lower():
+        raise SecretError("That Gmail is already your first account.")
+    rows = [r for r in _more(settings) if r["address"] != addr]
+    if len(rows) >= MAX_MORE_ACCOUNTS:
+        raise SecretError(f"You can add up to {MAX_MORE_ACCOUNTS} more accounts. Remove one first.")
+    rows.append({"address": addr, "password": pw})
+    _write_more(settings, rows, now)
+
+
+def remove_more_account(settings: Any, address: str, *, now: datetime) -> bool:
+    rows = _more(settings)
+    keep = [r for r in rows if r["address"] != (address or "").strip().lower()]
+    _write_more(settings, keep, now)
+    return len(keep) != len(rows)
+
+
+def mail_accounts(settings: Any) -> list[tuple[str, str]]:
+    """Every Gmail to read: the first account, then the others. For the collector only (holds passwords)."""
+    out: list[tuple[str, str]] = []
+    if getattr(settings, "gmail_configured", False):
+        out.append((str(settings.gmail_address).strip(), str(settings.gmail_app_password)))
+    if out:
+        out += [(r["address"], r["password"]) for r in _more(settings)]
+    return out
+
+
+def more_account_addresses(settings: Any) -> list[str]:
+    return [r["address"] for r in _more(settings)]
+

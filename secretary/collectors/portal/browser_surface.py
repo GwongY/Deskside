@@ -18,9 +18,15 @@ WriteNeedsApproval. Only an owner-approved T2 action opens a short window where 
 """
 from __future__ import annotations
 
+import re
+from urllib.parse import urlsplit
+
 from typing import Iterable
 
 from secretary.collectors.portal.agent_actions import (
+    SSO_REASON,
+    allow_sso_resume,
+    is_polyu_identity_host,
     ActionOutcome,
     ApprovalRequest,
     InteractiveControl,
@@ -58,6 +64,13 @@ class ActionRefused(PermissionError):
     """Raised when a caller attempts a T3 action or leaves allowed hosts."""
 
 
+# the labels of a site's own navigation (a menu entry that only opens another page of the site)
+_NAV_LABEL_RE = re.compile(
+    r"^\s*(?:all\s+)?(?:courses?|dashboard|home|calendar|menu|modules?|assignments?|grades?|announcements?|"
+    r"activity(?:\s+stream)?|stream|organi[sz]ations?|tools|content|syllabus|timetables?|schedule|messages|"
+    r"notifications|my\s+courses|course\s+list)\s*$", re.IGNORECASE)
+
+
 class PlaywrightBrowserSurface:
     """Thin BrowserSurface wrapping one Playwright Page on a site's allowed hosts."""
 
@@ -76,6 +89,7 @@ class PlaywrightBrowserSurface:
         if not self._allowed:
             raise ActionRefused("at least one allowed host is required")
         self._writes_allowed = False
+        self._sso_ok = False  # inside an approved PolyU sign-in resume: its own sign-in hosts may load
         self._spa_reads = False  # inside a T0 link click: same-site XHR/fetch posts are a single-page app reading
         self._blocked_write = False
         self.blocked: list[str] = []  # reasons only, never URLs from the page
@@ -97,6 +111,12 @@ class PlaywrightBrowserSurface:
         except Exception:  # noqa: BLE001
             nav = getattr(request, "resource_type", "") == "document"
         verdict = decide_request(method, url, is_navigation=nav, allowed_hosts=self._allowed)
+        if self._sso_ok and is_polyu_identity_host((urlsplit(url).hostname or "").lower()):
+            # the approved PolyU sign-in resume: PolyU's own sign-in host may load and hand the saved session back
+            # (its redirect and SAML post). Nothing is typed; a password page stops the run below.
+            self.blocked.append("sso_resume")
+            route.continue_()
+            return
         if verdict == "abort" and method not in READ_METHODS:
             # A form post. Allowed only inside an owner-approved step, and only to the site itself.
             if self._writes_allowed and is_site_url_allowed(url, self._allowed):
@@ -127,11 +147,24 @@ class PlaywrightBrowserSurface:
             route.continue_()
             return
         if verdict == "signin":
-            self.signin_seen = True
-            self.blocked.append("signin_navigation")
+            if self._main_frame(request):
+                self.signin_seen = True
+                self.blocked.append("signin_navigation")
+            else:  # a hidden frame checking the session (Canvas does this when signed in): not a sign-in page
+                self.blocked.append("signin_subframe")
         else:
             self.blocked.append("outside_host")
         route.abort()
+
+    def _main_frame(self, request) -> bool:  # noqa: ANN001
+        """True when the request loads the tab's own page (not an iframe inside it)."""
+        frame, main = getattr(request, "frame", None), getattr(self._page, "main_frame", None)
+        if frame is None or main is None:
+            return True  # cannot tell: treat it as the page itself (the safe side shows a sign-in card)
+        try:
+            return frame == main or getattr(frame, "parent_frame", None) is None
+        except Exception:  # noqa: BLE001
+            return True
 
     def _close_popup(self, popup) -> None:  # noqa: ANN001
         self.blocked.append("popup_closed")
@@ -162,7 +195,12 @@ class PlaywrightBrowserSurface:
             self._writes_allowed = False
         if self._blocked_write and not approved:
             raise WriteNeedsApproval("the page tried to send a form, so this step needs your approval")
-        self._assert_host(str(self._page.url))
+        here = str(self._page.url)
+        if self._sso_ok and is_polyu_identity_host((urlsplit(here).hostname or "").lower()):
+            # PolyU's sign-in page stayed open: the session has ended and it wants a password. Never typed here.
+            self.signin_seen = True
+            raise ActionRefused("PolyU asked for your password (the saved session has ended)")
+        self._assert_host(here)
 
     def goto(self, url: str) -> None:
         """Open a start URL on an allowed host (checked before and after, the guard watches redirects)."""
@@ -226,7 +264,8 @@ class PlaywrightBrowserSurface:
         url = str(getattr(self._page, "url", "") or "")
         self._assert_host(url)
         html = self._page.content()
-        return observe_parts(url, html, frames=self._frames(), aria=self._aria(), extra_danger=self._extra_danger)
+        return allow_sso_resume(observe_parts(url, html, frames=self._frames(), aria=self._aria(),
+                                              extra_danger=self._extra_danger))
 
     def _root(self, frame_url: str):
         if not frame_url:
@@ -318,6 +357,13 @@ class PlaywrightBrowserSurface:
 
     def click(self, ctrl: InteractiveControl, *, approved: bool = False) -> None:
         self._assert_allowed_tier(ctrl, approved=approved)
+        if approved and ctrl.block_reason == SSO_REASON:
+            self._sso_ok = True
+            try:
+                self._guarded(approved, lambda: self._locate(ctrl).click(timeout=self._timeout_ms))
+            finally:
+                self._sso_ok = False
+            return
         if ctrl.url and ctrl.kind == "link":
             self._assert_host(ctrl.url)
             # opening a plain T0 link loads a page; a single-page app then reads its data with POST calls
@@ -328,7 +374,10 @@ class PlaywrightBrowserSurface:
             finally:
                 self._spa_reads = False
             return
-        if ctrl.kind == "link" and ctrl.tier == "T0" and not ctrl.in_form:
+        if ctrl.tier == "T0" and not ctrl.in_form and (ctrl.kind in ("link", "tab", "menuitem") or
+                                                       (ctrl.kind == "button" and _NAV_LABEL_RE.match(ctrl.label or ""))):
+            # a plain nav link, tab or nav button (Blackboard Ultra's Courses is a button): the app then reads
+            # the page's data with same-site POST calls
             self._spa_reads = True
             try:
                 self._guarded(approved, lambda: self._locate(ctrl).click(timeout=self._timeout_ms))

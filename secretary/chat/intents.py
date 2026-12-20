@@ -549,6 +549,16 @@ class ShowBrowserStepIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class ArchiveMailIntent(_StrictBase):
+    """"archive #12": move the mail an item came from out of the Gmail inbox (a Gmail label change; nothing is
+    deleted, and it stays in All Mail). Built only by `detect_archive_request` from the owner's own words; it is
+    T2, so a signed card is approved first."""
+
+    intent: Literal["archive_mail"] = "archive_mail"
+    item_id: str = Field(..., min_length=1, max_length=12)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class SettingsGuideIntent(_StrictBase):
     """"how do I turn on email sending?": where in Settings it is done (with a button that jumps there), and the
     chat words that do the same. Built only by `detect_settings_guide` from the owner's own question."""
@@ -664,6 +674,7 @@ IntentUnion = Annotated[
     | ShowBrowserStepIntent
     | SignInHandbackIntent
     | SettingsGuideIntent
+    | ArchiveMailIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -737,6 +748,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "show_browser_step": IntentTier.T0_READ,
     "sign_in_handback": IntentTier.T0_READ,
     "settings_guide": IntentTier.T0_READ,
+    "archive_mail": IntentTier.T2_APPROVAL,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -1517,6 +1529,20 @@ _SETTINGS_GUIDE: tuple[tuple[str, str, str, str], ...] = (
      "Show what is in the file before any download; deleting asks you first.", ""),
     (r"promo|newsletter|unsubscribe", "Newsletters and promo senders", "Keep or hide each sender.", ""),
 )
+
+
+_ARCHIVE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:archive|封存|歸檔)\s+(?:the\s+)?(?:(?:e-?)?mail|message|item)?\s*(?:#|no\.?\s*)?(\d{1,9})"
+    r"(?:\s+(?:in|from)\s+(?:my\s+)?gmail)?\s*[.!。]*\s*$", re.IGNORECASE)
+
+
+def detect_archive_request(text: str) -> ArchiveMailIntent | None:
+    """"archive #12" / "archive mail 12 in gmail" / "封存 #12": the owner's own words, with a number from Home."""
+    m = _ARCHIVE_RE.match(text or "")
+    if not m:
+        return None
+    zh = bool(re.search(r"[\u4e00-\u9fff]", text))
+    return ArchiveMailIntent(item_id=m.group(1), reply_language="zh-HK" if zh else "en")
 
 
 def detect_settings_guide(text: str) -> SettingsGuideIntent | None:

@@ -427,14 +427,21 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
         elif live:
             # 1. Forwarded Outlook via Gmail
             if settings.gmail_configured:
-                try:
-                    pages.extend(collect_gmail_messages(
-                        address=settings.gmail_address.strip(),
-                        app_password=settings.gmail_app_password.replace(" ", ""),
-                        query=settings.gmail_query, max_results=settings.gmail_max_messages, now=now,
-                    ))
-                except Exception as e:  # type only: the message could echo account details
-                    repo.audit(conn, "collector", "gmail_error", {"error": type(e).__name__}, now=now)
+                from secretary import secret_store
+
+                for n, (address, app_password) in enumerate(secret_store.mail_accounts(settings)):
+                    try:
+                        got = collect_gmail_messages(
+                            address=address, app_password=app_password.replace(" ", ""),
+                            query=settings.gmail_query, max_results=settings.gmail_max_messages, now=now,
+                        )
+                        for page in got:  # which account it came from, so an approved archive uses that one
+                            if isinstance(page.meta, dict):
+                                page.meta["account"] = n
+                        pages.extend(got)
+                    except Exception as e:  # type only: the message could echo account details
+                        repo.audit(conn, "collector", "gmail_error", {"error": type(e).__name__, "account": n},
+                                   now=now)
             else:
                 repo.audit(conn, "collector", "gmail_skipped", {"reason": "not_configured"}, now=now)
 

@@ -135,3 +135,18 @@ def stop(settings: Any, *, alive: Callable[[int], bool] = _alive, kill: Callable
         waited += 0.5
     _state_path(settings).unlink(missing_ok=True)
     return 0, "Stopped the Discord bot."
+
+
+def resume_after_restart(settings: Any, *, alive: Callable[[int], bool] = _alive,
+                         lock_held: Callable[[Any], bool] = _lock_held,
+                         popen: Callable[..., Any] = subprocess.Popen) -> bool:
+    """When the dashboard starts: a bot started here and never stopped with Stop, but gone now, starts again.
+    Stop removes the note, so a bot the owner stopped stays stopped. True when it was started again."""
+    state = _read_state(settings)
+    pid = int(state.get("pid") or 0)
+    if not state or (pid and alive(pid)) or lock_held(settings):
+        return False
+    _state_path(settings).unlink(missing_ok=True)  # the old note names a process that is gone
+    code, _msg = start(settings, popen=popen, alive=alive, lock_held=lock_held)
+    return code == 0
+

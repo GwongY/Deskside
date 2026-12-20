@@ -50,6 +50,8 @@ _T3_FIELD_RE = re.compile(
     r"hkid|passport|secret|token|ssn)\b|密碼|密码|驗證碼|验证码|信用卡|銀行|银行|身份證|身份证",
     re.I,
 )
+_AUTH_WORD_RE = re.compile(r"\b(?:sign\s*in|log\s*in|login|signin|sign\s*out|signout|log\s*out|logout)\b|登入|登录|登出",
+                           re.IGNORECASE)
 _T3_ACTION_RE = re.compile(
     r"\b(sign\s*in|log\s*in|login|signin|sign\s*out|signout|log\s*out|logout|delete|remove|drop|"
     r"withdraw|unenrol|unenroll|final\s*submit|confirm\s*(?:registration|submission|order|payment)|"
@@ -170,7 +172,9 @@ def classify_control(
     if kind in ("input", "select") and _T3_FIELD_RE.search(f"{label} {name}"):
         return "T3", "sensitive credential or identity field"
     if _T3_ACTION_RE.search(combined):
-        return "T3", "irreversible or authentication action"
+        if _AUTH_WORD_RE.search(combined):
+            return "T3", "authentication action (sign-in or sign-out is yours to do)"
+        return "T3", "irreversible action"
     if label and detect_injection(label):
         return "T3", "label reads like an instruction to an AI"
     if kind not in ("input", "select") and _T2_FORCE_RE.search(f"{label} {name}"):
@@ -606,3 +610,53 @@ class ActionOutcome:
     tier: Tier = "T0"
     message: str = ""
     approval_request: ApprovalRequest | None = None
+
+
+# ---------------------------------------------------------------- resuming a PolyU sign-in that needs no password
+
+SSO_REASON = ("signs you in with the PolyU session already open in Agent Chrome; no password or code is typed, so "
+              "it needs your approval")
+_SSO_LABEL_RE = re.compile(
+    r"^\s*(?:log\s*-?\s*in|login|sign\s*-?\s*in|signin|continue(?:\s+to\s+(?:log|sign)\s*-?\s*in)?|"
+    r"single\s+sign[\s-]*on|sso|(?:polyu\s+)?(?:net\s*id\s+)?(?:login|log\s*in|sign\s*in))\s*[>›»]?\s*$|"
+    r"^\s*(?:登入|登錄|登录)\s*$", re.IGNORECASE)
+
+
+def _polyu(host: str) -> bool:
+    host = (host or "").lower().rstrip(".")
+    return host == "polyu.edu.hk" or host.endswith(".polyu.edu.hk")
+
+
+def is_polyu_identity_host(host: str) -> bool:
+    """A PolyU sign-in host (adfs.polyu.edu.hk and the like), where a saved session signs the owner in."""
+    from secretary.collectors.cdp import is_identity_host
+
+    return _polyu(host) and (is_identity_host(host) or (host or "").lower().split(".")[0] in ("adfs", "sso", "login",
+                                                                                                "idp", "auth"))
+
+
+def allow_sso_resume(obs: PageObservation) -> PageObservation:
+    """eStudent's Login button with a PolyU session already open signs the owner in without a password. On a PolyU
+    page with no password, code or other sensitive box, a plain Login / Sign in / Continue control becomes T2 (an
+    approval card) instead of T3. A password or code box anywhere on the page keeps it T3; typing them never
+    happens. Sign-out stays T3."""
+    from urllib.parse import urlsplit
+
+    if obs.has_password or not _polyu(urlsplit(obs.url or "").hostname or ""):
+        return obs
+    if any(c.kind in ("input", "select") and c.tier == "T3" for c in obs.controls):
+        return obs  # a code, PIN or identity box: this is a real sign-in form
+    changed = False
+    out = []
+    for c in obs.controls:
+        target = (urlsplit(c.url).hostname or "") if c.url else ""
+        if (c.tier == "T3" and c.kind in ("button", "link") and _SSO_LABEL_RE.match(c.label or "")
+                and (not c.url or _polyu(target))):
+            c = replace(c, tier="T2", block_reason=SSO_REASON)
+            changed = True
+        out.append(c)
+    if not changed:
+        return obs
+    return PageObservation(url=obs.url, title=obs.title, text=obs.text, tables=obs.tables, controls=out,
+                           has_password=obs.has_password, hidden_attack=obs.hidden_attack)
+
