@@ -234,7 +234,8 @@ def run_job(cfg: dict[str, Any], job: str, records: list[dict], progress=print) 
         gold = json.loads(msgs[-1]["content"])
         try:
             got = json.loads(_strip_fences(ask(cfg, job, msgs)))
-            SCHEMAS[job].model_validate(got)
+            # Apply Pydantic defaults (e.g. ExtractedItem.type='deadline', suspicious=False) before scoring.
+            got = SCHEMAS[job].model_validate(got).model_dump()
         except Exception:  # noqa: BLE001 - invalid output scores as invalid, the run goes on
             got = None
         rows.append(SCORERS[job](gold, got, msgs[1]["content"]))

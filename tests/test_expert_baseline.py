@@ -67,6 +67,16 @@ def test_run_job_with_a_fake_model(monkeypatch, tmp_path):
     assert out["date_f1"] == 100.0 and out["records"] == 1
 
 
+def test_run_job_applies_schema_defaults_for_omitted_optional_fields(monkeypatch):
+    omitted = {"items": [{"title": "ABCT2326 lab report", "due_date": "2026-10-20", "course_code": "ABCT2326",
+                          "evidence_quote": "lab report is due on 20 Oct 2026"}]}
+    rec = {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": USER},
+                        {"role": "assistant", "content": json.dumps(GOLD)}]}
+    monkeypatch.setattr(eb, "ask", lambda cfg, job, msgs: json.dumps(omitted))
+    out = eb.run_job({"name": "fake", "model_id": "m", "base_url": "http://127.0.0.1:1/v1"}, "deadline", [rec],
+                     progress=lambda *_: None)
+    assert out["date_f1"] == 100.0 and out["json_valid"] == 100.0
+
 def test_models_list_has_pack_of_pups_and_loopback_only():
     models = json.loads((ROOT / "eval" / "models.json").read_text(encoding="utf-8"))
     assert any("Pack of Pups" in m["name"] for m in models)
