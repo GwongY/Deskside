@@ -31,6 +31,15 @@ class PrivacyError(RuntimeError):
     """Private data was about to be sent to a non-local model."""
 
 
+class ModelOfflineError(httpx.ConnectError):
+    """The local model server is not running (nothing answers on its address). Raised at once, without the
+    slow retry, and remembered for OFFLINE_TTL_S so the next request does not wait for it again."""
+
+
+OFFLINE_TTL_S = 15.0
+LOCAL_CONNECT_TIMEOUT_S = 1.5  # a model server on this PC accepts in milliseconds; Windows waits ~2 s per refusal
+
+
 class LLMOutputError(RuntimeError):
     """The model's reply did not match the requested schema."""
 
@@ -104,9 +113,18 @@ class LLMClient:
         # Campus experts: step -> llama-server LoRA adapter id. Every request then names every known adapter,
         # the chosen one at scale 1 and the rest at 0, so an expert never leaks into another step.
         self.lora_by_step = dict(lora_by_step or {})
-        self._http = httpx.Client(timeout=timeout_s, transport=transport)
+        connect_s = min(LOCAL_CONNECT_TIMEOUT_S if is_local(self.base_url) else 10.0, timeout_s)
+        self._http = httpx.Client(timeout=httpx.Timeout(timeout_s, connect=connect_s), transport=transport)
+        self._offline_until = 0.0
         self._on_log = on_log
         self._retry_wait_s = retry_wait_s
+
+    def mark_online(self) -> None:
+        self._offline_until = 0.0
+
+    def offline(self) -> bool:
+        """True while a recent request found no model server on the address (cleared after OFFLINE_TTL_S)."""
+        return time.monotonic() < self._offline_until
 
     def lora_for_step(self, step: str) -> list[dict[str, float]]:
         """The per-request adapter list for `step` (empty when no experts are configured)."""
@@ -130,8 +148,18 @@ class LLMClient:
         if the server explicitly rejects strict json_schema/grammar parameters."""
         if private and not is_local(self.base_url):
             raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")
+        if self.offline():
+            raise ModelOfflineError("the local model server is not running")
         try:
             return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # Nothing answers: one quick second try (a server that is just reloading), then give up at once.
+            time.sleep(min(self._retry_wait_s, 0.3))
+            try:
+                return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                self._offline_until = time.monotonic() + OFFLINE_TTL_S
+                raise ModelOfflineError("the local model server is not running") from None
         except (httpx.TransportError, httpx.HTTPStatusError) as e:
             if isinstance(e, httpx.HTTPStatusError):
                 if self._is_schema_unsupported_error(e):
@@ -199,3 +227,34 @@ class LLMClient:
                     ms=int((time.perf_counter() - t0) * 1000), tokens_in=tokens_in,
                     tokens_out=tokens_out, error=error,
                 ))
+
+
+def server_status(base_url: str, *, timeout_s: float = 1.5,
+                  transport: httpx.BaseTransport | None = None) -> dict[str, object]:
+    """Is a model server answering on this PC's address? Reads its model list and loaded expert adapters.
+    Sends nothing private (two GETs to the local server only)."""
+    base = base_url.rstrip("/")
+    if not is_local(base):
+        return {"up": False, "models": [], "adapters": [], "error": "not_local"}
+    out: dict[str, object] = {"up": False, "models": [], "adapters": [], "error": None}
+    try:
+        with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=timeout_s), transport=transport) as h:
+            r = h.get(f"{base}/models")
+            if r.status_code == 503:  # llama-server answers 503 while the model is still loading
+                out["error"] = "loading"
+                return out
+            r.raise_for_status()
+            data = r.json()
+            out["up"] = True
+            out["models"] = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict)][:8]
+            root = base[:-3] if base.endswith("/v1") else base
+            try:
+                a = h.get(f"{root}/lora-adapters")
+                if a.status_code == 200 and isinstance(a.json(), list):
+                    out["adapters"] = [{"id": x.get("id"), "file": str(x.get("path") or "").replace("\\", "/")
+                                        .rsplit("/", 1)[-1]} for x in a.json() if isinstance(x, dict)][:8]
+            except (httpx.HTTPError, ValueError):
+                pass
+    except (httpx.HTTPError, ValueError) as exc:
+        out["error"] = "offline" if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) else type(exc).__name__
+    return out

@@ -127,6 +127,25 @@ def plant_decoy_message(conn: sqlite3.Connection, *, now: datetime) -> int:
     return raw_id
 
 
+def ensure_planted(db_path) -> bool:  # noqa: ANN001
+    """Start-up (dashboard, bot, privacy report): store the decoys once so the privacy check has them from the
+    first run, not only after the first collect. Never raises; returns whether they are stored."""
+    from datetime import datetime as _dt
+
+    from secretary.store.db import connect
+
+    try:
+        conn = connect(db_path)
+        try:
+            if not decoys_planted(conn):
+                plant_decoy_message(conn, now=_dt.now().astimezone())
+            return decoys_planted(conn)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - a decoy problem must never stop the app
+        return False
+
+
 # ---------------------------------------------------------------------------------------------------
 # the check
 # ---------------------------------------------------------------------------------------------------

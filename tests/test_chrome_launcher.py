@@ -32,7 +32,8 @@ def test_args_keep_one_profile_and_restore_the_session(tmp_path):
 def test_launch_starts_chrome_with_the_profile(tmp_path):
     calls = []
     s = _settings(tmp_path, str(_fake_chrome(tmp_path)))
-    code, msg = cl.launch(s, tcp_probe=lambda h, p: False, popen=lambda a, **kw: calls.append((a, kw)))
+    code, msg = cl.launch(s, tcp_probe=lambda h, p: bool(calls), popen=lambda a, **kw: calls.append((a, kw)),
+                          sleep=lambda t: None, pids_fn=lambda p: [])
     assert code == 0 and len(calls) == 1
     assert "--restore-last-session" in calls[0][0]
     assert (tmp_path / "chrome-profile").is_dir()
@@ -92,3 +93,69 @@ def test_cdp_port_parsing():
     assert cl.cdp_port("http://127.0.0.1:9333") == 9333
     assert cl.cdp_port("http://localhost:9444/json") == 9444
     assert cl.cdp_port("http://localhost") == 9333
+
+
+class _Proc:
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+def test_launch_explains_when_another_window_holds_the_profile(tmp_path):
+    """Bosco's PC: Chrome handed over to an Agent Chrome window already open without the port, and quit."""
+    s = _settings(tmp_path, str(_fake_chrome(tmp_path)))
+    prof = tmp_path / "chrome-profile"
+    prof.mkdir()
+    (prof / "lockfile").write_text("")
+    calls = []
+    code, msg = cl.launch(s, tcp_probe=lambda h, p: False, popen=lambda a, **kw: calls.append(a) or _Proc(0),
+                          sleep=lambda t: None, pids_fn=lambda p: [4242])
+    assert code == 1 and calls == []  # it does not start a second Chrome that would only hand over and quit
+    assert "already open without the agent connection" in msg and "Close and restart" in msg
+
+
+def test_launch_removes_a_stale_lock_and_waits_for_the_port(tmp_path):
+    s = _settings(tmp_path, str(_fake_chrome(tmp_path)))
+    prof = tmp_path / "chrome-profile"
+    prof.mkdir()
+    (prof / "lockfile").write_text("")  # left behind by a crash, no Chrome process on it
+    probes = iter([False, False, False, True])
+    code, msg = cl.launch(s, tcp_probe=lambda h, p: next(probes), popen=lambda a, **kw: _Proc(None),
+                          sleep=lambda t: None, pids_fn=lambda p: [])
+    assert code == 0 and "Started" in msg and not (prof / "lockfile").exists()
+
+
+def test_launch_reports_when_chrome_quits_without_the_port(tmp_path):
+    s = _settings(tmp_path, str(_fake_chrome(tmp_path)))
+    code, msg = cl.launch(s, tcp_probe=lambda h, p: False, popen=lambda a, **kw: _Proc(0),
+                          sleep=lambda t: None, pids_fn=lambda p: [], wait_s=2)
+    assert code == 1 and "closed straight away" in msg
+
+
+def test_devtools_port_reads_the_other_port(tmp_path):
+    (tmp_path / "DevToolsActivePort").write_text("9222\n/devtools/browser/x\n")
+    (tmp_path / "lockfile").write_text("")
+    code, msg = cl.why_no_port(tmp_path, 9333, exited=True)
+    assert code == "profile_in_use" and "port 9222" in msg
+
+
+def test_agent_chrome_pids_matches_only_the_agent_profile(tmp_path):
+    prof = (tmp_path / "chrome-profile").resolve()
+    out = (f"11\tchrome --type=renderer --user-data-dir={prof} --foo\n"
+           f"12\tchrome --user-data-dir=/home/me/.config/google-chrome\n"
+           f"13\tchrome\n")
+
+    def run(args, **kw):
+        if cl.os.name == "nt":
+            return SimpleNamespace(stdout=out)
+        return SimpleNamespace(stdout=out.replace("\t", " "))
+    assert cl.agent_chrome_pids(tmp_path / "chrome-profile", run=run) == [11]
+
+
+def test_status_says_what_to_do(tmp_path):
+    s = _settings(tmp_path, str(_fake_chrome(tmp_path)))
+    st = cl.status(s, tcp_probe=lambda h, p: False)
+    assert st["running"] is False and st["problem"] == "not_running" and "Start" in st["message"]
+    assert cl.status(s, tcp_probe=lambda h, p: True)["running"] is True

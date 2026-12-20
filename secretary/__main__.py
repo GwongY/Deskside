@@ -563,6 +563,10 @@ def main(argv: list[str] | None = None) -> int:
         except DatabaseInUse as exc:
             print(f"Cannot start the {args.command}: {exc}", file=sys.stderr)
             return 3
+        if Path(settings.db_path).is_file():  # the hidden privacy decoys exist from the first start
+            from secretary.safety import outbound
+
+            outbound.ensure_planted(settings.db_path)
     if args.command == "dashboard":
         from secretary.dashboard.app import serve_dashboard
 

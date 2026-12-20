@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     # Campus LoRA experts (docs/LOYAL_UPGRADES_SPEC.md 7): which llama-server adapter id each pipeline step uses,
     # e.g. "extract:0,triage:1". Empty = no adapters (the base model for every step). Steps not listed run the base.
     llm_lora_by_step: str = ""
+    # Model server started from the dashboard (Settings -> Model): llama-server, the base .gguf and the expert
+    # .gguf files in adapter-id order (comma separated). Empty = start it yourself (Strata, LM Studio, a script).
+    llama_server_bin: str = ""
+    llm_model_file: str = ""
+    llm_lora_files: str = ""
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

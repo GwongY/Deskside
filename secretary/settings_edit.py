@@ -34,7 +34,7 @@ _SECRET_LABELS = {"discord_bot_token": "Discord bot token", "gmail_app_password"
 _ENV_ONLY = {
     "db_path": "database file", "finance_db_path": "private vault file", "vault_drop_dir": "vault drop folder",
     "data_label": "data label", "timezone": "time zone", "policy_version": "policy version",
-    "dev_repo_path": "dev repo folder", "notes_dir": "notes folder", "fixture_pages_dir": "fixture pages folder",
+    "dev_repo_path": "dev repo folder", "fixture_pages_dir": "fixture pages folder",
     "chrome_cdp_url": "Chrome debugging address", "portal_danger_words": "extra portal danger words",
     "discord_owner_id": "Discord owner id",
     "gmail_address": "Gmail address", "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
@@ -132,7 +132,8 @@ class Spec:
 
     def parse(self, raw: str) -> Any:
         raw = (raw or "").strip().strip("\"'`")
-        if not raw or len(raw) > 200:
+        if not raw or len(raw) > (1200 if self.kind == "gguf_list" else 260 if self.kind in
+                                  ("folder", "llama_exe", "gguf") else 200):
             raise SettingEditError("Give the new value after 'to'.")
         if self.kind == "bool":
             return _parse_bool(raw)
@@ -163,6 +164,33 @@ class Spec:
             if not _PLAIN_EMAIL_RE.match(raw) or ".." in raw:
                 raise SettingEditError("Give one plain email address.")
             return raw.lower()
+        if self.kind == "folder":
+            if raw.casefold() in ("off", "none", "no"):
+                return "off"
+            p = Path(raw).expanduser()
+            if not p.is_absolute() or not p.is_dir():
+                raise SettingEditError("Give the full path of a folder on this PC, e.g. C:\\Users\\you\\Notes, or off.")
+            return str(p)
+        if self.kind == "llama_exe":
+            if raw.casefold() in ("off", "none", "no"):
+                return "off"
+            p = Path(raw).expanduser()
+            if p.name.casefold() not in ("llama-server", "llama-server.exe") or not p.is_absolute() or not p.is_file():
+                raise SettingEditError("Give the full path of llama-server.exe on this PC, or off.")
+            return str(p)
+        if self.kind in ("gguf", "gguf_list"):
+            if raw.casefold() in ("off", "none", "no"):
+                return "off"
+            parts = [x.strip().strip("\"'") for x in raw.split(",") if x.strip()] if self.kind == "gguf_list" else [raw]
+            if not parts or len(parts) > 8:
+                raise SettingEditError("Give one to eight .gguf files, comma separated, or off.")
+            for x in parts:
+                p = Path(x).expanduser()
+                if p.suffix.casefold() != ".gguf" or not p.is_absolute() or not p.is_file():
+                    raise SettingEditError("Give the full path of a .gguf file on this PC" +
+                                           (", comma separated in adapter order, or off." if self.kind == "gguf_list"
+                                            else ", or off."))
+            return ",".join(str(Path(x).expanduser()) for x in parts)
         if self.kind == "lora":
             t = raw.casefold().replace(" ", "")
             if t in ("off", "none", "no"):
@@ -230,6 +258,18 @@ SPECS: tuple[Spec, ...] = (
           "sorting expert", "llm lora by step"), restart=True,
          warn="The model server must load the expert files in this order (its --lora list), or a step gets the "
               "wrong expert."),
+    Spec("llama_server_bin", "model server program", "llama_exe", "override",
+         ("model server program", "llama server", "llama-server", "llama server path", "llama_server_bin"),
+         safety=True, loosens=lambda o, n: bool(n) and o != n,
+         warn="The dashboard's Start button runs this program on this PC. It must be llama-server."),
+    Spec("llm_model_file", "model file", "gguf", "override",
+         ("model file", "base model file", "gguf", "llm model file")),
+    Spec("llm_lora_files", "expert files", "gguf_list", "override",
+         ("expert files", "lora files", "campus expert files", "llm lora files")),
+    # --- notes (read-only local folder) ---
+    Spec("notes_dir", "notes folder", "folder", "override",
+         ("notes folder", "notes dir", "notes directory", "notes_dir", "transcripts folder", "筆記"),
+         restart=True),
     # --- routine (the owner's routine choices; the same values /routine changes) ---
     Spec("digest_time", "digest time", "clock", "routine", ("digest time", "daily digest time", "briefing time",
                                                              "morning digest time", "摘要時間")),
@@ -429,6 +469,11 @@ def current_value(conn: sqlite3.Connection, settings: Any, spec: Spec) -> Any:
 def _coerce(settings: Any, key: str, value: Any) -> Any:
     """A stored override as the type the Settings field has (a damaged row is ignored by the caller)."""
     cur = env_value(settings, key)
+    spec = _BY_KEY.get(key)
+    if spec is not None and spec.kind == "folder":
+        return None if str(value) == "off" else Path(str(value))
+    if spec is not None and spec.kind in ("llama_exe", "gguf", "gguf_list"):
+        return "" if str(value) == "off" else str(value)
     if isinstance(cur, bool):
         return bool(value)
     if isinstance(cur, int):
@@ -539,7 +584,9 @@ def describe_one(conn: sqlite3.Connection, settings: Any, name: str) -> str:
 
 
 _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort",
-                      "llm_triage", "llm_digest_summary", "llm_lora_by_step")),
+                      "llm_triage", "llm_digest_summary", "llm_lora_by_step", "llama_server_bin", "llm_model_file",
+                      "llm_lora_files")),
+           ("Notes", ("notes_dir",)),
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
                         "gmail_max_messages")),
            ("Discord", ("discord_detail", "notes_in_discord")),
@@ -672,20 +719,6 @@ def _write(conn: sqlite3.Connection, settings: Any, spec: Spec, new: Any) -> Non
         level = ("minimal" if new else "full") if spec.key == "discord_minimal" else str(new)
         repo.set_setting(conn, "discord_detail", level)
     else:
-        if self.kind == "lora":
-            t = raw.casefold().replace(" ", "")
-            if t in ("off", "none", "no"):
-                return "off"
-            from secretary.llm.factory import parse_lora_by_step
-
-            try:
-                steps = parse_lora_by_step(t)
-            except ValueError:
-                raise SettingEditError("Give step:adapter pairs, e.g. triage:1 or extract:0,triage:1, or off.") from None
-            unknown = sorted(set(steps) - _EXPERT_STEPS)
-            if not steps or unknown or any(i > 7 for i in steps.values()):
-                raise SettingEditError("Steps can be extract, triage and eligibility, with adapter numbers 0 to 7.")
-            return ",".join(f"{k}:{v}" for k, v in steps.items())
         raise SettingEditError("That setting cannot be changed by chat.")
 
 
@@ -696,20 +729,6 @@ def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, A
     key = str(arguments.get("setting_key") or "")
     spec = _BY_KEY.get(key)
     if spec is None:
-        if self.kind == "lora":
-            t = raw.casefold().replace(" ", "")
-            if t in ("off", "none", "no"):
-                return "off"
-            from secretary.llm.factory import parse_lora_by_step
-
-            try:
-                steps = parse_lora_by_step(t)
-            except ValueError:
-                raise SettingEditError("Give step:adapter pairs, e.g. triage:1 or extract:0,triage:1, or off.") from None
-            unknown = sorted(set(steps) - _EXPERT_STEPS)
-            if not steps or unknown or any(i > 7 for i in steps.values()):
-                raise SettingEditError("Steps can be extract, triage and eligibility, with adapter numbers 0 to 7.")
-            return ",".join(f"{k}:{v}" for k, v in steps.items())
         raise SettingEditError("That setting cannot be changed by chat.")
     new = arguments.get("new_value")
     try:

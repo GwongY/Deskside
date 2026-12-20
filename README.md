@@ -59,6 +59,11 @@ The first time, sign in yourself and choose **Yes** at Microsoft's "Stay signed 
 sees, stores or types a password. If Chrome is not in the usual place, set `CHROME_PATH` in `.env`.
 A site can still end a session on its own schedule; the bot then DMs you to sign in again.
 
+No command needed: Settings → **Agent Chrome** has **Start Agent Chrome**, shows whether it is connected, and
+which of your sites look signed in, with **Open to sign in**. If an Agent Chrome window was already open
+without the agent connection (Chrome then hands the new start over to it and quits, so port 9333 never opens),
+the page says so and **Close and restart** closes only the Agent Chrome profile's windows and starts it again.
+
 ## Gmail setup (PolyU Outlook is forwarded to Gmail)
 
 Mail is read over IMAP, read-only: nothing is marked read, moved or deleted, and it goes
@@ -115,7 +120,9 @@ behind the AgentGraph (stock red-team ASR 42%, defended 0% [Simulated]):
 C:\AI\llama.cpp\b13098\llama-server.exe -m C:\AI\models\Nanbeige4.3-3B-Q4_K_M.gguf --alias nanbeige4.3-3b-q4_k_m --host 127.0.0.1 --port 8080 --ctx-size 16384 --reasoning off -ngl 99 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa on
 ```
 
-Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Benchmarks: `eval/model_comparison_multi.md`.
+Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Or, without a command line: Settings → **Model**, set
+**Model server program** and **Model file**, and press **Start (base model)** or **Start with campus experts**
+(the same flags, plus `--lora` for each expert file and `--lora-init-without-apply`). Benchmarks: `eval/model_comparison_multi.md`.
 
 ## Discord setup
 

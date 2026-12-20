@@ -173,6 +173,16 @@ class ExportPayload(BaseModel):
     password: str | None = Field(default=None, repr=False, max_length=512)
 
 
+class ModelStartPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    experts: bool = False
+
+
+class OpenSitePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+
+
 class ConfirmPayload(BaseModel):
     """Body of every My data export / delete: JSON, with an explicit confirm."""
 
@@ -330,6 +340,10 @@ def create_dashboard_app(
         task = None
         if settings.notes_dir is not None and not sandbox_public:
             task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
+        if not sandbox_public:  # the hidden privacy decoys exist from the first start, not only after a collect
+            from secretary.safety import outbound as _outbound
+
+            await asyncio.to_thread(_outbound.ensure_planted, db_path)
 
         async def ledger_flush_loop() -> None:  # network ledger: write the counts every 5 minutes
             while True:
@@ -925,6 +939,139 @@ def create_dashboard_app(
         """The campus experts (LoRA) routing in use: which step goes to which adapter, or off."""
         val = str(getattr(settings, "llm_lora_by_step", "") or "").strip()
         return {"value": val if val and val.lower() not in ("off", "none") else "off"}
+
+    _SHOWN_SETTINGS = ("email_send_mode", "email_send_max_per_day", "outlook_send_account", "notes_dir",
+                       "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model")
+
+    @app.get("/api/setting-values")
+    def api_setting_values() -> dict[str, Any]:
+        """The current value of the settings the Settings page offers buttons for (changed only by an Ask card)."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            out = {}
+            for key in _SHOWN_SETTINGS:
+                spec = settings_edit._BY_KEY.get(key)
+                if spec is None:
+                    continue
+                val = settings_edit.current_value(conn, settings, spec)
+                shown = spec.show(None if val in ("off", None) and spec.kind in ("folder", "llama_exe", "gguf",
+                                                                                "gguf_list") else val)
+                out[key] = {"label": spec.label, "value": shown,
+                            "raw": "" if val is None else str(val), "restart": spec.restart}
+            return {"settings": out}
+        finally:
+            conn.close()
+
+    # ---- the local model server (Settings -> Model): status, Start (base or with experts), Stop ----
+    def _llm_seen(st: dict[str, Any]) -> dict[str, Any]:
+        llm_obj = getattr(chat_service, "llm", None)
+        if st.get("up") and hasattr(llm_obj, "mark_online"):
+            llm_obj.mark_online()  # a server that is back answers the next chat at once
+        return st
+
+    @app.get("/api/model-server")
+    def api_model_server() -> dict[str, Any]:
+        from secretary.llm import server as model_server
+
+        st = _llm_seen(model_server.status(settings))
+        if sandbox_public:
+            st.update(can_start_base=False, can_start_experts=False, log=None)
+        return st
+
+    @app.post("/api/model-server/start", dependencies=[Depends(guard_mutation)])
+    async def api_model_server_start(body: ModelStartPayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.llm import server as model_server
+
+        code, msg = await asyncio.to_thread(model_server.start, settings, experts=body.experts)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/model-server/stop", dependencies=[Depends(guard_mutation)])
+    async def api_model_server_stop() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.llm import server as model_server
+
+        code, msg = await asyncio.to_thread(model_server.stop, settings)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    # ---- the Agent Chrome (Settings -> Agent Chrome): status, Start, Close and restart, sign-in per site ----
+    def _tcp_up(host: str, port: int) -> bool:
+        import socket
+
+        try:
+            with socket.create_connection((host, port), timeout=1.0):
+                return True
+        except OSError:
+            return False
+
+    @app.get("/api/agent-chrome")
+    def api_agent_chrome() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary import chrome_launcher
+        from secretary.collectors import cdp
+
+        st = chrome_launcher.status(settings, tcp_probe=_tcp_up)
+        conn = connect(db_path)
+        try:
+            sites = repo.list_sites(conn)
+        finally:
+            conn.close()
+        tabs: list[dict[str, str]] = []
+        if st["running"]:
+            try:
+                tabs = cdp.open_tabs(settings.chrome_cdp_url)
+            except cdp.CDPConnectionError:
+                tabs = []
+        st["tabs"] = len(tabs)
+        st["sites"] = cdp.site_signin_states(sites, tabs)
+        return st
+
+    @app.post("/api/agent-chrome/start", dependencies=[Depends(guard_mutation)])
+    async def api_agent_chrome_start() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary import chrome_launcher
+
+        code, msg = await asyncio.to_thread(chrome_launcher.launch, settings, tcp_probe=_tcp_up)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/agent-chrome/restart", dependencies=[Depends(guard_mutation)])
+    async def api_agent_chrome_restart(body: ConfirmPayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        if body.confirm is not True:
+            raise HTTPException(status_code=400, detail="Confirm first: this closes every Agent Chrome window.")
+        from secretary import chrome_launcher
+
+        code, msg = await asyncio.to_thread(chrome_launcher.restart, settings, tcp_probe=_tcp_up)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        return {"ok": True, "message": msg}
+
+    @app.post("/api/agent-chrome/open-site", dependencies=[Depends(guard_mutation)])
+    async def api_agent_chrome_open_site(body: OpenSitePayload) -> dict[str, Any]:
+        """Open one of your sites' start page in Agent Chrome so you can sign in there yourself."""
+        _no_my_data_in_sandbox()
+        from secretary.collectors import cdp
+
+        conn = connect(db_path)
+        try:
+            site = next((x for x in repo.list_sites(conn) if x.name == body.name and x.enabled), None)
+        finally:
+            conn.close()
+        if site is None:
+            raise HTTPException(status_code=404, detail="No such site.")
+        try:
+            await asyncio.to_thread(cdp.open_new_tab, settings.chrome_cdp_url, site.start_url)
+        except cdp.CDPConnectionError:
+            raise HTTPException(status_code=409, detail="Agent Chrome is not open. Press Start first.") from None
+        return {"ok": True, "message": f"Opened {site.name} in Agent Chrome. Sign in there yourself; "
+                                       "I never type passwords."}
 
     @app.get("/api/portal-pages")
     def api_portal_pages() -> dict[str, Any]:

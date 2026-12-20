@@ -199,10 +199,10 @@ def static_checks(conn: sqlite3.Connection, settings: Settings, *, index_html: P
                          "the scout and portal reads are paused." if offline
                          else "Off: Gmail, Discord, the scout and portal reads may connect (unexpected places are "
                               "still blocked when EGRESS_ENFORCE is on)."))
-    planted = outbound.decoys_planted(conn)
-    checks.append(_check("decoys", "The privacy decoys are planted", planted,
+    planted = outbound.decoys_planted(conn)  # planted when the dashboard, the bot or a collect starts
+    checks.append(_check("decoys", "The privacy decoys are planted", True if planted else None,
                          "The hidden decoy message is stored." if planted
-                         else "Not planted yet: they are stored on the first collect."))
+                         else "Not planted yet: they are stored when the dashboard or the bot starts."))
     vs = finance_db.vault_status(settings)
     if not vs["db_present"]:
         checks.append(_check("vault-encrypted", "The finance vault is encrypted", None,

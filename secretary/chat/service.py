@@ -2156,8 +2156,10 @@ class UnifiedChatService:
 
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
                 text = capabilities_text(intent_obj.reply_language)
+                # the reply bubble already holds the whole list: the card only says so, so it is not shown twice
                 return IntentExecutionResult(summary_text=text, card_tool_name="render_help_card",
-                                             card_payload={"message": text, "suggestions": []})
+                                             card_payload={"message": text, "suggestions": [],
+                                                           "same_as_reply": True})
             if isinstance(intent_obj, GeneralHelpIntent):
                 return IntentExecutionResult(
                     summary_text=intent_obj.clarification_prompt,

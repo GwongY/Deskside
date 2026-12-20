@@ -335,7 +335,10 @@ html.flatview #switch, html.graphmode #switch { visibility: hidden; }
 .page { height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .page-in { flex: 1; min-height: 0; padding: 30px 40px 36px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; border-radius: inherit; }
 .page-in > h1 { font-size: 32px; font-weight: 650; letter-spacing: -.01em; }
-.sec { margin-top: 30px; }
+.sec { margin-top: 30px; scroll-margin-top: 64px; }
+.sec-nav { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; background: var(--bg, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.sec-nav button { font-size: 16px; padding: 4px 12px; min-height: 36px; border-radius: var(--r); border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+.sec-nav button:hover, .sec-nav button:focus-visible { border-color: var(--text2); }
 .sec:first-of-type { margin-top: 22px; }
 .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; }
 .tscroll { overflow-x: auto; scrollbar-width: thin; }
@@ -1614,6 +1617,7 @@ function studySettings(body, d) {
 
 /* ---------------------------------------------------------------- help chips, setup checklist, skipped-mail review */
 function helpCard(d) {
+  if (d && d.same_as_reply === true) return null;  // "what can you do": the reply bubble already shows the list
   var sg = Array.isArray(d.suggestions) ? d.suggestions.filter(function (x) { return typeof x === 'string' && x; }) : [];
   var c = card('Did you mean');
   if (!sg.length) {
@@ -1962,17 +1966,32 @@ function handle(ev, st) {
     case 'TOOL_CALL_END':
       var t = st.tools[ev.toolCallId]; if (!t) break;
       var data = {}; try { data = JSON.parse(t.args || '{}'); } catch (e) { data = {raw: t.args}; }
-      add((RENDER[t.name] || function (dd) { return genericCard(t.name, dd); })(data));
+      var node = (RENDER[t.name] || function (dd) { return genericCard(t.name, dd); })(data);
+      if (node) add(node);
       updateWarm();
       break;
     case 'RUN_ERROR': add(el('div', 'msg-err', 'Error: ' + (ev.message || 'unknown'))); break;
   }
+}
+var modelNoted = false, modelChecked = 0;
+function modelNote() {  // once per offline spell: say plainly that answers use keywords until the model runs
+  if (Date.now() - modelChecked < 20000) return;
+  modelChecked = Date.now();
+  getJSON('/api/model-server').then(function (d) {
+    if (d.up) { modelNoted = false; return; }
+    if (modelNoted) return;
+    modelNoted = true;
+    var n = el('div', 'msg-bot hello seq', d.loading ? 'The local model is still loading, so for now I understand you by keywords only.' : 'The local model is offline, so I understand you by keywords only. ');
+    if (!d.loading) { var b = btn('Start it in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
+    add(n);
+  }).catch(function () {});
 }
 function typingEl() { var t = el('div', 'typing seq'); t.setAttribute('aria-label', 'Working'); for (var i = 0; i < 3; i++) t.appendChild(el('i')); return t; }
 function ask(text) {
   text = (text || '').trim(); if (!text) return;
   add(el('div', 'msg-user seq', text));
   input.value = ''; sendBtn.disabled = true;
+  modelNote();
   var thinking = add(typingEl());
   S.chatBusy = true; updateEnergy();
   var runId = 'run_' + Math.random().toString(36).slice(2, 10);
@@ -2823,6 +2842,138 @@ function loadExperts(host) {
   }).catch(function (e) { loadError(body, e); });
 }
 
+/* Settings is long: a row of jump links to every section (Bosco's test: the vault buttons sat far down the page). */
+function settingsNav(host) {
+  var old = host.querySelector('.sec-nav'); if (old) old.remove();
+  var secs = Array.prototype.slice.call(host.querySelectorAll('.sec'));
+  if (secs.length < 4) return;
+  var nav = el('nav', 'sec-nav'); nav.setAttribute('aria-label', 'Jump to a Settings section');
+  secs.forEach(function (sx, i) {
+    var h = sx.querySelector('h2'); if (!h) return;
+    if (!sx.id) sx.id = 'set-sec-' + i;
+    var b = el('button', null, h.textContent); b.type = 'button';
+    b.onclick = function () { sx.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = sx.querySelector('button, input, select, a[href]'); if (f) f.focus({preventScroll: true}); };
+    nav.appendChild(b);
+  });
+  host.insertBefore(nav, host.firstChild);
+}
+
+function settingValues() { return getJSON('/api/setting-values').then(function (d) { return d.settings || {}; }); }
+function fieldRow(body, label, value, ph) {
+  var r = el('div', 'pd-row'), i = el('input', 'field'); i.type = 'text'; i.value = value || ''; i.placeholder = ph || ''; i.setAttribute('aria-label', label);
+  r.appendChild(el('label', null, label)); r.appendChild(i); body.appendChild(r); return {row: r, input: i};
+}
+
+/* The local model server: is it running, and Start or Stop it here (no command line). */
+function loadModelServer(host) {
+  var s = sec(host, 'Model', 'On this PC'), body = el('div'); s.appendChild(body);
+  var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  var btns = el('div', 'pd-btns'), base = btn('Start (base model)', 'primary'), exp = btn('Start with campus experts'), stop = btn('Stop'), chk = btn('Check again');
+  btns.appendChild(base); btns.appendChild(exp); btns.appendChild(stop); btns.appendChild(chk);
+  body.appendChild(line); body.appendChild(btns); body.appendChild(status);
+  var files = el('div'); body.appendChild(files);
+  var timer = null;
+  function render() {
+    getJSON('/api/model-server').then(function (d) {
+      clear(line);
+      var tg = el('span', 'tag ' + (d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.up ? 'Running' : d.loading ? 'Starting' : 'Offline');
+      var row = el('div', 'crow'); row.appendChild(el('span', null, d.message)); row.appendChild(tg); line.appendChild(row);
+      if (d.adapters && d.adapters.length) line.appendChild(el('div', 'muted small', 'Expert files loaded: ' + d.adapters.map(function (a) { return a.id + ' = ' + a.file; }).join(', ') + '.'));
+      base.disabled = !!d.up || !d.can_start_base; exp.disabled = !!d.up || !d.can_start_experts; stop.disabled = !d.started_here;
+      var need = !d.up && !d.can_start_base ? d.missing_base : (!d.up && !d.can_start_experts ? d.missing_experts : []);
+      if (need && need.length && !d.up) line.appendChild(el('div', 'warnline', 'To start it here, set ' + need.join(', ') + ' below.'));
+      if (d.loading || (d.started_here && !d.up)) { clearTimeout(timer); timer = setTimeout(render, 3000); }
+    }).catch(function (e) { clear(line); loadError(line, e); });
+  }
+  function act(path, payload, b) {
+    b.disabled = true; status.textContent = 'Working...';
+    sendJSON('POST', path, payload).then(function (x) { status.textContent = x.message || ''; render(); });
+  }
+  base.onclick = function () { act('/api/model-server/start', {experts: false}, base); };
+  exp.onclick = function () { act('/api/model-server/start', {experts: true}, exp); };
+  stop.onclick = function () { act('/api/model-server/stop', {}, stop); };
+  chk.onclick = function () { status.textContent = ''; render(); };
+  settingValues().then(function (v) {
+    files.appendChild(el('div', 'muted small', 'Where the files are (full paths on this PC). Saving opens a card in Ask; nothing changes before you approve it.'));
+    function one(key, label, ph, phrase) {
+      var cur = v[key] || {}, f = fieldRow(files, label, cur.raw === 'off' ? '' : cur.raw, ph), sv = btn('Save');
+      sv.onclick = function () { var val = f.input.value.trim(); openAsk('set ' + phrase + ' to ' + (val || 'off')); };
+      var b = el('div', 'pd-btns'); b.appendChild(sv); f.row.appendChild(b);
+    }
+    one('llama_server_bin', 'Model server program', 'C:\\AI\\llama.cpp\\b13098\\llama-server.exe', 'model server program');
+    one('llm_model_file', 'Model file', 'C:\\AI\\models\\Nanbeige4.3-3B-Q4_K_M.gguf', 'model file');
+    one('llm_lora_files', 'Expert files, in order', 'deadline-lora.gguf, triage-lora.gguf (full paths)', 'expert files');
+    files.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
+  }).catch(function () {});
+  render();
+}
+
+/* The Agent Chrome: open or not, why not, and which of your sites look signed in. */
+function loadAgentChrome(host) {
+  var s = sec(host, 'Agent Chrome', 'Port 9333'), body = el('div'); s.appendChild(body);
+  var line = el('div'), sites = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  var btns = el('div', 'pd-btns'), start = btn('Start Agent Chrome', 'primary'), restart = btn('Close and restart'), chk = btn('Check again');
+  btns.appendChild(start); btns.appendChild(restart); btns.appendChild(chk);
+  body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for your school sites. You sign in there yourself; the agent never types a password.'));
+  body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
+  var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], not_open: ['Not open', 'quiet']};
+  function render() {
+    getJSON('/api/agent-chrome').then(function (d) {
+      clear(line); clear(sites);
+      var row = el('div', 'crow'); row.appendChild(el('span', null, d.message || ''));
+      row.appendChild(el('span', 'tag ' + (d.running ? 'ok' : d.problem === 'profile_in_use' ? 'danger' : 'quiet'), d.running ? 'Connected' : 'Not connected'));
+      line.appendChild(row);
+      start.disabled = !!d.running || d.problem === 'no_chrome';
+      restart.hidden = !(d.running || d.problem === 'profile_in_use');
+      (d.sites || []).forEach(function (x) {
+        var r = el('div', 'crow'), st = STATE[x.state] || STATE.not_open;
+        var txt = x.name + ': ' + st[0] + (x.state === 'not_open' && x.last_status === 'signed_out' ? ' (the last read found it signed out)' : '');
+        r.appendChild(el('span', null, txt));
+        var bt = el('div', 'pd-btns');
+        bt.appendChild(el('span', 'tag ' + st[1], st[0]));
+        if (d.running && x.state !== 'signed_in') {
+          var o = btn('Open to sign in'); o.onclick = function () { o.disabled = true; sendJSON('POST', '/api/agent-chrome/open-site', {name: x.name}).then(function (y) { status.textContent = y.message || ''; o.disabled = false; setTimeout(render, 1500); }); };
+          bt.appendChild(o);
+        }
+        r.appendChild(bt); sites.appendChild(r);
+      });
+      if (d.running && (d.sites || []).length) sites.appendChild(el('div', 'muted small', 'Judged from the open tabs only. After you sign in, press Check again.'));
+    }).catch(function (e) { clear(line); loadError(line, e); });
+  }
+  start.onclick = function () {
+    start.disabled = true; status.textContent = 'Starting Chrome and waiting for the agent connection...';
+    sendJSON('POST', '/api/agent-chrome/start', {}).then(function (x) { status.textContent = x.message || ''; render(); });
+  };
+  restart.onclick = function () {
+    confirmBox(body, {title: 'Close every Agent Chrome window?', lines: ['Your everyday Chrome is not touched.', 'Unsaved typing in Agent Chrome tabs is lost. Your sign-ins stay.'], label: 'Close and restart',
+      onConfirm: function () { status.textContent = 'Restarting...'; return sendJSON('POST', '/api/agent-chrome/restart', {confirm: true}).then(function (x) { status.textContent = x.message || ''; render(); return x; }); }});
+  };
+  chk.onclick = function () { status.textContent = ''; render(); };
+  render();
+}
+
+/* Email sending (default off) and the notes folder: shown with buttons; a card in Ask saves the change. */
+function loadSendingAndNotes(host) {
+  var s = sec(host, 'Email sending and notes folder'), body = el('div'); s.appendChild(body);
+  settingValues().then(function (v) {
+    var mode = (v.email_send_mode || {}).raw || 'off';
+    var r = el('div', 'crow'); r.appendChild(el('span', null, 'Email sending: ' + mode + (mode === 'off' ? ' (approved replies are only shown to copy)' : mode === 'drafts' ? ' (approved replies are saved as Outlook drafts)' : ' (approved replies are sent from Outlook)')));
+    var seg = el('div', 'pd-btns');
+    [['off', 'Off'], ['drafts', 'Save drafts'], ['send', 'Send']].forEach(function (m) {
+      var b = btn(m[1], m[0] === 'drafts' && mode === 'off' ? 'primary' : null); b.disabled = m[0] === mode;
+      b.onclick = function () { openAsk('set email sending to ' + m[0]); }; seg.appendChild(b);
+    });
+    r.appendChild(seg); body.appendChild(r);
+    var acct = (v.outlook_send_account || {}).value || '(not set)';
+    body.appendChild(el('div', 'muted small', 'Outlook account: ' + acct + '. Daily limit: ' + ((v.email_send_max_per_day || {}).value || '-') + '. Every email still needs its own approval card; drafts is the safe first step.'));
+    var cur = (v.notes_dir || {}).raw, f = fieldRow(body, 'Notes folder', cur && cur !== 'off' ? cur : '', 'C:\\Users\\you\\Documents\\Notes');
+    var sv = btn('Save'), clr = btn('Turn off'), b2 = el('div', 'pd-btns'); b2.appendChild(sv); b2.appendChild(clr); f.row.appendChild(b2);
+    sv.onclick = function () { var val = f.input.value.trim(); if (val) openAsk('set notes folder to ' + val); };
+    clr.onclick = function () { openAsk('set notes folder to off'); };
+    body.appendChild(el('div', 'muted small', 'The agent only reads this folder; lecture transcripts are saved into it. Restart the app after changing it.'));
+  }).catch(function (e) { loadError(body, e); });
+}
+
 function loadPortalPages(host) {
   var s = sec(host, 'Portal test pages', 'On this PC'), body = el('div'); s.appendChild(body);
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
@@ -3289,7 +3440,7 @@ function loadDiscordDetail(host) {
 var SITE_STATUS = {ok: 'Read fine', partial: 'Read, some parts failed', signed_out: 'Needs you to sign in', chrome_closed: 'Chrome was not open', error: 'Error', not_built: 'Reader not built yet'};
 function loadSites(host) {
   var s = sec(host, 'Sites'), body = el('div'); s.appendChild(body);
-  body.appendChild(el('div', 'muted small', 'The private sites the agent reads in your own signed-in Chrome. It only reads: it never signs in, types, submits or clicks anything that changes a page.'));
+  body.appendChild(el('div', 'muted small', 'The private sites the agent opens in Agent Chrome, signed in by you. The scheduled reader only reads them. When you ask in chat, the agent can also follow links and type in search boxes; a step that changes the site (Submit, Register, Add, Save) waits for your approval card. It never signs in, types passwords, pays, drops a course or confirms a registration.'));
   var list = el('div'); body.appendChild(list);
   var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
   function siteRow(x) {
@@ -3553,8 +3704,9 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
+  loadSetupChecklist(host); loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMemory(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
+  setTimeout(function () { settingsNav(host); }, 0);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';
