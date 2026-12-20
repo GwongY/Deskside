@@ -237,9 +237,20 @@ _reason_text = reason_text  # old name, kept for imports
 URGENT_HEADER = "⏰ **Due within 48 hours**"
 
 
+_ADDR_OR_HOST = re.compile(r"(?<![\w.@-])((?:[\w.+-]+@)?(?:[a-z0-9-]+\.)+[a-z]{2,24})(?![\w-])", re.I)
+
+
 def _plain_defanged(text: str, hosts: list[str] | tuple[str, ...] = ()) -> str:
-    """Untrusted text for Discord: host names bracketed so none becomes a link, markdown and @ neutralised."""
-    return esc(phishing.defang_text(text, hosts))
+    """Untrusted text for Discord: every host name and email address goes in a code span, where Discord makes no
+    link and shows no markdown, so it reads as written (no [.] brackets, no backslashes); the rest is escaped."""
+    text = re.sub(r"\bhttp(s?)://", r"hxxp\1://", _NEWLINES.sub(" ", str(text or "")), flags=re.I)
+    out, last = [], 0
+    for m in _ADDR_OR_HOST.finditer(text):
+        out.append(esc(text[last:m.start()]))
+        out.append("`" + m.group(1).replace("`", "") + "`")
+        last = m.end()
+    out.append(esc(text[last:]))
+    return "".join(out)
 
 
 def build_mail_warning(title: str, sender: str, warnings: list[phishing.MailWarning], link_hosts: list[str], *,
@@ -251,10 +262,10 @@ def build_mail_warning(title: str, sender: str, warnings: list[phishing.MailWarn
              f"Subject: {_plain_defanged(title, hosts)[:140]}",
              f"From: {_plain_defanged(sender, hosts)[:100]}"]
     for w in [w for w in warnings if w.severity == phishing.HIGH][:4] or warnings[:2]:
-        r = phishing.render(w, "en", safe=True)
-        lines.append(f"• {esc(r['reason'])}")
+        r = phishing.render(w, "en")
+        lines.append(f"• {_plain_defanged(r['reason'], hosts)}")
     if link_hosts:
-        lines.append("Link hosts (not opened): " + ", ".join(esc(phishing.defang_host(h)) for h in link_hosts))
+        lines.append("Link hosts (not opened): " + ", ".join(_plain_defanged(h) for h in link_hosts))
     lines.append("I did not open any link or attachment, and I did not reply, report or delete anything. "
                  "If it is a real message, press This is fine in the dashboard (Vault, Message warnings).")
     if more:

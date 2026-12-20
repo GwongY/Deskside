@@ -54,3 +54,36 @@ def _guard_header_on_test_clients(request, monkeypatch):
 
     monkeypatch.setattr(TestClient, "__init__", init)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_live_agent_chrome(monkeypatch):
+    """No test reaches a real Agent Chrome left open on this PC (port 9333): its tabs would change what the test
+    sees (Bosco's Dec 20 PC run: an open eStudent sign-in tab failed test_agent_chrome_endpoints). A test that
+    wants a browser patches connect_cdp, open_tabs or tabs_with_pages itself, or passes a mock transport."""
+    from secretary.collectors import cdp
+
+    class _NoBrowser:
+        def __enter__(self):
+            raise cdp.CDPConnectionError("tests never connect to a live Agent Chrome")
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cdp, "sync_playwright", lambda: _NoBrowser())
+    real_open_tabs = cdp.open_tabs
+
+    def open_tabs(cdp_url, *, transport=None):
+        if transport is None:
+            raise cdp.CDPConnectionError("tests never list a live Agent Chrome's tabs")
+        return real_open_tabs(cdp_url, transport=transport)
+
+    monkeypatch.setattr(cdp, "open_tabs", open_tabs)
+    real_new_tab = cdp.open_new_tab
+
+    def open_new_tab(cdp_url, target, *, transport=None):
+        if transport is None:
+            raise cdp.CDPConnectionError("tests never open a tab in a live Agent Chrome")
+        return real_new_tab(cdp_url, target, transport=transport)
+
+    monkeypatch.setattr(cdp, "open_new_tab", open_new_tab)

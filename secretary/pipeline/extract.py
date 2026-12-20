@@ -10,6 +10,7 @@ Code-side guarantees, whatever the model does:
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -381,6 +382,45 @@ def build_extract_messages(text: str, source: str, received: datetime, now: date
         text=text, source=source, received=received, now=now, tz=tz, chunk_tokens=chunk_tokens, lessons=lessons)]
 
 
+# "Bring your student ID", "No electronic devices", "Rules compliance": rules for one test, not deadlines of their own
+_RULE_TITLE_RE = re.compile(
+    r"^\s*(?:bring|no\s|not\s|do\s+not|don'?t|secure|keep|switch\s+off|turn\s+off|arrive|be\s+(?:seated|on\s+time)|"
+    r"follow|comply|compliance|rules?\b|regulations?|reminders?\b|instructions?\b|must\b|ensure|remember|"
+    r"required\s+(?:id|items?|materials?)|prohibited|allowed|permitted)|"
+    r"\b(?:compliance|rules|regulations|devices?|materials?|student\s+id|id\s+card|identification)\s*$",
+    re.IGNORECASE)
+_EVENT_TITLE_RE = re.compile(r"\b(?:test|exam\w*|quiz|mid-?term|assessment|presentation|submission|deadline|due|"
+                             r"assignment|lab|report|project|essay|class|lecture|tutorial|seminar)\b|測驗|考試|小測|功課|報告",
+                             re.IGNORECASE)
+
+
+def merge_rule_items(items: list[ItemRow]) -> tuple[list[ItemRow], int]:
+    """One test with four rules is one deadline, not four: items of one mail at the same time (and course) whose
+    titles read as rules for it (bring ID, no devices) fold into the item that names the test. Returns the kept
+    items and how many were folded. Items at different times, or that are not rules, are never touched."""
+    groups: dict[tuple, list[int]] = {}
+    for i, it in enumerate(items):
+        if it.due_at is not None and it.type in ("deadline", "event"):
+            groups.setdefault((it.due_at, (it.course or "").upper()), []).append(i)
+    drop: set[int] = set()
+    for idx in groups.values():
+        if len(idx) < 2:
+            continue
+        rules = [i for i in idx if _RULE_TITLE_RE.search(items[i].title or "")
+                 and not _EVENT_TITLE_RE.search(items[i].title or "")]
+        if not rules:
+            continue
+        anchors = [i for i in idx if i not in rules]
+        if anchors:
+            drop.update(rules)
+            continue
+        keep, rest = rules[0], rules[1:]  # only rules: one item for the test, named by what it is about
+        names = ", ".join((items[i].title or "").strip() for i in rules)
+        items[keep] = dataclasses.replace(items[keep], title=("Test on this date (rules: " + names)[:118] + ")")
+        drop.update(rest)
+    return [it for i, it in enumerate(items) if i not in drop], len(drop)
+
+
 def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetime, now: datetime,
                       tz: ZoneInfo, private: bool = True,
                       chunk_tokens: int = 1500,
@@ -448,6 +488,8 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
     if len(parts) > 1 and any(it.type != "noise" for it in kept):
         # A chunk of boilerplate (footer, signature) says "noise"; the real items win.
         kept = [it for it in kept if it.type != "noise"]
+    kept, merged = merge_rule_items(kept)
+    dropped += merged
     if not kept and (is_inj or canary_leaked):
         # Nothing usable survived, but the owner must still hear that an attack arrived.
         first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:80]

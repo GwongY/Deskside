@@ -351,7 +351,8 @@ def lookalike_brand(host: str) -> str | None:
 _TLDS = frozenset(
     "com net org edu gov hk cn io co info biz me us uk app xyz top site online club ru tk ml ga cf gq link click shop "
     "store live mil int eu de jp sg tw au ca fr in tv cc ws icu vip work cloud tech dev ai".split())
-_TEXT_DOMAIN = re.compile(r"(?<![@\w.-])((?:[a-z0-9-]+\.)+([a-z]{2,24}))(?![\w-])", re.I)
+# not the local part of an email address (sllo.info@polyu.edu.hk names polyu.edu.hk, not sllo.info)
+_TEXT_DOMAIN = re.compile(r"(?<![@\w.-])((?:[a-z0-9-]+\.)+([a-z]{2,24}))(?![\w@-])", re.I)
 _URL_RE = re.compile(r"""(?:https?://|www\.)[^\s<>"'`)\]]+""", re.I)
 
 
@@ -680,8 +681,8 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
         if any(registrable(d) == registrable(lk["host"]) or _under(lk["host"], d) for d in text_domains(lk["text"])):
             continue
         d = shown[0]
-        if is_trusted_host(d) and is_trusted_host(lk["host"]):
-            continue
+        if is_polyu_host(lk["host"]) and not lookalike_brand(lk["host"]):
+            continue  # the link really goes to a PolyU host (t.edm.polyu.edu.hk is PolyU's own bulk-mail redirect)
         d_is_brand = is_trusted_host(d)
         if is_tracker_host(lk["host"]):
             if sender_domain and registrable(d) == registrable(sender_domain):

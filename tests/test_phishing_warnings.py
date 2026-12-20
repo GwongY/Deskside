@@ -381,9 +381,10 @@ def test_dm_text_has_no_clickable_link_and_escapes_the_subject(conn, settings):
     case = dict(BAD[0], subject="Verify now http://polyu-login.co/x @everyone **bold** [click](http://evil.example/)")
     ingest(conn, CannedLLM(), settings, [page_from(case)], now=NOW)
     (text, ids), = commands.mail_warning_alert_texts(conn, now=NOW, tz=TZ)
-    assert not re.search(r"https?://", text, re.I) and "(hxxp://evil" in text.replace("\\", "")
-    plain = text.replace("\\", "")
-    assert "polyu-login[.]co" in plain and "evil[.]example" in plain
+    assert not re.search(r"https?://", text, re.I) and "(hxxp://`evil.example`" in text.replace("\\", "")
+    # host names sit in code spans: Discord makes no link there and shows them as written (no [.], no backslashes)
+    assert "`polyu-login.co`" in text and "`evil.example`" in text and "\\[click\\]" in text
+    assert "\\." not in text and "[.]" not in text
     assert "@​everyone" in text or "@everyone" not in text
     assert "(http" not in text and "\\*\\*bold" in text
     assert "I did not open any link or attachment" in text and len(text) < messages.MESSAGE_LIMIT

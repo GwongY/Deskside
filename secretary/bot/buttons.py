@@ -64,11 +64,19 @@ class ItemButton(discord.ui.DynamicItem[discord.ui.Button], template=r"sec:(?P<a
         await interaction.client.handle_item_button(interaction, self.act, self.item_id)
 
 
-def item_view(item_ids: list[int], *, calendar: bool = True) -> discord.ui.View | None:
-    """One row of buttons per item (first MAX_ITEMS items); None when there is nothing to attach."""
+def item_view(item_ids: list[int], *, calendar: bool = True, compact: bool = False) -> discord.ui.View | None:
+    """One row of buttons per item (first MAX_ITEMS items); None when there is nothing to attach. Compact: one
+    Done button per item in a single row (an alert listing several items stays one short message; snooze and
+    hide are in the dashboard or one tap away on a single-item card)."""
     if not item_ids:
         return None
     view = discord.ui.View(timeout=None)
+    if compact and len(item_ids) > 1:
+        for item_id in item_ids[:MAX_ITEMS]:
+            button = ItemButton("done", item_id)
+            button.item.row = 0
+            view.add_item(button)
+        return view
     for row, item_id in enumerate(item_ids[:MAX_ITEMS]):
         for act in ("done", "cal", "zz", "hide") if calendar else ("done", "zz", "hide"):
             button = ItemButton(act, item_id)
