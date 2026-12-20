@@ -205,5 +205,16 @@
     "temperature": 0.0,
     "max_tokens": 1100,
     "_comment": "docs/LOYAL_UPGRADES_SPEC.md C1. No gguf_path: start the model yourself on 127.0.0.1:8080 first (its Windows runtime was not confirmed). Apache 2.0 per its Hugging Face card."
+  },
+  {
+    "name": "Loyal 6GB (light tier, untuned)",
+    "model_id": "loyal-6gb",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "gguf_path": null,
+    "lms_load_args": null,
+    "use_json_schema": true,
+    "temperature": 0.0,
+    "max_tokens": 1100,
+    "_comment": "docs/LOYAL_UPGRADES_SPEC.md C1, optional. Needs Loyal's patched llama.cpp, built in its own folder (e.g. C:\\AI\\llama.cpp\\loyal), never over b13098. Start it yourself on 127.0.0.1:8080. Apache 2.0 per its Hugging Face card."
   }
 ]

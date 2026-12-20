@@ -405,3 +405,58 @@ def test_two_threads_opening_a_fresh_database_do_not_hit_database_is_locked(tmp_
         for t in threads:
             t.join()
         assert not errors, errors
+
+
+# --- 2-character words (docs/HARDENING_BATCH2_SPEC.md D3) ---------------------------------------------------
+
+ZH_NOTE = "# 生物筆記\n\n細胞分裂分為有絲分裂同減數分裂。\n\n## 其他\n\n線粒體係細胞嘅發電廠，記得 100% 背熟。\n"
+
+
+@pytest.fixture
+def zh_folder(tmp_path):
+    root = tmp_path / "ZhNotes"
+    root.mkdir()
+    (root / "bio.md").write_text(ZH_NOTE, encoding="utf-8")
+    (root / "other.md").write_text("# Other\n\nNothing about biology here, but a_b and 50% appear.\n", encoding="utf-8")
+    return root
+
+
+def test_two_character_chinese_word_finds_a_passage(zh_folder, conn):
+    nc.index_notes(conn, zh_folder)
+    # the trigram index cannot match this on its own
+    assert conn.execute("SELECT COUNT(*) FROM note_chunk_fts WHERE note_chunk_fts MATCH '\"細胞\"'").fetchone()[0] == 0
+    hits = nc.search_passages(conn, "細胞", 6)
+    assert hits and {h.file_name for h in hits} == {"bio.md"}
+    assert any("細胞分裂" in h.text for h in hits)
+    again = nc.search_passages(conn, "我嘅筆記講咩細胞？", 6)  # question filler is removed first
+    assert again and again[0].file_name == "bio.md"
+    notes = nc.search_notes(conn, "細胞", 5)
+    assert [h.path for h in notes] == ["bio.md"]
+
+
+def test_a_percent_or_underscore_is_literal_not_a_wildcard(zh_folder, conn):
+    nc.index_notes(conn, zh_folder)
+    total = conn.execute("SELECT COUNT(*) FROM note_chunk").fetchone()[0]
+    pct = nc.like_passages(conn, ["%"], 20)
+    assert 0 < len(pct) < total and all("%" in p.text for p in pct)  # only chunks that really hold a percent sign
+    assert [p.file_name for p in nc.like_passages(conn, ["a_b"], 20)] == ["other.md"]
+    assert nc.like_passages(conn, ["n_t"], 20) == []  # "_" must not match any character
+    assert nc.search_passages(conn, "%", 6) == [] and nc.search_passages(conn, "_", 6) == []
+
+
+def test_the_like_scan_is_bounded(zh_folder, conn, monkeypatch):
+    nc.index_notes(conn, zh_folder)
+    monkeypatch.setattr(nc, "LIKE_SCAN_ROWS", 1)  # only the newest passage is looked at
+    assert len(nc.like_passages(conn, ["細胞"], 20)) <= 1
+    assert nc.LIKE_SCAN_ROWS == 1 and nc.MAX_SHORT_TERMS <= 6
+
+
+def test_long_queries_are_unchanged(folder, conn):
+    nc.index_notes(conn, folder)
+    assert nc.short_terms("what does the midterm cover in chapters") == []  # no 2-character words, no extra scan
+    before = [(p.chunk_id, p.location) for p in nc.search_passages(conn, "viva", 6)]
+    assert before and before[0][1] == "page 2"
+    # mixed: a long term still ranks first, the short word only fills the rest
+    mixed = nc.search_passages(conn, "viva 細胞", 6)
+    assert [(p.chunk_id, p.location) for p in mixed][:len(before)] == before
+    assert nc.short_terms("AI") == ["ai"] and nc.short_terms("midterm AI") == []  # a bare 2-letter word only alone

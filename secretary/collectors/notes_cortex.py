@@ -420,7 +420,17 @@ def search_notes(conn: sqlite3.Connection, query: str, limit: int = 5) -> list[N
         "FROM note_fts WHERE note_fts MATCH ? ORDER BY rank LIMIT ?",
         (match, int(limit)),
     ).fetchall()
-    return [NoteHit(path=r[0], title=r[1], snippet=r[2]) for r in rows]
+    hits = [NoteHit(path=r[0], title=r[1], snippet=r[2]) for r in rows]
+    if len(hits) < int(limit):  # 2-character words (細胞) by a bounded LIKE scan over the passages
+        short = short_terms(query)
+        have = {h.path for h in hits}
+        for p in like_passages(conn, short, 20) if short else []:
+            if p.file_name in have or len(hits) >= int(limit):
+                continue
+            have.add(p.file_name)
+            t = conn.execute("SELECT title FROM note_fts WHERE path = ?", (p.file_name,)).fetchone()
+            hits.append(NoteHit(path=p.file_name, title=(t[0] if t else p.file_name), snippet=p.snippet))
+    return hits
 
 
 _STOPWORDS = frozenset("""
@@ -461,6 +471,66 @@ def search_terms(question: str) -> list[str]:
     return list(dict.fromkeys(terms))[:MAX_TERMS]
 
 
+LIKE_SCAN_ROWS = 2000  # a short word is looked up by scanning at most this many passages (newest first)
+MAX_SHORT_TERMS = 6
+
+
+def short_terms(question: str) -> list[str]:
+    """Words of 2 characters, which the trigram index cannot match: Chinese words such as 細胞, and, only when the
+    question has no longer term at all, a bare 2-letter word such as AI. One-character words are ignored."""
+    low = question.lower()
+    for f in _ZH_FILLER:
+        low = low.replace(f, " ")
+    out: list[str] = []
+    ascii_short: list[str] = []
+    for tok in re.findall(r"\w+", low, flags=re.UNICODE):
+        pos = 0
+        for m in _CJK.finditer(tok):
+            word = tok[pos:m.start()]
+            if len(word) == 2 and word.isalnum() and word not in _STOPWORDS:
+                ascii_short.append(word)
+            if len(m.group(0)) == 2:
+                out.append(m.group(0))
+            pos = m.end()
+        word = tok[pos:]
+        if len(word) == 2 and word.isalnum() and word not in _STOPWORDS:
+            ascii_short.append(word)
+    if not search_terms(question):  # nothing longer to go on: a bare short word is the question
+        out.extend(ascii_short)
+    return list(dict.fromkeys(out))[:MAX_SHORT_TERMS]
+
+
+def _like_escape(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def like_passages(conn: sqlite3.Connection, terms: list[str], limit: int = 6,
+                  skip_ids: frozenset[int] | set[int] = frozenset()) -> list[Passage]:
+    """Passages that contain a short term literally (LIKE, % and _ escaped), most terms matched first.
+    Bounded: only the newest LIKE_SCAN_ROWS passages are looked at. Local SQL only."""
+    terms = [t for t in terms if t][:MAX_SHORT_TERMS]
+    if not terms:
+        return []
+    ensure_tables(conn)
+    cond = " OR ".join("(text LIKE ? ESCAPE '\\' OR heading LIKE ? ESCAPE '\\')" for _ in terms)
+    params: list[object] = []
+    for t in terms:
+        pat = f"%{_like_escape(t)}%"
+        params += [pat, pat]
+    rows = conn.execute(
+        "SELECT id, path, heading, loc_start, loc_end, text FROM "
+        "(SELECT id, path, heading, loc_start, loc_end, text FROM note_chunk ORDER BY id DESC LIMIT ?) "
+        f"WHERE {cond}", [LIKE_SCAN_ROWS, *params]).fetchall()
+    rows = [r for r in rows if int(r[0]) not in skip_ids]
+
+    def matched(r: sqlite3.Row | tuple) -> int:
+        hay = f"{r[2] or ''}\n{r[5]}"
+        return sum(1 for t in terms if t in hay)
+
+    rows.sort(key=lambda r: (-matched(r), int(r[0])))
+    return [_passage(r, terms) for r in rows[:max(1, min(int(limit), 20))]]
+
+
 def format_location(path: str, loc_start: int, loc_end: int) -> str:
     if path.lower().endswith(".pdf"):
         return f"page {loc_start}"
@@ -485,19 +555,26 @@ def _passage(row: sqlite3.Row | tuple, terms: list[str]) -> Passage:
 
 
 def search_passages(conn: sqlite3.Connection, query: str, limit: int = 6) -> list[Passage]:
-    """The best-ranked passages for a question (any term may match; bm25 order). Local SQL only."""
+    """The best-ranked passages for a question (any term may match; bm25 order). Words of 2 characters, which the
+    trigram index cannot see, are added by a bounded LIKE scan. Local SQL only."""
     ensure_tables(conn)
+    cap = max(1, min(int(limit), 20))
     terms = search_terms(query)
-    if not terms:
-        return []
-    match = " OR ".join(f'"{t}"' for t in terms)
-    rows = conn.execute(
-        "SELECT c.id, c.path, c.heading, c.loc_start, c.loc_end, c.text FROM note_chunk_fts "
-        "JOIN note_chunk c ON c.id = note_chunk_fts.rowid WHERE note_chunk_fts MATCH ? "
-        "ORDER BY note_chunk_fts.rank LIMIT ?",
-        (match, max(1, min(int(limit), 20))),
-    ).fetchall()
-    return [_passage(r, terms) for r in rows]
+    found: list[Passage] = []
+    if terms:
+        match = " OR ".join(f'"{t}"' for t in terms)
+        rows = conn.execute(
+            "SELECT c.id, c.path, c.heading, c.loc_start, c.loc_end, c.text FROM note_chunk_fts "
+            "JOIN note_chunk c ON c.id = note_chunk_fts.rowid WHERE note_chunk_fts MATCH ? "
+            "ORDER BY note_chunk_fts.rank LIMIT ?",
+            (match, cap),
+        ).fetchall()
+        found = [_passage(r, terms) for r in rows]
+    if len(found) < cap:
+        short = short_terms(query)
+        if short:
+            found += like_passages(conn, short, cap - len(found), skip_ids={p.chunk_id for p in found})
+    return found
 
 
 def passage_view(conn: sqlite3.Connection, chunk_id: int) -> dict | None:

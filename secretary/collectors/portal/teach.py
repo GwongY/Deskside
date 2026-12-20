@@ -28,6 +28,7 @@ import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from difflib import SequenceMatcher
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
 
@@ -235,16 +236,86 @@ def parse_recipe(raw: str | dict | None, *, allowed_hosts: Iterable[str]) -> dic
             "created_at": str(data.get("created_at", ""))[:40]}
 
 
-def replay_recipe(session, recipe: dict[str, Any]) -> bool:
-    """Replay a parsed recipe in a reader.PortalSession. True when every step worked. RunLimit and
-    SessionExpired propagate; a step that cannot be found or opened makes it return False."""
-    for s in recipe.get("steps") or []:
+REPAIR_MIN_SIMILARITY = 0.72  # how close a renamed link's label must be to the taught one
+REPAIR_MARGIN = 0.08          # and how clearly it must beat the next closest label
+
+
+@dataclass(frozen=True)
+class StepRepair:
+    """One taught step that no longer matched the site, and the safe link found in its place."""
+
+    index: int  # 0-based step number in the recipe
+    before: dict[str, Any]
+    after: dict[str, Any]
+    reason: str
+
+
+@dataclass
+class ReplayResult:
+    ok: bool
+    repairs: list[StepRepair] = field(default_factory=list)
+    broken_at: int | None = None  # 0-based step that could not be done, when ok is False
+
+    def repaired_recipe(self, recipe: dict[str, Any]) -> dict[str, Any] | None:
+        """The recipe with every repaired step swapped in, or None when nothing was repaired."""
+        if not self.ok or not self.repairs:
+            return None
+        steps = [dict(s) for s in recipe.get("steps") or []]
+        for r in self.repairs:
+            steps[r.index] = dict(r.after)
+        return {"version": RECIPE_VERSION, "start_url": recipe.get("start_url", ""), "steps": steps,
+                "created_at": recipe.get("created_at", "")}
+
+
+def find_replacement(candidates: Iterable[Any], step: RecipeStep) -> tuple[Any, str] | None:
+    """A safe link on the current page that is very likely the taught step after a layout change. Code only,
+    no model, and only from the safe link list (danger words, other hosts and sign-in pages are already out).
+    Rules, in order: the same address under a new label; the same label on another kind of element; a label
+    that is close to the taught one and clearly closer than any other. Anything less certain is not a repair."""
+    links = [c for c in candidates if getattr(c, "role", "") in LINK_ROLES and _fold(getattr(c, "text", ""))
+             and not detect_injection(c.text)]
+    if step.url_after:
+        want_url = normalize_visit(step.url_after)
+        same_url = [c for c in links if c.url and normalize_visit(c.url) == want_url]
+        if len(same_url) == 1:
+            return same_url[0], "its label changed"
+    want = _fold(step.text)
+    if not want:
+        return None
+    same_text = [c for c in links if _fold(c.text) == want]
+    if len(same_text) == 1 and same_text[0].role != step.role:
+        return same_text[0], "it became a different kind of link"
+    scored = sorted(((SequenceMatcher(None, want, _fold(c.text)).ratio(), i) for i, c in enumerate(links)),
+                    reverse=True)
+    if not scored or scored[0][0] < REPAIR_MIN_SIMILARITY:
+        return None
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < REPAIR_MARGIN:
+        return None
+    return links[scored[0][1]], "its label changed"
+
+
+def _step_after(c: Any, url_after: str, keep: bool) -> dict[str, Any]:
+    return asdict(RecipeStep(role=c.role, text=" ".join(c.text.split())[:80],
+                             frame=(urlsplit(c.frame_url).path if c.frame_url else "")[:200],
+                             url_after=(url_after or "")[:500], keep=keep))
+
+
+def replay_with_repair(session, recipe: dict[str, Any], *, repair: bool = True) -> ReplayResult:
+    """Replay a parsed recipe in a reader.PortalSession, repairing steps the site moved when it is sure.
+
+    Per step: the taught element (role + visible text); else, with repair on, a replacement from
+    find_replacement; else the address saved for the step. A step opened by its saved address whose link was
+    merely renamed is also recorded as a repair, so the stored label stays current. Nothing here is saved:
+    the caller stages the repaired recipe for the owner's approval. RunLimit and SessionExpired propagate."""
+    result = ReplayResult(ok=True)
+    for i, s in enumerate(recipe.get("steps") or []):
         step = RecipeStep(**{k: s.get(k, "" if k != "keep" else True) for k in RecipeStep.__dataclass_fields__})
         session.keep_next = bool(step.keep)
         done = False
+        candidates = list(session.safe_list().candidates) if step.role and step.text else []
         if step.role and step.text:
             want = _fold(step.text)
-            matches = [c for c in session.safe_list().candidates if _fold(c.text) == want and c.role == step.role]
+            matches = [c for c in candidates if _fold(c.text) == want and c.role == step.role]
             if len(matches) > 1 and step.frame:
                 narrowed = [c for c in matches if urlsplit(c.frame_url).path == step.frame]
                 matches = narrowed or matches
@@ -261,9 +332,34 @@ def replay_recipe(session, recipe: dict[str, Any]) -> bool:
                 done = True
             except NavigationRefused:
                 done = False
+            if done and repair and candidates:
+                found = find_replacement(candidates, step)
+                if found and found[0].url and normalize_visit(found[0].url) == normalize_visit(step.url_after):
+                    result.repairs.append(StepRepair(i, asdict(step), _step_after(found[0], step.url_after, step.keep),
+                                                     found[1]))
+        if not done and repair and candidates:
+            found = find_replacement(candidates, step)
+            if found is not None:
+                c, why = found
+                try:
+                    session.open_candidate(c, session.page.url())
+                    done = True
+                    session.report.count("recipe_step_repaired")
+                    result.repairs.append(StepRepair(i, asdict(step), _step_after(c, c.url or session.page.url(),
+                                                                                  step.keep), why))
+                except (ElementMissing, NavigationRefused):
+                    done = False
         if not done:
-            return False
-    return True
+            result.ok = False
+            result.broken_at = i
+            return result
+    return result
+
+
+def replay_recipe(session, recipe: dict[str, Any]) -> bool:
+    """Replay a parsed recipe in a reader.PortalSession, with no repair. True when every step worked. RunLimit
+    and SessionExpired propagate; a step that cannot be found or opened makes it return False."""
+    return replay_with_repair(session, recipe, repair=False).ok
 
 
 # ---------------------------------------------------------------- live recording (agent Chrome)

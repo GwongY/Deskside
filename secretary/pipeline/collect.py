@@ -293,6 +293,12 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                     stats["quarantined"] = stats.get("quarantined", 0) + 1
 
     stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
+    if settings.account_vaults:  # processed bodies go into their account vaults (docs/LOYAL_UPGRADES_SPEC.md B4)
+        from secretary.store import account_vault
+        try:
+            stats["vaulted"] = account_vault.move_processed(conn, now=now, mail_address=settings.gmail_address).total
+        except Exception as e:  # noqa: BLE001 - a vault problem must not lose the run; the bodies stay where they are
+            repo.audit(conn, "collector", "account_vault_error", {"error": type(e).__name__}, now=now)
     repo.audit(conn, "collector", "ingest", stats, now=now)
     return stats
 
@@ -387,6 +393,11 @@ def _after_ingest(conn: sqlite3.Connection, runs: list[tuple[Site, SiteRunReport
         summary = {"pages": n_pages, "closed_items": len(closed), **report.summary()}
         if site.id is not None:
             repo.mark_site_run(conn, site.id, status=status, stats=summary, when=now)
+            if report.recipe_repair is not None:
+                from secretary import recipe_admin  # recipe_admin imports the collectors
+
+                if not recipe_admin.stage_repair(conn, site, report.recipe_repair, now=now):
+                    summary["recipe_repair_proposed"] = False
         repo.audit(conn, "collector", "site_run", {"site_id": site.id, "kind": site.kind, "status": status,
                                                    **summary}, now=now)
         out.append({"site_id": site.id, "name": site.name, "kind": site.kind, "status": status, **summary})

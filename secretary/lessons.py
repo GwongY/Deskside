@@ -78,7 +78,7 @@ def _course_code_seen(conn: sqlite3.Connection, sender: str) -> bool:
     from secretary.pipeline.triage import COURSE_CODE
 
     rows = conn.execute(
-        """SELECT r.title, r.body_text FROM raw_item r JOIN source s ON s.id = r.source_id
+        """SELECT r.title, vault_body(r.id, r.body_text) AS body_text FROM raw_item r JOIN source s ON s.id = r.source_id
            WHERE s.kind = 'outlook' AND s.name LIKE ? ORDER BY r.id DESC LIMIT ?""",
         (f"%:{sender}", _SENDER_HISTORY)).fetchall()
     return any(COURSE_CODE.search(f"{r['title']}\n{r['body_text'] or ''}") for r in rows)
@@ -113,7 +113,7 @@ def propose(conn: sqlite3.Connection, correction_id: int, own_addresses=()) -> P
     if raw_id is None:
         return None
     row = conn.execute(
-        """SELECT r.id, r.title, r.body_text, r.meta_json, s.kind AS kind, s.name AS name
+        """SELECT r.id, r.title, vault_body(r.id, r.body_text) AS body_text, r.meta_json, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id WHERE r.id = ?""", (int(raw_id),)).fetchone()
     if row is None or row["kind"] not in _MAIL_SOURCE_KINDS:
         return None

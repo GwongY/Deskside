@@ -34,3 +34,23 @@ def _egress_ledger_off():
     from secretary.safety import egress
 
     egress.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _guard_header_on_test_clients(request, monkeypatch):
+    """Every mutating route needs X-Secretary-Request: 1 (docs/HARDENING_BATCH2_SPEC.md D1), as the page sends
+    it. Test clients carry it by default; a test about the guard itself is marked `raw_client` and sends what
+    it chooses."""
+    if request.node.get_closest_marker("raw_client"):
+        yield
+        return
+    from starlette.testclient import TestClient
+
+    original = TestClient.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        self.headers.setdefault("X-Secretary-Request", "1")
+
+    monkeypatch.setattr(TestClient, "__init__", init)
+    yield

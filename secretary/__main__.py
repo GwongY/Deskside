@@ -354,6 +354,148 @@ def _restore_locked(settings: Settings, path: Path, now: datetime, ask: Any, ask
         conn.close()
 
 
+def run_transcribe(settings: Settings, *, language: str | None, force: bool) -> int:
+    """`secretary transcribe`: recordings in the notes folder -> timestamped transcripts beside them (spec C2)."""
+    from secretary import transcribe
+
+    if settings.notes_dir is None or not Path(settings.notes_dir).is_dir():
+        print("Set NOTES_DIR in .env to the folder with your notes and recordings.")
+        return 2
+    if settings.whisper_model_dir is None:
+        print("Set WHISPER_MODEL_DIR in .env to the folder of a downloaded faster-whisper model "
+              "(see docs/LECTURE_TRANSCRIPTS.md).")
+        return 2
+    try:
+        run = transcribe.load_faster_whisper(Path(settings.whisper_model_dir))
+    except ImportError:
+        print('faster-whisper is not installed: .venv\\Scripts\\python -m pip install -e ".[audio]"')
+        return 2
+    except FileNotFoundError as exc:
+        print(str(exc))
+        return 2
+    counts = transcribe.transcribe_folder(Path(settings.notes_dir), run, model_name=Path(settings.whisper_model_dir).name,
+                                          language=language, force=force)
+    print(f"Transcribed {counts['transcribed']}, skipped {counts['skipped']}, failed {counts['failed']}. "
+          "The next collect indexes the transcripts as notes.")
+    return 0 if not counts["failed"] else 1
+
+
+def run_vaults(settings: Settings, action: str | None, *, now: datetime, dry_run: bool, account: str | None,
+               confirm: bool) -> int:
+    """`secretary vaults list|migrate|rollback|forget` (docs/LOYAL_UPGRADES_SPEC.md B4)."""
+    from secretary.store import account_vault
+
+    action = (action or "list").strip().lower()
+    locks: list[Any] = []
+    if action in ("migrate", "rollback", "forget") and not (action == "migrate" and dry_run):
+        try:  # holding both locks proves neither the dashboard nor the bot is writing to this database now
+            for role in ("dashboard", "bot"):
+                locks.append(acquire_db_lock(settings.db_path, role=role))
+        except DatabaseInUse as exc:
+            for lk in locks:
+                lk.release()
+            print(f"Close the dashboard and the bot first: {exc}", file=sys.stderr)
+            return 3
+    conn = connect(settings.db_path)
+    try:
+        if action == "list":
+            rows = account_vault.list_accounts(conn, mail_address=settings.gmail_address)
+            print(f"Account vaults: {'on' if settings.account_vaults else 'off'} (ACCOUNT_VAULTS), "
+                  f"encryption {'SQLCipher' if account_vault.encrypted() else 'NOT available (install the vault extra)'}")
+            if not rows:
+                print("No account vaults yet.")
+            for r in rows:
+                print(f"- {r['account']}: {r['label']}, {r['bodies']} message(s), {r['size_bytes'] // 1024} KB, "
+                      f"{r['state']}, key {r['key']}, last move {r['last_moved_at'] or '-'}")
+            return 0
+        if action == "migrate":
+            res = account_vault.move_processed(conn, now=now, mail_address=settings.gmail_address, dry_run=dry_run,
+                                               backup=not dry_run)
+            verb = "Would move" if dry_run else "Moved"
+            print(f"{verb} {res.total} message bod{'y' if res.total == 1 else 'ies'} into account vaults.")
+            for acc, n in sorted(res.per_account.items()):
+                print(f"- {acc}: {n}")
+            if res.backup:
+                print(f"Backup of the main database first: data/backup/{res.backup}")
+            if not dry_run and not settings.account_vaults:
+                print("Set ACCOUNT_VAULTS=true in .env so new mail moves after each collect.")
+            return 0
+        if action == "rollback":
+            r = account_vault.rollback(conn, now=now)
+            print(f"Put back {r['restored']} message bod{'y' if r['restored'] == 1 else 'ies'}; "
+                  f"{r['missing']} could not be found; deleted {r['deleted_vaults']} vault file(s).")
+            if r["missing"]:
+                print("Vault files were kept because some bodies were missing. Nothing else was changed.")
+                return 1
+            print("Set ACCOUNT_VAULTS=false in .env so nothing moves again.")
+            return 0
+        if action == "forget":
+            if not account:
+                print("Give the account: secretary vaults forget --account mail-1a2b3c4d (see `secretary vaults list`)")
+                return 2
+            r = account_vault.forget_account(conn, account, now=now, mail_address=settings.gmail_address,
+                                             confirm=confirm)
+            if not r["ok"]:
+                print(r["message"])
+                return 1
+            counts = ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "no stored rows"
+            if r.get("confirm_needed"):
+                print(f"This would forget {r['label']}: {counts}, and delete its vault file and key. "
+                      "It cannot be undone. Run again with --confirm to do it.")
+                return 0
+            print(r["message"] + f" ({counts})")
+            return 0
+        print("Use: secretary vaults list | migrate [--dry-run] | rollback | forget --account NAME [--confirm]")
+        return 2
+    finally:
+        conn.close()
+        for lk in locks:
+            lk.release()
+
+
+def run_pairing(settings: Settings, action: str, value: str | None, *, out: Any = print) -> int:
+    """`secretary pairing list | approve CODE | revoke USER_ID | clear` (secretary/bot/pairing.py).
+    Approving happens here or in the dashboard only, never from Discord."""
+    from secretary.bot.pairing import PairingStore
+
+    store = PairingStore.for_settings(settings)
+    if action == "list":
+        approved = store.list_approved()
+        pending = store.list_pending()
+        out(f"Owner from DISCORD_OWNER_ID: {settings.discord_owner_id or 'not set'}")
+        out(f"Approved accounts ({len(approved)}):")
+        for a in approved:
+            out(f"  {a.user_id}  {a.name or '(no name)'}  approved {a.approved_at}  last seen {a.last_seen or '-'}")
+        out(f"Waiting for approval ({len(pending)}):")
+        for p in pending:
+            out(f"  {p.user_id}  {p.name or '(no name)'}  asked {p.created_at}  expires {p.expires_at}")
+        locked = store.locked_until()
+        if locked:
+            out(f"Approval is locked after too many wrong codes until {locked.isoformat(timespec='minutes')}")
+        return 0
+    if action == "approve":
+        if not value:
+            out("Usage: secretary pairing approve CODE")
+            return 2
+        got = store.approve(value)
+        if got is None:
+            out("That code is wrong, expired or approval is locked for now. Nothing changed.")
+            return 1
+        out(f"Approved Discord account {got.user_id} ({got.name or 'no name'}). It can now use the bot.")
+        return 0
+    if action == "revoke":
+        if not value or not value.isdigit():
+            out("Usage: secretary pairing revoke DISCORD_USER_ID   (see: secretary pairing list)")
+            return 2
+        out("Removed." if store.revoke(int(value)) else "That account was not approved. Any code it held is dropped.")
+        return 0
+    if action == "clear":
+        out(f"Cleared {store.clear_pending()} waiting code(s).")
+        return 0
+    out("Usage: secretary pairing list | approve CODE | revoke USER_ID | clear")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -362,8 +504,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
-                                            "restore", "chrome", "it-sheet"])
-    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to restore")
+                                            "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing"])
+    parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
+                        "restore; pairing: list | approve | revoke | clear; vaults: list, migrate, rollback or forget")
+    parser.add_argument("value", nargs="?", help="pairing approve: the code; pairing revoke: the Discord user id")
+    parser.add_argument("--dry-run", action="store_true", help="vaults migrate: count only, change nothing")
+    parser.add_argument("--account", help="vaults forget: the account name from `secretary vaults list`")
+    parser.add_argument("--confirm", action="store_true", help="vaults forget: really delete")
+    parser.add_argument("--language", help="transcribe: language code, e.g. yue, zh or en (default: detect)")
+    parser.add_argument("--force", action="store_true", help="transcribe: redo recordings that have a transcript")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")
@@ -389,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return chrome_launcher.run(settings, autostart=args.autostart, remove_autostart=args.remove_autostart,
                                    tcp_probe=_tcp_open)
+    if args.command == "pairing":
+        return run_pairing(settings, args.file or "list", args.value)
     if args.command == "doctor":
         rep = run_doctor(settings)
         print(format_doctor_report(rep))
@@ -401,6 +552,11 @@ def main(argv: list[str] | None = None) -> int:
         egress.install(settings, process=args.command)
     if args.command == "it-sheet":
         return run_it_sheet(settings, now=now, out=args.out)
+    if args.command == "transcribe":
+        return run_transcribe(settings, language=args.language, force=args.force)
+    if args.command == "vaults":
+        return run_vaults(settings, args.file, now=now, dry_run=args.dry_run, account=args.account,
+                          confirm=args.confirm)
     if args.command == "privacy-report":
         return run_privacy_report(settings, now=now, days=args.days, selftest=args.selftest)
     if args.command == "restore":

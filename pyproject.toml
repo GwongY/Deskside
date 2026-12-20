@@ -33,6 +33,8 @@ fonts = ["fonttools>=4.50", "brotli>=1.1"]  # scripts/subset_font.py only; the w
 bench = ["openai"]                        # eval/compare_multi.py, training/synth_factory.py
 # sending owner-approved email through classic Outlook (EMAIL_SEND_MODE=drafts|send)
 outlook = ["pywin32>=306; sys_platform == 'win32'"]
+# lecture transcripts on this PC (secretary transcribe): faster-whisper is MIT, Whisper large-v3-turbo is MIT
+audio = ["faster-whisper>=1.2"]
 
 [tool.setuptools.packages.find]
 include = ["secretary*"]
@@ -40,4 +42,7 @@ include = ["secretary*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not live'"
-markers = ["live: needs local LLM server (Strata) running at LLM_BASE_URL (run with: pytest -m live)"]
+markers = [
+  "live: needs local LLM server (Strata) running at LLM_BASE_URL (run with: pytest -m live)",
+  "raw_client: the test client does not add X-Secretary-Request (a test about the cross-site guard)",
+]

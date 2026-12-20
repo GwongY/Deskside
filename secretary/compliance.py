@@ -235,6 +235,8 @@ def prune_expired_raw_bodies(
     PDF forms older than 7 days are deleted in the same call (the return value counts mail bodies only).
     """
     cutoff = repo.utc_iso((now or datetime.now(timezone.utc)) - timedelta(days=retention_days))
+    from secretary.store import account_vault
+    account_vault.purge_older_than(conn, cutoff)  # vault copies are deleted with the main copy (B4)
     cur = conn.execute(
         "UPDATE raw_item SET body_text = ?, meta_json = NULL, filtered_detail = NULL WHERE fetched_at < ? AND body_text != ? "
         "AND source_id NOT IN (SELECT id FROM source WHERE kind = 'decoy')",  # the decoy keeps its body (canary)

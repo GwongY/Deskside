@@ -220,7 +220,10 @@ def _plain(value: Any) -> Any:
 
 
 def _rows(conn: Any, table: str) -> list[dict[str, Any]]:
-    return [{k: _plain(r[k]) for k in r.keys()} for r in conn.execute(f"SELECT * FROM {table} ORDER BY 1")]
+    # raw_item bodies kept in account vaults are exported as their real text (docs/LOYAL_UPGRADES_SPEC.md B4)
+    sql = (f"SELECT {repo._raw_cols(conn)} FROM raw_item r ORDER BY 1" if table == "raw_item"
+           else f"SELECT * FROM {table} ORDER BY 1")
+    return [{k: _plain(r[k]) for k in r.keys()} for r in conn.execute(sql)]
 
 
 class ExportError(ValueError):
@@ -947,6 +950,8 @@ def _delete_rows(conn: sqlite3.Connection, scope: str, ids: dict[str, Any], now:
                 f"DELETE FROM item_revision WHERE item_id IN ({_in(item_ids)})", item_ids).rowcount
             conn.execute(f"DELETE FROM item WHERE id IN ({_in(item_ids)})", item_ids)  # item_fts trigger follows
         if raw_ids:
+            from secretary.store import account_vault
+            account_vault.purge(conn, raw_ids)  # the vault copies go too (docs/LOYAL_UPGRADES_SPEC.md B4)
             conn.execute(f"DELETE FROM triage_label WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
             conn.execute(f"DELETE FROM mail_warning WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
             if scope == "item":

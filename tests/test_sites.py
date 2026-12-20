@@ -478,6 +478,7 @@ def test_dashboard_site_add_can_be_undone(tmp_path):
     assert [s["name"] for s in client.get("/api/sites").json()["sites"]] == ["Canvas", "Blackboard"]
 
 
+@pytest.mark.raw_client
 def test_dashboard_refuses_bad_sites_and_cross_site_posts(tmp_path):
     client, _ = _client(tmp_path)
     assert client.post("/api/sites", json={"name": "X", "start_url": "http://x.example.edu"}, headers=HDR).status_code == 400
@@ -492,6 +493,7 @@ def test_dashboard_refuses_bad_sites_and_cross_site_posts(tmp_path):
     assert client.post("/api/sites", json=good, headers={**HDR, "Origin": "https://evil.example"}).status_code == 403
 
 
+@pytest.mark.raw_client
 def test_dashboard_turns_a_site_off_and_on(tmp_path):
     client, settings = _client(tmp_path)
     sid = client.get("/api/sites").json()["sites"][1]["id"]

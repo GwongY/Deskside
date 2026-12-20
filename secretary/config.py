@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # Private Cortex (optional read-only local context; never leaves this PC)
     dev_repo_path: Path | None = None
     notes_dir: Path | None = None
+    # Lecture transcripts (docs/LOYAL_UPGRADES_SPEC.md C2): a local folder holding a CTranslate2 Whisper model,
+    # e.g. faster-whisper-large-v3-turbo. Loaded from disk only; nothing is downloaded at run time.
+    whisper_model_dir: Path | None = None
     # Discord is a cloud service: by default note questions get "open the desktop app". True = reply with
     # file name + location only (never a snippet or an answer).
     notes_in_discord: bool = False
@@ -53,6 +56,9 @@ class Settings(BaseSettings):
 
     discord_bot_token: str = ""  # SECRET: never log
     discord_owner_id: int = 0
+    # A DM from an account that is not approved (secretary/bot/pairing.py). "auto": a pairing code while no
+    # owner exists yet, then one polite decline; "pair" / "decline" / "ignore" fix one behaviour.
+    discord_unknown_dm: Literal["auto", "pair", "decline", "ignore"] = "auto"
     # Discord is a cloud service. "minimal": proactive DMs carry counts only, no mail-derived text.
     # The owner's choice in chat / dashboard Settings (setting `discord_detail`) wins over this value.
     discord_detail: Literal["full", "minimal"] = "full"
@@ -61,6 +67,9 @@ class Settings(BaseSettings):
     # Offline switch (docs/LOYAL_UPGRADES_SPEC.md A3): loopback only. Gmail, Discord, the scout and portal reads through
     # Chrome stop; the dashboard, local model, notes, timetable, study plan and exports keep working.
     offline_mode: bool = False
+    # Per-account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): processed message bodies move into one encrypted file per
+    # mail or portal account after each collect. Off until the owner runs `secretary vaults migrate`.
+    account_vaults: bool = False
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"
     # Extra words the portal reader never clicks (comma separated). They add to the fixed danger list
@@ -92,7 +101,7 @@ class Settings(BaseSettings):
     def gmail_configured(self) -> bool:
         return bool(self.gmail_address.strip() and self.gmail_app_password.strip())
 
-    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", mode="before")
+    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", "whisper_model_dir", mode="before")
     @classmethod
     def _empty_dir_is_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v

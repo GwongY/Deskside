@@ -18,10 +18,11 @@ from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from secretary.safety.cross_site import make_guards
 from secretary.agents.nodes import (
     COURSE_CODE_RE,
     AgentDependencies,
@@ -40,6 +41,9 @@ HKT = timezone(timedelta(hours=8))
 SANDBOX_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(title="Campus Secretary — Cyberport Judge Sandbox", version="1.0.0", docs_url="/api/docs")
+
+# Same cross-site guard as the dashboard (header + own Origin); the playground has no Tauri window.
+_GUARDS = make_guards(allow_tauri=False)
 
 ENROLLED_COURSES = ["ABCT2326", "DSAI1202", "HTI1001", "COMP2011"]
 OWNER_KEEP_WORDS = ["cyberport", "ai agent", "hackathon", "scholarship", "radiography"]
@@ -596,7 +600,7 @@ def get_bootstrap() -> dict[str, Any]:
     }
 
 
-@app.post("/api/run")
+@app.post("/api/run", dependencies=[Depends(_GUARDS["mutation"])])
 def run_agent_graph(req: RunGraphRequest) -> dict[str, Any]:
     run_id = f"sbx-{uuid.uuid4().hex[:8]}"
     content_hash = hashlib.sha256(f"{req.title}|{req.body_text}".encode("utf-8")).hexdigest()[:16]
@@ -667,12 +671,12 @@ def run_agent_graph(req: RunGraphRequest) -> dict[str, Any]:
     }
 
 
-@app.post("/api/audit-handbook")
+@app.post("/api/audit-handbook", dependencies=[Depends(_GUARDS["mutation"])])
 def run_handbook_audit(req: HandbookAuditRequest) -> dict[str, Any]:
     return audit_bilingual_handbook(req.en_text, req.tc_text)
 
 
-@app.post("/api/action-gate")
+@app.post("/api/action-gate", dependencies=[Depends(_GUARDS["mutation"])])
 def test_action_gate(req: ActionGateRequest) -> dict[str, Any]:
     if req.kind == "send_email" or req.tier.upper() == "T2S":
         # Sending is a real feature on the owner's PC (T2S: his Outlook, one signed approval per
@@ -754,7 +758,7 @@ def get_benchmarks() -> dict[str, Any]:
     }
 
 
-@app.post("/api/t3-proof")
+@app.post("/api/t3-proof", dependencies=[Depends(_GUARDS["action"])])
 def prove_t3_unrepresentable() -> dict[str, Any]:
     """Demonstrate at runtime that Pydantic ProposedAction rejects T3_FORBIDDEN at schema validation."""
     try:
