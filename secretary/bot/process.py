@@ -55,7 +55,7 @@ def _lock_held(settings: Any) -> bool:
 def missing(settings: Any) -> list[str]:
     out = []
     if not str(getattr(settings, "discord_bot_token", "") or "").strip():
-        out.append("the Discord bot token (setup, step Discord)")
+        out.append("the bot token (paste it below, under Bot token)")
     return out
 
 

@@ -173,6 +173,13 @@ class ExportPayload(BaseModel):
     password: str | None = Field(default=None, repr=False, max_length=512)
 
 
+class SecretPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    value: str | None = Field(default=None, max_length=300)
+    clear: bool = False
+    confirm: bool = False
+
+
 class ModelStartPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     experts: bool = False
@@ -325,6 +332,10 @@ def create_dashboard_app(
     base = settings or Settings()
     settings = base.model_copy(update={"db_path": Path(db_path)})
     settings_edit.apply_overrides_from_db(settings)  # chat-made setting changes (secretary/settings_edit.py)
+    if not sandbox_public:
+        from secretary import secret_store
+
+        secret_store.apply(settings)  # the bot token pasted in Settings -> Discord bot (sealed on this PC)
     if sandbox_public:
         _assert_safe_public_sandbox(Path(db_path), settings, llm)
     bus = bus or ev.default_bus
@@ -1004,10 +1015,44 @@ def create_dashboard_app(
     def api_discord_bot() -> dict[str, Any]:
         from secretary.bot import process as bot_process
 
+        from secretary import secret_store
+
         st = bot_process.status(settings)
+        st["token"] = secret_store.describe(settings, "discord_bot_token")
         if sandbox_public:
             st.update(can_start=False, log=None)
         return st
+
+    @app.post("/api/discord-bot/token", dependencies=[Depends(guard_mutation)])
+    async def api_discord_bot_token(body: SecretPayload) -> dict[str, Any]:
+        """Save or clear the bot token pasted in Settings. The page asks the owner to confirm first; the value is
+        never sent back, logged or written to the audit, only "set" and where it is kept."""
+        _no_my_data_in_sandbox()
+        from secretary import secret_store
+        from secretary.bot import process as bot_process
+
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm the change first.")
+        try:
+            if body.clear:
+                info = secret_store.clear(settings, "discord_bot_token", env_value=Settings().discord_bot_token)
+                msg = "Removed the saved bot token." + (" The token in .env is used now." if info["set"] else "")
+            else:
+                info = secret_store.save(settings, "discord_bot_token", body.value or "", now=_now())
+                msg = ("Saved. It is sealed with Windows so only your account on this PC can read it."
+                       if info["protection"] == "windows" else
+                       "Saved in a file only your account can read (Windows sealing is not available here).")
+        except secret_store.SecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        conn = connect(db_path)
+        try:
+            repo.audit(conn, "owner", "secret_changed", {"name": "discord_bot_token", "cleared": bool(body.clear)},
+                       now=_now())
+        finally:
+            conn.close()
+        if bot_process.status(settings)["running"]:
+            msg += " Stop and start the bot to use it."
+        return {"ok": True, "message": msg, "token": info}
 
     @app.post("/api/discord-bot/start", dependencies=[Depends(guard_mutation)])
     async def api_discord_bot_start() -> dict[str, Any]:

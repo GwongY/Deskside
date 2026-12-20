@@ -3485,9 +3485,42 @@ function loadDiscordBot(host) {
   btns.appendChild(start); btns.appendChild(stop); btns.appendChild(chk);
   body.appendChild(el('div', 'muted small', 'The bot answers your Discord DMs and sends reminders. It keeps running when you close the dashboard; Stop closes it.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status);
+  /* The bot token: pasted here once (never in chat). The page never shows it again, only whether one is saved. */
+  var tokHead = el('div', 'crow'), tokState = el('span'), tokTag = el('span', 'tag quiet', '');
+  tokHead.appendChild(tokState); tokHead.appendChild(tokTag); body.appendChild(tokHead);
+  body.appendChild(el('div', 'muted small', 'Get it in the Discord Developer Portal: your app, then Bot, then Reset Token, then Copy. Paste it below. It is sealed on this PC and never shown or sent anywhere except to Discord.'));
+  var tok = fieldRow(body, 'Bot token', '', 'Paste the bot token');
+  tok.input.type = 'password'; tok.input.autocomplete = 'off'; tok.input.spellcheck = false;
+  var tokBtns = el('div', 'pd-btns'), saveTok = btn('Save token'), clearTok = btn('Remove saved token');
+  tokBtns.appendChild(saveTok); tokBtns.appendChild(clearTok); tok.row.appendChild(tokBtns);
+  var confirmRow = el('div', 'pd-btns'), confirmMsg = el('span', 'muted small'), yes = btn('Confirm', 'primary'), no = btn('Cancel');
+  confirmRow.appendChild(confirmMsg); confirmRow.appendChild(yes); confirmRow.appendChild(no); confirmRow.hidden = true; body.appendChild(confirmRow);
+  var pending = null;
+  function ask(kind) {
+    if (kind === 'save' && !tok.input.value.trim()) { status.textContent = 'Paste the token first.'; return; }
+    pending = kind; confirmRow.hidden = false;
+    confirmMsg.textContent = kind === 'save' ? 'Save this token? It replaces any token saved before.' : 'Remove the saved token? The bot cannot start without one.';
+  }
+  saveTok.onclick = function () { ask('save'); };
+  clearTok.onclick = function () { ask('clear'); };
+  no.onclick = function () { pending = null; confirmRow.hidden = true; status.textContent = 'Nothing changed.'; };
+  yes.onclick = function () {
+    var payload = pending === 'save' ? {value: tok.input.value.trim(), confirm: true} : {clear: true, confirm: true};
+    yes.disabled = true; status.textContent = 'Working...';
+    sendJSON('POST', '/api/discord-bot/token', payload).then(function (x) {
+      yes.disabled = false; status.textContent = x.message || '';
+      if (x.httpOk) { tok.input.value = ''; confirmRow.hidden = true; pending = null; }
+      render();
+    });
+  };
   function render() {
     getJSON('/api/discord-bot').then(function (d) {
       clear(line);
+      var t = d.token || {};
+      tokState.textContent = t.set ? (t.source === 'app' ? 'Bot token: saved here' : 'Bot token: set in .env') : 'Bot token: not set';
+      tokTag.className = 'tag ' + (t.set ? 'ok' : 'notice');
+      tokTag.textContent = t.set ? (t.protection === 'windows' ? 'Sealed with Windows' : t.protection === 'file' ? 'In a private file' : 'From .env') : 'Needed to start';
+      clearTok.disabled = t.source !== 'app';
       var row = el('div', 'crow'); row.appendChild(el('span', null, d.message || ''));
       row.appendChild(el('span', 'tag ' + (d.running ? 'ok' : 'quiet'), d.running ? 'Running' : 'Off')); line.appendChild(row);
       start.disabled = !d.can_start; stop.disabled = !d.started_here;

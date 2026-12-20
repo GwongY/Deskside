@@ -360,8 +360,8 @@ _BUILT_IN = re.compile(
     r"egress\s+hosts?|allowed\s+hosts?|safety|protections?|injection|decoy|canary|audit\s+log)\b", re.I)
 BUILT_IN_REPLY = ("That protection has no off switch: it is built into the code, so chat cannot change it. "
                   "Paying, submitting, signing in and other irreversible actions stay impossible.")
-SECRET_REPLY = ("I never read, show or change secrets by chat. Edit .env on this PC yourself, then restart "
-                "the app.")
+SECRET_REPLY = ("I never read, show or change secrets by chat. Paste the Discord bot token in Settings -> Discord "
+                "bot (it is sealed on this PC); other secrets are set during setup.")
 SITE_HOSTS_REPLY = ("A site's hosts are changed with the site: say \"add host <host> to <site>\" and approve "
                     "the card.")
 
