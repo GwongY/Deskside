@@ -1364,8 +1364,13 @@ class UnifiedChatService:
             if detect_canary_leak(flat.model_dump_json(), canary):
                 return _heuristic_route(user_text)
             envelope = flat.to_envelope(user_text)
-        except Exception:  # model down, bad JSON, out-of-range field, PrivacyError: keyword router
-            return _heuristic_route(user_text)
+        except Exception as exc:  # model down, bad JSON, out-of-range field, PrivacyError: keyword router
+            envelope = _heuristic_route(user_text)
+            from secretary.llm.client import model_unreachable
+
+            if model_unreachable(exc):
+                envelope = await asyncio.to_thread(self._model_down_help, envelope, user_text)
+            return envelope
         # The reply language follows the owner's own words (Chinese characters or not), never the model's guess:
         # an English "Hi" was answered in Chinese on Bosco's Dec 20 run.
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
@@ -1385,6 +1390,32 @@ class UnifiedChatService:
             elif bool(_ZH_RE.search(envelope.parsed.clarification_prompt or "")) != (lang == "zh-HK"):
                 envelope = _heuristic_route(user_text)  # the model's help text is in the other language
         return envelope
+
+    def _model_down_help(self, envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
+        """The model did not answer and the keyword router found no task: say the model stopped (and why, when its
+        log shows it) instead of the general help text, so the owner knows to restart it."""
+        p = envelope.parsed
+        default = GeneralHelpIntent.model_fields["clarification_prompt"].default
+        if not isinstance(p, GeneralHelpIntent) or (p.clarification_prompt or default) != default:
+            return envelope
+        zh = bool(_ZH_RE.search(user_text))
+        reason = None
+        try:
+            from secretary.llm import server as model_server
+
+            reason = model_server.crash_reason(self.settings)
+        except Exception:  # noqa: BLE001 - the message works without a reason
+            reason = None
+        if zh:
+            msg = ("本機模型停咗" + ("（log 有錯誤）" if reason else "") + "，暫時只靠關鍵字理解你，搵唔到對應嘅工作。"
+                   "去 Settings → Model 撳 Restart；或者講網址、項目編號，或「截止日期」。")
+        else:
+            msg = ("The local model stopped" + (f": {reason}" if reason else " answering") +
+                   ". I can only use keywords now and found no task in your words. Restart it in Settings → Model, "
+                   "or ask with a site address or an item number.")[:280]
+        lang: Literal["en", "zh-HK"] = "zh-HK" if zh else "en"
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=msg),
+                              reply_language=lang, confidence=envelope.confidence)
 
     @staticmethod
     def _check_message(conn: sqlite3.Connection, intent: CheckMessageIntent) -> str:

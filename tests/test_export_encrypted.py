@@ -52,6 +52,7 @@ def _tables(env, **body) -> dict:
 
 # ---- C1: file format ----------------------------------------------------------------------------------------
 
+@pytest.mark.real_kdf  # the header names the app's real scrypt cost
 def test_encrypted_file_has_a_json_header_line_and_no_readable_data(env):
     data = _enc_export(env)
     line, _, body = data.partition(b"\n")

@@ -1463,6 +1463,13 @@ def valid_window_days(value: object) -> int | None:
 
 
 _PORTAL_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+# "open learn.polyu.edu.hk and list my courses": a web address typed without https://. Only right after a verb or
+# "on/in/at", only with a common ending (so "notes.md" or a version number never counts), never part of an email.
+_BARE_HOST_RE = re.compile(
+    r"(?:\b(?:open|go\s+to|visit|browse|load|on|in|at|from)\s+|(?:開|打開|入去)\s*)"
+    r"(?P<host>(?<![@\w.])(?:www\.)?(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+"
+    r"(?:edu\.hk|gov\.hk|org\.hk|com\.hk|edu|com|org|net|hk|io|ai)(?![\w@\-])(?:/[^\s<>\"']*)?)",
+    re.IGNORECASE)
 _PORTAL_GOAL_HINT_RE = re.compile(
     r"(?:\b(?:open|go\s+to|visit|check|read|find|get|extract|show|search|look\s+up|browse|scrape|grab)\b|"
     r"開|打開|入去|睇|查|搵|讀|幫我|抓|攞)",
@@ -1615,10 +1622,15 @@ def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:
     if not raw:
         return None
     m = _PORTAL_URL_RE.search(raw)
-    if not m:
-        return None
-    url = m.group(0).rstrip(".,;:!?)")
-    rest = (raw[:m.start()] + " " + raw[m.end():]).strip(" \t\r\n,.;:!?-–—")
+    if m:
+        url, start, end = m.group(0).rstrip(".,;:!?)"), m.start(), m.end()
+    else:
+        b = _BARE_HOST_RE.search(raw)
+        if not b:
+            return None
+        host = b.group("host").rstrip(".,;:!?)")
+        url, start, end = "https://" + host, b.start("host"), b.start("host") + len(host)
+    rest = (raw[:start] + " " + raw[end:]).strip(" \t\r\n,.;:!?-–—")
     # Exclude bare URLs, site-add commands, and scout/safety-check phrasing.
     if len(rest) < 3:
         return None

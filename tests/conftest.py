@@ -57,6 +57,18 @@ def _guard_header_on_test_clients(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _light_export_kdf(request, monkeypatch):
+    """The export password's scrypt needs 32 MB per call; dozens of calls failed with a malloc error on Bosco's PC
+    (Dec 21) while the app, Agent Chrome, the bot and the model were running. Tests use a light cost (1 MB) that
+    still exercises every code path; a test marked real_kdf keeps the app's own cost."""
+    if request.node.get_closest_marker("real_kdf") is None:
+        from secretary import mydata
+
+        monkeypatch.setattr(mydata, "SCRYPT_N", 2 ** 10)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_live_agent_chrome(monkeypatch):
     """No test reaches a real Agent Chrome left open on this PC (port 9333): its tabs would change what the test
     sees (Bosco's Dec 20 PC run: an open eStudent sign-in tab failed test_agent_chrome_endpoints). A test that
