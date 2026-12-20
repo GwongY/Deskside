@@ -2747,6 +2747,35 @@ function loadAccountVaults(host) {
     getJSON('/api/accounts').then(function (d) {
       body.appendChild(el('div', 'muted small', (d.enabled ? 'On: ' : 'Off: ') + 'message text from each mail or portal account is kept in its own encrypted file. Forgetting an account deletes its file and key.' + (d.encryption ? '' : ' Encryption is not installed on this PC.')));
       body.appendChild(status);
+      // turning on/off is a setting (a card shows old and new value); moving old mail and putting it back are here
+      var vb = el('div', 'pd-btns');
+      var tog = btn(d.enabled ? 'Turn off' : 'Turn on');
+      tog.onclick = function () { openAsk(d.enabled ? 'turn off account vaults' : 'turn on account vaults'); };
+      var pv = btn('Preview the move'), mv = btn('Move old mail', 'primary'), rb = btn('Put back');
+      pv.onclick = function () {
+        status.textContent = 'Counting...';
+        getJSON('/api/accounts/move-preview').then(function (p) {
+          var parts = Object.keys(p.per_account || {}).map(function (k) { return k + ': ' + p.per_account[k]; });
+          status.textContent = 'Would move ' + plural(p.total, 'message', 'messages') + (parts.length ? ' (' + parts.join(', ') + ')' : '') + '. Nothing changed.';
+        }).catch(function (e) { status.textContent = 'Could not count: ' + e.message; });
+      };
+      mv.onclick = function () {
+        getJSON('/api/accounts/move-preview').then(function (p) {
+          confirmBox(body, {title: 'Move ' + plural(p.total, 'message', 'messages') + ' into account vaults?',
+            lines: ['A backup of the main database is saved first (data/backup).', 'Close the Discord bot first: it may be collecting mail.', 'You can put everything back with Put back.'],
+            label: 'Move', onConfirm: function () {
+              return sendJSON('POST', '/api/accounts/move', {confirm: true}).then(function (x) { status.textContent = x.message || ''; if (x.ok) render(); return x; });
+            }});
+        }).catch(function (e) { status.textContent = 'Could not count: ' + e.message; });
+      };
+      rb.onclick = function () {
+        confirmBox(body, {title: 'Put all message text back into the main database?',
+          lines: ['Vault files are deleted only if every message comes back.', 'Close the Discord bot first.'],
+          label: 'Put back', onConfirm: function () {
+            return sendJSON('POST', '/api/accounts/rollback', {confirm: true}).then(function (x) { status.textContent = x.message || ''; render(); return x; });
+          }});
+      };
+      vb.appendChild(tog); vb.appendChild(pv); vb.appendChild(mv); vb.appendChild(rb); body.appendChild(vb);
       var list = d.accounts || []; if (!list.length) { empty(body, 'No account vaults yet.'); return; }
       list.forEach(function (a) {
         var r = el('div', 'crow');
@@ -2766,6 +2795,76 @@ function loadAccountVaults(host) {
     }).catch(function (e) { loadError(body, e); });
   }
   render();
+}
+
+function loadExperts(host) {
+  var s = sec(host, 'Mail sorting expert', 'Campus experts'), body = el('div'); s.appendChild(body);
+  getJSON('/api/experts').then(function (d) {
+    body.appendChild(el('div', 'muted small', 'Now: ' + (d.value === 'off' ? 'off (the base model does every step)' : d.value) + '. Each step names the expert file by its place in your model server\u2019s --lora list, counted from 0.'));
+    var row = el('div', 'pd-row'), inp = el('input', 'field'); inp.type = 'text'; inp.value = d.value === 'off' ? 'triage:1' : d.value;
+    inp.setAttribute('aria-label', 'Steps and expert numbers, e.g. triage:1');
+    row.appendChild(el('label', null, 'Steps')); row.appendChild(inp); body.appendChild(row);
+    var b = el('div', 'pd-btns'), on = btn('Use these experts', 'primary'), off = btn('Turn off');
+    on.onclick = function () { openAsk('set campus experts to ' + inp.value.trim()); };
+    off.onclick = function () { openAsk('set campus experts to off'); };
+    b.appendChild(on); b.appendChild(off); body.appendChild(b);
+    body.appendChild(el('div', 'muted small', 'A card in Ask shows the change before it is saved. Restart the app afterwards.'));
+  }).catch(function (e) { loadError(body, e); });
+}
+
+function loadPortalPages(host) {
+  var s = sec(host, 'Portal test pages', 'On this PC'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  body.appendChild(el('div', 'muted small', 'Saves a copy of the page open in Agent Chrome, with your name, numbers, emails and form values removed, so the browser agent can be tested on it. It only reads the tab. Copies stay in data/portal_pages.'));
+  function field(label, ph) { var r = el('div', 'pd-row'), i = el('input', 'field'); i.type = 'text'; i.placeholder = ph; i.setAttribute('aria-label', label); r.appendChild(el('label', null, label)); r.appendChild(i); body.appendChild(r); return i; }
+  var name = field('Name', 'timetable, sections or learn-assignments'), words = field('Words to hide', 'your name, comma separated');
+  var sr = el('label', 'small'), sc = el('input'); sc.type = 'checkbox'; sr.appendChild(sc); sr.appendChild(document.createTextNode(' Also change every digit')); body.appendChild(sr);
+  var save = btn('Save the open Agent Chrome page', 'primary'), b = el('div', 'pd-btns'); b.appendChild(save); body.appendChild(b); body.appendChild(status);
+  var list = el('div'); body.appendChild(list);
+  function render() {
+    clear(list);
+    getJSON('/api/portal-pages').then(function (d) {
+      if (!(d.pages || []).length) { empty(list, 'No saved pages yet.'); return; }
+      d.pages.forEach(function (p) {
+        var r = el('div', 'crow');
+        r.appendChild(el('span', null, p.name + ': ' + (p.problems && p.problems.length ? 'PROBLEM: ' + p.problems.join('; ') : 'OK, ' + plural(p.controls || 0, 'control', 'controls') + (p.reads && p.reads.length ? ', reads ' + p.reads.join(', ') : ''))));
+        var del = btn('Delete'); del.onclick = function () { sendJSON('DELETE', '/api/portal-pages/' + encodeURIComponent(p.name)).then(function (x) { status.textContent = x.httpOk === false ? x.message : 'Deleted ' + p.name + '.'; render(); }); };
+        var bt = el('div', 'pd-btns'); bt.appendChild(del); r.appendChild(bt); list.appendChild(r);
+      });
+    }).catch(function (e) { loadError(list, e); });
+  }
+  save.onclick = function () {
+    save.disabled = true; status.textContent = 'Saving...';
+    sendJSON('POST', '/api/portal-pages/capture', {name: name.value.trim(), redact: words.value, scramble: sc.checked}).then(function (x) {
+      save.disabled = false;
+      status.textContent = x.httpOk === false ? x.message : x.message + (x.problems && x.problems.length ? ' Check: ' + x.problems.join('; ') : ' No problems found.');
+      render();
+    }).catch(function (e) { save.disabled = false; status.textContent = 'Could not save: ' + e.message; });
+  };
+  render();
+}
+
+function loadTranscripts(host) {
+  var s = sec(host, 'Lecture transcripts', 'On this PC'), body = el('div'); s.appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Turns recordings in your notes folder into timestamped transcripts beside them, with the speech model on this PC. Nothing is uploaded.'));
+  var row = el('div', 'pd-row'), lang = el('select', 'field');
+  [['', 'Detect'], ['yue', 'Cantonese'], ['zh', 'Mandarin'], ['en', 'English'], ['ja', 'Japanese']].forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; lang.appendChild(op); });
+  lang.setAttribute('aria-label', 'Language'); row.appendChild(el('label', null, 'Language')); row.appendChild(lang); body.appendChild(row);
+  var go = btn('Transcribe new recordings', 'primary'), b = el('div', 'pd-btns'), status = el('div', 'pl-msg');
+  status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  b.appendChild(go); body.appendChild(b); body.appendChild(status);
+  function poll() {
+    getJSON('/api/transcribe').then(function (d) {
+      if (d.message) status.textContent = d.message;
+      go.disabled = d.running;
+      if (d.running) setTimeout(poll, 5000);
+    }).catch(function () {});
+  }
+  go.onclick = function () {
+    go.disabled = true;
+    sendJSON('POST', '/api/transcribe', {language: lang.value}).then(function (x) { status.textContent = x.message || ''; if (x.httpOk === false) { go.disabled = false; return; } setTimeout(poll, 3000); });
+  };
+  poll();
 }
 
 function loadMyData(host) {
@@ -3444,7 +3543,7 @@ function loadSettings() {
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
   loadSetupChecklist(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
-  loadMemory(host); loadMyData(host); loadAccountVaults(host); loadTimeline(host);
+  loadMemory(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;
   var checks = t && t.systems && t.systems.checks ? Object.keys(t.systems.checks).map(function (k) { return cap(k) + ': ' + (t.systems.checks[k] ? 'running' : 'not running'); }).join(', ') : '-';

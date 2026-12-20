@@ -358,26 +358,9 @@ def run_transcribe(settings: Settings, *, language: str | None, force: bool) -> 
     """`secretary transcribe`: recordings in the notes folder -> timestamped transcripts beside them (spec C2)."""
     from secretary import transcribe
 
-    if settings.notes_dir is None or not Path(settings.notes_dir).is_dir():
-        print("Set NOTES_DIR in .env to the folder with your notes and recordings.")
-        return 2
-    if settings.whisper_model_dir is None:
-        print("Set WHISPER_MODEL_DIR in .env to the folder of a downloaded faster-whisper model "
-              "(see docs/LECTURE_TRANSCRIPTS.md).")
-        return 2
-    try:
-        run = transcribe.load_faster_whisper(Path(settings.whisper_model_dir))
-    except ImportError:
-        print('faster-whisper is not installed: .venv\\Scripts\\python -m pip install -e ".[audio]"')
-        return 2
-    except FileNotFoundError as exc:
-        print(str(exc))
-        return 2
-    counts = transcribe.transcribe_folder(Path(settings.notes_dir), run, model_name=Path(settings.whisper_model_dir).name,
-                                          language=language, force=force)
-    print(f"Transcribed {counts['transcribed']}, skipped {counts['skipped']}, failed {counts['failed']}. "
-          "The next collect indexes the transcripts as notes.")
-    return 0 if not counts["failed"] else 1
+    code, message = transcribe.run_for_settings(settings, language=language, force=force)
+    print(message)
+    return code
 
 
 def run_vaults(settings: Settings, action: str | None, *, now: datetime, dry_run: bool, account: str | None,

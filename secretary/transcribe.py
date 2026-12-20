@@ -105,3 +105,25 @@ def transcribe_folder(folder: Path, transcriber: Transcriber, *, model_name: str
             failed += 1
             progress(f"Could not transcribe {audio.name}: {type(e).__name__}")
     return {"transcribed": done, "skipped": skipped, "failed": failed}
+
+
+def run_for_settings(settings, *, language: str | None = None, force: bool = False) -> tuple[int, str]:  # noqa: ANN001
+    """Transcribe new recordings in the notes folder. Returns (exit code: 0 ok, 1 some failed, 2 not set up,
+    message for the owner). Shared by
+    `secretary transcribe` and the dashboard button; nothing leaves this PC."""
+    if settings.notes_dir is None or not Path(settings.notes_dir).is_dir():
+        return 2, "Set NOTES_DIR in .env to the folder with your notes and recordings."
+    if settings.whisper_model_dir is None:
+        return 2, ("Set WHISPER_MODEL_DIR in .env to the folder of a downloaded faster-whisper model "
+                       "(see docs/LECTURE_TRANSCRIPTS.md).")
+    try:
+        run = load_faster_whisper(Path(settings.whisper_model_dir))
+    except ImportError:
+        return 2, 'faster-whisper is not installed: .venv\\Scripts\\python -m pip install -e ".[audio]"'
+    except FileNotFoundError as exc:
+        return 2, str(exc)
+    counts = transcribe_folder(Path(settings.notes_dir), run, model_name=Path(settings.whisper_model_dir).name,
+                               language=language, force=force)
+    msg = (f"Transcribed {counts['transcribed']}, skipped {counts['skipped']}, failed {counts['failed']}. "
+           "The next collect indexes the transcripts as notes.")
+    return (1 if counts["failed"] else 0), msg

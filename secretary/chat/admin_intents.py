@@ -183,8 +183,11 @@ CAPABILITIES_EN = (
     "(you approve the steps); \"show the recipe for eStudent\", \"replay the recipe for eStudent\", "
     "\"delete the recipe for eStudent\".\n"
     "- Grades: \"what are my grades\".\n"
+    "- Browse a site: \"open https://... and show my timetable\". I read pages, follow links and type in search "
+    "boxes by myself; a step that changes the site (Submit, Register, Add, Save) waits for your approval card, and "
+    "\"continue browser step\" shows it again.\n"
     "- Undo: \"undo that\" within 10 minutes, or What I did in the dashboard for 7 days.\n"
-    "I never pay, submit, sign in or type into a site for you."
+    "I never pay, sign in, type passwords, drop a course or confirm a registration for you."
 )
 CAPABILITIES_ZH = (
     "我可以喺對話入面幫你：\n"
@@ -193,7 +196,9 @@ CAPABILITIES_ZH = (
     "- 紀錄：「show recent errors」、「你今日做咗咩」、「privacy report」。\n"
     "- 網站：「show my sites」、「add my eStudent https://...」、「turn off Blackboard」（加網站要你批准）。\n"
     "- 成績：「我啲成績」。\n"
-    "我唔會幫你付款、提交、登入或者喺網站打字。"
+    "- 瀏覽網站：「幫我開 https://... 睇我個時間表」。我會自己睇網頁、撳連結同喺搜尋格打字；"
+    "會改到網站嘅一步（提交、登記、加入、儲存）要你喺批准卡撳批准，講「繼續瀏覽器步驟」可以再睇張卡。\n"
+    "我唔會幫你付款、登入、打密碼、退選或者確認登記。"
 )
 _CAPABILITIES = re.compile(_POLITE + r"(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|help|what\s+are\s+your\s+"
                            r"(?:abilities|features|commands)|list\s+(?:your\s+)?commands|commands)" + _TAIL

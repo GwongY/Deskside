@@ -62,3 +62,5 @@ If something goes wrong in a way rollback can't fix, copy the backup from `data\
 - Text waiting to be processed stays in the main database until the next collect processes it.
 - `FINANCE_DB_KEY` is never used for account keys, so every account has its own key.
 - Without the `vault` extra (`sqlcipher3`), the files are plain SQLite and `list` says `plain`.
+
+No terminal needed: Settings → **Account vaults** has **Turn on** / **Turn off** (a settings card), **Preview the move** (the dry run), **Move old mail** (backup first) and **Put back** (the rollback). The move and put back wait until the Discord bot is closed.

@@ -163,6 +163,20 @@ class Spec:
             if not _PLAIN_EMAIL_RE.match(raw) or ".." in raw:
                 raise SettingEditError("Give one plain email address.")
             return raw.lower()
+        if self.kind == "lora":
+            t = raw.casefold().replace(" ", "")
+            if t in ("off", "none", "no"):
+                return "off"
+            from secretary.llm.factory import parse_lora_by_step
+
+            try:
+                steps = parse_lora_by_step(t)
+            except ValueError:
+                raise SettingEditError("Give step:adapter pairs, e.g. triage:1 or extract:0,triage:1, or off.") from None
+            unknown = sorted(set(steps) - _EXPERT_STEPS)
+            if not steps or unknown or any(i > 7 for i in steps.values()):
+                raise SettingEditError("Steps can be extract, triage and eligibility, with adapter numbers 0 to 7.")
+            return ",".join(f"{k}:{v}" for k, v in steps.items())
         raise SettingEditError("That setting cannot be changed by chat.")
 
     def show(self, value: Any) -> str:
@@ -191,6 +205,7 @@ def _more(old: Any, new: Any) -> bool:
 
 
 _SEND_ORDER = {"off": 0, "drafts": 1, "send": 2}
+_EXPERT_STEPS = {"extract", "triage", "eligibility"}
 
 SPECS: tuple[Spec, ...] = (
     # --- the local model (read at start-up) ---
@@ -210,6 +225,11 @@ SPECS: tuple[Spec, ...] = (
     Spec("llm_triage", "model check on kept mail", "bool", "override", ("triage", "llm triage", "mail triage")),
     Spec("llm_digest_summary", "digest summary line", "bool", "override",
          ("digest summary", "summary line", "llm digest summary")),
+    Spec("llm_lora_by_step", "campus experts", "lora", "override",
+         ("campus experts", "campus expert", "experts", "expert", "lora", "loras", "mail sorting expert",
+          "sorting expert", "llm lora by step"), restart=True,
+         warn="The model server must load the expert files in this order (its --lora list), or a step gets the "
+              "wrong expert."),
     # --- routine (the owner's routine choices; the same values /routine changes) ---
     Spec("digest_time", "digest time", "clock", "routine", ("digest time", "daily digest time", "briefing time",
                                                              "morning digest time", "摘要時間")),
@@ -242,6 +262,10 @@ SPECS: tuple[Spec, ...] = (
          ("offline", "offline mode", "offline switch", "airplane mode", "no internet", "offline_mode", "離線"),
          safety=True, loosens=_bool_off,
          warn="With offline mode off, the assistant can reach Gmail, Discord, the scout and your sites again."),
+    Spec("account_vaults", "account vaults", "bool", "override",
+         ("account vaults", "account vault", "vaults", "per-account vaults", "encrypted vaults"),
+         safety=True, loosens=_bool_off, restart=True,
+         warn="With this off, text of new mail stays in the main database, not in its account's encrypted file."),
     Spec("retention_raw_days", "message retention", "int", "override",
          ("retention", "retention days", "raw retention", "retention_raw_days", "message retention",
           "keep message bodies"), lo=1, hi=365, unit=" days", safety=True, loosens=_more,
@@ -515,11 +539,11 @@ def describe_one(conn: sqlite3.Connection, settings: Any, name: str) -> str:
 
 
 _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort",
-                      "llm_triage", "llm_digest_summary")),
+                      "llm_triage", "llm_digest_summary", "llm_lora_by_step")),
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
                         "gmail_max_messages")),
            ("Discord", ("discord_detail", "notes_in_discord")),
-           ("Protections", ("offline_mode", "egress_enforce", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
+           ("Protections", ("offline_mode", "egress_enforce", "account_vaults", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
                             "outlook_send_account")),
            ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
@@ -648,6 +672,20 @@ def _write(conn: sqlite3.Connection, settings: Any, spec: Spec, new: Any) -> Non
         level = ("minimal" if new else "full") if spec.key == "discord_minimal" else str(new)
         repo.set_setting(conn, "discord_detail", level)
     else:
+        if self.kind == "lora":
+            t = raw.casefold().replace(" ", "")
+            if t in ("off", "none", "no"):
+                return "off"
+            from secretary.llm.factory import parse_lora_by_step
+
+            try:
+                steps = parse_lora_by_step(t)
+            except ValueError:
+                raise SettingEditError("Give step:adapter pairs, e.g. triage:1 or extract:0,triage:1, or off.") from None
+            unknown = sorted(set(steps) - _EXPERT_STEPS)
+            if not steps or unknown or any(i > 7 for i in steps.values()):
+                raise SettingEditError("Steps can be extract, triage and eligibility, with adapter numbers 0 to 7.")
+            return ",".join(f"{k}:{v}" for k, v in steps.items())
         raise SettingEditError("That setting cannot be changed by chat.")
 
 
@@ -658,6 +696,20 @@ def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, A
     key = str(arguments.get("setting_key") or "")
     spec = _BY_KEY.get(key)
     if spec is None:
+        if self.kind == "lora":
+            t = raw.casefold().replace(" ", "")
+            if t in ("off", "none", "no"):
+                return "off"
+            from secretary.llm.factory import parse_lora_by_step
+
+            try:
+                steps = parse_lora_by_step(t)
+            except ValueError:
+                raise SettingEditError("Give step:adapter pairs, e.g. triage:1 or extract:0,triage:1, or off.") from None
+            unknown = sorted(set(steps) - _EXPERT_STEPS)
+            if not steps or unknown or any(i > 7 for i in steps.values()):
+                raise SettingEditError("Steps can be extract, triage and eligibility, with adapter numbers 0 to 7.")
+            return ",".join(f"{k}:{v}" for k, v in steps.items())
         raise SettingEditError("That setting cannot be changed by chat.")
     new = arguments.get("new_value")
     try:
