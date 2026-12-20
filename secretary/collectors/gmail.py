@@ -1,7 +1,7 @@
 """Gmail collector: PolyU Outlook auto-forwards to Gmail, so Gmail is the mail source.
 
-Reads over IMAP (imap.gmail.com) with a Google app password that the owner puts in .env
-themselves. Nothing else is installed and the mail goes straight from Google to this PC.
+Reads over IMAP (imap.gmail.com) with a Google app password that the owner pastes in Settings -> Mail account
+(sealed on this PC; .env still works). Nothing else is installed and the mail goes straight from Google to this PC.
 
 - Read-only: the folder is opened with readonly=True and bodies are fetched with BODY.PEEK,
   so messages are never marked read, moved or deleted.
@@ -316,6 +316,42 @@ def _all_mail_folder(imap: ImapLike) -> str:
                 name = m.group("name").strip()
                 return name if name.startswith('"') else _quote(name)
     return "INBOX"
+
+
+def test_login(address: str, app_password: str, *,
+               imap_factory: Callable[[str], ImapLike] | None = None) -> tuple[bool, str]:
+    """Settings -> Mail account -> Test connection: sign in to Gmail's IMAP server read-only, open All Mail, sign
+    out. Reads no message. The answer is a plain sentence; it never holds the password or Google's raw error."""
+    try:
+        imap = (imap_factory or imaplib.IMAP4_SSL)(IMAP_HOST)
+    except (OSError, imaplib.IMAP4.error):
+        return False, "Could not reach Gmail. Check this PC's internet connection, then try again."
+    try:
+        try:
+            imap.login(address, "".join((app_password or "").split()))
+        except imaplib.IMAP4.error as exc:
+            low = str(exc).lower()
+            if "web login required" in low or "application-specific password" in low:
+                return False, ("Google wants an app password here, not your normal password. Make one in your Google "
+                               "Account: Security, 2-Step Verification, App passwords.")
+            if "imap" in low and ("disabled" in low or "not enabled" in low):
+                return False, "IMAP is off for this Gmail. In Gmail: Settings, Forwarding and POP/IMAP, Enable IMAP."
+            return False, ("Google refused this address or app password. Check the address, and make a new app "
+                           "password if you are not sure (Security, 2-Step Verification, App passwords).")
+        try:
+            typ, _ = imap.select(_all_mail_folder(imap), readonly=True)
+        except imaplib.IMAP4.error:
+            typ = "NO"
+        if typ != "OK":
+            return False, "Signed in, but All Mail could not be opened. In Gmail, check that IMAP is enabled."
+        return True, "Connected to Gmail. I can read your mail (read-only); nothing is marked read or moved."
+    except OSError:
+        return False, "The connection to Gmail broke off. Check the internet connection, then try again."
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001 - the connection may already be closed
+            pass
 
 
 def collect_gmail_messages(*, address: str, app_password: str, query: str, max_results: int,

@@ -42,7 +42,7 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
     gmail_ok = bool(settings.gmail_address.strip() and settings.gmail_app_password.strip())
     checks.append(_check("gmail", "Mail (Gmail forwarding)", "ok" if gmail_ok else "warn",
                          "Address and app password are set" if gmail_ok else "Not set up",
-                         "" if gmail_ok else "Add GMAIL_ADDRESS and GMAIL_APP_PASSWORD to .env"))
+                         "" if gmail_ok else "Settings -> Mail account: add your Gmail and an app password"))
 
     # lms
     if sandbox_public:
@@ -99,7 +99,7 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
     # notes: counts only, never a path
     if settings.notes_dir is None:
         checks.append(_check("notes", "Notes and documents", "off", "No notes folder",
-                             "Set NOTES_DIR in .env to search your notes (Markdown, text, PDF)"))
+                             "Settings -> Email sending and notes folder: set your notes folder (Markdown, text, PDF)"))
     else:
         files = int(conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0])
         chunks = int(conn.execute("SELECT COUNT(*) FROM note_chunk").fetchone()[0])

@@ -172,7 +172,8 @@ def launch(settings: Any, *, tcp_probe: Callable[[str, int], bool],
         return 0, f"The agent Chrome is already running (port {port})."
     chrome = find_chrome(settings.chrome_path)
     if chrome is None:
-        return 1, ("Chrome was not found. Install Google Chrome, or set CHROME_PATH in .env to "
+        return 1, ("Chrome was not found. Install Google Chrome, or set the Chrome program in Settings -> Agent "
+                   "Chrome to "
                    "chrome.exe.")
     profile = Path(settings.chrome_profile_dir)
     first_time = not profile.exists()
@@ -217,7 +218,8 @@ def status(settings: Any, *, tcp_probe: Callable[[str, int], bool]) -> dict[str,
     if running:
         out["message"] = f"Agent Chrome is open and connected (port {port})."
     elif not out["chrome_found"]:
-        out.update(problem="no_chrome", message="Chrome was not found. Install Google Chrome, or set CHROME_PATH.")
+        out.update(problem="no_chrome", message="Chrome was not found. Install Google Chrome, or set the Chrome program in "
+                   "Settings -> Agent Chrome.")
     elif profile.exists() and profile_in_use(profile):
         out["problem"], out["message"] = why_no_port(profile, port, exited=True)
     else:
@@ -266,7 +268,7 @@ def set_autostart(settings: Any, enable: bool, *, env: dict[str, str] | None = N
         return 0, "Start at sign-in was not set up."
     chrome = find_chrome(settings.chrome_path, env=env)
     if chrome is None:
-        return 1, "Chrome was not found. Set CHROME_PATH in .env to chrome.exe."
+        return 1, "Chrome was not found. Set the Chrome program in Settings -> Agent Chrome to chrome.exe."
     profile = Path(settings.chrome_profile_dir)
     profile.mkdir(parents=True, exist_ok=True)
     folder.mkdir(parents=True, exist_ok=True)

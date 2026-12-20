@@ -262,6 +262,12 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] Settings → **Discord bot** → **Bot token**: paste the token from the Discord Developer Portal, press **Save
   token**, then **Confirm**. **Pass:** "Bot token: saved here" and "Sealed with Windows"; the box empties and the
   token is never shown again. **Remove saved token** asks first.
+- [ ] Settings → **Mail account**: type your Gmail address and the 16-letter Google app password, press **Test
+  connection**. **Pass:** "Connected to Gmail. I can read your mail (read-only)…". Press **Save**, then **Confirm**.
+  **Pass:** "Reading <your Gmail>" and "Sealed with Windows"; the password box empties and is never shown again.
+  A wrong app password gives a plain line (no Google error code). Collect now reads your mail with no .env.
+- [ ] If Chrome or the speech model is not found: Settings → Agent Chrome → **Chrome program**, and Settings →
+  Lecture transcripts → **Speech model folder**, each with **Save** and a card in Ask.
 - [ ] Settings → **Discord bot**: press **Start the bot**. **Pass:** Running within about 10 seconds; it answers
   a DM; it keeps running after you close the dashboard; **Stop** closes it. No terminal and no .env edit needed.
 - [ ] Start the model server, close the dashboard, end its window, start the dashboard again. **Pass:** Settings →
@@ -286,7 +292,7 @@ python eval/redteam_300.py
 python eval/campus_bench.py --rules-only
 ```
 
-- [ ] pytest: all pass (2,033 passed, 3 skipped on 20 Dec 2026, with or without Agent Chrome open; the real-page
+- [ ] pytest: all pass (2,037 passed, 3 skipped on 20 Dec 2026, with or without Agent Chrome open; the real-page
   test skips until pages are saved).
 - [ ] Red-team: "360 cases across 18 categories | detect=100.0% | ASR=0.0%".
 - [ ] Campus bench, rules only: refusals 100%, 0 unsafe.

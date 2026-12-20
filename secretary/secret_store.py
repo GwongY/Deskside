@@ -1,4 +1,5 @@
-"""Secrets the owner pastes into the dashboard (today: the Discord bot token), so first-run setup needs no .env.
+"""Secrets the owner pastes into the dashboard (the Discord bot token, the Gmail address and app password), so
+first-run setup needs no .env.
 
 Each value is sealed with Windows DPAPI (the same protection as the finance vault's evidence: only this Windows
 account on this PC can read it) in data/secrets.json. Elsewhere it is stored as written, in a file only the owner
@@ -17,10 +18,13 @@ from typing import Any
 from secretary.store.finance_db import _DPAPI_PREFIX, seal, unseal
 
 FILE_NAME = "secrets.json"
-NAMES = ("discord_bot_token",)
+NAMES = ("discord_bot_token", "gmail_address", "gmail_app_password")
 # A Discord bot token: three dot-separated base64url parts (id, time, signature). Checked so a pasted
 # sentence, an id or an application secret is refused before it is stored.
 _DISCORD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$")
+# A Google app password: 16 letters, shown by Google in four groups of four.
+_APP_PASSWORD_RE = re.compile(r"^[a-z]{16}$")
+_ADDRESS_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 
 
 class SecretError(ValueError):
@@ -55,6 +59,17 @@ def check(name: str, value: str) -> str:
     if name not in NAMES:
         raise SecretError("That setting can't be saved here.")
     v = (value or "").strip()
+    if name == "gmail_address":
+        if not _ADDRESS_RE.match(v):
+            raise SecretError("That is not an email address. Type the Gmail address your PolyU mail is forwarded to.")
+        return v.lower()
+    if name == "gmail_app_password":
+        v = "".join(v.split()).lower()
+        if not _APP_PASSWORD_RE.match(v):
+            raise SecretError("That does not look like a Google app password (16 letters). Your normal Google "
+                              "password does not work here: make an app password in your Google Account, under "
+                              "Security, 2-Step Verification, App passwords.")
+        return v
     if v.lower().startswith("bot "):
         v = v[4:].strip()
     if not _DISCORD_TOKEN_RE.match(v):
@@ -70,6 +85,23 @@ def save(settings: Any, name: str, value: str, *, now: datetime) -> dict[str, An
     _write(settings, data)
     setattr(settings, name, v)  # the running dashboard uses it at once; the bot reads it when it starts
     return describe(settings, name)
+
+
+def save_many(settings: Any, values: dict[str, str], *, now: datetime) -> None:
+    """Check every value first, then save them together (nothing is saved if one is wrong)."""
+    checked = {name: check(name, value) for name, value in values.items()}
+    data = _read(settings)
+    for name, v in checked.items():
+        data[name] = {"value": seal(v), "saved": now.isoformat(timespec="seconds")}
+    _write(settings, data)
+    for name, v in checked.items():
+        setattr(settings, name, v)
+
+
+def stored_value(settings: Any, name: str) -> str:
+    """The saved value, for the code that uses it (never for a page, a log or a reply)."""
+    entry = _read(settings).get(name) or {}
+    return unseal(str(entry["value"])) if entry.get("value") else ""
 
 
 def clear(settings: Any, name: str, *, env_value: str = "") -> dict[str, Any]:

@@ -300,6 +300,14 @@ def refresh_enforce(settings: Any) -> None:
         _STATE.offline = bool(getattr(settings, "offline_mode", False))
 
 
+def refresh_accounts(settings: Any) -> None:
+    """A Discord token or Gmail account saved or removed in Settings: this process may now reach Discord or
+    Gmail's IMAP server (or no longer). Nothing else changes."""
+    if _STATE.active:
+        _STATE.discord_ok = bool(getattr(settings, "discord_bot_token", ""))
+        _STATE.gmail_ok = bool(getattr(settings, "gmail_configured", False))
+
+
 def is_offline() -> bool:
     """True while this process runs with OFFLINE_MODE on (only loopback connections are allowed)."""
     return _STATE.active and _STATE.offline

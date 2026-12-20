@@ -142,7 +142,7 @@ def test_transcribe_button_reports_missing_setup(tmp_path):
             break
         import time
         time.sleep(0.05)
-    assert not st["running"] and "NOTES_DIR" in st["message"]
+    assert not st["running"] and "notes folder" in st["message"]
     bad = client.post("/api/transcribe", json={"language": "xx"}, headers={"X-Secretary-Request": "1"})
     assert bad.status_code == 400
 
