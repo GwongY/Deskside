@@ -323,6 +323,12 @@ SPECS: tuple[Spec, ...] = (
          ("offline", "offline mode", "offline switch", "airplane mode", "no internet", "offline_mode", "離線"),
          safety=True, loosens=_bool_off,
          warn="With offline mode off, the assistant can reach Gmail, Discord, the scout and your sites again."),
+    Spec("polyu_sso_auto", "resume my PolyU sign-in automatically", "bool", "override",
+         ("resume my polyu sign-in automatically", "polyu sign-in resume", "polyu sso", "polyu login resume",
+          "auto polyu login", "resume polyu sign-in", "自動登入 polyu"),
+         safety=True, loosens=_bool_on,
+         warn="With this on, I press PolyU's Login button myself when the page has no password or code box and your "
+              "PolyU session is already open in Agent Chrome. I never type a password."),
     Spec("account_vaults", "account vaults", "bool", "override",
          ("account vaults", "account vault", "vaults", "per-account vaults", "encrypted vaults"),
          safety=True, loosens=_bool_off, restart=True,

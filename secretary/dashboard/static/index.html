@@ -336,12 +336,16 @@ html.flatview #switch, html.graphmode #switch { visibility: hidden; }
 .page-in { flex: 1; min-height: 0; padding: 30px 40px 36px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; border-radius: inherit; }
 .page-in > h1 { font-size: 32px; font-weight: 650; letter-spacing: -.01em; }
 .sec { margin-top: 30px; scroll-margin-top: 64px; }
-.sec-nav { position: sticky; top: 8px; z-index: 3; display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 8px 0 14px; padding: 12px 16px; border-radius: var(--r); background: var(--glass); border: 1px solid var(--line); -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
+.sec-nav { position: static; display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 8px 0 14px; padding: 12px 16px; border-radius: var(--r); background: var(--glass); border: 1px solid var(--line); -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%); box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
 html.frost .sec-nav { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--glass-strong); }
 .sec-nav .grp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sec-nav .grp-label { font-size: 16px; color: var(--text2); margin-right: 2px; }
 .sec-nav button { font-size: 16px; padding: 4px 12px; min-height: 36px; border-radius: var(--r); border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
 .sec-nav button:hover, .sec-nav button:focus-visible { border-color: var(--text2); background: var(--glass-strong); }
+/* The jump bar stays at the top of Settings (it never covers a section). Once it scrolls away, one solid button
+   brings it back; solid so no text shows through it. */
+.sec-top { position: fixed; right: 20px; bottom: 20px; z-index: 5; font-size: 16px; padding: 8px 16px; min-height: 40px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg); color: inherit; cursor: pointer; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.sec-top[hidden] { display: none; }
 .sec:first-of-type { margin-top: 22px; }
 .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; }
 .tscroll { overflow-x: auto; scrollbar-width: thin; }
@@ -2924,6 +2928,14 @@ function settingsNav(host) {
   });
   order.forEach(function (n) { if (groups[n].children.length > 1) nav.appendChild(groups[n]); });
   host.insertBefore(nav, host.firstChild);
+  var oldTop = host.querySelector('.sec-top'); if (oldTop) oldTop.remove();
+  var top = el('button', 'sec-top', 'Sections'); top.type = 'button'; top.hidden = true;
+  top.setAttribute('aria-label', 'Back to the list of Settings sections');
+  top.onclick = function () { nav.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = nav.querySelector('button'); if (f) f.focus({preventScroll: true}); };
+  host.appendChild(top);
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (es) { es.forEach(function (e) { top.hidden = e.isIntersecting; }); }).observe(nav);
+  }
 }
 
 function openSettingsSection(title) {  // jump to one Settings section by its heading (sections load async)
@@ -3031,6 +3043,16 @@ function loadAgentChrome(host) {
   body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
   settingPathRow(body, 'chrome_path', 'Chrome program (only if Chrome is not found)', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'chrome program');
+  /* PolyU's Login button when your PolyU session is already open: pressed by the agent, or a card each time */
+  var sso = el('div'); body.appendChild(sso);
+  settingValues().then(function (v) {
+    var on = String((v.polyu_sso_auto || {}).raw || 'true').toLowerCase() !== 'false';
+    var r = el('div', 'crow');
+    r.appendChild(el('span', null, 'Resume my PolyU sign-in automatically: ' + (on ? 'On. When a PolyU page shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing PolyU\u2019s Login.')));
+    var b = btn(on ? 'Turn off' : 'Turn on'); b.onclick = function () { openAsk('set resume my polyu sign-in automatically to ' + (on ? 'off' : 'on')); };
+    var bw = el('div', 'pd-btns'); bw.appendChild(b); r.appendChild(bw); sso.appendChild(r);
+    sso.appendChild(el('div', 'muted small', 'A page that asks for your password or a code always stops; you sign in yourself. Each press is in the activity log.'));
+  }).catch(function () {});
   var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], unknown: ['Can\u2019t tell yet', 'quiet'], not_open: ['Not open', 'quiet']};
   function render() {
     getJSON('/api/agent-chrome').then(function (d) {

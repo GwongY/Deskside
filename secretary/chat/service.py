@@ -1136,6 +1136,13 @@ _ON_SITE_RE = re.compile(r"\b(?:on|in|from|at|via|using)\s+(?:my\s+|the\s+)?(?:p
 _LOCAL_DATA_RE = re.compile(r"\b(?:due|deadlines?|mails?|emails?|inbox|announcements?)\b|截止|死線|電郵", re.IGNORECASE)
 _TASK_VERB_RE = re.compile(r"\b(?:find|recommend|suggest|search|look\s+for|list|show|check|get|read|browse|pick)\b|搵|推薦|睇",
                            re.IGNORECASE)
+# "show my timetable", "what's my class schedule", "我嘅課表": the class timetable, read from eStudent.
+_TIMETABLE_ASK_RE = re.compile(r"\btime\s*tables?\b|\bclass(?:es)?\s+schedules?\b|\bschedule\s+of\s+classes\b|"
+                               r"課表|時間表|上堂時間", re.IGNORECASE)
+# Not a read of the timetable: a clash check, a file, a date choice, an item, a pasted address or a change.
+_TIMETABLE_NOT_RE = re.compile(
+    r"\b(?:clash(?:es)?|conflicts?|ics|import|export|file|due|deadlines?|date|use|keep|trust|prefer|add|drop|swap|"
+    r"change|register|enrol|enroll)\b|https?://|#\d|撞|衝突|匯入|截止|日期|加入|退修", re.IGNORECASE)
 _WRITE_GOAL_RE = re.compile(
     r"\b(?:add|register|enrol|enroll|submit|swap|drop|withdraw|pay|apply|book|save|send|upload|cart|accept|"
     r"confirm|change|update|delete|remove|reserve)\b|加入|報名|提交|退修|付款|登記|預約|刪除",
@@ -1304,6 +1311,12 @@ class UnifiedChatService:
         portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
         if portal_goal is not None:
             return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
+        if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
+            # "show my timetable" / "我嘅課表": read it from eStudent, with or without the model (Bosco's Dec 21 run:
+            # the model sent it to "what I did"). Same limits as "open eStudent and ...": reads only.
+            tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
+            if tt is not None:
+                return IntentEnvelope(parsed=tt, reply_language=lang, confidence=1.0)
         named = await asyncio.to_thread(self._named_site_goal, user_text, lang)  # "open eStudent and ..."
         if named is not None:
             return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
@@ -1612,6 +1625,19 @@ class UnifiedChatService:
             screenshot_fn=lambda: page.screenshot(type="png"),
             vision_fn=(lambda g, png, u: ask_fara_vision(g, png, page_url=u, base_url=vision_url)) if vision_on else None,
         )
+        resumed = int(getattr(surface, "sso_resumed", 0) or 0)
+        if resumed:
+            # the agent pressed PolyU's password-less Login itself (Settings switch on): kept in the activity log
+            try:
+                conn = connect(self.db_path)
+                try:
+                    repo.audit(conn, "agent", "polyu_sso_resumed",
+                               {"site": ", ".join(allowed_hosts[:2]), "count": resumed,
+                                "password_page": bool(surface.signin_seen)}, now=self._now())
+                finally:
+                    conn.close()
+            except Exception:  # noqa: BLE001 - the read goes on even if the log line cannot be written
+                pass
         if surface.signin_seen and res.status not in ("done", "needs_approval"):
             res.status = "signed_out"
         if res.status in ("stuck", "max_steps", "error") and not vision_on:
@@ -1659,7 +1685,8 @@ class UnifiedChatService:
                 last_url = None
                 try:
                     # The guard (no form posts, no off-site moves) is on before the first page loads.
-                    surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger)
+                    surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
+                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                     surface.goto(target_url)
                     res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
                     last_url = str(getattr(page, "url", "") or "") or None
@@ -1899,7 +1926,8 @@ class UnifiedChatService:
                     return {"ok": False, "message": ("嗰個分頁已經閂咗，冇做任何嘢。" if zh else
                                                      "That tab is closed, so nothing was done.")}
                 page = pages[-1]
-                surface = PlaywrightBrowserSurface(page, allowed_hosts=step.allowed_hosts, extra_danger=extra_danger)
+                surface = PlaywrightBrowserSurface(page, allowed_hosts=step.allowed_hosts, extra_danger=extra_danger,
+                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                 outcome = execute_approved_action(surface, step.approval)
                 if outcome.status != "ok" and surface.signin_seen:
                     return {"ok": False, "message": (
@@ -1908,7 +1936,7 @@ class UnifiedChatService:
                         "Chrome (Settings -> Agent Chrome -> Open to sign in), then ask me again.")}
                 if outcome.status != "ok":
                     msg = {"stale": "The page changed since you approved, so I did not press it.",
-                           "blocked": "That step is blocked (T3), so I did not press it."}.get(
+                           "blocked": f"I stopped at that step ({outcome.message or 'it is blocked'})."}.get(
                         outcome.status, f"The step did not run ({outcome.message}).")
                     return {"ok": False, "message": msg}
                 res = self._drive_portal(page, surface, step.goal, step.allowed_hosts, max_steps=8)

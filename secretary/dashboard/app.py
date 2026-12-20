@@ -978,7 +978,7 @@ def create_dashboard_app(
 
     _SHOWN_SETTINGS = ("email_send_mode", "email_send_max_per_day", "outlook_send_account", "notes_dir",
                        "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model",
-                       "vision_model_file", "vision_mmproj_file", "chrome_path", "whisper_model_dir")
+                       "vision_model_file", "vision_mmproj_file", "chrome_path", "whisper_model_dir", "polyu_sso_auto")
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:

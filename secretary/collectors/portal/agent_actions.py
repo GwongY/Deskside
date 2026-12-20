@@ -635,11 +635,29 @@ def is_polyu_identity_host(host: str) -> bool:
                                                                                                 "idp", "auth"))
 
 
-def allow_sso_resume(obs: PageObservation) -> PageObservation:
+def is_polyu_sso_hop(host: str) -> bool:
+    """A host PolyU's sign-in resume may pass through: any polyu.edu.hk host, or one of PolyU's own sign-in hosts
+    (Microsoft's login page included). Used only inside an approved resume; nothing is ever typed there."""
+    from secretary.collectors.cdp import EXPIRED_HOSTS
+
+    host = (host or "").lower().rstrip(".")
+    return _polyu(host) or host in EXPIRED_HOSTS
+
+
+def is_signin_page_host(host: str) -> bool:
+    """A host whose page asks for a sign-in (PolyU's own or a known identity provider)."""
+    from secretary.collectors.cdp import EXPIRED_HOSTS, is_identity_host
+
+    host = (host or "").lower().rstrip(".")
+    return is_polyu_identity_host(host) or host in EXPIRED_HOSTS or is_identity_host(host)
+
+
+def allow_sso_resume(obs: PageObservation, *, auto: bool = False) -> PageObservation:
     """eStudent's Login button with a PolyU session already open signs the owner in without a password. On a PolyU
     page with no password, code or other sensitive box, a plain Login / Sign in / Continue control becomes T2 (an
-    approval card) instead of T3. A password or code box anywhere on the page keeps it T3; typing them never
-    happens. Sign-out stays T3."""
+    approval card) instead of T3, or T0 with `auto` (the owner's setting "resume my PolyU sign-in automatically":
+    the agent presses it itself during a read). A password or code box anywhere on the page keeps it T3; typing them
+    never happens. Sign-out stays T3."""
     from urllib.parse import urlsplit
 
     if obs.has_password or not _polyu(urlsplit(obs.url or "").hostname or ""):
@@ -652,7 +670,7 @@ def allow_sso_resume(obs: PageObservation) -> PageObservation:
         target = (urlsplit(c.url).hostname or "") if c.url else ""
         if (c.tier == "T3" and c.kind in ("button", "link") and _SSO_LABEL_RE.match(c.label or "")
                 and (not c.url or _polyu(target))):
-            c = replace(c, tier="T2", block_reason=SSO_REASON)
+            c = replace(c, tier="T0" if auto else "T2", block_reason=SSO_REASON)
             changed = True
         out.append(c)
     if not changed:
