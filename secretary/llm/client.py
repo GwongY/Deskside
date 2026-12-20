@@ -40,6 +40,14 @@ OFFLINE_TTL_S = 15.0
 LOCAL_CONNECT_TIMEOUT_S = 1.5  # a model server on this PC accepts in milliseconds; Windows waits ~2 s per refusal
 
 
+def model_unreachable(exc: BaseException) -> bool:
+    """True when a model call failed because the server is gone or broken (no answer, or a 5xx after the retry),
+    not because of a bad reply or a privacy refusal."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
 class LLMOutputError(RuntimeError):
     """The model's reply did not match the requested schema."""
 

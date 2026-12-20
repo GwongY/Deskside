@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import datetime
@@ -103,6 +104,44 @@ def missing(settings: Any, *, experts: bool) -> list[str]:
     return out
 
 
+# Lines llama-server writes when it stops working (Bosco's Dec 21 run: "CUDA error: shared object initialization
+# failed"). Each is fatal for that run, so the page offers Restart instead of waiting for a load that never ends.
+_CRASH_RE = re.compile(
+    r"CUDA error[^\r\n]*|cudaMalloc failed[^\r\n]*|out of memory|failed to allocate[^\r\n]*|"
+    r"error loading model[^\r\n]*|GGML_ASSERT[^\r\n]*|ggml_abort|segmentation fault|access violation",
+    re.IGNORECASE)
+
+
+def crash_reason(settings: Any, *, max_bytes: int = 64_000) -> str | None:
+    """Why the model server this dashboard started stopped working, in plain words, from what that run wrote to
+    data/model-server.log; None when it shows no crash (or the server was not started here)."""
+    state = _read_state(settings)
+    if not state:
+        return None
+    path = _state_path(settings).parent / LOG_NAME
+    try:
+        size = path.stat().st_size
+        start = int(state.get("log_offset") or 0)
+        start = 0 if start > size else start
+        with open(path, "rb") as f:
+            f.seek(max(start, size - max_bytes))
+            text = f.read().decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return None
+    hits = _CRASH_RE.findall(text)
+    if not hits:
+        return None
+    line = " ".join(hits[-1].split())[:60]
+    low = line.casefold()
+    if "memory" in low or "alloc" in low:
+        return f"it ran out of memory ({line})"
+    if "cuda" in low:
+        return f"the graphics card gave an error ({line})"
+    if "loading model" in low:
+        return f"it could not load the model file ({line})"
+    return f"it stopped with an error ({line})"
+
+
 def status(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_status,
            alive: Callable[[int], bool] = _alive) -> dict[str, Any]:
     st = probe(settings.llm_base_url)
@@ -117,6 +156,16 @@ def status(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_statu
            "can_start_experts": not missing(settings, experts=True),
            "missing_base": missing(settings, experts=False), "missing_experts": missing(settings, experts=True),
            "log": str(_state_path(settings).parent / LOG_NAME) if mine or state else None}
+    # Started here and never stopped with Stop, but gone, or its log shows a fatal error: it crashed.
+    reason = crash_reason(settings) if state else None
+    out["crashed"] = bool(state) and (reason is not None or (not mine and not out["up"] and not out["loading"]))
+    out["crash_reason"] = reason
+    out["can_restart"] = out["crashed"] and out["can_start_base"]
+    if out["crashed"]:
+        out["message"] = ("The model stopped" + (f": {reason}." if reason else " (its program closed).") +
+                          " Press Restart. If it happens again, close other programs that use the graphics card or "
+                          "a lot of memory first. Ask still works with keywords meanwhile.")
+        return out
     if out["up"]:
         names = ", ".join(out["models"]) or "a model"
         out["message"] = f"The model server is running ({names})."
@@ -148,6 +197,7 @@ def start(settings: Any, *, experts: bool, popen: Callable[..., Any] = subproces
     state_path = _state_path(settings)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     log = open(state_path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
+    log_offset = log.tell()  # a crash is looked for only in what this run writes
     try:
         try:  # its own process: a dashboard restart leaves the model loaded (Stop closes it)
             proc = popen(server_args(settings, experts=experts), stdin=subprocess.DEVNULL, stdout=log,
@@ -159,7 +209,8 @@ def start(settings: Any, *, experts: bool, popen: Callable[..., Any] = subproces
     finally:
         log.close()
     state_path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0), "experts": experts,
-                                      "started": datetime.now().astimezone().isoformat(timespec="seconds")}),
+                                      "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+                                      "log_offset": int(log_offset)}),
                           encoding="utf-8")
     which = "with the campus experts" if experts else "with the base model only"
     return 0, f"Starting the model server {which}. Loading takes up to a minute; this page updates by itself."
@@ -191,6 +242,22 @@ def stop(settings: Any, *, alive: Callable[[int], bool] = _alive,
         waited += 0.5
     _state_path(settings).unlink(missing_ok=True)
     return 0, "Stopped the model server."
+
+
+def restart(settings: Any, *, alive: Callable[[int], bool] = _alive, kill: Callable[[int], None] | None = None,
+            popen: Callable[..., Any] = subprocess.Popen,
+            probe: Callable[..., dict[str, Any]] = server_status, wait_s: float = 10.0,
+            sleep: Callable[[float], None] = time.sleep) -> tuple[int, str]:
+    """Restart button after a crash: close what is left of the server this dashboard started, then start it again
+    the same way (with or without the campus experts)."""
+    state = _read_state(settings)
+    if not state:
+        return 1, "This model server was not started from the dashboard. Start it with Start instead."
+    experts = bool(state.get("experts"))
+    code, msg = stop(settings, alive=alive, kill=kill, probe=probe, wait_s=wait_s, sleep=sleep)
+    if code:
+        return code, msg
+    return start(settings, experts=experts, popen=popen, probe=probe)
 
 
 # ---------------------------------------------------------------- the screen-reading helper (vision model)

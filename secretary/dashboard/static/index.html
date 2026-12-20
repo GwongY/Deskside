@@ -2027,11 +2027,15 @@ function modelNote() {  // once per offline spell: say plainly that answers use 
   if (Date.now() - modelChecked < 20000) return;
   modelChecked = Date.now();
   getJSON('/api/model-server').then(function (d) {
-    if (d.up) { modelNoted = false; return; }
+    if (d.up && !d.crashed) { modelNoted = false; return; }
     if (modelNoted) return;
     modelNoted = true;
-    var n = el('div', 'msg-bot hello seq', d.loading ? 'The local model is still loading, so for now I understand you by keywords only.' : 'The local model is offline, so I understand you by keywords only. ');
-    if (!d.loading) { var b = btn('Start it in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
+    var n = el('div', 'msg-bot hello seq', d.crashed ? ('The local model stopped' + (d.crash_reason ? ': ' + d.crash_reason : '') + '. Until it runs again I understand you by keywords only. ') : d.loading ? 'The local model is still loading, so for now I understand you by keywords only.' : 'The local model is offline, so I understand you by keywords only. ');
+    if (d.crashed && d.can_restart) {
+      var r = btn('Restart the model', 'primary');
+      r.onclick = function () { r.disabled = true; sendJSON('POST', '/api/model-server/restart', {}).then(function (x) { n.appendChild(el('div', 'muted small', x.message || '')); modelNoted = false; }); };
+      n.appendChild(r);
+    } else if (!d.loading) { var b = btn(d.crashed ? 'Open Settings, Model' : 'Start it in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
     add(n);
   }).catch(function () {});
 }
@@ -2952,21 +2956,23 @@ function fieldRow(body, label, value, ph) {
 function loadModelServer(host) {
   var s = sec(host, 'Model', 'On this PC'), body = el('div'); s.appendChild(body);
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  var btns = el('div', 'pd-btns'), base = btn('Start (base model)', 'primary'), exp = btn('Start with campus experts'), stop = btn('Stop'), chk = btn('Check again');
-  btns.appendChild(base); btns.appendChild(exp); btns.appendChild(stop); btns.appendChild(chk);
+  var btns = el('div', 'pd-btns'), base = btn('Start (base model)', 'primary'), exp = btn('Start with campus experts'), stop = btn('Stop'), chk = btn('Check again'), rst = btn('Restart', 'primary');
+  rst.hidden = true;
+  btns.appendChild(rst); btns.appendChild(base); btns.appendChild(exp); btns.appendChild(stop); btns.appendChild(chk);
   body.appendChild(line); body.appendChild(btns); body.appendChild(status);
   var files = el('div'); body.appendChild(files);
   var timer = null;
   function render() {
     getJSON('/api/model-server').then(function (d) {
       clear(line);
-      var tg = el('span', 'tag ' + (d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.up ? 'Running' : d.loading ? 'Starting' : 'Offline');
+      var tg = el('span', 'tag ' + (d.crashed ? 'notice' : d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.crashed ? 'Stopped' : d.up ? 'Running' : d.loading ? 'Starting' : 'Offline');
       var row = el('div', 'crow'); row.appendChild(el('span', null, d.message)); row.appendChild(tg); line.appendChild(row);
       if (d.adapters && d.adapters.length) line.appendChild(el('div', 'muted small', 'Expert files loaded: ' + d.adapters.map(function (a) { return a.id + ' = ' + a.file; }).join(', ') + '.'));
       base.disabled = !!d.up || !d.can_start_base; exp.disabled = !!d.up || !d.can_start_experts; stop.disabled = !d.started_here;
+      rst.hidden = !d.crashed; rst.disabled = !d.can_restart;
       var need = !d.up && !d.can_start_base ? d.missing_base : (!d.up && !d.can_start_experts ? d.missing_experts : []);
       if (need && need.length && !d.up) line.appendChild(el('div', 'warnline', 'To start it here, set ' + need.join(', ') + ' below.'));
-      if (d.loading || (d.started_here && !d.up)) { clearTimeout(timer); timer = setTimeout(render, 3000); }
+      if (!d.crashed && (d.loading || (d.started_here && !d.up))) { clearTimeout(timer); timer = setTimeout(render, 3000); }
     }).catch(function (e) { clear(line); loadError(line, e); });
   }
   function act(path, payload, b) {
@@ -2976,6 +2982,7 @@ function loadModelServer(host) {
   base.onclick = function () { act('/api/model-server/start', {experts: false}, base); };
   exp.onclick = function () { act('/api/model-server/start', {experts: true}, exp); };
   stop.onclick = function () { act('/api/model-server/stop', {}, stop); };
+  rst.onclick = function () { act('/api/model-server/restart', {}, rst); };
   chk.onclick = function () { status.textContent = ''; render(); };
   settingValues().then(function (v) {
     files.appendChild(el('div', 'muted small', 'Where the files are (full paths on this PC). Saving opens a card in Ask; nothing changes before you approve it.'));

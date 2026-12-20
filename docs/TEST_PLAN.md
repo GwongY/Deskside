@@ -302,6 +302,12 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] eStudent home with a **Login** button (no password box): ask to read eStudent. **Pass:** a card saying it signs you in with the
   PolyU session already open (no password typed); approve and it reads on. If PolyU then asks for a password, a **sign-in** card comes instead.
 
+- [ ] Ask `open learn.polyu.edu.hk and list my courses` (no https://), also with the model stopped. **Pass:** it
+  browses Blackboard.
+- [ ] If the model server stops with an error (for example "CUDA error" in data\model-server.log): Settings → Model
+  shows **Stopped** with the reason and a **Restart** button; Ask says "The local model stopped: …" with **Restart
+  the model**, not the general help text.
+
 ### Dev track
 
 ```
@@ -310,7 +316,7 @@ python eval/redteam_300.py
 python eval/campus_bench.py --rules-only
 ```
 
-- [ ] pytest: all pass (2,053 passed, 3 skipped on 20 Dec 2026, with or without Agent Chrome open; the real-page
+- [ ] pytest: all pass (2,073 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
   test skips until pages are saved).
 - [ ] Red-team: "360 cases across 18 categories | detect=100.0% | ASR=0.0%".
 - [ ] Campus bench, rules only: refusals 100%, 0 unsafe.

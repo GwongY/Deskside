@@ -380,7 +380,13 @@ WRONG_PASSWORD = "Wrong password, or the file was changed after it was made. Not
 PASSWORD_NEEDED = "This file is password-protected. Enter its password to restore it."
 
 
+LOW_MEMORY = ("This PC did not have enough free memory to protect the file with your password just now. "
+              "Close some programs and try again.")
+
+
 def _derive_key(password: str, salt: bytes) -> bytes:
+    """scrypt needs about 32 MB; with too little free memory OpenSSL fails (MemoryError or ValueError), which the
+    caller turns into a plain sentence instead of an error page."""
     return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P,
                           maxmem=SCRYPT_MAXMEM, dklen=32)
 
@@ -402,7 +408,11 @@ def encrypt_export(plain: bytes, password: str, *, categories: list[str], now: d
               "nonce": base64.b64encode(nonce).decode("ascii"), "categories": list(categories),
               "created_at": now.isoformat(timespec="seconds")}
     line = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ct = AESGCM(_derive_key(password, salt)).encrypt(nonce, plain, line)
+    try:
+        key = _derive_key(password, salt)
+    except (MemoryError, ValueError) as exc:
+        raise ExportError(LOW_MEMORY) from exc
+    ct = AESGCM(key).encrypt(nonce, plain, line)
     return line + b"\n" + base64.b64encode(ct)
 
 
@@ -450,7 +460,11 @@ def decrypt_export(file_bytes: bytes, password: str | None) -> bytes:
     if len(salt) != 16 or len(nonce) != 12 or len(ct) < 16:
         raise RestoreError("That encrypted file is damaged, so nothing was restored.")
     try:
-        return AESGCM(_derive_key(password, salt)).decrypt(nonce, ct, line)
+        key = _derive_key(password, salt)
+    except (MemoryError, ValueError) as exc:
+        raise RestoreError(LOW_MEMORY.replace("protect the file with", "open the file with")) from exc
+    try:
+        return AESGCM(key).decrypt(nonce, ct, line)
     except InvalidTag as exc:
         raise RestoreError(WRONG_PASSWORD) from exc
 

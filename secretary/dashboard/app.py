@@ -1197,6 +1197,20 @@ def create_dashboard_app(
             raise HTTPException(status_code=409, detail=msg)
         return {"ok": True, "message": msg}
 
+    @app.post("/api/model-server/restart", dependencies=[Depends(guard_mutation)])
+    async def api_model_server_restart() -> dict[str, Any]:
+        """Restart after a crash: stop what is left of the server started here, start it again the same way."""
+        _no_my_data_in_sandbox()
+        from secretary.llm import server as model_server
+
+        code, msg = await asyncio.to_thread(model_server.restart, settings)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        llm_obj = getattr(chat_service, "llm", None)
+        if hasattr(llm_obj, "mark_online"):
+            llm_obj.mark_online()
+        return {"ok": True, "message": msg}
+
     @app.post("/api/model-server/stop", dependencies=[Depends(guard_mutation)])
     async def api_model_server_stop() -> dict[str, Any]:
         _no_my_data_in_sandbox()
