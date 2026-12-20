@@ -139,6 +139,17 @@ def compute_observation_hash(url: str, controls: Iterable[InteractiveControl], t
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
+def compute_stable_signature(url: str, controls: Iterable[InteractiveControl]) -> str:
+    """What must not change for an approved step to still be safe on a single-page app that redraws: the page
+    address without its # part, and every control in order (kind, label, tier, link path). Text that ticks (a
+    clock, a counter) and session tokens in link queries are left out; a re-sorted list or a new button is not."""
+    parts = [(url or "").split("#", 1)[0]]
+    for c in controls:
+        link = (c.url or "").split("#", 1)[0].split("?", 1)[0]
+        parts.append(f"{c.kind}|{c.label}|{c.tier}|{link}|{c.frame_url or ''}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 def classify_control(
     *,
     kind: ControlKind,
@@ -584,6 +595,8 @@ class ApprovalRequest:
     point: tuple[int, int] | None = None
     occurrence: int = 0
     frame_url: str = ""
+    # compute_stable_signature of the page when the card was made: a redraw that keeps it is not a change
+    stable_sig: str = ""
 
 
 @dataclass(frozen=True)

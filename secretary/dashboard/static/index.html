@@ -1843,6 +1843,13 @@ var RENDER = {
   render_plan_card: planCard,
   render_help_card: helpCard,
   render_signin_card: signinCard,
+  render_settings_link: function (d) {  // "how do I ...?": a button that opens that Settings section
+    var c = card('Settings \u2192 ' + (d.section || ''));
+    var b = btn(d.button || 'Open Settings', 'primary');
+    b.onclick = function () { openSettingsSection(d.section || ''); };
+    var row = el('div', 'plan-btns'); row.appendChild(b); c.appendChild(row);
+    return c;
+  },
   render_finance_card: function (d) {
     var c = card('Finance, aggregates only'), p = d.panel || {};
     c.appendChild(el('div', p.configured ? 'muted' : 'muted', p.configured ? 'Vault configured, read-only.' : 'Not configured. ' + (p.reason || '')));
@@ -2880,6 +2887,17 @@ function settingsNav(host) {
   host.insertBefore(nav, host.firstChild);
 }
 
+function openSettingsSection(title) {  // jump to one Settings section by its heading (sections load async)
+  location.hash = '#settings'; route();
+  var tries = 0;
+  (function look() {
+    var host = $('p-settings'), hit = null;
+    if (host) Array.prototype.forEach.call(host.querySelectorAll('.sec h2'), function (h) { if (!hit && h.textContent === title) hit = h.parentNode.parentNode; });
+    if (hit) { hit.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = hit.querySelector('button, input, select'); if (f) f.focus({preventScroll: true}); return; }
+    if (++tries < 20) setTimeout(look, 150);
+  })();
+}
+
 function settingValues() { return getJSON('/api/setting-values').then(function (d) { return d.settings || {}; }); }
 function fieldRow(body, label, value, ph) {
   var r = el('div', 'pd-row'), i = el('input', 'field'); i.type = 'text'; i.value = value || ''; i.placeholder = ph || ''; i.setAttribute('aria-label', label);
@@ -2926,6 +2944,28 @@ function loadModelServer(host) {
     one('llm_model_file', 'Model file', 'C:\\AI\\models\\Nanbeige4.3-3B-Q4_K_M.gguf', 'model file');
     one('llm_lora_files', 'Expert files, in order', 'deadline-lora.gguf, triage-lora.gguf (full paths)', 'expert files');
     files.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
+    // the screen-reading helper (vision model): used only when a page's text is not enough
+    files.appendChild(el('h3', null, 'Screen-reading helper'));
+    var vline = el('div'), vstatus = el('div', 'pl-msg'); vstatus.setAttribute('role', 'status'); vstatus.setAttribute('aria-live', 'polite');
+    var vb = el('div', 'pd-btns'), vstart = btn('Start helper'), vstop = btn('Stop helper');
+    vb.appendChild(vstart); vb.appendChild(vstop); files.appendChild(vline); files.appendChild(vb); files.appendChild(vstatus);
+    var vtimer = null;
+    function vrender() {
+      getJSON('/api/vision-server').then(function (d) {
+        clear(vline);
+        var r = el('div', 'crow'); r.appendChild(el('span', null, d.message));
+        r.appendChild(el('span', 'tag ' + (d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.up ? 'Running' : d.loading ? 'Starting' : 'Off'));
+        vline.appendChild(r);
+        vstart.disabled = !!d.up || !d.can_start; vstop.disabled = !d.started_here;
+        if (!d.up && !d.can_start) vline.appendChild(el('div', 'warnline', 'To start it here, set ' + d.missing.join(', ') + ' below.'));
+        if (d.loading || (d.started_here && !d.up)) { clearTimeout(vtimer); vtimer = setTimeout(vrender, 3000); }
+      }).catch(function (e) { clear(vline); loadError(vline, e); });
+    }
+    vstart.onclick = function () { vstart.disabled = true; vstatus.textContent = 'Working...'; sendJSON('POST', '/api/vision-server/start', {}).then(function (x) { vstatus.textContent = x.message || ''; vrender(); }); };
+    vstop.onclick = function () { vstop.disabled = true; vstatus.textContent = 'Working...'; sendJSON('POST', '/api/vision-server/stop', {}).then(function (x) { vstatus.textContent = x.message || ''; vrender(); }); };
+    one('vision_model_file', 'Vision model file', 'C:\\AI\\models\\fara1.5-4b\\Fara1.5-4B-Q4_K_M.gguf', 'vision model file');
+    one('vision_mmproj_file', 'Vision projector file', 'C:\\AI\\models\\fara1.5-4b\\mmproj-Fara1.5-4B-f16.gguf', 'vision projector file');
+    vrender();
   }).catch(function () {});
   render();
 }
@@ -2938,7 +2978,7 @@ function loadAgentChrome(host) {
   btns.appendChild(start); btns.appendChild(restart); btns.appendChild(chk);
   body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for your school sites. You sign in there yourself; the agent never types a password.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
-  var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], not_open: ['Not open', 'quiet']};
+  var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], unknown: ['Can\u2019t tell yet', 'quiet'], not_open: ['Not open', 'quiet']};
   function render() {
     getJSON('/api/agent-chrome').then(function (d) {
       clear(line); clear(sites);
@@ -2959,7 +2999,7 @@ function loadAgentChrome(host) {
         }
         r.appendChild(bt); sites.appendChild(r);
       });
-      if (d.running && (d.sites || []).length) sites.appendChild(el('div', 'muted small', 'Judged from the open tabs only. After you sign in, press Check again.'));
+      if (d.running && (d.sites || []).length) sites.appendChild(el('div', 'muted small', 'Read from the open tabs (nothing is clicked): signed in means the page shows a way to sign out. After you sign in, press Check again.'));
     }).catch(function (e) { clear(line); loadError(line, e); });
   }
   start.onclick = function () {

@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from secretary import (corrections, explain, lessons, logs_view, mydata, recipe_admin, requestlog, settings_edit,
                        site_admin, timeline, undo)
 from secretary.chat.admin_intents import (
+    TAB_PRESET,
     ADMIN_CARD_INTENTS,
     ADMIN_CHANGE_INTENTS,
     MODEL_CHANGE_REFUSAL,
@@ -65,6 +66,7 @@ from secretary.chat.intents import (
     RunPortalGoalIntent,
     ShowBrowserStepIntent,
     SignInHandbackIntent,
+    SettingsGuideIntent,
     SaveRecipeIntent,
     ShowGradesIntent,
     ShowLogsIntent,
@@ -118,6 +120,7 @@ from secretary.chat.intents import (
     detect_personal_detail_statement,
     detect_browser_step_request,
     detect_signin_handback,
+    detect_settings_guide,
     detect_portal_goal,
     detect_resolve_conflict,
     detect_save_contact,
@@ -806,7 +809,16 @@ def _portal_findings(extracted: dict[str, Any], *, zh: bool) -> str:
                      f" {sec.get('venue', '')}".rstrip())
     rows = extracted.get("table_rows") or []
     if rows and not secs and not gpa:
-        lines.append(f"- 讀到 {len(rows)} 行表格資料" if zh else f"- Read {len(rows)} table rows")
+        lines.append(f"- 讀到 {len(rows)} 行表格資料：" if zh else f"- Read {len(rows)} table rows:")
+        for row in rows[:10]:  # the page's own cells, shortened; the full table stays in the tab
+            if isinstance(row, dict):
+                cells = [f"{str(k)[:20]}: {str(v)[:40]}" for k, v in list(row.items())[:5] if str(v).strip()]
+            else:
+                cells = [str(c)[:40] for c in list(row)[:5] if str(c).strip()]
+            if cells:
+                lines.append("  " + " | ".join(cells))
+        if len(rows) > 10:
+            lines.append("  ..." )
     if not lines:
         return ""
     return ("讀到：\n" if zh else "What I read:\n") + "\n".join(lines)
@@ -939,6 +951,8 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
     note = _portal_model_note(res.answer, res.suspicious)
     if res.status == "done":
         head = f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps)."
+        if "read_finished" in (res.reason or ""):
+            head = "讀完咗頁面資料。" if zh else "I read the page data."
         return "\n".join(x for x in (head, found, note) if x)
     if res.status == "unverified":
         head = (f"視覺模型話做完，但頁面冇資料證明，請自己核對（{steps_n} 步）。" if zh else
@@ -967,9 +981,44 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
                 "You need to sign in first (login is T3, so I never type it). I paused at the sign-in page.")
     if res.status == "blocked":
         return f"已攔截 T3／受保護操作：{res.reason}" if zh else f"Blocked a protected/T3 action: {res.reason}"
-    tail = (f"未完成（status={res.status}，{steps_n} 步）：{res.reason}" if zh else
-            f"Did not finish (status={res.status}, {steps_n} steps): {res.reason}")
-    return "\n".join(x for x in (tail, found) if x)
+    why = {"stuck": ("我搵唔到下一步" if zh else "I could not find the next step"),
+           "max_steps": ("步數用晒" if zh else "I used up the steps for one run"),
+           "error": ("頁面出錯" if zh else "the page gave an error")}.get(res.status, res.status)
+    tail = (f"未完成（{why}，{steps_n} 步）。" if zh else f"Did not finish ({why}, {steps_n} steps).")
+    return "\n".join(x for x in (tail, found, _portal_help_line(res.reason, zh=zh)) if x)
+
+
+_NAMED_GOAL_RE = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|go\s+to|check|look\s+(?:at|in)|use|browse)\s+"
+    r"(?:my\s+|the\s+)?(?P<site>[\w@.\- ]{2,40}?)\s*(?:,\s*|\s+)(?:and|to|then)\s+(?P<goal>.{3,300}?)\s*[.!?]*\s*$",
+    re.IGNORECASE)
+_WRITE_GOAL_RE = re.compile(
+    r"\b(?:add|register|enrol|enroll|submit|swap|drop|withdraw|pay|apply|book|save|send|upload|cart|accept|"
+    r"confirm|change|update|delete|remove|reserve)\b|加入|報名|提交|退修|付款|登記|預約|刪除",
+    re.IGNORECASE)
+
+
+def _finish_read(res: Any, goal: str) -> Any:
+    """A read goal ("show my timetable") whose page data was read is finished, even if the agent then found
+    nothing more to press: the table is the answer. A goal that changes something is never finished this way."""
+    if res.status in ("stuck", "max_steps", "error") and res.extracted and not _WRITE_GOAL_RE.search(goal or ""):
+        res.status = "done"
+        res.reason = (res.reason + "; " if res.reason else "") + "read_finished"
+    return res
+
+
+def _portal_help_line(reason: str, *, zh: bool) -> str:
+    """A plain line for why the browser agent could not go further (never an exception name alone)."""
+    r = reason or ""
+    if "vision_off" in r:
+        return ("睇畫面嘅助手（vision model）未開，所以我只可以讀頁面文字。喺 Settings → Model → Screen-reading helper 開佢再試。"
+                if zh else
+                "The screen-reading helper (vision model) is off, so I could only use the page's text. Start it in "
+                "Settings → Model → Screen-reading helper, then ask again.")
+    if "vision_fallback_error" in r:
+        return ("睇畫面嘅助手冇回應。喺 Settings → Model 睇吓佢係咪 Running。" if zh else
+                "The screen-reading helper did not answer. Check that it shows Running in Settings → Model.")
+    return ""
 
 
 def _portal_model_note(answer: str, suspicious: int) -> str:
@@ -1068,8 +1117,13 @@ class UnifiedChatService:
         choice = detect_resolve_conflict(user_text)  # "use the email date": the owner's words, never the model's
         if choice is not None:
             return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
+        guide = detect_settings_guide(user_text)  # "how do I turn on email sending?": the Settings section, a button
+        if guide is not None:
+            return IntentEnvelope(parsed=guide, reply_language=guide.reply_language, confidence=1.0)
         admin = detect_admin_request(user_text, await asyncio.to_thread(self._site_names))
         if admin is not None:  # settings, logs, grades, sites: the owner's own words, never the model's
+            if isinstance(admin, AddSiteIntent) and admin.preset == TAB_PRESET:
+                admin = await asyncio.to_thread(self._tab_add, admin, lang)  # the page open in Agent Chrome: a card
             if (isinstance(admin, AddSiteIntent) and admin.url and not admin.preset and not admin.hosts
                     and await asyncio.to_thread(self._typed_add_ok, admin, user_text)):
                 # the owner typed the exact address and nothing else would be opened: no card (site_admin.py)
@@ -1097,6 +1151,9 @@ class UnifiedChatService:
         portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
         if portal_goal is not None:
             return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
+        named = await asyncio.to_thread(self._named_site_goal, user_text, lang)  # "open eStudent and ..."
+        if named is not None:
+            return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
         if isinstance(envelope.parsed, ADMIN_CHANGE_INTENTS):
             # a settings or site change the code did not read from the owner's own words: never staged
@@ -1288,7 +1345,20 @@ class UnifiedChatService:
         repo.ensure_default_sites(conn, now=now)
         return tuple(dict.fromkeys(h for s in repo.list_sites(conn) if s.enabled for h in s.allowed_hosts if h))
 
+    def _vision_ready(self) -> bool:
+        """Is the screen-reading helper answering on this PC? Asked once per browser run (about a second at most),
+        so a helper that is off is skipped with a plain reason instead of a network error."""
+        from secretary.llm.client import server_status
+
+        try:
+            return bool(server_status(getattr(self.settings, "vision_base_url", "http://127.0.0.1:8092/v1"),
+                                      timeout_s=1.0).get("up"))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _drive_portal(self, page, surface, goal: str, allowed_hosts: tuple[str, ...], *, max_steps: int = 12):  # noqa: ANN001
+        vision_url = getattr(self.settings, "vision_base_url", "http://127.0.0.1:8092/v1")
+        vision_on = self._vision_ready()
         res = run_hybrid_goal(
             goal,
             surface=surface,
@@ -1296,11 +1366,13 @@ class UnifiedChatService:
             llm=self.llm,
             max_steps=max_steps,
             screenshot_fn=lambda: page.screenshot(type="png"),
-            vision_fn=lambda g, png, u: ask_fara_vision(g, png, page_url=u),
+            vision_fn=(lambda g, png, u: ask_fara_vision(g, png, page_url=u, base_url=vision_url)) if vision_on else None,
         )
         if surface.signin_seen and res.status not in ("done", "needs_approval"):
             res.status = "signed_out"
-        return res
+        if res.status in ("stuck", "max_steps", "error") and not vision_on:
+            res.reason = (res.reason + "; " if res.reason else "") + "vision_off"
+        return _finish_read(res, goal)
 
     def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent,
                          now: datetime) -> tuple[str, dict[str, Any] | None]:
@@ -1459,6 +1531,10 @@ class UnifiedChatService:
             tabs = cdp_mod.open_tabs(self.settings.chrome_cdp_url)
         except cdp_mod.CDPConnectionError:
             return "no_chrome"
+        try:  # read the pages themselves (never clicked): a Login button alone is not signed in
+            tabs = cdp_mod.tabs_with_pages(self.settings.chrome_cdp_url, (*p.site_hosts, *p.signin_hosts))
+        except Exception:  # noqa: BLE001 - keep the address-and-title view
+            pass
         fake = Site(id=None, name=p.site_name, start_url=p.start_url or "https://invalid/", kind="other",
                     allowed_hosts=p.site_hosts, signin_hosts=p.signin_hosts)
         states = cdp_mod.site_signin_states([fake], tabs)
@@ -1516,10 +1592,14 @@ class UnifiedChatService:
                                      "sign_in")
         note = {"no_chrome": "Agent Chrome is not open, so I can't see the sign-in.",
                 "not_open": f"I can't see a {p.site_name} tab in Agent Chrome.",
+                "unknown": f"I can't tell yet: the {p.site_name} page shows no Sign out. Open the page you use "
+                           "after signing in, then reply \"done\" again.",
                 }.get(state, f"You still look signed out of {p.site_name}: the tab is on the sign-in page.")
         if zh:
             note = {"no_chrome": "Agent Chrome 未開，我睇唔到你登入咗未。",
-                    "not_open": f"Agent Chrome 冇 {p.site_name} 嘅分頁。"}.get(state, "我仲見到登入頁，即係未登入好。")
+                    "not_open": f"Agent Chrome 冇 {p.site_name} 嘅分頁。",
+                    "unknown": f"我未分到：{p.site_name} 個頁面冇「登出」。打開你登入後用嘅頁面，再回覆「登入咗」。"
+                    }.get(state, "我仲見到登入頁，即係未登入好。")
         return IntentExecutionResult(summary_text=note + "\n" + signin_text(p), card_tool_name="render_signin_card",
                                      card_payload=signin_card(p, note=note))
 
@@ -1606,6 +1686,61 @@ class UnifiedChatService:
                                        extra_danger=danger_words_from(self.settings.portal_danger_words))["message"]
         except SiteError as exc:
             return str(exc)
+
+    def _named_site_goal(self, text: str, lang: str) -> IntentUnion | None:
+        """"open PolyU eStudent and recommend a course to add to my cart": a browse task on one of the owner's
+        own sites, named instead of pasted. It runs from that site's start page with the same limits as a pasted
+        address (reads by itself, changes wait for a card, T3 never)."""
+        m = _NAMED_GOAL_RE.match(text or "")
+        if not m:
+            return None
+        raw_name, goal = m.group("site").strip(" ,"), m.group("goal").strip()
+        if len(goal) < 3:
+            return None
+        from secretary.collectors import sites as site_profiles
+
+        conn = connect(self.db_path)
+        try:
+            repo.ensure_default_sites(conn, now=self._now())
+            key = " ".join(raw_name.casefold().replace("polyu", " ").replace("my ", " ").split())
+            site = next((x for x in repo.list_sites(conn) if x.enabled and x.name.casefold() in
+                         (key, raw_name.casefold())), None)
+            if site is None:
+                portal = site_profiles.polyu_portal(raw_name)
+                if portal is not None:
+                    site = next((x for x in repo.list_sites(conn) if x.enabled and
+                                 site_profiles.host_of(x.start_url) == site_profiles.host_of(portal["start_url"])), None)
+                    if site is None:
+                        return GeneralHelpIntent(reply_language=lang, clarification_prompt=(
+                            f"{portal['label']} 未喺你嘅 Sites。講「add my PolyU {portal['label']}」，批准張卡，再叫我。"
+                            if lang == "zh-HK" else
+                            f"{portal['label']} is not in your Sites yet. Say \"add my PolyU {portal['label']}\", "
+                            "approve the card, then ask me again."))
+        finally:
+            conn.close()
+        if site is None:
+            return None
+        return RunPortalGoalIntent(url=site.start_url, goal=f"{goal} (on {site.name})"[:400], reply_language=lang)
+
+    def _tab_add(self, intent: AddSiteIntent, lang: str) -> IntentUnion:
+        """"add this tab as eStudent": the address of the page the owner opened in Agent Chrome. The owner did
+        not type it, so it is always shown on a card first."""
+        from secretary.collectors import cdp as cdp_mod
+
+        zh = lang == "zh-HK"
+        try:
+            tabs = cdp_mod.open_tabs(self.settings.chrome_cdp_url)
+        except cdp_mod.CDPConnectionError:
+            return GeneralHelpIntent(reply_language=lang, clarification_prompt=(
+                "Agent Chrome 未開。喺 Settings → Agent Chrome 開佢，打開個頁，再講一次。" if zh else
+                "Agent Chrome is not open. Start it in Settings → Agent Chrome, open the page, then say it again."))
+        pages = [t for t in tabs if t["url"].startswith("https://")
+                 and not cdp_mod.is_identity_host((read_url(t["url"])[1] or "").lower())]
+        if not pages:
+            return GeneralHelpIntent(reply_language=lang, clarification_prompt=(
+                "Agent Chrome 冇開住任何 https 網頁。" if zh else
+                "No https page is open in Agent Chrome. Open the site's page there first."))
+        return AddSiteIntent(name=intent.name, url=pages[0]["url"][:500])  # Chrome lists the newest tab first
 
     def _typed_add_ok(self, intent: AddSiteIntent, user_text: str) -> bool:
         conn = connect(self.db_path)
@@ -2403,6 +2538,16 @@ class UnifiedChatService:
                 return dc_replace(self._text_result(text, "portal_goal"), offer=offer)
             if isinstance(intent_obj, SignInHandbackIntent):
                 return self._signin_handback(conn, intent_obj, now)
+            if isinstance(intent_obj, SettingsGuideIntent):
+                g = intent_obj
+                zh = g.reply_language == "zh-HK"
+                text = (f"喺 dashboard：Settings → {g.section}。{g.how}" if zh else
+                        f"In the dashboard: Settings → {g.section}. {g.how}")
+                if g.say:
+                    text += (f" 或者喺呢度講：「{g.say}」。" if zh else f" Or say here: \"{g.say}\".")
+                return IntentExecutionResult(summary_text=text, card_tool_name="render_settings_link",
+                                             card_payload={"section": g.section, "message": text,
+                                                           "button": f"Open Settings → {g.section}"})
 
             if isinstance(intent_obj, ShowBrowserStepIntent):
                 zh = intent_obj.reply_language == "zh-HK"

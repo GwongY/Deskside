@@ -72,17 +72,20 @@ def list_text(conn: sqlite3.Connection, tz: Any) -> str:
 def plan_add(conn: sqlite3.Connection, *, name: str | None, url: str | None, preset_code: str | None,
              extra_hosts: list[str] | tuple[str, ...] = ()) -> Site:
     kind = None
+    signin: tuple[str, ...] = ()
     if preset_code:
         p = site_profiles.preset(preset_code)
         if p is None:
             raise SiteError("I don't know that preset. Give the site's https address instead.")
         url, kind, name = url or p["start_url"], p["kind"], name or p["label"]
+        signin = tuple(p.get("signin_hosts") or ())
     if not url:
         raise SiteError("Give the site's https address, for example \"add my eStudent https://...\".")
     clean_url = site_profiles.clean_start_url(url)
     if not name:
         name = site_profiles.host_of(clean_url).split(".")[0].capitalize() or "Site"
-    site = site_profiles.new_site(name=name, start_url=clean_url, kind=kind, allowed_hosts=extra_hosts)
+    site = site_profiles.new_site(name=name, start_url=clean_url, kind=kind, allowed_hosts=extra_hosts,
+                                  signin_hosts=signin)
     if repo.get_site_by_name(conn, site.name) is not None:
         raise SiteError(f"A site called {site.name} already exists. Give the new one another name.")
     return site

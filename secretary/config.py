@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     llama_server_bin: str = ""
     llm_model_file: str = ""
     llm_lora_files: str = ""
+    # The screen-reading helper (vision model, e.g. Fara1.5-4B) the browser agent asks when a page's text is not
+    # enough. Its own llama-server on this PC; Settings -> Model starts it from these two files.
+    vision_base_url: str = "http://127.0.0.1:8092/v1"
+    vision_model_file: str = ""
+    vision_mmproj_file: str = ""
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

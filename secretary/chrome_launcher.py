@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from secretary.procutil import NO_WINDOW
+from secretary.procutil import NO_WINDOW, detached_kwargs
 
 AUTOSTART_NAME = "Campus Secretary Chrome.cmd"
 
@@ -149,6 +149,17 @@ def why_no_port(profile: Path, port: int, *, exited: bool) -> tuple[str, str]:
                     "and check again.")
 
 
+def _spawn_detached(popen: Callable[..., Any], args: list[str]) -> Any:
+    """Start Agent Chrome on its own, so closing or restarting the dashboard leaves it open and signed in.
+    Some launchers keep their children in a job that may not be left: then it starts inside it."""
+    try:
+        return popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, **detached_kwargs())
+    except OSError:
+        return popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, **detached_kwargs(breakaway=False))
+
+
 def launch(settings: Any, *, tcp_probe: Callable[[str, int], bool],
            popen: Callable[..., Any] = subprocess.Popen, wait_s: float = 12.0,
            sleep: Callable[[float], None] = time.sleep,
@@ -175,8 +186,7 @@ def launch(settings: Any, *, tcp_probe: Callable[[str, int], bool],
                 (profile / stale).unlink()
             except OSError:
                 pass
-    proc = popen(chrome_args(chrome, profile, port), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                 stderr=subprocess.DEVNULL, close_fds=True, **NO_WINDOW)
+    proc = _spawn_detached(popen, chrome_args(chrome, profile, port))
     waited, exited = 0.0, False
     while not tcp_probe("127.0.0.1", port):
         if waited >= wait_s:
