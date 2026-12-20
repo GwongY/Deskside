@@ -1625,6 +1625,19 @@ class UnifiedChatService:
             screenshot_fn=lambda: page.screenshot(type="png"),
             vision_fn=(lambda g, png, u: ask_fara_vision(g, png, page_url=u, base_url=vision_url)) if vision_on else None,
         )
+        resumed = int(getattr(surface, "sso_resumed", 0) or 0)
+        if resumed:
+            # the agent pressed PolyU's password-less Login itself (Settings switch on): kept in the activity log
+            try:
+                conn = connect(self.db_path)
+                try:
+                    repo.audit(conn, "agent", "polyu_sso_resumed",
+                               {"site": ", ".join(allowed_hosts[:2]), "count": resumed,
+                                "password_page": bool(surface.signin_seen)}, now=self._now())
+                finally:
+                    conn.close()
+            except Exception:  # noqa: BLE001 - the read goes on even if the log line cannot be written
+                pass
         if surface.signin_seen and res.status not in ("done", "needs_approval"):
             res.status = "signed_out"
         if res.status in ("stuck", "max_steps", "error") and not vision_on:
@@ -1672,7 +1685,8 @@ class UnifiedChatService:
                 last_url = None
                 try:
                     # The guard (no form posts, no off-site moves) is on before the first page loads.
-                    surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger)
+                    surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
+                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                     surface.goto(target_url)
                     res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
                     last_url = str(getattr(page, "url", "") or "") or None
@@ -1912,7 +1926,8 @@ class UnifiedChatService:
                     return {"ok": False, "message": ("嗰個分頁已經閂咗，冇做任何嘢。" if zh else
                                                      "That tab is closed, so nothing was done.")}
                 page = pages[-1]
-                surface = PlaywrightBrowserSurface(page, allowed_hosts=step.allowed_hosts, extra_danger=extra_danger)
+                surface = PlaywrightBrowserSurface(page, allowed_hosts=step.allowed_hosts, extra_danger=extra_danger,
+                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                 outcome = execute_approved_action(surface, step.approval)
                 if outcome.status != "ok" and surface.signin_seen:
                     return {"ok": False, "message": (

@@ -248,3 +248,69 @@ def test_sso_hops_are_only_allowed_inside_the_approved_click():
     surf._guard(_Route(page.log, "https://id.polyu.edu.hk/x"), _Req("GET", "https://id.polyu.edu.hk/x",
                                                                      frame=page.main_frame))
     assert page.log == [("abort", "https://id.polyu.edu.hk/x")]
+
+
+# ---------------------------------------------------------------- Bosco, Dec 21: Login needs no approval during a read
+
+def test_auto_resume_presses_login_itself_during_a_read():
+    from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+
+    hops = [("GET", "https://id.polyu.edu.hk/saml/start"), ("GET", "https://login.microsoftonline.com/polyu/saml2"),
+            ("POST", "https://www38.polyu.edu.hk/eStudent/saml/acs")]
+    page = _SsoPage(hops, end="https://www38.polyu.edu.hk/eStudent/secure/home")
+    surf = PlaywrightBrowserSurface(page, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=True)
+    obs = surf.observe()
+    login = next(c for c in obs.controls if c.label == "Login")
+    assert login.tier == "T0"
+    out = execute_action(surf, obs, AgentAction(kind="click", target=login.n), expected_hash=obs.snapshot_hash)
+    assert out.status == "ok" and out.approval_request is None and surf.sso_resumed == 1
+    assert [a for a, _ in page.log] == ["continue"] * 3
+
+
+def test_auto_resume_never_touches_a_password_page_or_other_sites():
+    from secretary.collectors.portal.browser_surface import ActionRefused, PlaywrightBrowserSurface
+
+    form = _SsoPage([], end=ESTUDENT)
+    form.html = '<form><input name="u"><input type="password" name="p"><button>Login</button></form>'
+    obs = PlaywrightBrowserSurface(form, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=True).observe()
+    assert next(c for c in obs.controls if c.label == "Login").tier == "T3"  # a password box: always yours
+    shop = allow_sso_resume(observe_html("https://shop.example.com/", "<button>Login</button>"), auto=True)
+    assert next(c for c in shop.controls if c.label == "Login").tier == "T3"
+    out = allow_sso_resume(observe_html(ESTUDENT, "<button>Logout</button>"), auto=True)
+    assert next(c for c in out.controls if c.label == "Logout").tier == "T3"
+    pw = _SsoPage([("GET", "https://login.microsoftonline.com/x")], end="https://login.microsoftonline.com/x",
+                  end_html='<input type="password" name="passwd">')
+    surf = PlaywrightBrowserSurface(pw, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=True)
+    login = next(c for c in surf.observe().controls if c.label == "Login")
+    with pytest.raises(ActionRefused):
+        surf.click(login)
+    assert surf.signin_seen  # the sign-in card comes next; nothing was typed
+
+
+def test_switch_off_brings_the_card_back():
+    from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+
+    page = _SsoPage([], end=ESTUDENT)
+    surf = PlaywrightBrowserSurface(page, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=False)
+    obs = surf.observe()
+    login = next(c for c in obs.controls if c.label == "Login")
+    out = execute_action(surf, obs, AgentAction(kind="click", target=login.n), expected_hash=obs.snapshot_hash)
+    assert out.status == "needs_approval" and page.clicks == 0
+
+
+def test_setting_and_activity_log(tmp_path):
+    from secretary import settings_edit, timeline
+    from secretary.store import repo
+
+    assert Settings(_env_file=None).polyu_sso_auto is True
+    spec = settings_edit._BY_KEY["polyu_sso_auto"]
+    assert spec.parse("off") is False and spec.safety and spec.loosens(False, True)
+    conn = connect(tmp_path / "s.db")
+    now = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+    repo.audit(conn, "agent", "polyu_sso_resumed", {"site": "www38.polyu.edu.hk", "count": 1,
+                                                     "password_page": False}, now=now)
+    conn.commit()
+    lines = [e.text for e in timeline.timeline_events(conn, timezone.utc, now=now, days=1)]
+    assert any("pressed PolyU's Login to resume your sign-in on www38.polyu.edu.hk" in x for x in lines)
+    html = STATIC.read_text(encoding="utf-8")
+    assert "Resume my PolyU sign-in automatically" in html and "set resume my polyu sign-in automatically to" in html

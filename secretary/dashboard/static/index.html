@@ -3043,6 +3043,16 @@ function loadAgentChrome(host) {
   body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
   settingPathRow(body, 'chrome_path', 'Chrome program (only if Chrome is not found)', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'chrome program');
+  /* PolyU's Login button when your PolyU session is already open: pressed by the agent, or a card each time */
+  var sso = el('div'); body.appendChild(sso);
+  settingValues().then(function (v) {
+    var on = String((v.polyu_sso_auto || {}).raw || 'true').toLowerCase() !== 'false';
+    var r = el('div', 'crow');
+    r.appendChild(el('span', null, 'Resume my PolyU sign-in automatically: ' + (on ? 'On. When a PolyU page shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing PolyU\u2019s Login.')));
+    var b = btn(on ? 'Turn off' : 'Turn on'); b.onclick = function () { openAsk('set resume my polyu sign-in automatically to ' + (on ? 'off' : 'on')); };
+    var bw = el('div', 'pd-btns'); bw.appendChild(b); r.appendChild(bw); sso.appendChild(r);
+    sso.appendChild(el('div', 'muted small', 'A page that asks for your password or a code always stops; you sign in yourself. Each press is in the activity log.'));
+  }).catch(function () {});
   var STATE = {signed_in: ['Signed in', 'ok'], signed_out: ['Needs you to sign in', 'notice'], signing_in: ['On the sign-in page', 'notice'], unknown: ['Can\u2019t tell yet', 'quiet'], not_open: ['Not open', 'quiet']};
   function render() {
     getJSON('/api/agent-chrome').then(function (d) {

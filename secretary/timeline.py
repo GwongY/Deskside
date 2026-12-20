@@ -165,6 +165,10 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
         elif ev in ("gmail_error", "cdp_error"):
             what = "your mail" if ev == "gmail_error" else "your course pages"
             out.append(_mk(ts, "agent", ev, "Agent could not read " + what + " ({err})", err=d.get("error", "error")))
+        elif ev == "polyu_sso_resumed":
+            out.append(_mk(ts, "agent", ev, "Agent pressed PolyU's Login to resume your sign-in on {site}" +
+                           (" (PolyU then asked for your password, so it stopped)" if d.get("password_page") else ""),
+                           site=d.get("site", "a PolyU site")))
         elif ev == "session_expired":
             out.append(_mk(ts, "agent", ev, "Agent needs you to sign in again to {src}", src=d.get("source", "a course site")))
         elif ev == "extract_error":

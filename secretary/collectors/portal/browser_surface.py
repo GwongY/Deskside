@@ -83,8 +83,11 @@ class PlaywrightBrowserSurface:
         allowed_hosts: Iterable[str],
         extra_danger: Iterable[str] = (),
         timeout_ms: int = 15_000,
+        sso_auto: bool = False,
     ) -> None:
         self._page = page
+        self._sso_auto = bool(sso_auto)  # press PolyU's password-less Login by itself (Settings switch)
+        self.sso_resumed = 0  # how many times it did, for the activity log
         self._allowed = tuple(h for h in allowed_hosts if h)
         self._extra_danger = tuple(extra_danger)
         self._timeout_ms = int(timeout_ms)
@@ -291,7 +294,7 @@ class PlaywrightBrowserSurface:
         self._assert_host(url)
         html = self._page.content()
         return allow_sso_resume(observe_parts(url, html, frames=self._frames(), aria=self._aria(),
-                                              extra_danger=self._extra_danger))
+                                              extra_danger=self._extra_danger), auto=self._sso_auto)
 
     def _root(self, frame_url: str):
         if not frame_url:
@@ -383,14 +386,15 @@ class PlaywrightBrowserSurface:
 
     def click(self, ctrl: InteractiveControl, *, approved: bool = False) -> None:
         self._assert_allowed_tier(ctrl, approved=approved)
-        if approved and ctrl.block_reason == SSO_REASON:
+        if ctrl.block_reason == SSO_REASON and (approved or (ctrl.tier == "T0" and self._sso_auto)):
             self._sso_ok = True
+            self.sso_resumed += 1
             try:
                 def _resume() -> None:
                     self._locate(ctrl).click(timeout=self._timeout_ms)
                     self._wait_sso()
 
-                self._guarded(approved, _resume)
+                self._guarded(True, _resume)  # the SAML post back to the site is part of the resume
             finally:
                 self._sso_ok = False
             return
