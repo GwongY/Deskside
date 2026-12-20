@@ -174,52 +174,88 @@ def check_capture(page_dir: Path) -> dict[str, Any]:
     }
 
 
-def saved_pages(root: Path = PAGES_DIR) -> list[Path]:
+def saved_pages(root: Path | None = None) -> list[Path]:
+    root = root or PAGES_DIR
     if not root.exists():
         return []
     return sorted(p for p in root.iterdir() if (p / "meta.json").exists() and (p / "page.html").exists())
 
 
-def run_capture(settings, *, name: str, redact: str | None, scramble_numbers: bool,  # noqa: ANN001
-                root: Path = PAGES_DIR) -> int:
-    """CLI: save the Agent Chrome tab that is on an allowed host. Read only."""
+class CaptureError(RuntimeError):
+    """Nothing was saved; the message says why, in words for the owner."""
+
+
+def capture_open_tab(settings, *, name: str, redact: str | None = None, scramble_numbers: bool = False,  # noqa: ANN001
+                     root: Path | None = None) -> dict[str, Any]:
+    """Save the Agent Chrome tab that is on one of the owner's sites, redacted. Read only: it never clicks,
+    types or navigates. Returns the saved meta and the check report."""
     from secretary.collectors.cdp import connect_cdp
     from secretary.safety.allowlist import is_site_url_allowed
     from secretary.store import repo
     from secretary.store.db import connect
 
-    folder = root / safe_name(name)
+    try:
+        folder = (root or PAGES_DIR) / safe_name(name)
+    except ValueError as exc:
+        raise CaptureError(str(exc)) from None
     conn = connect(settings.db_path)
     try:
         repo.ensure_default_sites(conn, now=datetime.now(settings.tz))
         hosts = tuple(h for s in repo.list_sites(conn) if s.enabled for h in s.allowed_hosts if h)
     finally:
         conn.close()
-    with connect_cdp(settings.chrome_cdp_url) as browser:
-        pages = [p for ctx in browser.contexts for p in ctx.pages if is_site_url_allowed(str(p.url), hosts)]
-        if not pages:
-            print("No Agent Chrome tab is open on one of your sites. Open the page you want to save, then run "
-                  "this again.")
-            return 1
-        page = pages[-1]
-        frames = [(str(fr.url), fr.content()) for fr in page.frames
-                  if fr is not page.main_frame and is_site_url_allowed(str(fr.url), hosts)]
-        try:
-            aria = page.locator("body").aria_snapshot(timeout=3_000)
-        except Exception:  # noqa: BLE001
-            aria = None
-        meta = save_capture(folder, url=str(page.url), html=page.content(), frames=frames, aria=aria,
-                            extra_terms=[t for t in (redact or "").split(",") if t.strip()],
-                            scramble_numbers=scramble_numbers)
-    report = check_capture(folder)
-    print(f"Saved {meta['url']} to {folder} (redacted: {meta['redactions']}).")
-    for p in report["problems"]:
+    try:
+        with connect_cdp(settings.chrome_cdp_url) as browser:
+            pages = [p for ctx in browser.contexts for p in ctx.pages if is_site_url_allowed(str(p.url), hosts)]
+            if not pages:
+                raise CaptureError("No Agent Chrome tab is open on one of your sites. Open the page you want to "
+                                   "save, then try again.")
+            page = pages[-1]
+            frames = [(str(fr.url), fr.content()) for fr in page.frames
+                      if fr is not page.main_frame and is_site_url_allowed(str(fr.url), hosts)]
+            try:
+                aria = page.locator("body").aria_snapshot(timeout=3_000)
+            except Exception:  # noqa: BLE001
+                aria = None
+            meta = save_capture(folder, url=str(page.url), html=page.content(), frames=frames, aria=aria,
+                                extra_terms=[t for t in (redact or "").split(",") if t.strip()],
+                                scramble_numbers=scramble_numbers)
+    except CaptureError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused
+        raise CaptureError(f"Could not reach Agent Chrome ({type(exc).__name__}). Start it (port 9333) and try "
+                           "again.") from None
+    return {"name": folder.name, "folder": str(folder), "meta": meta, "report": check_capture(folder)}
+
+
+def delete_capture(name: str, root: Path | None = None) -> bool:
+    folder = (root or PAGES_DIR) / safe_name(name)
+    if not (folder / "meta.json").exists():
+        return False
+    for f in folder.iterdir():
+        if f.is_file():
+            f.unlink()
+    folder.rmdir()
+    return True
+
+
+def run_capture(settings, *, name: str, redact: str | None, scramble_numbers: bool,  # noqa: ANN001
+                root: Path | None = None) -> int:
+    """CLI: save the Agent Chrome tab that is on an allowed host. Read only."""
+    try:
+        out = capture_open_tab(settings, name=name, redact=redact, scramble_numbers=scramble_numbers, root=root)
+    except CaptureError as exc:
+        print(str(exc))
+        return 1
+    print(f"Saved {out['meta']['url']} to {out['folder']} (redacted: {out['meta']['redactions']}).")
+    for p in out["report"]["problems"]:
         print(f"CHECK: {p}")
     print("Open page.html in a browser and look it over before you share it with anyone. data/ is git-ignored.")
     return 0
 
 
-def run_check(root: Path = PAGES_DIR) -> int:
+def run_check(root: Path | None = None) -> int:
+    root = root or PAGES_DIR
     pages = saved_pages(root)
     if not pages:
         print(f"No saved pages in {root}. Run `secretary portal-capture --name <name>` first.")

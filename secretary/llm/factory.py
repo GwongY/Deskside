@@ -34,6 +34,8 @@ def parse_lora_by_step(spec: str) -> dict[str, int]:
     """"extract:0, triage:1" -> {"extract": 0, "triage": 1}. A malformed entry is an error at start, not a
     silent fallback, so a typo never sends a step to the wrong expert."""
     out: dict[str, int] = {}
+    if (spec or "").strip().lower() in ("off", "none"):
+        return out  # the dashboard / chat switch for "no campus experts"
     for part in (spec or "").split(","):
         part = part.strip()
         if not part:

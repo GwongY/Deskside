@@ -837,6 +837,174 @@ def create_dashboard_app(
             raise HTTPException(status_code=404, detail=r["message"])
         return r
 
+    # ---------------- buttons for steps that were command-only (test plan, PR #16) ----------------
+    def _without_bot(fn):  # noqa: ANN001
+        """Run a whole-database change only while the Discord bot (which runs collect) is closed: holding its
+        lock proves it is not writing now. The dashboard itself is this process."""
+        from secretary.store.instance_lock import DatabaseInUse, acquire_db_lock
+
+        try:
+            lock = acquire_db_lock(db_path, role="bot")
+        except DatabaseInUse:
+            raise HTTPException(status_code=409, detail="Close the Discord bot first: it may be collecting mail "
+                                                        "right now. Then press the button again.") from None
+        try:
+            return fn()
+        finally:
+            lock.release()
+
+    @app.get("/api/accounts/move-preview")
+    def api_accounts_move_preview() -> dict[str, Any]:
+        """Dry run of moving stored message text into the account vaults: counts only, nothing changes."""
+        _no_my_data_in_sandbox()
+        from secretary.store import account_vault
+
+        conn = connect(db_path)
+        try:
+            res = account_vault.move_processed(conn, now=_now(), mail_address=settings.gmail_address, dry_run=True)
+        finally:
+            conn.close()
+        return {"total": res.total, "per_account": res.per_account, "enabled": bool(settings.account_vaults),
+                "encryption": account_vault.encrypted()}
+
+    @app.post("/api/accounts/move", dependencies=[Depends(guard_mutation)])
+    def api_accounts_move(body: ConfirmPayload) -> dict[str, Any]:
+        """Move stored message text into the account vaults, after a backup of the main database."""
+        _no_my_data_in_sandbox()
+        if body.confirm is not True:
+            raise HTTPException(status_code=400, detail="Confirm the move first.")
+        from secretary.store import account_vault
+
+        if not account_vault.encrypted():
+            raise HTTPException(status_code=409, detail="Encryption is not installed on this PC, so nothing was "
+                                                        "moved. Install the vault extra first.")
+
+        def go() -> dict[str, Any]:
+            conn = connect(db_path)
+            try:
+                res = account_vault.move_processed(conn, now=_now(), mail_address=settings.gmail_address,
+                                                   backup=True)
+            finally:
+                conn.close()
+            msg = f"Moved {res.total} message{'s' if res.total != 1 else ''} into account vaults."
+            if res.backup:
+                msg += f" A backup of the main database was saved first (data/backup/{res.backup})."
+            if not settings.account_vaults:
+                msg += " Turn account vaults on so new mail moves after each collect."
+            return {"ok": True, "total": res.total, "per_account": res.per_account, "backup": res.backup,
+                    "message": msg}
+
+        return _without_bot(go)
+
+    @app.post("/api/accounts/rollback", dependencies=[Depends(guard_mutation)])
+    def api_accounts_rollback(body: ConfirmPayload) -> dict[str, Any]:
+        """Put every message text back into the main database. Vault files are deleted only if all came back."""
+        _no_my_data_in_sandbox()
+        if body.confirm is not True:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        from secretary.store import account_vault
+
+        def go() -> dict[str, Any]:
+            conn = connect(db_path)
+            try:
+                r = account_vault.rollback(conn, now=_now())
+            finally:
+                conn.close()
+            msg = (f"Put back {r['restored']} message{'s' if r['restored'] != 1 else ''}; "
+                   f"deleted {r['deleted_vaults']} vault file{'s' if r['deleted_vaults'] != 1 else ''}.")
+            if r["missing"]:
+                msg += f" {r['missing']} could not be found, so the vault files were kept."
+            elif settings.account_vaults:
+                msg += " Turn account vaults off, or new mail moves again after the next collect."
+            return {"ok": not r["missing"], **r, "message": msg}
+
+        return _without_bot(go)
+
+    @app.get("/api/experts")
+    def api_experts() -> dict[str, Any]:
+        """The campus experts (LoRA) routing in use: which step goes to which adapter, or off."""
+        val = str(getattr(settings, "llm_lora_by_step", "") or "").strip()
+        return {"value": val if val and val.lower() not in ("off", "none") else "off"}
+
+    @app.get("/api/portal-pages")
+    def api_portal_pages() -> dict[str, Any]:
+        """Test copies of portal pages saved on this PC (data/portal_pages, git-ignored) and their checks."""
+        _no_my_data_in_sandbox()
+        from secretary.collectors.portal import fixtures
+
+        pages = []
+        for d in fixtures.saved_pages():
+            try:
+                rep = fixtures.check_capture(d)
+            except Exception as exc:  # noqa: BLE001 - a damaged folder is listed, not fatal
+                pages.append({"name": d.name, "problems": [f"could not read it ({type(exc).__name__})"]})
+                continue
+            pages.append({"name": rep["name"], "url": rep["url"], "controls": len(rep["controls"]),
+                          "reads": sorted(rep["extracted"]), "problems": rep["problems"]})
+        return {"pages": pages}
+
+    @app.post("/api/portal-pages/capture", dependencies=[Depends(guard_mutation)])
+    async def api_portal_pages_capture(body: dict[str, Any]) -> dict[str, Any]:
+        """Save a redacted copy of the Agent Chrome tab that is on one of your sites. Read only."""
+        _no_my_data_in_sandbox()
+        from secretary.collectors.portal import fixtures
+
+        try:
+            out = await asyncio.to_thread(
+                fixtures.capture_open_tab, settings, name=str(body.get("name") or ""),
+                redact=str(body.get("redact") or ""), scramble_numbers=body.get("scramble") is True)
+        except fixtures.CaptureError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        rep = out["report"]
+        return {"ok": True, "name": out["name"], "url": out["meta"]["url"], "redactions": out["meta"]["redactions"],
+                "controls": len(rep["controls"]), "reads": sorted(rep["extracted"]), "problems": rep["problems"],
+                "message": f"Saved {out['meta']['url']} as {out['name']}."}
+
+    @app.delete("/api/portal-pages/{name}", dependencies=[Depends(guard_action)])
+    def api_portal_pages_delete(name: str) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        from secretary.collectors.portal import fixtures
+
+        try:
+            gone = fixtures.delete_capture(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        if not gone:
+            raise HTTPException(status_code=404, detail="No saved page with that name.")
+        return {"ok": True}
+
+    transcribe_state: dict[str, Any] = {"running": False, "message": ""}
+
+    @app.post("/api/transcribe", dependencies=[Depends(guard_mutation)])
+    async def api_transcribe(body: dict[str, Any]) -> dict[str, Any]:
+        """Transcribe new lecture recordings in the notes folder, on this PC (it can take minutes)."""
+        _no_my_data_in_sandbox()
+        from secretary import transcribe
+
+        if transcribe_state["running"]:
+            return {"ok": True, "running": True, "message": "Already transcribing. Check back in a few minutes."}
+        lang = str(body.get("language") or "").strip().lower() or None
+        if lang is not None and lang not in ("yue", "zh", "en", "ja"):
+            raise HTTPException(status_code=400, detail="Language is yue, zh, en, ja or empty (detect).")
+        transcribe_state.update(running=True, message="Transcribing…")
+
+        def work() -> None:
+            try:
+                code, msg = transcribe.run_for_settings(settings, language=lang, force=body.get("force") is True)
+                transcribe_state["message"] = msg
+            except Exception as exc:  # noqa: BLE001 - a broken file must not leave it "running" for ever
+                transcribe_state["message"] = f"Transcribing stopped ({type(exc).__name__})."
+            finally:
+                transcribe_state["running"] = False
+
+        asyncio.get_running_loop().run_in_executor(None, work)
+        return {"ok": True, "running": True, "message": "Transcribing started. This can take a few minutes."}
+
+    @app.get("/api/transcribe")
+    def api_transcribe_status() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        return {"running": bool(transcribe_state["running"]), "message": str(transcribe_state["message"])}
+
     @app.get("/api/it-sheet")
     def api_it_sheet() -> HTMLResponse:
         """The security page for university IT, as a plain printable page (docs/LOYAL_UPGRADES_SPEC.md A2)."""

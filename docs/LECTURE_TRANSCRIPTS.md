@@ -41,3 +41,5 @@ which is much slower. Close the main model in llama-server first if the GPU is s
 
 Test it on a 5-minute recording that mixes Cantonese and English. Check course codes, dates and times against the
 recording: a machine transcript can get those wrong, and the transcript file says so at the top.
+
+No terminal needed: Settings → **Lecture transcripts** → **Transcribe new recordings** runs the same steps and shows the same message.

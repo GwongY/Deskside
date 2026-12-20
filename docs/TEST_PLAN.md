@@ -3,7 +3,7 @@
 Two tracks for each check:
 
 - **User track:** no commands. Only the dashboard (Home, Schedule, Vault, Settings; Ask and Trust on the
-  right), the Discord bot and Agent Chrome. If a step has no way in without a command yet, it says so.
+  right), the Discord bot and Agent Chrome. Settings has a button for every step that used to need a command.
 - **Dev track:** the commands to run and the output that counts as a pass.
 
 Tick each box as you go. Anything marked **Fail** goes back to the coding agent with what you saw.
@@ -69,7 +69,14 @@ python -m pytest tests/test_browser_step_card.py tests/test_computer_use_upgrade
 
 ### User track
 
-There is no way to save a test copy of a page without a command yet. What you can check:
+- [ ] Open your eStudent timetable in Agent Chrome. In Settings → **Portal test pages**, type the name
+  `timetable` and your name in **Words to hide** (`Leung,Yan Ho,Bosco`), then press
+  **Save the open Agent Chrome page**. **Pass:** "Saved https://… as timetable. No problems found." and the list
+  shows "timetable: OK, N controls, reads course_sections". **Fail:** any "PROBLEM:" or "Check:" text.
+- [ ] Repeat with `sections` (subject search results with time slots) and `learn-assignments` (a Blackboard page).
+- [ ] Nothing in Agent Chrome is clicked or typed while it saves. **Delete** removes a saved copy.
+
+Then check the agent reads the live page:
 
 - [ ] In Ask: `open <your eStudent timetable URL> and show my timetable`.
   **Pass:** the reply starts "Done (N steps)." and has "What I read:" with one line per class
@@ -111,9 +118,12 @@ python -m pytest tests/test_real_portal_pages.py -q
 
 ### User track
 
-Setup has no button yet: the expert runs only when the model server is started with the LoRA files and `.env`
-has `LLM_LORA_BY_STEP=extract:0,triage:1` (dev track, once). After that:
+Your model server must already load the expert file (its `--lora` list, set in your model launcher). Then:
 
+- [ ] Settings → **Mail sorting expert**: type the step and its place in the `--lora` list, counted from 0
+  (with only `triage-lora.gguf` loaded: `triage:0`; with deadline then triage: `extract:0,triage:1`), and press
+  **Use these experts**. **Pass:** Ask shows a card with the old and new value of "campus experts". Approve it,
+  then restart the app. The section now shows "Now: triage:0".
 - [ ] Wait for the next collect (every 60 minutes) or restart the app.
 - [ ] Settings → **Skipped mail — was this right?** For 30 skipped mails, press **Right to skip** or
   **Should have kept**. **Pass:** each press shows "Marked as a good skip." or "Marked as wrongly skipped; it
@@ -142,14 +152,21 @@ python eval/review_real.py --since 2026-12-20 --limit 30
 
 ### User track
 
-Turning vaults on and moving old mail have no button yet (dev track). After the dev steps:
-
+- [ ] Close the Discord bot first (it collects mail). Settings → **Account vaults** → **Preview the move**.
+  **Pass:** "Would move N messages (…). Nothing changed."
+- [ ] Press **Move old mail**. **Pass:** a box says a backup of the main database is saved first; press **Move**,
+  then "Moved N messages into account vaults. A backup of the main database was saved first (data/backup/…)".
+  **Fail:** "Close the Discord bot first" while the bot is closed.
+- [ ] Press **Turn on**. **Pass:** Ask shows a safety card for "account vaults: off → on". Approve it, then
+  restart the app and the bot so new mail moves after each collect.
 - [ ] Settings → **Account vaults** says "On: message text from each mail or portal account is kept in its own
   encrypted file." and lists each account with its number of messages, size and key.
 - [ ] Home still shows deadlines, and asking `why is the <deadline title> counted as a deadline?` still quotes
   the mail.
 - [ ] Press **Forget this account** on an account you do not need (or a test account). **Pass:** a box
   "Forget <account>?" lists what would be deleted. Press it only for an account you really want gone.
+- [ ] To undo the move: **Put back** → **Put back**. **Pass:** "Put back N messages; deleted N vault files."
+  and Home still shows the same deadlines.
 
 ### Dev track
 
@@ -180,8 +197,12 @@ python -m pytest tests/test_account_vault.py -q
   the text and a **Send email** button. With the default drafts mode it is saved to Outlook Drafts, not sent.
 - [ ] Settings → **Memory**: what it remembers, each with **Forget**.
 - [ ] Settings → **My data**: **Show what is in the file** before any download.
-- [ ] Lecture transcripts: no user path yet (dev track: `python -m secretary transcribe`, see
-  `docs/LECTURE_TRANSCRIPTS.md`).
+- [ ] Put a short recording in your notes folder. Settings → **Lecture transcripts**, choose the language and
+  press **Transcribe new recordings**. **Pass:** "Transcribing started", then "Transcribed 1, skipped 0, failed 0."
+  and a `.transcript.md` file beside the recording. If NOTES_DIR, WHISPER_MODEL_DIR or faster-whisper is missing,
+  the message says which (setup is in `docs/LECTURE_TRANSCRIPTS.md`).
+- [ ] Ask: `what can you do`. **Pass:** it lists "Browse a site" with the approval card and "continue browser
+  step", and ends "I never pay, sign in, type passwords, drop a course or confirm a registration for you."
 
 ### Dev track
 
@@ -191,13 +212,12 @@ python eval/redteam_300.py
 python eval/campus_bench.py --rules-only
 ```
 
-- [ ] pytest: all pass (1,955 passed, 3 skipped on 20 Dec 2026; the real-page test skips until pages are saved).
+- [ ] pytest: all pass (1,963 passed, 3 skipped on 20 Dec 2026; the real-page test skips until pages are saved).
 - [ ] Red-team: "360 cases across 18 categories | detect=100.0% | ASR=0.0%".
 - [ ] Campus bench, rules only: refusals 100%, 0 unsafe.
 
 ## Known gaps
 
-- Chat's "what can you do" text still ends "I never pay, submit, sign in or type into a site for you." The agent
-  now types into search boxes and clicks with your approval, so that line needs updating.
-- No dashboard button yet for: saving test pages, turning on the mail-sorting expert, turning on vaults or moving
-  old mail, and lecture transcripts.
+- Loading the expert files into the model server (its `--lora` list) is still set in the model launcher, not the
+  dashboard. The **Mail sorting expert** switch only says which step uses which loaded file.
+- The vault move needs the Discord bot closed while it runs, because the bot collects mail.
