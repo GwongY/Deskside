@@ -52,13 +52,13 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
         up = tcp_probe(host, port)
         checks.append(_check("lms", "Blackboard / Canvas browser", "ok" if up else "warn",
                              "Chrome is reachable" if up else "Chrome is not reachable",
-                             "" if up else "Run: python -m secretary chrome"))
+                             "" if up else "Settings -> Agent Chrome: press Start Agent Chrome"))
 
     # email_send
     mode = settings.email_send_mode
     if mode == "off":
         checks.append(_check("email_send", "Send questions by email", "off", "Off",
-                             "Set EMAIL_SEND_MODE to drafts or send in .env to turn it on"))
+                             "Settings -> Email sending and notes folder: press Save drafts or Send"))
     else:
         checks.append(_check("email_send", "Send questions by email", "ok",
                              "Drafts only" if mode == "drafts" else "Sends after your approval"))
@@ -67,7 +67,7 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
     token = bool(settings.discord_bot_token.strip())
     checks.append(_check("discord", "Discord bot", "ok" if token else "off",
                          "Bot token is set" if token else "No bot token",
-                         "" if token else "Add DISCORD_BOT_TOKEN to .env"))
+                         "" if token else "Paste it in Settings -> Discord bot"))
 
     # timetable
     has_tt = repo.get_timetable(conn) is not None

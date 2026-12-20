@@ -519,6 +519,9 @@ def main(argv: list[str] | None = None) -> int:
     from secretary import settings_edit
 
     settings_edit.apply_overrides_from_db(settings)  # setting changes made by chat sit on top of .env
+    from secretary import secret_store
+
+    secret_store.apply(settings)  # a bot token pasted in Settings -> Discord bot wins over .env
     now = _now(args.now, settings)
 
     if args.command == "chrome":
