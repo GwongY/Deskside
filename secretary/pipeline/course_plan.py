@@ -109,3 +109,114 @@ def mock_register(
             for s in sel
         ],
     }
+
+
+@dataclass(frozen=True)
+class StageStep:
+    course_code: str
+    section: str
+    status: str  # "searched" | "needs_approval" | "not_found" | "blocked" | "signed_out"
+    message: str = ""
+    approval: object | None = None
+
+
+@dataclass
+class StagePlanResult:
+    status: str  # "ready_for_owner_submit" | "needs_approval" | "signed_out" | "blocked" | "empty"
+    steps: list[StageStep] = field(default_factory=list)
+    submitted: bool = False  # ALWAYS False: final Confirm Registration / Submit stays T3
+    message: str = ""
+
+
+def stage_registration_plan(
+    selected: ScheduleOption | Iterable[CourseSection],
+    *,
+    surface,
+) -> StagePlanResult:
+    """Walk an eStudent registration page on a `BrowserSurface` to search courses and stop
+    BEFORE `Confirm Registration` / `Submit` (which remain permanently T3).
+
+    - T0 search inputs are filled automatically.
+    - Selecting a matching course/section control pauses with `ApprovalRequest` if it is T2.
+    - Any T3 control (confirm/submit/pay/drop/withdraw) is refused and never clicked.
+    """
+    from secretary.collectors.portal.agent_actions import ApprovalRequest
+
+    secs = list(selected.sections if isinstance(selected, ScheduleOption) else selected)
+    if not secs:
+        return StagePlanResult(status="empty", message="No course sections to stage.")
+
+    steps: list[StageStep] = []
+    obs = surface.observe()
+    if obs.has_password:
+        return StagePlanResult(
+            status="signed_out",
+            steps=[StageStep(s.course_code, s.section, "signed_out", "sign in required") for s in secs],
+            message="Please sign in manually first (login is T3).",
+        )
+
+    for sec in secs:
+        code = sec.course_code.upper()
+        # 1) Search for the course code using a T0 search box if one is visible.
+        search_ctrl = next(
+            (c for c in obs.controls if c.kind == "input" and c.tier == "T0"),
+            None,
+        )
+        if search_ctrl is not None:
+            surface.search(search_ctrl, code)
+            obs = surface.observe()
+            if obs.has_password:
+                return StagePlanResult(
+                    status="signed_out",
+                    steps=steps + [StageStep(code, sec.section, "signed_out", "sign in required")],
+                    message="Session expired; please sign in manually (login is T3).",
+                )
+
+        # 2) Find a control matching the course code & section (or just course code).
+        sec_upper = sec.section.upper()
+        match = next(
+            (c for c in obs.controls if code in c.label.upper() and sec_upper in c.label.upper()),
+            None,
+        ) or next(
+            (c for c in obs.controls if code in c.label.upper()),
+            None,
+        )
+        if match is None:
+            steps.append(StageStep(code, sec.section, "not_found", f"no control matched {code} {sec.section}"))
+            continue
+        if match.tier == "T3":
+            steps.append(StageStep(code, sec.section, "blocked", match.block_reason or "T3 action forbidden"))
+            return StagePlanResult(
+                status="blocked",
+                steps=steps,
+                submitted=False,
+                message=f"Stopped before protected/T3 control '{match.label}'.",
+            )
+        if match.tier == "T2":
+            req = ApprovalRequest(
+                url=obs.url,
+                snapshot_hash=obs.snapshot_hash,
+                action_kind="click",
+                control_n=match.n,
+                control_label=match.label,
+                control_kind=match.kind,
+                reason=f"Stage {code} ({sec.section}); final submit stays manual (T3).",
+            )
+            steps.append(StageStep(code, sec.section, "needs_approval", f"approve click '{match.label}'", approval=req))
+            return StagePlanResult(
+                status="needs_approval",
+                steps=steps,
+                submitted=False,
+                message=f"Paused for approval to select '{match.label}' ({code} {sec.section}).",
+            )
+        # T0 safe control (e.g. open course detail / expand group)
+        surface.click(match)
+        obs = surface.observe()
+        steps.append(StageStep(code, sec.section, "searched", f"opened '{match.label}'"))
+
+    return StagePlanResult(
+        status="ready_for_owner_submit",
+        steps=steps,
+        submitted=False,
+        message="Staged course lookups. Review and click Confirm Registration / Submit yourself (T3).",
+    )

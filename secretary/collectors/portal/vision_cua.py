@@ -145,6 +145,10 @@ def ask_fara_vision(
         "model": model_id,
         "temperature": 0.0,
         "max_tokens": 256,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "VisionAction", "strict": True, "schema": VisionAction.model_json_schema()},
+        },
         "messages": [
             {"role": "system", "content": VISION_SYSTEM},
             {
@@ -169,7 +173,15 @@ def ask_fara_vision(
         text = text.split("\n", 1)[1] if "\n" in text else ""
         text = text.rsplit("```", 1)[0].strip()
     try:
-        return VisionAction.model_validate(json.loads(text))
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            # Handle occasional trailing brace/text from small vision models.
+            start = text.find("{")
+            if start < 0:
+                raise
+            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+        return VisionAction.model_validate(obj)
     except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as exc:
         raise ValueError(f"invalid VisionAction from model: {type(exc).__name__}") from exc
 
