@@ -140,3 +140,111 @@ def test_jump_bar_is_not_sticky_and_the_return_button_is_solid():
     top_css = html.split(".sec-top {", 1)[1].split("}", 1)[0]
     assert "position: fixed" in top_css and "background: var(--bg)" in top_css and "backdrop" not in top_css
     assert "new IntersectionObserver" in html and "'sec-top', 'Sections'" in html
+
+
+# ---------------------------------------------------------------- round 7: stage, approve, click, come back (end to end)
+
+class _Req:
+    def __init__(self, method, url, frame=None):
+        self.method, self.url, self.resource_type, self.frame = method, url, "document", frame
+
+    def is_navigation_request(self):
+        return True
+
+
+class _Route:
+    def __init__(self, log, url):
+        self.log, self.url = log, url
+
+    def continue_(self):
+        self.log.append(("continue", self.url))
+
+    def abort(self):
+        self.log.append(("abort", self.url))
+
+
+class _SsoPage:
+    """eStudent's home with a Login button. Clicking it runs PolyU's sign-in hops through the guard, then the tab
+    lands on `end` (with `end_html`)."""
+
+    def __init__(self, hops, end, end_html="<h1>My timetable</h1>"):
+        self.url, self.html, self.hops, self.end, self.end_html = ESTUDENT, "<h1>eStudent</h1><button>Login</button>", hops, end, end_html
+        self.log, self.handler, self.main_frame, self.clicks = [], None, object(), 0
+
+    def route(self, pattern, handler):
+        self.handler = handler
+
+    def on(self, *a):
+        pass
+
+    def content(self):
+        return self.html
+
+    def get_by_role(self, role, name="", exact=False):
+        page = self
+
+        class L:
+            def count(self):
+                return 1
+
+            def nth(self, i):
+                return self
+
+            def click(self, timeout=None):
+                page.clicks += 1
+                for method, url in page.hops:
+                    page.handler(_Route(page.log, url), _Req(method, url, frame=page.main_frame))
+                page.url, page.html = page.end, page.end_html
+        return L()
+
+    def wait_for_load_state(self, *a):
+        pass
+
+    def wait_for_timeout(self, *a):
+        pass
+
+
+def _stage_and_approve(page):
+    from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+
+    host = "www38.polyu.edu.hk"
+    staged = PlaywrightBrowserSurface(page, allowed_hosts=(host,))
+    obs = staged.observe()
+    login = next(c for c in obs.controls if c.label == "Login")
+    req = execute_action(staged, obs, AgentAction(kind="ask_approval", target=login.n),
+                         expected_hash=obs.snapshot_hash).approval_request
+    assert req is not None and req.action_kind == "click"
+    live = PlaywrightBrowserSurface(page, allowed_hosts=(host,))  # a new surface, as after the card is approved
+    return live, execute_approved_action(live, req)
+
+
+def test_sso_card_end_to_end_resumes_through_polyu_and_microsoft_hops():
+    hops = [("GET", "https://www38.polyu.edu.hk/eStudent/login"),
+            ("GET", "https://id.polyu.edu.hk/saml/start"),  # a PolyU host with no sign-in word in its name
+            ("GET", "https://login.microsoftonline.com/polyu/saml2"),  # the saved Microsoft session
+            ("POST", "https://www38.polyu.edu.hk/eStudent/saml/acs")]  # the SAML post back
+    page = _SsoPage(hops, end="https://www38.polyu.edu.hk/eStudent/secure/home")
+    surf, out = _stage_and_approve(page)
+    assert out.status == "ok" and page.clicks == 1, out
+    assert [a for a, _ in page.log] == ["continue"] * 4 and not surf.signin_seen
+
+
+def test_sso_card_stops_on_a_password_page_and_never_leaves_polyu():
+    page = _SsoPage([("GET", "https://login.microsoftonline.com/polyu/saml2")],
+                    end="https://login.microsoftonline.com/polyu/saml2",
+                    end_html='<form><input name="loginfmt"><input type="password" name="passwd"></form>')
+    surf, out = _stage_and_approve(page)
+    assert out.status == "blocked" and surf.signin_seen and "password" in out.message
+    other = _SsoPage([("GET", "https://evil.example.com/steal")], end="chrome-error://chromewebdata/")
+    surf, out = _stage_and_approve(other)
+    assert ("abort", "https://evil.example.com/steal") in other.log and out.status == "blocked" and surf.signin_seen
+
+
+def test_sso_hops_are_only_allowed_inside_the_approved_click():
+    from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+
+    page = _SsoPage([], end=ESTUDENT)
+    surf = PlaywrightBrowserSurface(page, allowed_hosts=("www38.polyu.edu.hk",))
+    surf._guard(_Route(page.log, "https://id.polyu.edu.hk/x"), _Req("GET", "https://id.polyu.edu.hk/x",
+                                                                     frame=page.main_frame))
+    assert page.log == [("abort", "https://id.polyu.edu.hk/x")]

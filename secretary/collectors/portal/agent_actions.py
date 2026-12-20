@@ -635,6 +635,23 @@ def is_polyu_identity_host(host: str) -> bool:
                                                                                                 "idp", "auth"))
 
 
+def is_polyu_sso_hop(host: str) -> bool:
+    """A host PolyU's sign-in resume may pass through: any polyu.edu.hk host, or one of PolyU's own sign-in hosts
+    (Microsoft's login page included). Used only inside an approved resume; nothing is ever typed there."""
+    from secretary.collectors.cdp import EXPIRED_HOSTS
+
+    host = (host or "").lower().rstrip(".")
+    return _polyu(host) or host in EXPIRED_HOSTS
+
+
+def is_signin_page_host(host: str) -> bool:
+    """A host whose page asks for a sign-in (PolyU's own or a known identity provider)."""
+    from secretary.collectors.cdp import EXPIRED_HOSTS, is_identity_host
+
+    host = (host or "").lower().rstrip(".")
+    return is_polyu_identity_host(host) or host in EXPIRED_HOSTS or is_identity_host(host)
+
+
 def allow_sso_resume(obs: PageObservation) -> PageObservation:
     """eStudent's Login button with a PolyU session already open signs the owner in without a password. On a PolyU
     page with no password, code or other sensitive box, a plain Login / Sign in / Continue control becomes T2 (an

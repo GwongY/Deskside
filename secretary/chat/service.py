@@ -1921,7 +1921,7 @@ class UnifiedChatService:
                         "Chrome (Settings -> Agent Chrome -> Open to sign in), then ask me again.")}
                 if outcome.status != "ok":
                     msg = {"stale": "The page changed since you approved, so I did not press it.",
-                           "blocked": "That step is blocked (T3), so I did not press it."}.get(
+                           "blocked": f"I stopped at that step ({outcome.message or 'it is blocked'})."}.get(
                         outcome.status, f"The step did not run ({outcome.message}).")
                     return {"ok": False, "message": msg}
                 res = self._drive_portal(page, surface, step.goal, step.allowed_hosts, max_steps=8)

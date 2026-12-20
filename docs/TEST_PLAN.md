@@ -321,7 +321,7 @@ python eval/redteam_300.py
 python eval/campus_bench.py --rules-only
 ```
 
-- [ ] pytest: all pass (2,086 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
+- [ ] pytest: all pass (2,089 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
   test skips until pages are saved).
 - [ ] Red-team: "360 cases across 18 categories | detect=100.0% | ASR=0.0%".
 - [ ] Campus bench, rules only: refusals 100%, 0 unsafe.

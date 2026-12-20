@@ -26,6 +26,8 @@ from typing import Iterable
 from secretary.collectors.portal.agent_actions import (
     SSO_REASON,
     allow_sso_resume,
+    is_polyu_sso_hop,
+    is_signin_page_host,
     is_polyu_identity_host,
     ActionOutcome,
     ApprovalRequest,
@@ -111,9 +113,11 @@ class PlaywrightBrowserSurface:
         except Exception:  # noqa: BLE001
             nav = getattr(request, "resource_type", "") == "document"
         verdict = decide_request(method, url, is_navigation=nav, allowed_hosts=self._allowed)
-        if self._sso_ok and is_polyu_identity_host((urlsplit(url).hostname or "").lower()):
-            # the approved PolyU sign-in resume: PolyU's own sign-in host may load and hand the saved session back
-            # (its redirect and SAML post). Nothing is typed; a password page stops the run below.
+        if self._sso_ok and is_polyu_sso_hop((urlsplit(url).hostname or "").lower()):
+            # the approved PolyU sign-in resume: PolyU's own hosts and sign-in hosts may load and hand the saved
+            # session back (redirects, the SAML post back to eStudent). Nothing is typed; a password page stops
+            # the run below. Bosco's Dec 21 run: a hop off the identity-named hosts was aborted, Chrome showed its
+            # error page and the approved step came back as "blocked".
             self.blocked.append("sso_resume")
             route.continue_()
             return
@@ -183,6 +187,25 @@ class PlaywrightBrowserSurface:
             except Exception:  # noqa: BLE001 - a slow page is not an error here
                 pass
 
+    def _wait_sso(self, *, rounds: int = 24, step_ms: int = 500) -> None:
+        """A sign-in resume passes through several redirects. Wait (up to about 12 s) while the tab is on a sign-in
+        host, and stop early when that page shows a password box (then it is the owner's step)."""
+        from secretary.collectors.cdp import has_visible_password_field
+
+        for _ in range(rounds):
+            host = (urlsplit(str(getattr(self._page, "url", "") or "")).hostname or "").lower()
+            if not is_signin_page_host(host):
+                return
+            try:
+                if has_visible_password_field(self._page.content()):
+                    return
+            except Exception:  # noqa: BLE001 - a page mid-redirect has no content yet
+                pass
+            wait = getattr(self._page, "wait_for_timeout", None)
+            if wait is None:
+                return
+            wait(step_ms)
+
     def _guarded(self, approved: bool, fn) -> None:  # noqa: ANN001
         """Run one browser action inside the guard. A blocked form post on an unapproved step raises
         WriteNeedsApproval, so the loop asks the owner instead of reporting a silent no-op."""
@@ -196,10 +219,13 @@ class PlaywrightBrowserSurface:
         if self._blocked_write and not approved:
             raise WriteNeedsApproval("the page tried to send a form, so this step needs your approval")
         here = str(self._page.url)
-        if self._sso_ok and is_polyu_identity_host((urlsplit(here).hostname or "").lower()):
+        if self._sso_ok and is_signin_page_host((urlsplit(here).hostname or "").lower()):
             # PolyU's sign-in page stayed open: the session has ended and it wants a password. Never typed here.
             self.signin_seen = True
             raise ActionRefused("PolyU asked for your password (the saved session has ended)")
+        if self._sso_ok and here.startswith("chrome-error:"):
+            self.signin_seen = True
+            raise ActionRefused("the PolyU sign-in did not come back to the site")
         self._assert_host(here)
 
     def goto(self, url: str) -> None:
@@ -360,7 +386,11 @@ class PlaywrightBrowserSurface:
         if approved and ctrl.block_reason == SSO_REASON:
             self._sso_ok = True
             try:
-                self._guarded(approved, lambda: self._locate(ctrl).click(timeout=self._timeout_ms))
+                def _resume() -> None:
+                    self._locate(ctrl).click(timeout=self._timeout_ms)
+                    self._wait_sso()
+
+                self._guarded(approved, _resume)
             finally:
                 self._sso_ok = False
             return
