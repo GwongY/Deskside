@@ -347,6 +347,18 @@ class NaturalChat:
 
         result = await self.chat.execute_safe_intent(parsed)
         pill_action = str(result.card_payload.get("action") or "") if isinstance(result.card_payload, dict) else ""
+        if result.offer and result.offer.get("action_type") == "browser_step":
+            # A browser step that waits for the owner: the same signed card as in the app. Page labels are
+            # defanged; in minimal detail the card stays in the app.
+            if await asyncio.to_thread(self._minimal):
+                return Reply(messages.fit_message(defang(result.summary_text) + " " + say("minimal", lang)))
+            offer = result.offer
+            proposal = self.broker.propose(action_type="browser_step", target=str(offer["target"]),
+                                           arguments=dict(offer["arguments"]), diff_summary=str(offer["diff_summary"]))
+            card = f"{defang(str(offer['question']))}\n{defang(proposal.diff_summary)}"
+            return Reply(messages.fit_message(f"{defang(result.summary_text)}\n\n{card}"),
+                         view=ApprovalView(self, proposal, lang,
+                                           labels=(str(offer["approve_label"]), str(offer["cancel_label"]))))
         if pill_action == "explain":
             # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
             key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"

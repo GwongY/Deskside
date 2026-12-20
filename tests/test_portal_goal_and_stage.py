@@ -43,20 +43,20 @@ def test_run_portal_goal_refuses_sandbox_and_unknown_host(tmp_path) -> None:
     sandbox_svc = UnifiedChatService(db_path, settings, allow_network=False)
     conn = connect(db_path)
     try:
-        msg = sandbox_svc._run_portal_goal(
+        msg, offer = sandbox_svc._run_portal_goal(
             conn, RunPortalGoalIntent(url="https://learn.polyu.edu.hk/", goal="open it and read deadlines"), now
         )
-        assert "public sandbox" in msg.lower()
+        assert "public sandbox" in msg.lower() and offer is None
     finally:
         conn.close()
 
     local_svc = UnifiedChatService(db_path, settings, allow_network=True)
     conn = connect(db_path)
     try:
-        msg = local_svc._run_portal_goal(
+        msg, offer = local_svc._run_portal_goal(
             conn, RunPortalGoalIntent(url="https://unknown.example.com/", goal="open it and read GPA"), now
         )
-        assert "allowed_hosts" in msg
+        assert "allowed_hosts" in msg and offer is None
     finally:
         conn.close()
 

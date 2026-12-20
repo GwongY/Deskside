@@ -13,7 +13,9 @@ import base64
 import hashlib
 import math
 import re
+import secrets
 import sqlite3
+from dataclasses import dataclass, replace as dc_replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -31,7 +33,7 @@ from secretary.chat.admin_intents import (
 )
 from secretary.collectors.cdp import connect_cdp
 from secretary.collectors.portal import teach as portal_teach
-from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface, execute_approved_action
 from secretary.collectors.portal.links import danger_words_from
 from secretary.collectors.portal.vision_cua import ask_fara_vision, run_hybrid_goal
 from secretary.collectors.sites import SiteError
@@ -61,6 +63,7 @@ from secretary.chat.intents import (
     RemoveSiteIntent,
     ReplayRecipeIntent,
     RunPortalGoalIntent,
+    ShowBrowserStepIntent,
     SaveRecipeIntent,
     ShowGradesIntent,
     ShowLogsIntent,
@@ -112,6 +115,7 @@ from secretary.chat.intents import (
     detect_explain_request,
     detect_forget_request,
     detect_personal_detail_statement,
+    detect_browser_step_request,
     detect_portal_goal,
     detect_resolve_conflict,
     detect_save_contact,
@@ -143,7 +147,7 @@ from secretary.pipeline.collect import MAIL_KINDS, MUTE_AFTER
 from secretary.pipeline.opportunities import rescore_all
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
 from secretary.safety import outbound, personal_detail, phishing
-from secretary.safety.allowlist import is_allowed_url, is_site_url_allowed, normalize_url
+from secretary.safety.allowlist import is_allowed_url, is_site_url_allowed, normalize_url, read_url
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
 from secretary.store import finance_db, repo
@@ -806,6 +810,92 @@ def _portal_findings(extracted: dict[str, Any], *, zh: bool) -> str:
     return ("讀到：\n" if zh else "What I read:\n") + "\n".join(lines)
 
 
+BROWSER_STEP_TTL_S = 15 * 60
+
+
+@dataclass
+class PendingBrowserStep:
+    id: str
+    approval: Any  # ApprovalRequest
+    goal: str
+    allowed_hosts: tuple[str, ...]
+    zh: bool
+    created: datetime
+
+
+def browser_step_arguments(approval: Any) -> dict[str, Any]:
+    """The exact call the owner approves; the signed card carries these and they are compared again."""
+    return {
+        "url": approval.url,
+        "snapshot_hash": approval.snapshot_hash,
+        "action_kind": approval.action_kind,
+        "control_n": approval.control_n,
+        "control_kind": approval.control_kind,
+        "control_label": approval.control_label,
+        "value": approval.value,
+        "point": list(approval.point) if approval.point else None,
+        "occurrence": approval.occurrence,
+    }
+
+
+def browser_step_offer(step: PendingBrowserStep) -> dict[str, Any]:
+    a = step.approval
+    host = read_url(a.url)[1]
+    verb = "Type" if a.action_kind == "search" else ("Choose" if a.action_kind == "select" else "Press")
+    what = f"{verb} '{a.control_label}'" + (f" with '{a.value}'" if a.value else "") + f" on {host}"
+    why = f" ({a.reason})" if a.reason else ""
+    return {
+        "action_type": "browser_step",
+        "target": step.id,
+        "arguments": browser_step_arguments(a),
+        "diff_summary": f"{what}{why}. Only this one step; the page and the element are checked again first.",
+        "question": ("要唔要我喺你個 Agent Chrome 做呢一步？" if step.zh else
+                     "Should I do this one step in your Agent Chrome?"),
+        "approve_label": "做呢一步" if step.zh else "Do this step",
+        "cancel_label": "唔好" if step.zh else "Not now",
+    }
+
+
+def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
+    """The chat answer for a browser run, built by code from what happened and what was read."""
+    steps_n = len(res.steps)
+    found = _portal_findings(res.extracted, zh=zh)
+    note = _portal_model_note(res.answer, res.suspicious)
+    if res.status == "done":
+        head = f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps)."
+        return "\n".join(x for x in (head, found, note) if x)
+    if res.status == "unverified":
+        head = (f"視覺模型話做完，但頁面冇資料證明，請自己核對（{steps_n} 步）。" if zh else
+                f"The vision model says it is done, but the page gave no data to prove it, "
+                f"so check this yourself ({steps_n} steps).")
+        seen = (("未核實讀數：" if zh else "Unverified reading: ") + note) if note else ""
+        return "\n".join(x for x in (head, seen, found) if x)
+    if res.status == "needs_approval":
+        req = res.approval_request
+        what = ((f"「{req.control_label}」（{req.action_kind}）" if zh else f"'{req.control_label}' ({req.action_kind})")
+                if req is not None else "")
+        if card:
+            head = (f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。睇吓張卡，批准咗我先會做呢一步。"
+                    if zh else
+                    f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
+                    "Check the card: I do this one step only if you approve it.")
+        else:
+            head = (f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。個分頁仲開住喺嗰一步，你可以自己撳。"
+                    if zh else
+                    f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
+                    "The tab is still open at that step, so you can press it yourself.")
+        return "\n".join(x for x in (head, found) if x)
+    if res.status == "signed_out":
+        return ("呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。個分頁仲開住，登入完再叫我。"
+                if zh else
+                "You need to sign in first (login is T3). The tab is open for you to sign in manually.")
+    if res.status == "blocked":
+        return f"已攔截 T3／受保護操作：{res.reason}" if zh else f"Blocked a protected/T3 action: {res.reason}"
+    tail = (f"未完成（status={res.status}，{steps_n} 步）：{res.reason}" if zh else
+            f"Did not finish (status={res.status}, {steps_n} steps): {res.reason}")
+    return "\n".join(x for x in (tail, found) if x)
+
+
 def _portal_model_note(answer: str, suspicious: int) -> str:
     """The model's own summary, only when nothing about it looked odd, with links removed."""
     if suspicious or not answer:
@@ -825,6 +915,9 @@ class UnifiedChatService:
         # links or send email
         self.allow_network = allow_network
         self._mail_client = mail_client  # tests pass a fake; None -> classic Outlook over COM
+        # browser steps that wait for the owner's signed approval: id -> PendingBrowserStep (in memory:
+        # the tab they belong to lives in this run of Agent Chrome)
+        self._browser_steps: dict[str, PendingBrowserStep] = {}
 
     def mail_client(self) -> MailClient:
         return self._mail_client or OutlookComClient()
@@ -917,6 +1010,9 @@ class UnifiedChatService:
         ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
         if ask_notes is not None:
             return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
+        browser_step = detect_browser_step_request(user_text)  # shows a card; nothing runs without approval
+        if browser_step is not None:
+            return IntentEnvelope(parsed=browser_step, reply_language=browser_step.reply_language, confidence=1.0)
         portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
         if portal_goal is not None:
             return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
@@ -1107,49 +1203,57 @@ class UnifiedChatService:
             return plan.target, plan.arguments(), recipe_admin.describe_save(site, plan)
         raise SiteError("That is not a settings or site change.")
 
-    def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent, now: datetime) -> str:
+    def _portal_hosts(self, conn: sqlite3.Connection, now: datetime) -> tuple[str, ...]:
+        repo.ensure_default_sites(conn, now=now)
+        return tuple(dict.fromkeys(h for s in repo.list_sites(conn) if s.enabled for h in s.allowed_hosts if h))
+
+    def _drive_portal(self, page, surface, goal: str, allowed_hosts: tuple[str, ...], *, max_steps: int = 12):  # noqa: ANN001
+        res = run_hybrid_goal(
+            goal,
+            surface=surface,
+            allowed_hosts=allowed_hosts,
+            llm=self.llm,
+            max_steps=max_steps,
+            screenshot_fn=lambda: page.screenshot(type="png"),
+            vision_fn=lambda g, png, u: ask_fara_vision(g, png, page_url=u),
+        )
+        if surface.signin_seen and res.status not in ("done", "needs_approval"):
+            res.status = "signed_out"
+        return res
+
+    def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent,
+                         now: datetime) -> tuple[str, dict[str, Any] | None]:
         """Run the hybrid browser agent (DOM + local Fara1.5-4B vision fallback) for a pasted URL
-        inside configured `allowed_hosts`. T0 auto, T2 pauses for approval, T3 stays blocked."""
+        inside configured `allowed_hosts`. T0 auto, T2 pauses with a signed approval card, T3 stays blocked.
+        Returns the reply and, when a step waits for the owner, the card offer for that exact step."""
         zh = intent.reply_language == "zh-HK"
         if not self.allow_network:
             return ("公開 sandbox 唔開瀏覽器操作。" if zh else
-                    "Live browser actions are off in the public sandbox.")
+                    "Live browser actions are off in the public sandbox."), None
         target_url = normalize_url(intent.url)
         if not target_url:
-            return ("呢條連結格式唔啱，未有打開。" if zh else "That URL is not valid, so I did not open it.")
-        repo.ensure_default_sites(conn, now=now)
-        sites = repo.list_sites(conn)
-        allowed_hosts = tuple(dict.fromkeys(h for s in sites if s.enabled for h in s.allowed_hosts if h))
+            return ("呢條連結格式唔啱，未有打開。" if zh else "That URL is not valid, so I did not open it."), None
+        allowed_hosts = self._portal_hosts(conn, now)
         if not is_site_url_allowed(target_url, allowed_hosts):
             return (
                 f"呢個網址唔喺你設定嘅 allowed_hosts 入面：{target_url}。請先喺 Sites 加入呢個網站先再試。"
                 if zh else
                 f"That URL is not in your configured allowed_hosts: {target_url}. Add the site in Sites first."
-            )
+            ), None
         extra_danger = danger_words_from(self.settings.portal_danger_words)
         try:
             with connect_cdp(self.settings.chrome_cdp_url) as browser:
                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = ctx.new_page()
                 res = None
-                surface = None
                 try:
                     # The guard (no form posts, no off-site moves) is on before the first page loads.
                     surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger)
                     surface.goto(target_url)
-                    res = run_hybrid_goal(
-                        intent.goal,
-                        surface=surface,
-                        allowed_hosts=allowed_hosts,
-                        llm=self.llm,
-                        screenshot_fn=lambda: page.screenshot(type="png"),
-                        vision_fn=lambda g, png, u: ask_fara_vision(g, png, page_url=u),
-                    )
-                    if surface.signin_seen and res.status not in ("done", "needs_approval"):
-                        res.status = "signed_out"
+                    res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
                 finally:
-                    # Keep the tab open only when the owner has something to do in it: sign in, or do
-                    # the step that waits for approval. Every other ending closes it.
+                    # Keep the tab open only when the owner has something to do in it: sign in, or the
+                    # step that waits for approval. Every other ending closes it.
                     if res is None or res.status not in ("signed_out", "needs_approval"):
                         try:
                             page.close()
@@ -1160,48 +1264,72 @@ class UnifiedChatService:
                 f"連唔到 Agent Chrome 或執行失敗（{type(exc).__name__}）。請先開 Agent Chrome（port 9333）再試。"
                 if zh else
                 f"Could not run on Agent Chrome ({type(exc).__name__}). Start Agent Chrome (port 9333) and try again."
-            )
-        steps_n = len(res.steps)
-        found = _portal_findings(res.extracted, zh=zh)
-        note = _portal_model_note(res.answer, res.suspicious)
-        if res.status == "done":
-            head = f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps)."
-            return "\n".join(x for x in (head, found, note) if x)
-        if res.status == "unverified":
-            head = (f"視覺模型話做完，但頁面冇資料證明，請自己核對（{steps_n} 步）。" if zh else
-                    f"The vision model says it is done, but the page gave no data to prove it, "
-                    f"so check this yourself ({steps_n} steps).")
-            seen = (("未核實讀數：" if zh else "Unverified reading: ") + note) if note else ""
-            return "\n".join(x for x in (head, seen, found) if x)
-        if res.status == "needs_approval":
-            req = res.approval_request
-            what = ((f"「{req.control_label}」（{req.action_kind}）" if zh else f"'{req.control_label}' ({req.action_kind})")
-                    if req is not None else "")
-            head = (
-                f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。個分頁仲開住喺嗰一步，你可以自己撳。"
-                if zh else
-                f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
-                "The tab is still open at that step, so you can press it yourself."
-            )
-            return "\n".join(x for x in (head, found) if x)
-        if res.status == "signed_out":
-            return (
-                "呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。個分頁仲開住，登入完再叫我。"
-                if zh else
-                "You need to sign in first (login is T3). The tab is open for you to sign in manually."
-            )
-        if res.status == "blocked":
-            return (
-                f"已攔截 T3／受保護操作：{res.reason}"
-                if zh else
-                f"Blocked a protected/T3 action: {res.reason}"
-            )
-        tail = (
-            f"未完成（status={res.status}，{steps_n} 步）：{res.reason}"
-            if zh else
-            f"Did not finish (status={res.status}, {steps_n} steps): {res.reason}"
-        )
-        return "\n".join(x for x in (tail, found) if x)
+            ), None
+        offer = self._remember_browser_step(res, intent.goal, allowed_hosts, zh=zh, now=now)
+        return _portal_reply(res, zh=zh, card=offer is not None), offer
+
+    # -- browser steps that wait for the owner (signed T2 card, then carried on in the same tab) --
+
+    def _remember_browser_step(self, res, goal: str, allowed_hosts: tuple[str, ...], *, zh: bool,  # noqa: ANN001
+                               now: datetime) -> dict[str, Any] | None:
+        if res.status != "needs_approval" or res.approval_request is None:
+            return None
+        steps = self._browser_steps
+        now = self._now()  # the card's own clock: the tab is live now, whatever day the request carries
+        for k in [k for k, v in steps.items() if (now - v.created).total_seconds() > BROWSER_STEP_TTL_S]:
+            steps.pop(k, None)
+        step = PendingBrowserStep(id=secrets.token_hex(6), approval=res.approval_request, goal=goal,
+                                  allowed_hosts=allowed_hosts, zh=zh, created=now)
+        steps[step.id] = step
+        return browser_step_offer(step)
+
+    def latest_browser_step_offer(self) -> dict[str, Any] | None:
+        steps = self._browser_steps
+        now = self._now()
+        live = [v for v in steps.values() if (now - v.created).total_seconds() <= BROWSER_STEP_TTL_S]
+        return browser_step_offer(max(live, key=lambda v: v.created)) if live else None
+
+    def _execute_browser_step(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Runs only after a verified, single-use approval of this exact step. Finds the tab that is
+        still open at that step, checks the page and the element again, does the one step, then lets the
+        agent carry on with the same limits."""
+        steps = self._browser_steps
+        step = steps.pop(str(target), None)
+        if step is None:
+            return {"ok": False, "message": "That browser step has expired. Ask me again from the start."}
+        if browser_step_arguments(step.approval) != {k: arguments.get(k) for k in browser_step_arguments(step.approval)}:
+            return {"ok": False, "message": "The approval does not match that browser step, so nothing was done."}
+        zh = step.zh
+        extra_danger = danger_words_from(self.settings.portal_danger_words)
+        try:
+            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                pages = [pg for ctx in browser.contexts for pg in ctx.pages
+                         if str(getattr(pg, "url", "")) == step.approval.url]
+                if not pages:
+                    return {"ok": False, "message": ("嗰個分頁已經閂咗，冇做任何嘢。" if zh else
+                                                     "That tab is closed, so nothing was done.")}
+                page = pages[-1]
+                surface = PlaywrightBrowserSurface(page, allowed_hosts=step.allowed_hosts, extra_danger=extra_danger)
+                outcome = execute_approved_action(surface, step.approval)
+                if outcome.status != "ok":
+                    msg = {"stale": "The page changed since you approved, so I did not press it.",
+                           "blocked": "That step is blocked (T3), so I did not press it."}.get(
+                        outcome.status, f"The step did not run ({outcome.message}).")
+                    return {"ok": False, "message": msg}
+                res = self._drive_portal(page, surface, step.goal, step.allowed_hosts, max_steps=8)
+                if res.status not in ("signed_out", "needs_approval"):
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": f"Could not reach Agent Chrome ({type(exc).__name__})."}
+        offer = self._remember_browser_step(res, step.goal, step.allowed_hosts, zh=zh, now=self._now())
+        text = _portal_reply(res, zh=zh, card=False)
+        if offer is not None:
+            text += ("\n講「繼續瀏覽器步驟」攞下一張批准卡。" if zh else
+                     "\nSay \"continue browser step\" to get the approval card for the next step.")
+        return {"ok": True, "message": text}
 
     def _recipe_command(self, conn: sqlite3.Connection, intent: IntentUnion, now: datetime) -> str:
         """Show (T0), start or cancel teaching, replay (T1): nothing here stores a recipe."""
@@ -2013,7 +2141,18 @@ class UnifiedChatService:
             if isinstance(intent_obj, (ShowRecipeIntent, TeachSiteIntent, ReplayRecipeIntent)):
                 return self._text_result(self._recipe_command(conn, intent_obj, now), "recipe")
             if isinstance(intent_obj, RunPortalGoalIntent):
-                return self._text_result(self._run_portal_goal(conn, intent_obj, now), "portal_goal")
+                text, offer = self._run_portal_goal(conn, intent_obj, now)
+                return dc_replace(self._text_result(text, "portal_goal"), offer=offer)
+
+            if isinstance(intent_obj, ShowBrowserStepIntent):
+                zh = intent_obj.reply_language == "zh-HK"
+                offer = self.latest_browser_step_offer()
+                if offer is None:
+                    return self._text_result("冇瀏覽器步驟等緊你批准。" if zh else
+                                             "No browser step is waiting for your approval.", "portal_goal")
+                return dc_replace(self._text_result("呢張卡就係等緊你嘅一步。" if zh else
+                                                    "Here is the step that is waiting for you.", "portal_goal"),
+                                  offer=offer)
 
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
                 text = capabilities_text(intent_obj.reply_language)
@@ -2433,6 +2572,8 @@ class UnifiedChatService:
 
     def _execute_t2_sync(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Acts on the signed `target` id only; arguments add wording, never pick the item."""
+        if action_type == "browser_step":  # its target is a pending step id, kept in memory
+            return self._execute_browser_step(str(target), arguments)
         if action_type == "forget_data":  # its target is "scope:key", not a bare id
             conn = connect(self.db_path)
             try:

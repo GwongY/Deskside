@@ -504,7 +504,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
-                                            "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing"])
+                                            "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing",
+                                            "portal-capture", "portal-check"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
                         "restore; pairing: list | approve | revoke | clear; vaults: list, migrate, rollback or forget")
     parser.add_argument("value", nargs="?", help="pairing approve: the code; pairing revoke: the Discord user id")
@@ -513,6 +514,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--confirm", action="store_true", help="vaults forget: really delete")
     parser.add_argument("--language", help="transcribe: language code, e.g. yue, zh or en (default: detect)")
     parser.add_argument("--force", action="store_true", help="transcribe: redo recordings that have a transcript")
+    parser.add_argument("--name", help="portal-capture: a short name for the saved page, e.g. gpa")
+    parser.add_argument("--redact", help="portal-capture: extra words to hide, comma separated (your name)")
+    parser.add_argument("--scramble-numbers", action="store_true",
+                        help="portal-capture: also change every digit in the page text, keeping the format")
     parser.add_argument("--runs", type=int, default=5, help="eval: repeat runs for the stability check")
     parser.add_argument("--offline", action="store_true", help="eval and digest: skip everything that needs the LLM")
     parser.add_argument("--host", default="127.0.0.1", help="dashboard: bind host (loopback only)")
@@ -552,6 +557,13 @@ def main(argv: list[str] | None = None) -> int:
         egress.install(settings, process=args.command)
     if args.command == "it-sheet":
         return run_it_sheet(settings, now=now, out=args.out)
+    if args.command in ("portal-capture", "portal-check"):
+        from secretary.collectors.portal import fixtures
+
+        if args.command == "portal-check":
+            return fixtures.run_check()
+        return fixtures.run_capture(settings, name=args.name or "", redact=args.redact,
+                                    scramble_numbers=args.scramble_numbers)
     if args.command == "transcribe":
         return run_transcribe(settings, language=args.language, force=args.force)
     if args.command == "vaults":

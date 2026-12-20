@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any, Iterable, Literal
@@ -107,6 +107,10 @@ class InteractiveControl:
     frame_url: str = ""
     tier: Tier = "T0"
     block_reason: str = ""
+    # Which copy of this (kind, label) it is on its page or frame, counted from 0 in page order, so two
+    # "View" buttons are told apart when the browser finds them again.
+    occurrence: int = 0
+    source: str = "html"  # "html" | "aria" | "point"
 
 
 @dataclass
@@ -346,7 +350,127 @@ def extract_controls(
     cleaned, _fragments, _hits = strip_hidden_content(html or "")
     parser = _ControlParser(base_url, frame_url, tuple(extra_danger))
     parser.feed(cleaned)
-    return parser.controls
+    return with_occurrences(parser.controls)
+
+
+def _locate_kind(kind: str) -> str:
+    """Controls the browser finds the same way share one count (an input button is a 'button')."""
+    return kind
+
+
+def with_occurrences(controls: Iterable[InteractiveControl]) -> list[InteractiveControl]:
+    """Number repeated (frame, kind, label) controls 0, 1, 2 ... in page order."""
+    seen: dict[tuple[str, str, str], int] = {}
+    out: list[InteractiveControl] = []
+    for c in controls:
+        key = (c.frame_url, _locate_kind(c.kind), _fold(c.label))
+        k = seen.get(key, 0)
+        seen[key] = k + 1
+        out.append(replace(c, occurrence=k) if c.occurrence != k else c)
+    return out
+
+
+def renumber(controls: Iterable[InteractiveControl]) -> list[InteractiveControl]:
+    """Give a merged list (page + frames + accessibility tree) the numbers 1..N again."""
+    return [replace(c, n=i) for i, c in enumerate(controls, 1)][:MAX_CONTROLS]
+
+
+# ---- accessibility tree (Playwright aria_snapshot): widgets that page.content() cannot show, such as
+# controls inside shadow DOM, and labelled charts / images whose only text is their accessible name.
+
+_ARIA_LINE = re.compile(r'^(?P<indent>\s*)-\s+(?P<role>[a-z]+)(?:\s+"(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*)$')
+_ARIA_CONTROL_ROLES: dict[str, ControlKind] = {
+    "link": "link", "button": "button", "tab": "tab", "menuitem": "menuitem", "treeitem": "treeitem",
+    "checkbox": "checkbox", "radio": "radio", "combobox": "select", "listbox": "select",
+    "textbox": "input", "searchbox": "input",
+}
+_ARIA_TEXT_ROLES = {"img", "figure", "heading", "cell", "status", "alert", "progressbar", "meter", "math"}
+
+
+def parse_aria_snapshot(snapshot: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """(role, name) of each control and the names of text-like nodes in a Playwright aria snapshot."""
+    controls: list[tuple[str, str]] = []
+    texts: list[str] = []
+    for line in (snapshot or "").splitlines()[:4000]:
+        m = _ARIA_LINE.match(line)
+        if not m:
+            continue
+        role = m.group("role")
+        name = (m.group("name") or "").replace('\\"', '"').strip()
+        if not name:
+            rest = (m.group("rest") or "").strip()
+            if rest.startswith(":"):
+                name = rest[1:].strip().strip('"')
+        if not name:
+            continue
+        if role in _ARIA_CONTROL_ROLES:
+            controls.append((role, name[:MAX_LABEL_CHARS]))
+        elif role in _ARIA_TEXT_ROLES:
+            texts.append(name[:300])
+    return controls, texts
+
+
+def aria_controls(
+    snapshot: str,
+    *,
+    known: Iterable[InteractiveControl],
+    frame_url: str = "",
+    extra_danger: Iterable[str] = (),
+) -> tuple[list[InteractiveControl], list[str]]:
+    """Controls the accessibility tree shows that the HTML did not (same tier rules), plus its text names."""
+    pairs, texts = parse_aria_snapshot(snapshot)
+    have = {(_locate_kind(c.kind), _fold(c.label)) for c in known}
+    out: list[InteractiveControl] = []
+    hidden_text = " ".join(texts)
+    for role, name in pairs:
+        kind = _ARIA_CONTROL_ROLES[role]
+        if (kind, _fold(name)) in have:
+            continue
+        have.add((kind, _fold(name)))
+        tier, reason = classify_control(kind=kind, label=name, type_attr="search" if role == "searchbox" else "",
+                                        extra_danger=extra_danger)
+        out.append(InteractiveControl(n=0, kind=kind, label=_clean(name)[:MAX_LABEL_CHARS], tag=role,
+                                      type_attr="search" if role == "searchbox" else "", frame_url=frame_url,
+                                      tier=tier, block_reason=reason, source="aria"))
+    if detect_injection(hidden_text):
+        texts = []  # an accessible name that talks to an AI is dropped, not read
+    return out, texts
+
+
+def control_from_point(info: dict[str, Any] | None, *, extra_danger: Iterable[str] = ()) -> InteractiveControl | None:
+    """The real element under a vision click, as the browser reports it (document.elementFromPoint and its
+    nearest clickable ancestor). Its tier comes from its own text and attributes, never the model's label."""
+    if not isinstance(info, dict) or not info.get("tag"):
+        return None
+    tag = str(info.get("tag") or "").lower()
+    role = str(info.get("role") or "").lower()
+    itype = str(info.get("type") or "").lower()
+    label = _clean(str(info.get("label") or ""))[:MAX_LABEL_CHARS]
+    if tag == "iframe":
+        return InteractiveControl(n=0, kind="button", label=label or "embedded frame", tag=tag, tier="T2",
+                                  block_reason="the point is inside an embedded frame", source="point")
+    if tag == "input" and itype in ("checkbox", "radio"):
+        kind: ControlKind = itype  # type: ignore[assignment]
+    elif tag == "input" and itype in ("button", "submit", "reset", "image"):
+        kind = "button"
+    elif tag in ("input", "textarea") or role in ("textbox", "searchbox"):
+        kind = "input"
+    elif tag == "select" or role in ("combobox", "listbox"):
+        kind = "select"
+    elif tag == "a" or role == "link":
+        kind = "link"
+    elif role in ("tab", "menuitem", "treeitem"):
+        kind = role  # type: ignore[assignment]
+    else:
+        kind = "button"
+    href = str(info.get("href") or "") or None
+    tier, reason = classify_control(kind=kind, label=label, url=href, type_attr=itype,
+                                    name=str(info.get("name") or ""), extra_danger=extra_danger)
+    if not label and kind != "input":
+        tier, reason = "T2", "nothing readable under that point"
+    return InteractiveControl(n=0, kind=kind, label=label or kind, url=href, tag=tag, type_attr=itype,
+                              name=str(info.get("name") or "")[:60], in_form=bool(info.get("in_form")),
+                              tier=tier, block_reason=reason, source="point")
 
 
 def observe_html(url: str, html: str, *, extra_danger: Iterable[str] = ()) -> PageObservation:
@@ -362,6 +486,55 @@ def observe_html(url: str, html: str, *, extra_danger: Iterable[str] = ()) -> Pa
         controls=controls,
         has_password=has_pw,
         hidden_attack=cap.hidden_attack,
+    )
+
+
+MAX_FRAMES = 6
+FRAME_TEXT_CHARS = 4_000
+
+
+def observe_parts(
+    url: str,
+    html: str,
+    *,
+    frames: Iterable[tuple[str, str]] = (),
+    aria: str | None = None,
+    extra_danger: Iterable[str] = (),
+) -> PageObservation:
+    """One observation from the main page, its same-site frames and the accessibility tree.
+
+    Frames come as (frame_url, html); the caller passes only frames on the site's allowed hosts. The
+    accessibility snapshot adds controls the HTML does not show (shadow DOM widgets) and the names of
+    labelled charts and images. Every control keeps its frame and its copy number so it is found again."""
+    base = observe_html(url, html, extra_danger=extra_danger)
+    controls = list(base.controls)
+    texts = [base.text]
+    tables = list(base.tables)
+    has_pw = base.has_password
+    hidden = base.hidden_attack
+    for frame_url, frame_html in list(frames)[:MAX_FRAMES]:
+        cap = capture_html(frame_html, frame_url)
+        controls.extend(extract_controls(frame_html, frame_url, frame_url=frame_url, extra_danger=extra_danger))
+        if cap.text:
+            texts.append(cap.text[:FRAME_TEXT_CHARS])
+        tables.extend(cap.tables)
+        has_pw = has_pw or cap.has_password
+        hidden = hidden or cap.hidden_attack
+    if aria:
+        extra, names = aria_controls(aria, known=controls, extra_danger=extra_danger)
+        controls.extend(extra)
+        new_names = [n for n in names if _fold(n) not in _fold(" ".join(texts))]
+        if new_names:
+            texts.append("\n".join(new_names[:60]))
+    has_pw = has_pw or any(c.kind == "input" and c.type_attr == "password" for c in controls)
+    return PageObservation(
+        url=url,
+        title=base.title,
+        text="\n\n".join(t for t in texts if t),
+        tables=tables,
+        controls=renumber(with_occurrences(controls)),
+        has_password=has_pw,
+        hidden_attack=hidden,
     )
 
 
@@ -407,6 +580,10 @@ class ApprovalRequest:
     control_label: str
     value: str = ""
     reason: str = ""
+    # A vision step: the 0..1000 point that was approved (the element there is checked again first).
+    point: tuple[int, int] | None = None
+    occurrence: int = 0
+    frame_url: str = ""
 
 
 @dataclass(frozen=True)
