@@ -29,7 +29,9 @@ from secretary.collectors.portal.agent_actions import (
     _T3_FIELD_RE,
     Tier,
 )
-from secretary.collectors.portal.agent_loop import BrowserSurface, GoalRunResult, run_goal
+from secretary.collectors.portal.agent_actions import ApprovalRequest, WriteNeedsApproval
+from secretary.collectors.portal.agent_loop import BrowserSurface, GoalRunResult, _collect_extracted, run_goal
+from secretary.safety.allowlist import is_site_url_allowed
 from secretary.collectors.portal.teach import has_valid_evidence, record_observation
 from secretary.safety.untrusted import detect_injection
 
@@ -190,6 +192,17 @@ def ask_fara_vision(
         raise ValueError(f"invalid VisionAction from model: {type(exc).__name__}") from exc
 
 
+VISION_STEPS = 4
+
+
+def _merge_extracted(res: GoalRunResult, goal: str, obs) -> None:  # noqa: ANN001
+    for k, v in _collect_extracted(goal, obs).items():
+        if isinstance(v, list):
+            res.extracted.setdefault(k, []).extend(v)
+        else:
+            res.extracted[k] = v
+
+
 def run_hybrid_goal(
     goal: str,
     *,
@@ -200,8 +213,12 @@ def run_hybrid_goal(
     screenshot_fn: Callable[[], bytes] | None = None,
     vision_fn: Callable[[str, bytes, str], VisionAction] | None = None,
     source: str = "portal",
+    vision_steps: int = VISION_STEPS,
 ) -> GoalRunResult:
-    """Hybrid execution: run DOM agent_loop first; fall back to local vision CUA only if stuck."""
+    """Hybrid execution: run the DOM agent first; if it is stuck, let the local vision model take up to
+    `vision_steps` steps. Every vision click is checked against the real element under that point
+    (element_at): a T0 element is pressed, a T2 element pauses for an exact-call approval, a T3 element is
+    blocked. The page is read again after each step, so a "done" can be checked against page data."""
     dom_res = run_goal(goal, surface=surface, allowed_hosts=allowed_hosts, llm=llm,
                        max_steps=max_steps, source=source)
     if dom_res.status in ("done", "needs_approval", "signed_out", "blocked"):
@@ -209,45 +226,117 @@ def run_hybrid_goal(
     if screenshot_fn is None or vision_fn is None:
         return dom_res
 
-    obs = surface.observe()
-    try:
-        png = screenshot_fn()
-        v_act = vision_fn(goal, png, obs.url)
-    except Exception as exc:
-        dom_res.reason = f"dom={dom_res.status}; vision_fallback_error={type(exc).__name__}"
-        return dom_res
+    allowed = tuple(allowed_hosts)
+    can_act = all(callable(getattr(surface, m, None)) for m in ("element_at", "click_at", "type_at"))
+    page_ev: dict | None = None
+    last_points: list[tuple[int | None, int | None, str]] = []
+    for _ in range(max(1, vision_steps)):
+        obs = surface.observe()
+        if not is_site_url_allowed(obs.url, allowed):
+            dom_res.status, dom_res.reason = "blocked", "page left allowed site hosts"
+            return dom_res
+        if obs.has_password:
+            dom_res.status, dom_res.reason = "signed_out", "sign-in page detected (login stays T3)"
+            return dom_res
+        # Evidence is the real page text, never the model's own label (Control #5).
+        page_ev = record_observation(obs.url, obs.text, extracted_count=len(obs.tables))
+        if has_valid_evidence(page_ev):
+            dom_res.evidence.append(page_ev)
+        _merge_extracted(dom_res, goal, obs)
+        try:
+            png = screenshot_fn()
+            v_act = vision_fn(goal, png, obs.url)
+        except Exception as exc:  # noqa: BLE001
+            dom_res.reason = f"dom={dom_res.status}; vision_fallback_error={type(exc).__name__}"
+            return dom_res
 
-    decision = classify_vision_action(v_act)
-    dom_res.steps.append({
-        "step": len(dom_res.steps) + 1,
-        "engine": "vision_fara1.5",
-        "action": v_act.kind,
-        "x": v_act.x,
-        "y": v_act.y,
-        "label": v_act.label,
-        "tier": decision.tier,
-        "status": decision.status,
-    })
-    # Evidence is the real page text, never the model's own label (Control #5).
-    page_ev = record_observation(obs.url, obs.text, extracted_count=len(obs.tables))
-    if has_valid_evidence(page_ev):
-        dom_res.evidence.append(page_ev)
-    if decision.status == "blocked":
-        dom_res.status = "blocked"
-        dom_res.reason = decision.message
-    elif decision.status == "needs_approval":
-        dom_res.status = "needs_approval"
-        dom_res.reason = decision.message
-    elif decision.status == "ok" and v_act.kind == "done":
-        # The vision model saying "done" is a claim, not proof. Accept it only when the page agent
-        # actually captured data from a page with content; otherwise report it as unverified.
-        if dom_res.extracted and has_valid_evidence(page_ev):
-            dom_res.status = "done"
-            dom_res.reason = "vision model said done; page data was captured"
-        else:
-            dom_res.status = "unverified"
-            dom_res.reason = "the vision model says it is done, but the page gave no data to prove it"
-        dom_res.answer = (v_act.answer or "")[:300]
-    else:
-        dom_res.reason = decision.message
+        decision = classify_vision_action(v_act)
+        real = None
+        if can_act and v_act.kind in ("click", "type") and decision.status != "blocked" \
+                and v_act.x is not None and v_act.y is not None:
+            real = surface.element_at(v_act.x, v_act.y)
+            if real is None:
+                decision = VisionDecision("error", "T0", v_act, "nothing on the page at that point")
+            elif real.tier == "T3":
+                decision = VisionDecision("blocked", "T3", v_act, real.block_reason or "T3 element at that point")
+            elif v_act.kind == "type" and real.kind != "input":
+                decision = VisionDecision("error", "T0", v_act, "no text box at that point")
+            elif real.tier == "T2" or _T2_FORCE_RE.search(f"{v_act.label} {v_act.reason}"):
+                # The real element decides: the model's own words can make a step stricter (a T3 word
+                # blocks it above) but never looser, and a vague label does not stop a safe element.
+                decision = VisionDecision("needs_approval", "T2", v_act,
+                                          real.block_reason or decision.message or "needs your approval")
+            else:
+                decision = VisionDecision("ok", "T0", v_act, f"{v_act.kind}:{real.label}")
+        dom_res.steps.append({
+            "step": len(dom_res.steps) + 1,
+            "engine": "vision_fara1.5",
+            "action": v_act.kind,
+            "x": v_act.x,
+            "y": v_act.y,
+            "label": real.label if real is not None else v_act.label,
+            "model_label": v_act.label,
+            "tier": decision.tier,
+            "status": decision.status,
+        })
+
+        if decision.status == "blocked":
+            dom_res.status, dom_res.reason = "blocked", decision.message
+            return dom_res
+        if decision.status == "needs_approval":
+            dom_res.status, dom_res.reason = "needs_approval", decision.message
+            if real is not None and v_act.x is not None and v_act.y is not None:
+                dom_res.approval_request = ApprovalRequest(
+                    url=obs.url, snapshot_hash=obs.snapshot_hash,
+                    action_kind="search" if v_act.kind == "type" else "click",
+                    control_n=0, control_kind=real.kind, control_label=real.label,
+                    value=v_act.text[:200] if v_act.kind == "type" else "",
+                    reason=decision.message[:200], point=(int(v_act.x), int(v_act.y)))
+            return dom_res
+        if decision.status == "ok" and v_act.kind == "done":
+            # The vision model saying "done" is a claim, not proof. Accept it only when page data was
+            # captured from a page with content; otherwise report it as unverified.
+            if dom_res.extracted and page_ev is not None and has_valid_evidence(page_ev):
+                dom_res.status = "done"
+                dom_res.reason = "vision model said done; page data was captured"
+            else:
+                dom_res.status = "unverified"
+                dom_res.reason = "the vision model says it is done, but the page gave no data to prove it"
+            dom_res.answer = (v_act.answer or "")[:300]
+            return dom_res
+        if decision.status != "ok" or not can_act:
+            # Without a live browser (or after a bad answer) the suggestion is recorded, not carried out.
+            dom_res.reason = decision.message
+            return dom_res
+
+        key = (v_act.x, v_act.y, v_act.kind)
+        if key in last_points:
+            dom_res.status, dom_res.reason = "stuck", "the vision model asked for the same step twice"
+            return dom_res
+        last_points.append(key)
+        try:
+            if v_act.kind == "scroll":
+                surface.scroll(v_act.direction or "down")
+            elif v_act.kind == "back":
+                surface.back()
+            elif v_act.kind == "click":
+                surface.click_at(v_act.x, v_act.y)
+            elif v_act.kind == "type":
+                surface.type_at(v_act.x, v_act.y, v_act.text)
+        except WriteNeedsApproval as exc:
+            dom_res.status, dom_res.reason = "needs_approval", str(exc)
+            if real is not None:
+                dom_res.approval_request = ApprovalRequest(
+                    url=obs.url, snapshot_hash=obs.snapshot_hash,
+                    action_kind="search" if v_act.kind == "type" else "click",
+                    control_n=0, control_kind=real.kind, control_label=real.label,
+                    value=v_act.text[:200] if v_act.kind == "type" else "",
+                    reason="the page tried to send a form", point=(int(v_act.x), int(v_act.y)))
+            return dom_res
+        except Exception as exc:  # noqa: BLE001 - reconcile: the next loop reads the page again
+            dom_res.reason = f"vision step failed: {type(exc).__name__}"
+
+    obs = surface.observe()
+    _merge_extracted(dom_res, goal, obs)
+    dom_res.reason = dom_res.reason or f"vision used its {vision_steps} steps"
     return dom_res

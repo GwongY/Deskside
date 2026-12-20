@@ -540,6 +540,15 @@ class RunPortalGoalIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class ShowBrowserStepIntent(_StrictBase):
+    """Show the approval card again for the newest browser step that waits for the owner. Built only by
+    `detect_browser_step_request` from the owner's own words. It shows a card; the step itself runs only
+    after the owner approves that signed card (T2)."""
+
+    intent: Literal["show_browser_step"] = "show_browser_step"
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 # --- T2S / One Owner-Approved Email ------------------------------------------
 
 
@@ -628,6 +637,7 @@ IntentUnion = Annotated[
     | DeleteRecipeIntent
     | ReplayRecipeIntent
     | RunPortalGoalIntent
+    | ShowBrowserStepIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -698,6 +708,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "delete_recipe": IntentTier.T2_APPROVAL,
     "replay_recipe": IntentTier.T1_STATE,
     "run_portal_goal": IntentTier.T0_READ,
+    "show_browser_step": IntentTier.T0_READ,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -1422,6 +1433,22 @@ _PORTAL_NOT_NOW_RE = re.compile(
     r"scout|forwarded|fwd)\b|遲啲|稍後|晏啲|聽日|記住|留低|收藏",
     re.IGNORECASE,
 )
+
+
+_BROWSER_STEP_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:continue|approve|resume|show)\s+(?:the\s+)?browser(?:\s+step)?\s*[.!]?\s*$|"
+    r"^\s*(?:繼續|批准)\s*瀏覽器(?:步驟)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def detect_browser_step_request(text: str) -> ShowBrowserStepIntent | None:
+    """'continue browser step': the owner's own words, never model output."""
+    raw = (text or "").strip()
+    if not _BROWSER_STEP_RE.match(raw):
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
+    return ShowBrowserStepIntent(reply_language=lang)
 
 
 def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:

@@ -26,7 +26,8 @@ from secretary.collectors.portal.agent_actions import (
     InteractiveControl,
     PageObservation,
     WriteNeedsApproval,
-    observe_html,
+    control_from_point,
+    observe_parts,
 )
 from secretary.collectors.portal.agent_loop import GoalRunResult, run_goal
 from secretary.collectors.portal.readonly import READ_METHODS, decide_request
@@ -34,6 +35,22 @@ from secretary.safety.allowlist import is_site_url_allowed
 
 _SCROLL_PX = 600
 _SETTLE_MS = 400  # let a click's requests start inside the guarded window
+_LOAD_WAIT_MS = 3_000  # how long observe() waits for late content before reading the page
+
+# The element under a point and its nearest clickable ancestor. Only tag, role, type, name, href and a
+# short visible label come back; values typed in fields are never read.
+_ELEMENT_AT_JS = """([x, y]) => {
+  let el = document.elementFromPoint(x, y);
+  if (!el) return null;
+  const pick = el.closest('a,button,input,select,textarea,summary,label,[role],[onclick],[tabindex]') || el;
+  const label = (pick.getAttribute('aria-label') || pick.getAttribute('title') || pick.innerText ||
+                 pick.getAttribute('placeholder') || pick.getAttribute('alt') ||
+                 (pick.tagName === 'INPUT' && ['button','submit','reset'].includes((pick.type||'').toLowerCase())
+                    ? pick.value : '') || '').trim().slice(0, 120);
+  return {tag: pick.tagName.toLowerCase(), role: pick.getAttribute('role') || '',
+          type: (pick.getAttribute('type') || '').toLowerCase(), name: pick.getAttribute('name') || '',
+          href: pick.tagName === 'A' ? pick.href : '', label: label, in_form: !!pick.closest('form')};
+}"""
 
 
 class ActionRefused(PermissionError):
@@ -144,23 +161,137 @@ class PlaywrightBrowserSurface:
         if ctrl.tier == "T2" and not approved:
             raise ActionRefused("T2 action requires owner approval first")
 
+    def _wait_loaded(self) -> None:
+        """Wait for late content (menus, tables filled by scripts) without hanging on a busy page."""
+        for args in (("domcontentloaded",), ("networkidle",)):
+            fn = getattr(self._page, "wait_for_load_state", None)
+            if fn is None:
+                return
+            try:
+                fn(*args, timeout=_LOAD_WAIT_MS)
+            except TypeError:
+                try:
+                    fn(*args)
+                except Exception:  # noqa: BLE001
+                    pass
+            except Exception:  # noqa: BLE001 - a page that never goes idle is read as it is
+                pass
+
+    def _frames(self) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        main = getattr(self._page, "main_frame", None)
+        for fr in list(getattr(self._page, "frames", None) or [])[:12]:
+            if fr is main:
+                continue
+            furl = str(getattr(fr, "url", "") or "")
+            if not furl or not is_site_url_allowed(furl, self._allowed):
+                continue  # only same-site frames are read; ads and other sites stay out
+            try:
+                out.append((furl, fr.content()))
+            except Exception:  # noqa: BLE001 - a detached frame is skipped
+                continue
+        return out
+
+    def _aria(self) -> str | None:
+        try:
+            return self._page.locator("body").aria_snapshot(timeout=_LOAD_WAIT_MS)
+        except Exception:  # noqa: BLE001 - older Playwright or a page without a body
+            return None
+
     def observe(self) -> PageObservation:
+        self._wait_loaded()
         url = str(getattr(self._page, "url", "") or "")
         self._assert_host(url)
         html = self._page.content()
-        return observe_html(url, html, extra_danger=self._extra_danger)
+        return observe_parts(url, html, frames=self._frames(), aria=self._aria(), extra_danger=self._extra_danger)
+
+    def _root(self, frame_url: str):
+        if not frame_url:
+            return self._page
+        for fr in list(getattr(self._page, "frames", None) or []):
+            if str(getattr(fr, "url", "") or "") == frame_url:
+                return fr
+        raise LookupError("the frame that held this control is gone")
+
+    @staticmethod
+    def _pick(loc, occurrence: int):
+        try:
+            if loc.count() > occurrence:
+                return loc.nth(occurrence)
+        except Exception:  # noqa: BLE001 - fakes without count(): fall back to position
+            pass
+        return loc.nth(occurrence) if occurrence else loc.first
 
     def _locate(self, ctrl: InteractiveControl):
+        root = self._root(ctrl.frame_url)
+        k = ctrl.occurrence
         role = ctrl.kind if ctrl.kind in ("link", "tab", "menuitem", "treeitem", "button", "checkbox", "radio") else None
+        if ctrl.kind == "input" and ctrl.source == "aria":
+            role = "searchbox" if ctrl.type_attr == "search" else "textbox"
+        if ctrl.kind == "select" and ctrl.source == "aria":
+            role = "combobox"
         if role and ctrl.label:
-            return self._page.get_by_role(role, name=ctrl.label, exact=False).first
+            exact = root.get_by_role(role, name=ctrl.label, exact=True)
+            try:
+                if exact.count() > k:
+                    return exact.nth(k)
+            except Exception:  # noqa: BLE001
+                pass
+            return self._pick(root.get_by_role(role, name=ctrl.label, exact=False), k)
         if ctrl.kind == "select" and ctrl.name:
-            return self._page.locator(f'select[name="{ctrl.name}"]').first
+            return self._pick(root.locator(f'select[name="{ctrl.name}"]'), k)
         if ctrl.kind == "input" and ctrl.name:
-            return self._page.locator(f'input[name="{ctrl.name}"]').first
+            return self._pick(root.locator(f'input[name="{ctrl.name}"]'), k)
         if ctrl.label:
-            return self._page.get_by_text(ctrl.label, exact=False).first
+            return self._pick(root.get_by_text(ctrl.label, exact=False), k)
         raise LookupError(f"cannot locate control [{ctrl.n}]")
+
+    # ---- vision steps: the point is checked against the real element before anything is pressed
+
+    def _viewport(self) -> tuple[int, int]:
+        size = getattr(self._page, "viewport_size", None)
+        if isinstance(size, dict) and size.get("width") and size.get("height"):
+            return int(size["width"]), int(size["height"])
+        try:
+            w, h = self._page.evaluate("[window.innerWidth, window.innerHeight]")
+            return int(w), int(h)
+        except Exception:  # noqa: BLE001
+            return 1280, 800
+
+    def to_pixels(self, x: int, y: int) -> tuple[int, int]:
+        w, h = self._viewport()
+        return max(0, min(w - 1, round(x * w / 1000))), max(0, min(h - 1, round(y * h / 1000)))
+
+    def element_at(self, x: int, y: int) -> InteractiveControl | None:
+        """The real control under a 0..1000 point, classified by its own text (not the model's label)."""
+        px, py = self.to_pixels(x, y)
+        try:
+            info = self._page.evaluate(_ELEMENT_AT_JS, [px, py])
+        except Exception:  # noqa: BLE001
+            return None
+        return control_from_point(info, extra_danger=self._extra_danger)
+
+    def click_at(self, x: int, y: int, *, approved: bool = False) -> None:
+        ctrl = self.element_at(x, y)
+        if ctrl is None:
+            raise LookupError("nothing to click at that point")
+        self._assert_allowed_tier(ctrl, approved=approved)
+        px, py = self.to_pixels(x, y)
+        self._guarded(approved, lambda: self._page.mouse.click(px, py))
+
+    def type_at(self, x: int, y: int, text: str, *, approved: bool = False) -> None:
+        ctrl = self.element_at(x, y)
+        if ctrl is None or ctrl.kind != "input":
+            raise LookupError("no text box at that point")
+        self._assert_allowed_tier(ctrl, approved=approved)
+        px, py = self.to_pixels(x, y)
+
+        def _do() -> None:
+            self._page.mouse.click(px, py)
+            self._page.keyboard.type(text[:200])
+            self._page.keyboard.press("Enter")
+
+        self._guarded(approved, _do)
 
     def click(self, ctrl: InteractiveControl, *, approved: bool = False) -> None:
         self._assert_allowed_tier(ctrl, approved=approved)
@@ -203,6 +334,24 @@ def execute_approved_action(
     obs = surface.observe()
     if obs.url != approval.url or obs.snapshot_hash != approval.snapshot_hash:
         return ActionOutcome(status="stale", tier="T2", message="page changed since approval was shown")
+    if approval.point is not None:
+        # A vision step: the element under the point must still be the one that was approved.
+        x, y = approval.point
+        live = surface.element_at(x, y)
+        if live is None or live.label != approval.control_label:
+            return ActionOutcome(status="stale", tier="T2", message="the element at that point changed")
+        if live.tier == "T3":
+            return ActionOutcome(status="blocked", tier="T3", message=live.block_reason or "T3 action forbidden")
+        try:
+            if approval.action_kind == "search":
+                surface.type_at(x, y, approval.value, approved=True)
+            else:
+                surface.click_at(x, y, approved=True)
+            return ActionOutcome(status="ok", tier="T2", message=f"approved:{live.label}")
+        except ActionRefused as exc:
+            return ActionOutcome(status="blocked", tier="T3", message=str(exc))
+        except Exception as exc:  # noqa: BLE001
+            return ActionOutcome(status="error", tier="T2", message=type(exc).__name__)
     ctrl = next((c for c in obs.controls if c.n == approval.control_n and c.label == approval.control_label), None)
     if ctrl is None:
         return ActionOutcome(status="stale", tier="T2", message="approved control is no longer present")

@@ -236,7 +236,7 @@ def test_vision_done_with_page_data_is_done():
     res = run_hybrid_goal("open the chart", surface=_GpaSurface(), allowed_hosts=(HOST,), max_steps=0,
                           screenshot_fn=lambda: b"png",
                           vision_fn=lambda g, p, u: VisionAction(kind="done", answer="ok", label="chart"))
-    assert res.status == "unverified"  # max_steps=0: the page agent never read the page, so no data yet
+    assert res.status == "done"  # the vision loop reads the page itself: the GPA on it is the proof
     res2 = run_hybrid_goal("check my gpa", surface=_GpaSurface(), allowed_hosts=(HOST,), max_steps=1,
                            screenshot_fn=lambda: b"png",
                            vision_fn=lambda g, p, u: VisionAction(kind="done", answer="ok", label="chart"))

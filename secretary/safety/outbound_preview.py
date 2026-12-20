@@ -84,6 +84,19 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
                        bool(url), [_field("URL fetched", shown)],
                        "No cookies, mail text, profile or personal detail is sent with the request.")
 
+    if kind == "browser_step":
+        point = args.get("point")
+        rows = [_field("Page", args.get("url") or ""), _field("Step", f"{args.get('action_kind', '')} "
+                                                                   f"'{args.get('control_label', '')}'")]
+        if args.get("value"):
+            rows.append(_field("Typed", args.get("value")))
+        if point:
+            rows.append(_field("Vision point", f"{point[0]},{point[1]} of 1000"))
+        return _result("Your Agent Chrome does this one step on the site above, signed in as you. The site "
+                       "sees the step as yours.", True, rows,
+                       "Only this step: the page and the element are checked again first. Payment, sign-in, "
+                       "drop and final confirm stay blocked.")
+
     if kind == "fill_form":
         return _result("A new PDF is downloaded to this PC; it is not stored by the app.", False, extra,
                        "The filled copy is never uploaded. The model saw field labels only, never your values.")

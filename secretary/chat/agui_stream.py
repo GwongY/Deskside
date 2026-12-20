@@ -301,9 +301,10 @@ def create_agui_router(
                     state_snapshot = result.state_snapshot
                     reply_text = result.summary_text or "Done."
                     if result.offer:
+                        # a lesson after a correction, or a browser step that waits for the owner
                         lesson = approval_broker.propose(
-                            action_type="save_lesson",
-                            target=str(result.offer["correction_id"]),
+                            action_type=str(result.offer.get("action_type") or "save_lesson"),
+                            target=str(result.offer.get("target") or result.offer["correction_id"]),
                             arguments=dict(result.offer["arguments"]),
                             diff_summary=str(result.offer["diff_summary"]),
                         )
@@ -323,8 +324,8 @@ def create_agui_router(
                                 "expires_at": lesson.expires_at,
                                 "require_diff_ack": lesson.require_diff_ack,
                                 "title": str(result.offer["question"]),
-                                "approve_label": "Yes, remember",
-                                "cancel_label": "Just this once",
+                                "approve_label": str(result.offer.get("approve_label") or "Yes, remember"),
+                                "cancel_label": str(result.offer.get("cancel_label") or "Just this once"),
                             },
                         ))
 

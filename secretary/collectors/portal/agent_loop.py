@@ -71,7 +71,7 @@ class BrowserSurface(Protocol):
 
 @dataclass
 class GoalRunResult:
-    status: str  # "done" | "unverified" | "needs_approval" | "signed_out" | "blocked" | "max_steps" | "error"
+    status: str  # "done" | "unverified" | "needs_approval" | "signed_out" | "blocked" | "stuck" | "max_steps" | "error"
     goal: str
     answer: str = ""
     extracted: dict[str, Any] = field(default_factory=dict)
@@ -149,7 +149,22 @@ def _fallback_plan(
     return AgentAction(kind="done", answer="No matching navigation controls left; captured current page text.", reason="no_more_links")
 
 
-def _ask_model(llm, goal: str, obs: PageObservation, *, source: str) -> tuple[AgentAction | None, int]:
+MEMORY_STEPS = 6
+LOOP_LIMIT = 3  # the same page state seen this many times means the agent is going in circles
+
+
+def render_history(history: list[dict[str, Any]]) -> str:
+    """The last few steps, so the model does not repeat what already failed or already ran."""
+    lines = []
+    for h in history[-MEMORY_STEPS:]:
+        what = h.get("label") or h.get("action")
+        lines.append(f"step {h.get('step')}: {h.get('action')} [{h.get('target')}] {what} -> {h.get('status')}"
+                     + (f" (page: {h.get('title')})" if h.get("title") else ""))
+    return "\n".join(lines)
+
+
+def _ask_model(llm, goal: str, obs: PageObservation, *, source: str,
+               history: list[dict[str, Any]] | None = None) -> tuple[AgentAction | None, int]:
     system, canary = inject_canary(SYSTEM)
     table_preview = ""
     if obs.tables:
@@ -161,6 +176,10 @@ def _ask_model(llm, goal: str, obs: PageObservation, *, source: str) -> tuple[Ag
         + "\n\nControls:\n"
         + wrap_untrusted(render_controls(obs.controls), f"{source}:controls")
     )
+    if history:
+        # labels and titles in the history came from pages, so they stay inside the untrusted wrapper
+        user += ("\n\nSteps so far (do not repeat a step that failed or changed nothing):\n"
+                 + wrap_untrusted(render_history(history), f"{source}:history"))
     try:
         raw = llm.complete_json(system=system, user=user, schema=AgentAction, step="portal_agent",
                                 private=True, max_tokens=260)
@@ -234,6 +253,8 @@ def execute_action(
                 control_n=ctrl.n,
                 control_kind=ctrl.kind,
                 control_label=ctrl.label,
+                occurrence=ctrl.occurrence,
+                frame_url=ctrl.frame_url,
                 value=action.value[:200],
                 reason=action.reason[:200],
             ),
@@ -263,6 +284,8 @@ def execute_action(
                 control_n=ctrl.n,
                 control_kind=ctrl.kind,
                 control_label=ctrl.label,
+                occurrence=ctrl.occurrence,
+                frame_url=ctrl.frame_url,
                 value=action.value[:200],
                 reason="the page tried to send a form (not a plain read)",
             ),
@@ -284,9 +307,17 @@ def run_goal(
     res = GoalRunResult(status="max_steps", goal=goal)
     visited_controls: set[tuple[str, str]] = set()
     allowed = tuple(allowed_hosts)
+    history: list[dict[str, Any]] = []
+    seen_states: dict[str, int] = {}
 
     for step_idx in range(1, max_steps + 1):
         obs = surface.observe()
+        seen_states[obs.snapshot_hash] = seen_states.get(obs.snapshot_hash, 0) + 1
+        if seen_states[obs.snapshot_hash] >= LOOP_LIMIT:
+            # Same page, same controls, three times: more steps would only loop. Keep what was read.
+            res.status = "stuck"
+            res.reason = "the agent kept coming back to the same page, so it stopped"
+            return res
         # Control #1: Separation of Authority + never enter passwords
         if not is_site_url_allowed(obs.url, allowed):
             res.status = "blocked"
@@ -313,7 +344,7 @@ def run_goal(
         # Decide next action
         action: AgentAction | None = None
         if llm is not None:
-            action, susp = _ask_model(llm, goal, obs, source=source)
+            action, susp = _ask_model(llm, goal, obs, source=source, history=history)
             res.suspicious += susp
         if action is None:
             action = _fallback_plan(goal, obs, visited_controls=visited_controls)
@@ -341,6 +372,10 @@ def run_goal(
             "status": outcome.status,
             "tier": outcome.tier,
         })
+        tgt = next((c for c in obs.controls if c.n == action.target), None) if action.target is not None else None
+        history.append({"step": step_idx, "action": action.kind, "target": action.target,
+                        "label": tgt.label if tgt is not None else "", "status": outcome.status,
+                        "title": obs.title[:60]})
 
         if outcome.status == "needs_approval":
             res.status = "needs_approval"
