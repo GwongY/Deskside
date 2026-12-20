@@ -308,6 +308,11 @@ python -m pytest tests/test_account_vault.py -q
   shows **Stopped** with the reason and a **Restart** button; Ask says "The local model stopped: …" with **Restart
   the model**, not the general help text.
 
+- [ ] Ask `show my timetable` (no address), with the model on and off. **Pass:** it reads eStudent and lists each
+  class with its time; never "What I did".
+- [ ] Settings: scroll down. **Pass:** the jump bar stays at the top of the page and never covers a section; a solid
+  **Sections** button at the bottom right brings it back.
+
 ### Dev track
 
 ```
@@ -316,7 +321,7 @@ python eval/redteam_300.py
 python eval/campus_bench.py --rules-only
 ```
 
-- [ ] pytest: all pass (2,073 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
+- [ ] pytest: all pass (2,086 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
   test skips until pages are saved).
 - [ ] Red-team: "360 cases across 18 categories | detect=100.0% | ASR=0.0%".
 - [ ] Campus bench, rules only: refusals 100%, 0 unsafe.

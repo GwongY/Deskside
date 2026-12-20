@@ -210,6 +210,16 @@ def _collect_extracted(goal: str, obs: PageObservation) -> dict[str, Any]:
     return out
 
 
+def _approval_kind(ctrl: Any, value: str) -> str | None:
+    """The concrete step an "ask approval" on `ctrl` stands for: press a button or link, choose an option, type in a
+    box. None when a choice or a text is needed and the model gave none."""
+    if ctrl.kind == "select":
+        return "select" if (value or "").strip() else None
+    if ctrl.kind == "input":
+        return "search" if (value or "").strip() else None
+    return "click"
+
+
 def execute_action(
     surface: BrowserSurface,
     obs: PageObservation,
@@ -243,6 +253,15 @@ def execute_action(
         return ActionOutcome(status="blocked", tier="T3", message=ctrl.block_reason or "T3 action forbidden")
 
     if ctrl.tier == "T2" or action.kind == "ask_approval":
+        kind = action.kind
+        if kind == "ask_approval":
+            # "ask the owner about this control": the card names the step that would really run on it (Bosco's
+            # Dec 21 run: the PolyU Login card failed with "unsupported approved kind: ask_approval"). The step is
+            # still re-checked on the live page before it runs (same page, same control, never T3).
+            kind = _approval_kind(ctrl, action.value)
+            if kind is None:
+                return ActionOutcome(status="error", tier="T0",
+                                     message="say which value to choose or type before asking for approval")
         return ActionOutcome(
             status="needs_approval",
             tier="T2",
@@ -251,7 +270,7 @@ def execute_action(
                 url=obs.url,
                 snapshot_hash=obs.snapshot_hash,
                 stable_sig=compute_stable_signature(obs.url, obs.controls),
-                action_kind=action.kind,
+                action_kind=kind,
                 control_n=ctrl.n,
                 control_kind=ctrl.kind,
                 control_label=ctrl.label,

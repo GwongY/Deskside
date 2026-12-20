@@ -63,7 +63,7 @@ def _settings(tmp_path, **kw):
 def _started(tmp_path, s, log_text, *, pid=4242, offset=0):
     from secretary.llm import server
 
-    (tmp_path / server.LOG_NAME).write_text(log_text)
+    (tmp_path / server.LOG_NAME).write_bytes(log_text.encode("utf-8"))  # bytes: the same length on Windows
     (tmp_path / server.STATE_NAME).write_text(json.dumps({"pid": pid, "experts": False, "log_offset": offset}))
 
 
@@ -105,7 +105,7 @@ def test_restart_starts_it_again_the_same_way(tmp_path):
                                popen=lambda a, **k: started.append(a) or SimpleNamespace(pid=99))
     assert code == 0 and started
     state = json.loads((tmp_path / server.STATE_NAME).read_text())
-    assert state["pid"] == 99 and state["log_offset"] == len("CUDA error: x\n")  # the old crash no longer counts
+    assert state["pid"] == 99 and state["log_offset"] == len(b"CUDA error: x\n")  # the old crash no longer counts
     assert server.crash_reason(s) is None
 
 

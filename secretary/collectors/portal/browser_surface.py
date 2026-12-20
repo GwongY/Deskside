@@ -456,12 +456,15 @@ def execute_approved_action(
         return ActionOutcome(status="stale", tier="T2", message="approved control is no longer present")
     if ctrl.tier == "T3":
         return ActionOutcome(status="blocked", tier="T3", message=ctrl.block_reason or "T3 action forbidden")
+    kind = approval.action_kind
+    if kind == "ask_approval" and ctrl.kind not in ("select", "input"):
+        kind = "click"  # a card staged before the step was named: pressing that same control is what was shown
     try:
-        if approval.action_kind == "click":
+        if kind == "click":
             surface.click(ctrl, approved=True)
-        elif approval.action_kind == "select":
+        elif kind == "select":
             surface.select(ctrl, approval.value, approved=True)
-        elif approval.action_kind == "search":
+        elif kind == "search":
             surface.search(ctrl, approval.value, approved=True)
         else:
             return ActionOutcome(status="error", tier="T2", message=f"unsupported approved kind: {approval.action_kind}")
