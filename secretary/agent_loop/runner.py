@@ -92,6 +92,7 @@ class CancellationToken:
 class AgentTaskState:
     task_id: str
     owner_request: str
+    via: str = "chat"  # where the task started; a Discord task keeps Discord's limits after an approval
     ledger: TaskLedger = field(default_factory=TaskLedger)
     messages: list[dict[str, Any]] = field(default_factory=list)
     cards_used: int = 0
@@ -125,6 +126,7 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
     llm = ctx.llm
     thinking = bool(getattr(ctx.settings, "llm_planner_thinking", True))
     model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
+    base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
 
     def _call(messages: list[dict[str, Any]], step_num: int) -> tuple[PlannerCall, dict[str, Any]]:
         if hasattr(llm, "complete_planner_turn"):
@@ -138,6 +140,7 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
                 thinking=thinking,
                 preserve_thinking=True,
                 model_override=model_override,
+                base_url_override=base_url_override,
             )
         # Fallback for test fakes implementing JsonLLM.complete_json only
         sys_msg = messages[0]["content"] if messages and messages[0]["role"] == "system" else PLANNER_SYSTEM
@@ -495,6 +498,7 @@ def run_agent_loop(
     state = AgentTaskState(
         task_id=task_id or f"task_{secrets.token_hex(6)}",
         owner_request=owner_request.strip()[:2000],
+        via=str(getattr(ctx, "via", "chat") or "chat"),
         started_mono=clock(),
         messages=[
             {"role": "system", "content": PLANNER_SYSTEM},

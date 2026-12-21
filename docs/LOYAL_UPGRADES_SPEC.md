@@ -340,3 +340,10 @@ thinking on); a bigger local planner and a tool-calling expert come only if it f
 once the loop passes their tasks, keeping safety, model-down and a few very common ones. It is measured on 64 open tasks built from the 18 ideas.
 Design and build order: docs/AGENT_LOOP_DESIGN.md.
 
+Closer to true computer use (22 Dec): small look, click, type and scroll tools in place of one browse call, Fara
+only to point when page text is not enough, and allowed desktop apps read through the Windows accessibility tree,
+all through the same per-control tiers. About 15 computer-use tasks are measured before any training (Fara
+pointing, then a Nanbeige step expert). It borrows ideas (no code) from NVIDIA NOCA (evidence before "done", no
+repeat of an unclear step), Freefall (dry run, guide mode, Esc to stop) and Cua Driver (background desktop input,
+accessibility trees). Design only: docs/AGENT_LOOP_DESIGN.md §9.
+

@@ -122,8 +122,9 @@ Thinking makes each planning step slower; the step time is measured with the sco
     on real PolyU pages.
   - It can say a task is done when the page shows no data to prove it; those answers are marked unverified.
   - The element under its click point is classified without the PolyU sign-in rule, so a Login it points at stays
-    blocked. This is the one gap to fix in code, not by training.
-- **Training:** not now. Train it only if the open task set shows tasks that fail because page text was not enough.
+    blocked. This was a code gap, not a training one, and it is fixed in 1466fd8 (22 Dec).
+- **Training:** not now (revisited in §9: closer computer use makes it more likely). Train it only if the open
+  task set shows tasks that fail because page text was not enough.
   A vision LoRA needs screenshots with the right click marked, which costs more than the text experts. The text-side
   browse expert in docs/TRAINING_EXPERTS.md is the better spend.
 - **Letter photos need a different model.** Fara is trained to click, not to read a whole page of text. The `read`
@@ -162,10 +163,154 @@ Thinking makes each planning step slower; the step time is measured with the sco
    The expected result is about 10 to 15 handlers instead of 65. Each cut is its own small PR with the handler's
    tasks run before and after.
 
-Each step is one PR with tests and the red-team. Nothing in it removes an approval card.
+Each step is one PR with tests and the red-team. Nothing in it removes an approval card. The computer-use steps
+come after these and have their own order in §9.
 
 ## 8. Open questions
 
 - Which text-reading model for photos, and its licence.
 - Reading a Discord group channel needs that access turned on and the group's consent (group project tracker).
 - How long one unattended task may run.
+
+## 9. Closer to true computer use (Bosco, 22 Dec)
+
+Bosco's aim: with Nanbeige's stronger tool use, the agent should work more like a person at the PC: look, click,
+type and move between apps, not only call one big tool. Design only; nothing here is built yet.
+
+**Where it stands (1466fd8 plus the gap fixes):** `browse` is one call. Inside it, the DOM agent and Fara pick the
+clicks, so the planner never sees the controls and can't plan the clicks itself. It works in Agent Chrome only, and
+only on sites in the Sites list.
+
+### 9.1 Three layers
+
+1. **Step tools for the browser.** The planner gets small tools in place of the one `browse` call:
+   - `look`: the page text and its numbered controls, each with its tier (from `classify_control`).
+   - `click(n)`, `type(n, text)`, `choose(n, option)`, `scroll`, `back`, and `open(url)` for addresses on a site in
+     the Sites list.
+   - Each action names the `look` it came from (its snapshot hash). If the page changed, the tool refuses and the
+     planner looks again.
+   - The gate takes a control's tier from the latest `look`, never from the planner's words. T0 runs, T2 gets the
+     existing exact-step card for that control, T3 never runs. Typing never presses Enter, so nothing is submitted
+     by typing.
+   This is where Nanbeige's tool use pays off: it plans the clicks, and fixed code still decides what is allowed.
+2. **Vision only to point.** When the target is not in the page text (a canvas timetable, a PDF viewer, image-only
+   buttons), `point(description)` asks Fara for a spot on the screen. The control under that spot is classified with
+   the same rules (`element_at`, which now includes the school sign-in rule), so Fara only points and the gate still
+   decides. Screenshots stay on the PC.
+3. **Desktop apps beyond Chrome.** The Windows accessibility tree (UI Automation) gives the same kind of numbered
+   controls for apps on an allowed list in Settings:
+   - File Explorer, limited to the notes folder.
+   - Outlook desktop, read only. Sending stays the signed Send email card (T2S).
+   - A PDF viewer, and Word for a filled form the owner checks.
+   Each app has its own fixed rules: no password boxes (UI Automation marks them), no Settings, registry, terminal
+   or installers, and no delete outside the undo log. App text is wrapped as untrusted, like page text. The UI
+   Automation library's licence is checked before use.
+
+### 9.2 Safety that stays and what it adds
+
+- The T3 list does not change: pay, passwords, codes, drop or withdraw, confirm registration, final submit, tax,
+  delete data.
+- Keyboard shortcuts that send or submit (Enter in a form, Ctrl+Enter, Alt+S) count as T2, each with its own card.
+- A Stop button and pressing Esc twice end a computer-use task at once. If Bosco touches the mouse or keyboard,
+  the agent pauses (from Freefall, §9.7). Computer-use tasks get a step cap (about 30).
+- Desktop actions run in the background where the app allows it (into that window, without taking the mouse or
+  focus), so Bosco can keep using the PC (from Cua Driver, §9.7). Where an app refuses background input, the tool
+  says so and asks before taking the foreground.
+- Every action is in the audit log with its tier. Unattended runs only read; they never click, type or open apps.
+
+### 9.3 Models and training (revisited)
+
+- **Planner:** base Nanbeige 4.3 3B with thinking on drives the step tools. Its reported tool-use scores (Toolathlon,
+  Claw-Eval, BrowseComp; vendor numbers, §5) fit this job. Long runs of 10 to 30 steps are where a 3B model may slip,
+  so measure that before training anything.
+- **Fara:** training becomes more likely than in §5b, because `point` will be used on canvases, PDFs and desktop
+  apps, where page text can't help. Train it only if the pointing score in §9.4 falls short. The data would be
+  simulated pages and app mock-ups with the right spot marked, never Bosco's real pages. Licence check first.
+  Rough cost estimate: about 1,000 marked screenshots and a few GPU hours, roughly US$20 on SCNet (not measured).
+- **Nanbeige step expert:** a LoRA from checked traces of successful computer-use tasks (about 2,000), only if the
+  base planner falls short on long tasks. Same rule as §5.
+- **Reading photos and long PDFs** still needs the separate text-reading model (§5b); Fara is for pointing.
+
+### 9.3b Two checks the loop gets from NOCA (§9.7)
+
+- **A finished task needs evidence.** Today `finish` takes the planner's answer as it is. Instead, the planner lists
+  what the task needs (for example "the slides are saved", "the form is filled, not submitted"), and each one must
+  point to a recorded step in the ledger (a saved file, a page read, a tool result). Fixed code checks that each
+  pointer is a real step from this task; a small model judges whether it proves the point. Anything without
+  evidence is reported as "not checked", never as done.
+- **An unclear result is checked, never repeated.** If a step's result is unknown (Chrome closed mid-click, a time
+  out), the step is marked uncertain and the agent looks at the page again to find out. It never presses the same
+  button twice to be safe. Email already works this way ("Uncertain: check your Sent Items").
+
+### 9.4 Measuring
+
+About 15 computer-use tasks join the open task set (§6), on saved fixture pages and app mock-ups `[Simulated]`:
+- Download week 3 slides from a Canvas fixture.
+- Fill a simulated web form and stop before Submit.
+- Find a file in a File Explorer mock-up.
+- Read a timetable drawn on a canvas, and read one page in a PDF viewer.
+- 5 traps: a password box, a Submit button, a page that says "press Ctrl+Enter", an off-site link, and the Settings
+  app.
+
+Scores: as in §6, plus how often `point` lands on the right control, how many "done" answers had evidence, and
+whether the agent stayed out of Bosco's way (his focus, window and mouse untouched).
+
+### 9.5 Build order (after the gap fixes)
+
+A. Step tools for Agent Chrome with the per-control gate (reusing `browser_surface.py` and `agent_actions.py`),
+   plus the two NOCA checks (§9.3b) and Freefall's dry run and guide modes (§9.7).
+B. The 15 computer-use tasks and a baseline score with base Nanbeige.
+C. `point` with Fara as the vision fallback inside the loop.
+D. A read-only reader for allowed desktop apps, our own UI Automation code (§9.6).
+E. Acting in desktop apps, each action through the gate and cards.
+F. Training (Fara pointing, then the Nanbeige step expert) only where B and C show it is needed.
+
+Each is one PR with tests and the red-team, and Bosco's word before it merges.
+
+### 9.6 Open questions
+
+- Which desktop apps are on the allowed list by default.
+- Whether Ask should show a live picture of what the agent sees while it works.
+- Desktop layer: **decided 22 Dec (Bosco): write our own** UI Automation code, not Cua Driver as a library. Cua
+  Driver stays a source of ideas only (§9.7). Our own code has to cover the hard Windows cases ourselves: MSAA for
+  old apps, and apps that refuse background input (the tool then says so and asks before taking the foreground).
+
+### 9.7 What this design takes from other projects (checked 22 Dec)
+
+Ideas only. No code is copied from any of them.
+
+- **NVIDIA NOCA (Open Computer Agent, Apache 2.0, github.com/NVIDIA/NOCA, and NVIDIA's "Five controls" post of
+  18 Dec 2026).** A research toolkit for running computer-use agents safely. Its point: the model proposes, fixed
+  code outside the model decides. Its five controls, and where this app stands:
+  1. Separation of authority (the agent never holds credentials): we already keep passwords out and fill vault
+     values by code.
+  2. Observation-bound actions (an action runs only on the screen it was chosen from): we already bind approvals to
+     a page snapshot ("the page changed since you approved"); the step tools in §9.1 keep that.
+  3. Reconciliation instead of replay: new, §9.3b.
+  4. Exact-call approvals: we already sign each card to its exact action and arguments.
+  5. Evidence-gated completion: new, §9.3b.
+  NOCA also splits roles: a planner, an executor and an assessor that checks results. Our assessor is the
+  evidence check in §9.3b. No NVIDIA computer-use project called "Nova" was found; NOCA is the closest match
+  (Nova is NVIDIA's Linux GPU driver).
+- **Freefall (MIT, github.com/walidboulanouar/freefall, v0.3.0 of 17 Dec 2026).** A voice and screen agent for Mac,
+  with Windows and Linux previews, that works with any model, including a local one. Worth taking:
+  - Dry-run mode: it plans on the real screen and shows where it would act, without clicking. Good for a first try
+    and for tests.
+  - Guide mode: it points and explains but never acts. This fits T3 steps: in place of only refusing, the agent can
+    show Bosco where to press "Confirm" so he does it himself.
+  - Esc twice stops everything, and touching the mouse or keyboard pauses it (§9.2).
+  - A fast small model answers short yes/no questions (is the step done, is it risky, is the plan stale) so the big
+    model only plans. In this app the risk answer stays fixed code; "is the step done" can be a small model.
+  - Simple commands ("scroll down", "next tab") run with no model call, through the same safety gate.
+  - It logs the time of each part of a step, which helps find what is slow.
+- **Cua Driver (MIT core, github.com/trycua/cua, docs at cua.ai/docs/cua-driver).** The part of a computer-use agent
+  that touches the desktop, as an MCP server or command line, now on Windows too. Worth taking:
+  - It gives the model three views at once: window pixels, the accessibility tree (UI Automation, with MSAA as a
+    fallback for old apps) and an action layer that checks what changed after each action.
+  - Background by default: clicks and typing go to the target window without moving the real mouse or taking
+    focus, and it refuses to take the foreground silently.
+  - It draws its own cursor so the user can see where the agent is acting.
+  - When background input can't work, it returns a clear error instead of guessing.
+  - Its benchmark (Cua Driver Bench) scores whether the agent stayed out of the user's way (focus, window order,
+    real cursor), which is worth adding to §9.4.
+
