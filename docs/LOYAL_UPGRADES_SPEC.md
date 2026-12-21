@@ -345,5 +345,5 @@ only to point when page text is not enough, and allowed desktop apps read throug
 all through the same per-control tiers. About 15 computer-use tasks are measured before any training (Fara
 pointing, then a Nanbeige step expert). It borrows ideas (no code) from NVIDIA NOCA (evidence before "done", no
 repeat of an unclear step), Freefall (dry run, guide mode, Esc to stop) and Cua Driver (background desktop input,
-accessibility trees). Design only: docs/AGENT_LOOP_DESIGN.md §9.
+accessibility trees). Steps A–E built and verified offline `[Simulated]`; live PC checks and Step F training remain gated on B & C: docs/AGENT_LOOP_DESIGN.md §9.
 

@@ -76,7 +76,13 @@ def _ctx(db: Path, settings: Settings, req: str, **kw) -> ToolContext:
 
 
 def test_schemas_and_xml_json_parsing():
-    assert len(TOOL_SCHEMAS) == 12  # 10 tools + finish + ask_user
+    from secretary.agent_loop.schemas import BASE_TOOL_SCHEMAS, COMPUTER_USE_TOOL_SCHEMAS
+
+    assert len(BASE_TOOL_SCHEMAS) == 12  # 10 base tools + finish + ask_user
+    assert set(COMPUTER_USE_TOOL_SCHEMAS) == {
+        "open", "look", "click", "type", "choose", "press_key", "scroll", "back", "switch_tab", "point",
+    }
+    assert len(TOOL_SCHEMAS) == 22
     c1 = parse_planner_output('{"tool": "search", "args": {"query": "COMP1011"}, "reason": "find"}')
     assert c1.tool == "search"
     c2 = parse_planner_output('<think>plan</think><tool_call>{"name": "vault", "arguments": {"action": "list_keys"}}</tool_call>')

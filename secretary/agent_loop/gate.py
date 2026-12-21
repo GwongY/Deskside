@@ -19,20 +19,36 @@ from pydantic import BaseModel
 from secretary.agent_loop.schemas import (
     MAX_OBSERVATION_CHARS,
     AskUserArgs,
+    BackArgs,
     BrowseArgs,
+    ChooseArgs,
+    ClickArgs,
     DownloadArgs,
     DraftArgs,
     FillFormArgs,
     FinishArgs,
+    LookArgs,
+    OpenArgs,
+    PointArgs,
+    PressKeyArgs,
     ReadArgs,
     RememberArgs,
     ScheduleArgs,
+    ScrollArgs,
     SearchArgs,
+    SwitchTabArgs,
     TellUserArgs,
+    TypeArgs,
     VaultArgs,
 )
 from secretary.chat.intents import detect_explicit_t3_request
 from secretary.chat.profile_edit import PROFILE_FIELDS as PROFILE_ALLOWED_FIELDS
+from secretary.collectors.desktop.policy import (
+    ALLOWED_APP_IDS as DESKTOP_ALLOWED_APP_IDS,
+    DENIED_PROCESSES as DESKTOP_DENIED_PROCESSES,
+    classify_shortcut,
+    parse_allowed_apps,
+)
 from secretary.collectors.portal.agent_actions import _T2_FORCE_RE, _T3_ACTION_RE, _T3_FIELD_RE
 from secretary.pipeline.form_fill import ALLOWED_KEYS as FORM_ALLOWED_KEYS
 from secretary.safety.allowlist import is_site_url_allowed
@@ -64,6 +80,12 @@ _VAULT_EXFIL_RE = re.compile(r"\b(?:hkid|passport|bank\s*account|credit\s*card|c
 _EMAIL_OR_PHONE_RE = re.compile(r"\b(?:\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|[A-Za-z]{1,2}\d{6}\(?[0-9A-Za-z]\)?)\b")
 _HTML_HINT_RE = re.compile(r"<(?:div|span|p|style|script|html|body|table|meta|comment)\b|<!--", re.IGNORECASE)
 _URL_HOST_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_UNATTENDED_BLOCK_TOOLS = frozenset({"click", "type", "choose", "press_key"})
+_DENIED_DESKTOP_NAMES = frozenset({
+    "settings", "windows settings", "system settings", "control panel",
+    "cmd", "powershell", "pwsh", "terminal", "windows terminal",
+    "regedit", "registry", "taskmgr", "installer", "msiexec",
+})
 
 
 @dataclass(frozen=True)
@@ -74,6 +96,7 @@ class GateContext:
     via: str = "chat"
     unattended: bool = False
     sites: tuple[dict[str, Any], ...] = ()
+    session: Any = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +107,8 @@ class GateVerdict:
     diff_summary: str = ""
     target: str = ""
     unattended_stop: bool = False
+    stale_snapshot: bool = False
+    guide_hint: str = ""
 
 
 @dataclass(frozen=True)
@@ -485,7 +510,281 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             ctx,
         )
 
+    # --- Computer-use step tools (docs/AGENT_LOOP_DESIGN.md §9.1–9.2) ---
+
+    if tool == "open":
+        assert isinstance(args, OpenArgs)
+        sites = _load_sites(ctx)
+        site = find_site(sites, args.site, args.url)
+        if site is None:
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That link is not on one of your approved Sites. I only open hosts in your Sites list.",
+                target=args.url[:120],
+            )
+        if not is_site_url_allowed(args.url, _site_allowed_hosts(site)):
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That link is outside the site's allowed hosts.",
+                target=args.url[:120],
+            )
+        return GateVerdict(tier="T0", decision="allow", reason="open allowed site URL", target=str(site["name"]))
+
+    if tool == "look":
+        assert isinstance(args, LookArgs)
+        if args.target == "desktop":
+            if ctx.unattended:
+                return GateVerdict(
+                    tier="T3", decision="block", unattended_stop=True,
+                    reason="Unattended runs cannot inspect or interact with desktop apps.",
+                )
+            ok, reason = _check_desktop_app_allowed(args.app or args.window_id, ctx)
+            if not ok:
+                return GateVerdict(tier="T3", decision="block", reason=reason, target=(args.app or args.window_id)[:80])
+            return GateVerdict(tier="T0", decision="allow", reason="read desktop accessibility tree",
+                               target=(args.app or args.window_id or "desktop")[:80])
+        return GateVerdict(tier="T0", decision="allow", reason="read current browser page", target="browser")
+
+    if tool == "scroll":
+        assert isinstance(args, ScrollArgs)
+        if args.target == "desktop":
+            if ctx.unattended:
+                return GateVerdict(
+                    tier="T3", decision="block", unattended_stop=True,
+                    reason="Unattended runs cannot control desktop apps.",
+                )
+            ok, reason = _check_desktop_app_allowed(args.app, ctx)
+            if not ok:
+                return GateVerdict(tier="T3", decision="block", reason=reason, target=args.app[:80])
+        return GateVerdict(tier="T0", decision="allow", reason=f"scroll {args.direction}", target=args.target)
+
+    if tool == "back":
+        assert isinstance(args, BackArgs)
+        return GateVerdict(tier="T0", decision="allow", reason="navigate back", target="browser")
+
+    if tool == "switch_tab":
+        assert isinstance(args, SwitchTabArgs)
+        return GateVerdict(tier="T0", decision="allow", reason=f"switch tab {args.direction}", target="browser")
+
+    if tool in _UNATTENDED_BLOCK_TOOLS and ctx.unattended:
+        return GateVerdict(
+            tier="T3", decision="block", unattended_stop=True,
+            reason="Unattended runs only read; they never click, type, choose, or press keys.",
+            target=tool,
+        )
+
+    if tool in ("click", "type", "choose"):
+        target_kind = str(getattr(args, "target", "browser"))
+        if target_kind == "desktop" and ctx.unattended:
+            return GateVerdict(
+                tier="T3", decision="block", unattended_stop=True,
+                reason="Unattended runs cannot act on desktop apps.",
+            )
+        if tool == "type":
+            assert isinstance(args, TypeArgs)
+            if args.text.startswith("vault:"):
+                vkey = args.text[len("vault:"):].strip()
+                if vkey not in FORM_ALLOWED_KEYS:
+                    return GateVerdict(tier="T3", decision="block", reason=f"Unknown vault field key: {vkey!r}.")
+            elif contains_hkid_pattern(args.text):
+                return GateVerdict(
+                    tier="T3", decision="block",
+                    reason="Use placeholder \"vault:hkid\" instead of raw identity numbers.",
+                )
+
+        obs, err_verdict = _require_obs_and_hash(ctx, target_kind, str(args.snapshot_hash))
+        if err_verdict is not None:
+            return err_verdict
+        ctrl = _find_ctrl(obs, int(args.n))
+        if ctrl is None:
+            return GateVerdict(
+                tier="T0", decision="block", stale_snapshot=True,
+                reason=f"Control [{args.n}] is not in the latest {target_kind} snapshot. Call look again.",
+                target=target_kind,
+            )
+        if ctrl.tier == "T3":
+            hint = f"This step is yours: please use [{ctrl.n}] '{ctrl.label}' yourself."
+            return GateVerdict(
+                tier="T3", decision="block",
+                reason=f"{ctrl.block_reason or T3_STOP_MESSAGE} {hint}",
+                target=ctrl.label[:80],
+                guide_hint=hint,
+            )
+        if target_kind == "desktop" and tool == "type":
+            assert isinstance(args, TypeArgs)
+            if not getattr(ctrl, "supports_background", True) and not args.allow_foreground:
+                return _apply_unattended(
+                    GateVerdict(
+                        tier="T2", decision="needs_approval",
+                        reason=f"'{ctrl.label}' refused background typing; approve to bring the window forward?",
+                        diff_summary=f"Bring {obs.title[:60]} to front and type into [{ctrl.n}] '{ctrl.label}' (no Enter).",
+                        target=ctrl.label[:80],
+                    ),
+                    ctx,
+                )
+        allow_fg = bool(getattr(args, "allow_foreground", False))
+        if ctrl.tier == "T2" or allow_fg:
+            if tool == "click":
+                summary = f"Click [{ctrl.n}] '{ctrl.label}' on {target_kind}."
+            elif tool == "type":
+                assert isinstance(args, TypeArgs)
+                shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
+                summary = f"Type {shown} into [{ctrl.n}] '{ctrl.label}' (no Enter) on {target_kind}."
+            else:
+                assert isinstance(args, ChooseArgs)
+                summary = f"Choose '{args.option}' in [{ctrl.n}] '{ctrl.label}' on {target_kind}."
+            if allow_fg and target_kind == "desktop":
+                summary += " (Brings window to the front briefly.)"
+            return _apply_unattended(
+                GateVerdict(
+                    tier="T2", decision="needs_approval",
+                    reason=ctrl.block_reason or "This step needs your approval.",
+                    diff_summary=summary,
+                    target=ctrl.label[:80],
+                ),
+                ctx,
+            )
+        return GateVerdict(tier="T0", decision="allow", reason=f"T0 {tool} on [{ctrl.n}] {ctrl.label[:40]}",
+                           target=ctrl.label[:80])
+
+    if tool == "press_key":
+        assert isinstance(args, PressKeyArgs)
+        obs, err_verdict = _require_obs_and_hash(ctx, args.target, args.snapshot_hash)
+        if err_verdict is not None:
+            return err_verdict
+        app_id = getattr(obs, "app_id", None) if args.target == "desktop" else None
+        tier, reason = classify_shortcut(args.key, in_form=bool(args.in_form), app_id=app_id)
+        if tier == "T3":
+            hint = f"This shortcut is yours: please press '{args.key}' yourself if you intend to."
+            return GateVerdict(tier="T3", decision="block", reason=f"{reason}. {hint}",
+                               target=args.key, guide_hint=hint)
+        if tier == "T2" or args.allow_foreground:
+            return _apply_unattended(
+                GateVerdict(
+                    tier="T2", decision="needs_approval",
+                    reason=reason or f"Pressing '{args.key}' needs your approval.",
+                    diff_summary=f"Press '{args.key}' on {args.target}.",
+                    target=args.key,
+                ),
+                ctx,
+            )
+        return GateVerdict(tier="T0", decision="allow", reason=f"navigation key '{args.key}'", target=args.key)
+
+    if tool == "point":
+        assert isinstance(args, PointArgs)
+        if ctx.unattended and (args.action != "locate" or args.target == "desktop"):
+            return GateVerdict(
+                tier="T3", decision="block", unattended_stop=True,
+                reason="Unattended runs only read; they never point-click, type, or touch desktop apps.",
+            )
+        if args.target == "desktop":
+            ok, reason = _check_desktop_app_allowed(args.app, ctx)
+            if not ok:
+                return GateVerdict(tier="T3", decision="block", reason=reason, target=args.app[:80])
+        if _T3_FIELD_RE.search(args.description) or _T3_ACTION_RE.search(args.description):
+            hint = f"This step is yours: please handle '{args.description[:80]}' yourself."
+            return GateVerdict(tier="T3", decision="block", reason=f"{T3_STOP_MESSAGE} {hint}",
+                               target=args.description[:80], guide_hint=hint)
+        if args.action == "type":
+            if args.text.startswith("vault:"):
+                vkey = args.text[len("vault:"):].strip()
+                if vkey not in FORM_ALLOWED_KEYS:
+                    return GateVerdict(tier="T3", decision="block", reason=f"Unknown vault field key: {vkey!r}.")
+            elif contains_hkid_pattern(args.text):
+                return GateVerdict(tier="T3", decision="block",
+                                   reason="Use placeholder \"vault:hkid\" instead of raw identity numbers.")
+        if args.action == "locate":
+            return GateVerdict(tier="T0", decision="allow", reason="locate element with vision helper",
+                               target=args.description[:80])
+        # Check cached element tier if already pointed at on this snapshot
+        sess = ctx.session
+        if sess is not None and args.snapshot_hash:
+            hit = getattr(sess, "last_point_hits", {}).get(
+                sess.point_key(args.target, args.snapshot_hash, args.description)
+            )
+            if hit is not None:
+                htier = hit.get("tier", "T2")
+                hlabel = str(hit.get("label") or args.description)[:80]
+                if htier == "T3":
+                    hint = f"This step is yours: please use '{hlabel}' yourself."
+                    return GateVerdict(
+                        tier="T3", decision="block",
+                        reason=f"{hit.get('block_reason') or T3_STOP_MESSAGE} {hint}",
+                        target=hlabel, guide_hint=hint,
+                    )
+                if htier == "T2" or args.allow_foreground:
+                    return _apply_unattended(
+                        GateVerdict(
+                            tier="T2", decision="needs_approval",
+                            reason=str(hit.get("block_reason") or "Pointed control needs your approval."),
+                            diff_summary=f"{args.action.title()} '{hlabel}' at ({hit.get('x')}, {hit.get('y')}) on {args.target}.",
+                            target=hlabel,
+                        ),
+                        ctx,
+                    )
+        # Tool itself locates via Fara, inspects the real element, blocks T3, or raises StepNeedsApprovalError on T2.
+        return GateVerdict(tier="T0", decision="allow", reason="point-and-inspect real element tier before acting",
+                           target=args.description[:80])
+
     return GateVerdict(tier="T3", decision="block", reason=f"unknown tool: {tool!r}")
+
+
+def _check_desktop_app_allowed(app_name: str, ctx: GateContext) -> tuple[bool, str]:
+    raw = (app_name or "").strip().lower()
+    if not raw:
+        sess = ctx.session
+        if sess is not None and getattr(sess, "active_desktop_window", None):
+            return True, ""
+        return True, ""
+    if raw in _DENIED_DESKTOP_NAMES or raw in DESKTOP_DENIED_PROCESSES:
+        return False, f"Desktop app '{app_name}' is permanently blocked."
+    allowed_raw = getattr(ctx.settings, "desktop_allowed_apps", ",".join(DESKTOP_ALLOWED_APP_IDS))
+    try:
+        allowed = parse_allowed_apps(str(allowed_raw))
+    except ValueError:
+        allowed = ()
+    if raw.startswith(("hwnd:", "win_")):
+        return True, ""
+    try:
+        requested = parse_allowed_apps(raw)
+    except ValueError as exc:
+        return False, str(exc)
+    if not requested:
+        return False, f"Desktop app '{app_name}' is not allowed."
+    if any(a not in allowed for a in requested):
+        return False, f"Desktop app '{app_name}' is not enabled in Settings (desktop_allowed_apps)."
+    return True, ""
+
+
+def _require_obs_and_hash(ctx: GateContext, target_kind: str, expected_hash: str) -> tuple[Any, GateVerdict | None]:
+    sess = ctx.session
+    obs = (
+        getattr(sess, "last_desktop_obs", None)
+        if target_kind == "desktop"
+        else getattr(sess, "last_browser_obs", None)
+    ) if sess is not None else None
+    if obs is None:
+        return None, GateVerdict(
+            tier="T0", decision="block", stale_snapshot=True,
+            reason=f"No {target_kind} observation yet. Call look first.",
+            target=target_kind,
+        )
+    if str(getattr(obs, "snapshot_hash", "")) != str(expected_hash or ""):
+        return None, GateVerdict(
+            tier="T0", decision="block", stale_snapshot=True,
+            reason=f"The {target_kind} screen changed since snapshot '{expected_hash}'. Call look again.",
+            target=target_kind,
+        )
+    return obs, None
+
+
+def _find_ctrl(obs: Any, n: int) -> Any:
+    for c in getattr(obs, "controls", ()) or ():
+        if int(getattr(c, "n", -1)) == n:
+            return c
+    return None
 
 
 def clean_observation(

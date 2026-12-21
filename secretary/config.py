@@ -37,7 +37,15 @@ class Settings(BaseSettings):
     llm_planner_thinking: bool = True
     llm_planner_model: str = ""  # empty = use llm_model
     llm_planner_base_url: str = ""  # empty = use llm_base_url (must be loopback)
+    llm_fast_model: str = ""  # optional small model for yes/no evidence checks (empty = llm_model)
     ocr_base_url: str = ""  # optional loopback-only OCR model server for reading letter photos
+
+    # Closer to true computer use (docs/AGENT_LOOP_DESIGN.md §9)
+    computer_use_enabled: bool = True
+    computer_use_mode: Literal["live", "dry_run", "guide"] = "live"
+    computer_use_max_steps: int = 30
+    desktop_control_enabled: bool = False  # off until owner opts in (Windows UI Automation / MSAA)
+    desktop_allowed_apps: str = "explorer,outlook,pdf,word"
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

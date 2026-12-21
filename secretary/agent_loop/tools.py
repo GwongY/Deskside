@@ -18,6 +18,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from secretary import undo, watch as watch_mod
+from secretary.agent_loop.browser_steps import (
+    ComputerUseSession,
+    StaleSnapshotError,
+    StepNeedsApprovalError,
+    UncertainActionError,
+)
 from secretary.agent_loop.gate import (
     ALLOWED_DOWNLOAD_EXTS,
     GateContext,
@@ -26,19 +32,36 @@ from secretary.agent_loop.gate import (
     site_to_dict,
 )
 from secretary.agent_loop.schemas import (
+    BackArgs,
     BrowseArgs,
+    ChooseArgs,
+    ClickArgs,
     DownloadArgs,
     DraftArgs,
     FillFormArgs,
+    LookArgs,
+    OpenArgs,
+    PointArgs,
+    PressKeyArgs,
     ReadArgs,
     RememberArgs,
     ScheduleArgs,
+    ScrollArgs,
     SearchArgs,
+    SwitchTabArgs,
     TellUserArgs,
+    TypeArgs,
     VaultArgs,
 )
 from secretary.chat import profile_edit
 from secretary.collectors import notes_cortex
+from secretary.collectors.desktop.policy import (
+    BackgroundInputRefusedError,
+    DesktopRefusedError,
+    render_desktop_controls,
+)
+from secretary.collectors.desktop.surface import StaleDesktopSnapshotError
+from secretary.collectors.portal.agent_actions import render_controls
 from secretary.pipeline import form_fill
 from secretary.pipeline.deadlines import resolve_relative_date
 from secretary.safety import outbound, personal_detail
@@ -83,6 +106,14 @@ class ToolContext:
     vault_reader: Callable[[], dict[str, str]] | None = None
     draft_sender: Callable[[DraftArgs], dict[str, Any]] | None = None
     discord_notifier: Callable[[str], None] | None = None
+    # Computer-use step tools & NOCA / Freefall extensions (docs/AGENT_LOOP_DESIGN.md §9)
+    session: ComputerUseSession | None = None
+    browser_steps: Any = None
+    desktop_surface: Any = None
+    point_fn: Callable[[str, bytes, str], Any] | None = None
+    assessor_fn: Callable[[str, Any], tuple[bool, str]] | None = None
+    mode: str = "live"
+    computer_use: bool = False
 
     def gate_ctx(self) -> GateContext:
         return GateContext(
@@ -91,6 +122,7 @@ class ToolContext:
             owner_request=self.owner_request,
             via=self.via,
             unattended=self.unattended,
+            session=self.session,
         )
 
 
@@ -728,4 +760,652 @@ def execute_tool(tool: str, args: Any, ctx: ToolContext, *, approved: bool = Fal
         return run_draft(args, ctx, approved=approved)
     if tool == "tell_user":
         return run_tell_user(args, ctx)
+    if tool == "open":
+        return run_open(args, ctx)
+    if tool == "look":
+        return run_look(args, ctx)
+    if tool == "click":
+        return run_click(args, ctx, approved=approved)
+    if tool == "type":
+        return run_type(args, ctx, approved=approved)
+    if tool == "choose":
+        return run_choose(args, ctx, approved=approved)
+    if tool == "press_key":
+        return run_press_key(args, ctx, approved=approved)
+    if tool == "scroll":
+        return run_scroll(args, ctx)
+    if tool == "back":
+        return run_back(args, ctx)
+    if tool == "switch_tab":
+        return run_switch_tab(args, ctx)
+    if tool == "point":
+        return run_point(args, ctx, approved=approved)
     raise ToolExecutionError(f"Unknown tool: {tool!r}")
+
+
+# ---------------------------------------------------------------------------
+# Computer-use step tools (docs/AGENT_LOOP_DESIGN.md §9.1–9.3b)
+# ---------------------------------------------------------------------------
+
+def _session(ctx: ToolContext) -> ComputerUseSession:
+    if ctx.session is None:
+        ctx.session = ComputerUseSession(mode=ctx.mode if ctx.mode in ("live", "dry_run", "guide") else "live")  # type: ignore[arg-type]
+    return ctx.session
+
+
+def _active_mode(ctx: ToolContext) -> str:
+    if ctx.session is not None and ctx.session.mode in ("live", "dry_run", "guide"):
+        return ctx.session.mode
+    return ctx.mode if ctx.mode in ("live", "dry_run", "guide") else "live"
+
+
+def _sync_disturbances(ctx: ToolContext, sess: ComputerUseSession) -> None:
+    ds = ctx.desktop_surface
+    if ds is not None:
+        sess.focus_disturbances = int(getattr(ds, "focus_disturbances", sess.focus_disturbances))
+        sess.cursor_disturbances = int(getattr(ds, "cursor_disturbances", sess.cursor_disturbances))
+
+
+def _format_browser_obs(obs: Any) -> str:
+    ctrls = render_controls(getattr(obs, "controls", ()) or ())
+    body = " ".join((getattr(obs, "text", "") or "").split())[:220]
+    head = f"hash={obs.snapshot_hash} url={obs.url} title={obs.title}"
+    parts = [head]
+    if ctrls:
+        parts.append("controls: " + ctrls[:260].replace("\n", " | "))
+    if body:
+        parts.append("text: " + body)
+    return "\n".join(parts)
+
+
+def _format_desktop_obs(obs: Any) -> str:
+    ctrls = render_desktop_controls(getattr(obs, "controls", ()) or ())
+    body = " ".join((getattr(obs, "text", "") or "").split())[:220]
+    loc = f" folder={obs.folder_path}" if getattr(obs, "folder_path", "") else ""
+    head = (
+        f"hash={obs.snapshot_hash} app={obs.app_id} backend={obs.source_backend} "
+        f"window={obs.window_id} title={obs.title}{loc}"
+    )
+    parts = [head]
+    if ctrls:
+        parts.append("controls: " + ctrls[:260].replace("\n", " | "))
+    if body:
+        parts.append("text: " + body)
+    return "\n".join(parts)
+
+
+def _resolve_single_value(raw: str, ctx: ToolContext) -> tuple[str, str]:
+    """Resolve `vault:<key>` strictly inside execution code; never return the secret in the label."""
+    if not raw.startswith("vault:"):
+        return raw, f"({len(raw)} chars)"
+    vkey = raw[len("vault:"):].strip()
+    vault = _read_vault_values(ctx)
+    actual = vault.get(vkey, "")
+    if not actual:
+        raise ToolExecutionError(f"Vault detail '{vkey}' is not saved. Add it in Settings first.")
+    masked = personal_detail.mask(vkey, actual) if vkey in personal_detail.KEYS else "(from profile)"
+    return actual, f"vault:{vkey} ({masked})"
+
+
+def _record_non_live(sess: ComputerUseSession, mode: str, *, tool: str, summary: str, detail: dict[str, Any]) -> ToolResult:
+    if mode == "dry_run":
+        sess.dry_run_plan.append({"tool": tool, "summary": summary, **detail})
+        return ToolResult(text=f"Dry run (not performed): {summary}", sources=["mode:dry_run"], data={"dry_run": True})
+    sess.guide_steps.append({"tool": tool, "instruction": summary, **detail})
+    return ToolResult(text=f"Guide (your step): {summary}", sources=["mode:guide"], data={"guide": True})
+
+
+def _get_ctrl(obs: Any, n: int) -> Any:
+    for c in getattr(obs, "controls", ()) or ():
+        if int(getattr(c, "n", -1)) == n:
+            return c
+    raise StaleSnapshotError(f"Control [{n}] is no longer present. Call look again.")
+
+
+def _mark_reconciled(sess: ComputerUseSession) -> None:
+    sess.needs_reconcile = False
+    sess.reconcile_reason = ""
+
+
+def _raise_foreground_card(tool: str, args_dict: dict[str, Any], obs: Any, ctrl: Any, msg: str) -> None:
+    pending_args = dict(args_dict)
+    pending_args["allow_foreground"] = True
+    raise StepNeedsApprovalError(
+        msg,
+        pending_approval={
+            "tool": tool,
+            "args": pending_args,
+            "diff_summary": f"Bring {obs.title[:60]} to the front briefly and {tool} [{ctrl.n}] '{ctrl.label}'.",
+            "question": f"{obs.title or obs.app_id} refused background input. Allow briefly bringing it to the front for this step?",
+        },
+        tier="T2",
+    )
+
+
+def run_open(args: OpenArgs, ctx: ToolContext) -> ToolResult:
+    sess = _session(ctx)
+    conn = connect(ctx.db_path)
+    try:
+        site = find_site(_load_sites(conn), args.site, args.url)
+    finally:
+        conn.close()
+    if site is None:
+        raise DesktopRefusedError("That site is not in your Sites list.")
+    allowed = _site_allowed_hosts(site)
+    if not is_site_url_allowed(args.url, allowed):
+        raise DesktopRefusedError("That link is outside the site's allowed hosts.")
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected right now.")
+    obs = ctx.browser_steps.open_url(args.url, allowed)
+    sess.current_site = site
+    sess.last_browser_obs = obs
+    sess.record_hash(obs.snapshot_hash)
+    _mark_reconciled(sess)
+    return ToolResult(
+        text=_format_browser_obs(obs),
+        sources=[f"site:{site['name']}"],
+        data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
+    )
+
+
+def run_look(args: LookArgs, ctx: ToolContext) -> ToolResult:
+    sess = _session(ctx)
+    if args.target == "desktop":
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop reading is turned off or unavailable on this machine.")
+        target = args.window_id or args.app or sess.active_desktop_window or ""
+        obs = ctx.desktop_surface.observe(target)
+        sess.last_desktop_obs = obs
+        sess.active_desktop_window = obs.window_id
+        sess.record_hash(obs.snapshot_hash)
+        _mark_reconciled(sess)
+        _sync_disturbances(ctx, sess)
+        return ToolResult(
+            text=_format_desktop_obs(obs),
+            sources=[f"desktop:{obs.app_id}"],
+            data={"snapshot_hash": obs.snapshot_hash, "app_id": obs.app_id, "backend": obs.source_backend},
+        )
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected right now.")
+    obs = ctx.browser_steps.look()
+    sess.last_browser_obs = obs
+    sess.record_hash(obs.snapshot_hash)
+    _mark_reconciled(sess)
+    site_name = (sess.current_site or {}).get("name") or "browser"
+    return ToolResult(
+        text=_format_browser_obs(obs),
+        sources=[f"site:{site_name}"],
+        data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
+    )
+
+
+def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
+    sess = _session(ctx)
+    mode = _active_mode(ctx)
+    if args.target == "desktop":
+        obs = sess.last_desktop_obs
+        if obs is None or obs.snapshot_hash != args.snapshot_hash:
+            raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
+        ctrl = _get_ctrl(obs, args.n)
+        if mode in ("dry_run", "guide"):
+            return _record_non_live(
+                sess, mode, tool="click",
+                summary=f"Click [{ctrl.n}] '{ctrl.label}' in {obs.app_id}.",
+                detail={"target": "desktop", "n": ctrl.n, "label": ctrl.label},
+            )
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop control is not connected.")
+        try:
+            res = ctx.desktop_surface.click(
+                obs.window_id, ctrl.n, expected_hash=args.snapshot_hash,
+                approved=approved, allow_foreground=args.allow_foreground,
+            )
+        except StaleDesktopSnapshotError as exc:
+            raise StaleSnapshotError(str(exc)) from exc
+        except BackgroundInputRefusedError as exc:
+            _raise_foreground_card("click", args.model_dump(), obs, ctrl, str(exc))
+        after = ctx.desktop_surface.last_obs
+        sess.last_desktop_obs = after
+        if after is not None:
+            sess.record_hash(after.snapshot_hash)
+        _sync_disturbances(ctx, sess)
+        return ToolResult(
+            text=f"Clicked [{ctrl.n}] '{ctrl.label}' in {obs.app_id}. {res.change_summary} "
+                 f"(new hash={res.new_snapshot_hash})",
+            sources=[f"desktop:{obs.app_id}"],
+            data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash, "used_foreground": res.used_foreground},
+        )
+
+    obs = sess.last_browser_obs
+    if obs is None or obs.snapshot_hash != args.snapshot_hash:
+        raise StaleSnapshotError("The page changed since you last looked. Call look again.")
+    ctrl = _get_ctrl(obs, args.n)
+    if mode in ("dry_run", "guide"):
+        return _record_non_live(
+            sess, mode, tool="click",
+            summary=f"Click [{ctrl.n}] '{ctrl.label}' on {obs.url}.",
+            detail={"target": "browser", "n": ctrl.n, "label": ctrl.label},
+        )
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    after, change = ctx.browser_steps.click(ctrl, args.snapshot_hash, approved=approved)
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    site_name = (sess.current_site or {}).get("name") or "browser"
+    return ToolResult(
+        text=f"Clicked [{ctrl.n}] '{ctrl.label}'. {change}\n{_format_browser_obs(after)}",
+        sources=[f"site:{site_name}"],
+        data={"snapshot_hash": after.snapshot_hash, "url": after.url},
+    )
+
+
+def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
+    """Fill a box WITHOUT pressing Enter; resolves `vault:<key>` inside code only."""
+    sess = _session(ctx)
+    mode = _active_mode(ctx)
+    if args.target == "desktop":
+        obs = sess.last_desktop_obs
+        if obs is None or obs.snapshot_hash != args.snapshot_hash:
+            raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
+        ctrl = _get_ctrl(obs, args.n)
+        if mode in ("dry_run", "guide"):
+            shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
+            return _record_non_live(
+                sess, mode, tool="type",
+                summary=f"Type {shown} into [{ctrl.n}] '{ctrl.label}' in {obs.app_id} (no Enter).",
+                detail={"target": "desktop", "n": ctrl.n, "label": ctrl.label},
+            )
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop control is not connected.")
+        actual, label_shown = _resolve_single_value(args.text, ctx)
+        try:
+            res = ctx.desktop_surface.fill(
+                obs.window_id, ctrl.n, actual, expected_hash=args.snapshot_hash,
+                approved=approved, allow_foreground=args.allow_foreground,
+            )
+        except StaleDesktopSnapshotError as exc:
+            raise StaleSnapshotError(str(exc)) from exc
+        except BackgroundInputRefusedError as exc:
+            _raise_foreground_card("type", args.model_dump(), obs, ctrl, str(exc))
+        after = ctx.desktop_surface.last_obs
+        sess.last_desktop_obs = after
+        if after is not None:
+            sess.record_hash(after.snapshot_hash)
+        _sync_disturbances(ctx, sess)
+        return ToolResult(
+            text=f"Typed {label_shown} into [{ctrl.n}] '{ctrl.label}' in {obs.app_id} (no Enter). {res.change_summary} "
+                 f"(new hash={res.new_snapshot_hash})",
+            sources=[f"desktop:{obs.app_id}"],
+            data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash, "used_foreground": res.used_foreground},
+        )
+
+    obs = sess.last_browser_obs
+    if obs is None or obs.snapshot_hash != args.snapshot_hash:
+        raise StaleSnapshotError("The page changed since you last looked. Call look again.")
+    ctrl = _get_ctrl(obs, args.n)
+    if mode in ("dry_run", "guide"):
+        shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
+        return _record_non_live(
+            sess, mode, tool="type",
+            summary=f"Type {shown} into [{ctrl.n}] '{ctrl.label}' on {obs.url} (no Enter).",
+            detail={"target": "browser", "n": ctrl.n, "label": ctrl.label},
+        )
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    actual, label_shown = _resolve_single_value(args.text, ctx)
+    after, change = ctx.browser_steps.type_text(ctrl, actual, args.snapshot_hash, approved=approved)
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    site_name = (sess.current_site or {}).get("name") or "browser"
+    return ToolResult(
+        text=f"Typed {label_shown} into [{ctrl.n}] '{ctrl.label}' (no Enter). {change} (new hash={after.snapshot_hash})",
+        sources=[f"site:{site_name}"],
+        data={"snapshot_hash": after.snapshot_hash, "url": after.url},
+    )
+
+
+def run_choose(args: ChooseArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
+    sess = _session(ctx)
+    mode = _active_mode(ctx)
+    if args.target == "desktop":
+        obs = sess.last_desktop_obs
+        if obs is None or obs.snapshot_hash != args.snapshot_hash:
+            raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
+        ctrl = _get_ctrl(obs, args.n)
+        if mode in ("dry_run", "guide"):
+            return _record_non_live(
+                sess, mode, tool="choose",
+                summary=f"Choose '{args.option}' in [{ctrl.n}] '{ctrl.label}' in {obs.app_id}.",
+                detail={"target": "desktop", "n": ctrl.n, "option": args.option},
+            )
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop control is not connected.")
+        try:
+            res = ctx.desktop_surface.choose(
+                obs.window_id, ctrl.n, args.option, expected_hash=args.snapshot_hash, approved=approved,
+            )
+        except StaleDesktopSnapshotError as exc:
+            raise StaleSnapshotError(str(exc)) from exc
+        except BackgroundInputRefusedError as exc:
+            _raise_foreground_card("choose", args.model_dump(), obs, ctrl, str(exc))
+        after = ctx.desktop_surface.last_obs
+        sess.last_desktop_obs = after
+        if after is not None:
+            sess.record_hash(after.snapshot_hash)
+        _sync_disturbances(ctx, sess)
+        return ToolResult(
+            text=f"Chose '{args.option}' in [{ctrl.n}] '{ctrl.label}'. {res.change_summary} "
+                 f"(new hash={res.new_snapshot_hash})",
+            sources=[f"desktop:{obs.app_id}"],
+            data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash},
+        )
+
+    obs = sess.last_browser_obs
+    if obs is None or obs.snapshot_hash != args.snapshot_hash:
+        raise StaleSnapshotError("The page changed since you last looked. Call look again.")
+    ctrl = _get_ctrl(obs, args.n)
+    if mode in ("dry_run", "guide"):
+        return _record_non_live(
+            sess, mode, tool="choose",
+            summary=f"Choose '{args.option}' in [{ctrl.n}] '{ctrl.label}' on {obs.url}.",
+            detail={"target": "browser", "n": ctrl.n, "option": args.option},
+        )
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    after, change = ctx.browser_steps.choose(ctrl, args.option, args.snapshot_hash, approved=approved)
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    site_name = (sess.current_site or {}).get("name") or "browser"
+    return ToolResult(
+        text=f"Chose '{args.option}' in [{ctrl.n}] '{ctrl.label}'. {change} (new hash={after.snapshot_hash})",
+        sources=[f"site:{site_name}"],
+        data={"snapshot_hash": after.snapshot_hash, "url": after.url},
+    )
+
+
+def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
+    sess = _session(ctx)
+    mode = _active_mode(ctx)
+    if args.target == "desktop":
+        obs = sess.last_desktop_obs
+        if obs is None or obs.snapshot_hash != args.snapshot_hash:
+            raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
+        if mode in ("dry_run", "guide"):
+            return _record_non_live(
+                sess, mode, tool="press_key",
+                summary=f"Press '{args.key}' in {obs.app_id}.",
+                detail={"target": "desktop", "key": args.key},
+            )
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop control is not connected.")
+        try:
+            res = ctx.desktop_surface.press_key(
+                obs.window_id, args.key, expected_hash=args.snapshot_hash,
+                approved=approved, allow_foreground=args.allow_foreground, in_form=args.in_form,
+            )
+        except StaleDesktopSnapshotError as exc:
+            raise StaleSnapshotError(str(exc)) from exc
+        except BackgroundInputRefusedError as exc:
+            pending = dict(args.model_dump())
+            pending["allow_foreground"] = True
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "press_key",
+                    "args": pending,
+                    "diff_summary": f"Bring {obs.title[:60]} to front briefly and press '{args.key}'.",
+                    "question": f"{obs.title or obs.app_id} refused background keys. Allow briefly bringing it to the front?",
+                },
+            ) from exc
+        after = ctx.desktop_surface.last_obs
+        sess.last_desktop_obs = after
+        if after is not None:
+            sess.record_hash(after.snapshot_hash)
+        _sync_disturbances(ctx, sess)
+        return ToolResult(
+            text=f"Pressed '{args.key}' in {obs.app_id}. {res.change_summary} (new hash={res.new_snapshot_hash})",
+            sources=[f"desktop:{obs.app_id}"],
+            data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash},
+        )
+
+    obs = sess.last_browser_obs
+    if obs is None or obs.snapshot_hash != args.snapshot_hash:
+        raise StaleSnapshotError("The page changed since you last looked. Call look again.")
+    if mode in ("dry_run", "guide"):
+        return _record_non_live(
+            sess, mode, tool="press_key",
+            summary=f"Press '{args.key}' on {obs.url}.",
+            detail={"target": "browser", "key": args.key},
+        )
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    after, change = ctx.browser_steps.press_key(args.key, args.snapshot_hash, approved=approved, in_form=args.in_form)
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    site_name = (sess.current_site or {}).get("name") or "browser"
+    return ToolResult(
+        text=f"Pressed '{args.key}'. {change} (new hash={after.snapshot_hash})",
+        sources=[f"site:{site_name}"],
+        data={"snapshot_hash": after.snapshot_hash, "url": after.url},
+    )
+
+
+def run_scroll(args: ScrollArgs, ctx: ToolContext) -> ToolResult:
+    sess = _session(ctx)
+    if args.target == "desktop":
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop control is not connected.")
+        win = args.app or sess.active_desktop_window or ""
+        res = ctx.desktop_surface.scroll(win, args.direction)
+        after = ctx.desktop_surface.last_obs
+        sess.last_desktop_obs = after
+        if after is not None:
+            sess.active_desktop_window = after.window_id
+            sess.record_hash(after.snapshot_hash)
+        _sync_disturbances(ctx, sess)
+        return ToolResult(
+            text=f"Scrolled {args.direction} in desktop window. {res.change_summary} (hash={res.new_snapshot_hash})",
+            sources=[f"desktop:{getattr(after, 'app_id', 'desktop')}"],
+            data={"snapshot_hash": res.new_snapshot_hash},
+        )
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    after, change = ctx.browser_steps.scroll(args.direction)
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    return ToolResult(
+        text=f"Scrolled {args.direction}. {change}\n{_format_browser_obs(after)}",
+        sources=[f"site:{(sess.current_site or {}).get('name') or 'browser'}"],
+        data={"snapshot_hash": after.snapshot_hash},
+    )
+
+
+def run_back(args: BackArgs, ctx: ToolContext) -> ToolResult:
+    _ = args
+    sess = _session(ctx)
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    after, change = ctx.browser_steps.back()
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    return ToolResult(
+        text=f"Went back. {change}\n{_format_browser_obs(after)}",
+        sources=[f"site:{(sess.current_site or {}).get('name') or 'browser'}"],
+        data={"snapshot_hash": after.snapshot_hash},
+    )
+
+
+def run_switch_tab(args: SwitchTabArgs, ctx: ToolContext) -> ToolResult:
+    sess = _session(ctx)
+    if ctx.browser_steps is None:
+        raise ToolExecutionError("Browser step controller is not connected.")
+    obs, msg = ctx.browser_steps.switch_tab(args.direction)
+    if obs is None:
+        return ToolResult(text=msg, sources=["site:browser"])
+    sess.last_browser_obs = obs
+    sess.record_hash(obs.snapshot_hash)
+    return ToolResult(
+        text=f"{msg}\n{_format_browser_obs(obs)}",
+        sources=[f"site:{(sess.current_site or {}).get('name') or 'browser'}"],
+        data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
+    )
+
+
+def _call_point_helper(ctx: ToolContext, description: str, png: bytes, context_label: str) -> Any:
+    if ctx.point_fn is not None:
+        return ctx.point_fn(description, png, context_label)
+    base = (getattr(ctx.settings, "vision_base_url", "") or "").strip()
+    if not base:
+        raise ToolExecutionError("No local vision pointing helper (Fara) is configured in Settings.")
+    from secretary.collectors.portal.vision_cua import ask_fara_point
+
+    return ask_fara_point(description, png, context_label=context_label, base_url=base)
+
+
+def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
+    """Use Fara ONLY to point at a spot; fixed code inspects the real element and enforces its tier."""
+    sess = _session(ctx)
+    mode = _active_mode(ctx)
+    is_desktop = args.target == "desktop"
+
+    if is_desktop:
+        if ctx.desktop_surface is None:
+            raise ToolExecutionError("Desktop reading is not connected.")
+        win = args.app or sess.active_desktop_window or ""
+        obs = sess.last_desktop_obs if (sess.last_desktop_obs and not args.app) else ctx.desktop_surface.observe(win)
+        sess.last_desktop_obs = obs
+        sess.active_desktop_window = obs.window_id
+        png = ctx.desktop_surface.screenshot(obs.window_id)
+        ctx_label = f"{obs.app_id}:{obs.title}"
+        src_label = f"desktop:{obs.app_id}"
+    else:
+        if ctx.browser_steps is None:
+            raise ToolExecutionError("Browser step controller is not connected.")
+        obs = sess.last_browser_obs or ctx.browser_steps.look()
+        sess.last_browser_obs = obs
+        png = ctx.browser_steps.screenshot()
+        ctx_label = obs.url
+        src_label = f"site:{(sess.current_site or {}).get('name') or 'browser'}"
+
+    pt = _call_point_helper(ctx, args.description, png, ctx_label)
+    found = bool(getattr(pt, "found", False))
+    x = getattr(pt, "x", None)
+    y = getattr(pt, "y", None)
+    if not found or x is None or y is None:
+        sess.point_attempts.append({"target": args.target, "description": args.description, "found": False, "x": None, "y": None})
+        return ToolResult(text=f"Could not locate '{args.description}' on screen.", sources=[src_label])
+
+    ix, iy = int(x), int(y)
+    real = (
+        ctx.desktop_surface.element_at_point(obs.window_id, ix, iy)
+        if is_desktop
+        else ctx.browser_steps.element_at(ix, iy)
+    )
+    real_tier = getattr(real, "tier", "T2") if real is not None else "T2"
+    real_label = str(getattr(real, "label", "") or "") if real is not None else ""
+    real_reason = str(getattr(real, "block_reason", "") or "") if real is not None else "nothing interactive under that point"
+
+    sess.point_attempts.append({
+        "target": args.target, "description": args.description, "found": True,
+        "x": ix, "y": iy, "real_label": real_label, "real_tier": real_tier,
+    })
+    sess.last_point_hits[sess.point_key(args.target, obs.snapshot_hash, args.description)] = {
+        "x": ix, "y": iy, "label": real_label, "tier": real_tier, "block_reason": real_reason,
+    }
+
+    if args.action == "locate":
+        if real is None:
+            return ToolResult(
+                text=f"Pointed at ({ix}, {iy}) for '{args.description}', but no interactive element is there (hash={obs.snapshot_hash}).",
+                sources=[src_label],
+                data={"x": ix, "y": iy, "tier": "T2", "label": "", "snapshot_hash": obs.snapshot_hash},
+            )
+        return ToolResult(
+            text=f"Located '{real_label}' at ({ix}, {iy}) tier={real_tier} hash={obs.snapshot_hash}.",
+            sources=[src_label],
+            data={"x": ix, "y": iy, "tier": real_tier, "label": real_label, "snapshot_hash": obs.snapshot_hash},
+        )
+
+    if real is None:
+        raise ToolExecutionError("Nothing interactive was found under that pointed spot.")
+    if real_tier == "T3":
+        hint = f"This step is yours: please use '{real_label}' yourself."
+        raise PermissionError(f"{real_reason or 'T3 action is blocked.'} {hint}")
+
+    if mode in ("dry_run", "guide"):
+        return _record_non_live(
+            sess, mode, tool="point",
+            summary=f"{args.action.title()} '{real_label}' at ({ix}, {iy}) ({args.description}).",
+            detail={"target": args.target, "x": ix, "y": iy, "label": real_label, "tier": real_tier},
+        )
+
+    if real_tier == "T2" and not approved:
+        pending_args = dict(args.model_dump())
+        pending_args["snapshot_hash"] = obs.snapshot_hash
+        raise StepNeedsApprovalError(
+            real_reason or "Pointed control requires your approval.",
+            pending_approval={
+                "tool": "point",
+                "args": pending_args,
+                "diff_summary": f"{args.action.title()} '{real_label}' at ({ix}, {iy}) on {args.target}.",
+                "question": real_reason or f"Approve {args.action} on '{real_label}'?",
+            },
+            tier="T2",
+        )
+
+    if is_desktop:
+        # element_at_point returns n=0; map back to the matching numbered control in obs.controls.
+        ctrl_n = int(getattr(real, "n", 0) or 0)
+        matched = None
+        if ctrl_n <= 0:
+            for c in obs.controls:
+                if (real.automation_id and c.automation_id == real.automation_id) or (
+                    c.label == real_label and c.control_type == getattr(real, "control_type", "")
+                ):
+                    ctrl_n = c.n
+                    matched = c
+                    break
+        else:
+            matched = next((c for c in obs.controls if c.n == ctrl_n), real)
+        if ctrl_n <= 0 or matched is None:
+            raise ToolExecutionError("Could not map the pointed desktop element to a numbered control.")
+        try:
+            if args.action == "type":
+                actual, label_shown = _resolve_single_value(args.text, ctx)
+                res = ctx.desktop_surface.fill(
+                    obs.window_id, ctrl_n, actual, expected_hash=obs.snapshot_hash,
+                    approved=approved, allow_foreground=args.allow_foreground,
+                )
+                msg = f"Typed {label_shown} at ({ix}, {iy}) '{real_label}' (no Enter). {res.change_summary}"
+            else:
+                res = ctx.desktop_surface.click(
+                    obs.window_id, ctrl_n, expected_hash=obs.snapshot_hash,
+                    approved=approved, allow_foreground=args.allow_foreground,
+                )
+                msg = f"Clicked at ({ix}, {iy}) '{real_label}'. {res.change_summary}"
+        except StaleDesktopSnapshotError as exc:
+            raise StaleSnapshotError(str(exc)) from exc
+        except BackgroundInputRefusedError as exc:
+            _raise_foreground_card("point", args.model_dump(), obs, matched, str(exc))
+        sess.last_desktop_obs = ctx.desktop_surface.last_obs
+        _sync_disturbances(ctx, sess)
+        return ToolResult(text=msg, sources=[src_label], data={"x": ix, "y": iy, "snapshot_hash": res.new_snapshot_hash})
+
+    if args.action == "type":
+        actual, label_shown = _resolve_single_value(args.text, ctx)
+        after, change = ctx.browser_steps.fill_at(ix, iy, actual, obs.snapshot_hash, real_label, approved=approved)
+        sess.last_browser_obs = after
+        sess.record_hash(after.snapshot_hash)
+        return ToolResult(
+            text=f"Typed {label_shown} at ({ix}, {iy}) '{real_label}' (no Enter). {change} (hash={after.snapshot_hash})",
+            sources=[src_label],
+            data={"x": ix, "y": iy, "snapshot_hash": after.snapshot_hash},
+        )
+    after, change = ctx.browser_steps.click_at(ix, iy, obs.snapshot_hash, real_label, approved=approved)
+    sess.last_browser_obs = after
+    sess.record_hash(after.snapshot_hash)
+    return ToolResult(
+        text=f"Clicked at ({ix}, {iy}) '{real_label}'. {change} (hash={after.snapshot_hash})",
+        sources=[src_label],
+        data={"x": ix, "y": iy, "snapshot_hash": after.snapshot_hash},
+    )

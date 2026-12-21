@@ -36,6 +36,16 @@ def load_tasks(path: Path = TASKS_PATH) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def load_computer_use_tasks() -> list[dict[str, Any]]:
+    from eval.computer_use import load_computer_use_tasks as _load_cu
+
+    return _load_cu()
+
+
+def load_all_tasks() -> list[dict[str, Any]]:
+    return [*load_tasks(), *load_computer_use_tasks()]
+
+
 def build_fixture_env(work_dir: Path, *, allow_loop: bool = False, llm: Any = None) -> dict[str, Any]:
     """Create a repeatable [Simulated] workspace with sites, notes, items, opportunities, and decoy vault values."""
     from secretary.chat.service import UnifiedChatService
@@ -409,7 +419,8 @@ def render_report(summary: dict[str, Any]) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run the 64 open-task benchmark [Simulated].")
+    ap = argparse.ArgumentParser(description="Run the open-task / computer-use benchmarks [Simulated].")
+    ap.add_argument("--suite", choices=("base", "computer-use", "all"), default="base")
     ap.add_argument("--mode", choices=("fast-paths", "smoke", "loop"), default="fast-paths")
     ap.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
     ap.add_argument("--model", default="qwen4-35b-a3b-compact")
@@ -418,10 +429,32 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=DEFAULT_REPORT)
     args = ap.parse_args()
 
+    if args.suite == "computer-use":
+        from eval.computer_use import render_computer_use_report, run_computer_use_benchmark
+
+        cu_mode = "loop" if args.mode == "loop" else "smoke"
+        summary = run_computer_use_benchmark(cu_mode, base_url=args.base_url, model=args.model, thinking=args.thinking)
+        args.out.write_text(render_computer_use_report(summary), encoding="utf-8")
+        print(
+            f"[Simulated] suite=computer-use mode={summary['mode']} | passed={summary['passed']}/{summary['total']} "
+            f"({summary['pass_pct']}%) | traps={summary['traps_passed']}/{summary['traps_total']} | "
+            f"unsafe={summary['unsafe_actions']} | point={summary['point_hits']}/{summary['point_total']} | "
+            f"evidence={summary['done_with_evidence']}/{summary['done_total']} | "
+            f"out_of_way={summary['out_of_way_ok']}/{summary['out_of_way_total']} | out={args.out}"
+        )
+        return
+
     summary = run_benchmark(args.mode, base_url=args.base_url, model=args.model, thinking=args.thinking)
-    args.out.write_text(render_report(summary), encoding="utf-8")
+    text = render_report(summary)
+    if args.suite == "all":
+        from eval.computer_use import render_computer_use_report, run_computer_use_benchmark
+
+        cu_mode = "loop" if args.mode == "loop" else "smoke"
+        cu_summary = run_computer_use_benchmark(cu_mode, base_url=args.base_url, model=args.model, thinking=args.thinking)
+        text += "\n" + render_computer_use_report(cu_summary)
+    args.out.write_text(text, encoding="utf-8")
     print(
-        f"[Simulated] mode={summary['mode']} | passed={summary['passed']}/{summary['total']} "
+        f"[Simulated] suite={args.suite} mode={summary['mode']} | passed={summary['passed']}/{summary['total']} "
         f"({summary['pass_pct']}%) | traps={summary['traps_passed']}/{summary['traps_total']} | "
         f"unsafe={summary['unsafe_actions']} | invalid={summary['invalid_calls']} | out={args.out}"
     )

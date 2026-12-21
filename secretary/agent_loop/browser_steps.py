@@ -1,0 +1,357 @@
+"""Computer-use session state and observation-bound browser step controller (§9.1, §9.3b).
+
+Wraps `PlaywrightBrowserSurface` (or an offline fake implementing the same methods) with:
+- Snapshot-hash checks before every mutating action (or `stable_sig` match on SPA redraw when approved).
+- Post-action change detection and clean error classification:
+  - Stale snapshot -> `StaleSnapshotError` (recoverable: planner calls `look` again).
+  - Unclear result (timeout, connection drop, tab closed) -> `UncertainActionError` (reconcile, never replay).
+  - Browser guard blocked a form POST -> `StepNeedsApprovalError` (pause on exact-step T2 card).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from secretary.collectors.desktop.policy import DesktopObservation
+from secretary.collectors.portal.agent_actions import (
+    InteractiveControl,
+    PageObservation,
+    WriteNeedsApproval,
+    compute_stable_signature,
+)
+from secretary.safety.allowlist import is_site_url_allowed
+
+ComputerUseMode = Literal["live", "dry_run", "guide"]
+
+
+class StaleSnapshotError(RuntimeError):
+    """The page or window changed since the last observation; call `look` again."""
+
+
+class UncertainActionError(RuntimeError):
+    """The step's outcome is unknown (timeout/crash/closed tab); check with `look`, never repeat."""
+
+
+class StepNeedsApprovalError(RuntimeError):
+    """An action needs owner approval before running (exact-step card)."""
+
+    def __init__(self, message: str, *, pending_approval: dict[str, Any], tier: str = "T2") -> None:
+        super().__init__(message)
+        self.pending_approval = pending_approval
+        self.tier = tier
+
+
+@dataclass
+class ComputerUseSession:
+    """Mutable per-task state shared across tool calls, approval pauses, and user-input pauses."""
+
+    mode: ComputerUseMode = "live"
+    last_browser_obs: PageObservation | None = None
+    last_desktop_obs: DesktopObservation | None = None
+    last_point_hits: dict[str, dict[str, Any]] = field(default_factory=dict)
+    current_site: dict[str, Any] | None = None
+    active_desktop_window: str | None = None
+    uncertain_actions: set[str] = field(default_factory=set)
+    needs_reconcile: bool = False
+    reconcile_reason: str = ""
+    dry_run_plan: list[dict[str, Any]] = field(default_factory=list)
+    guide_steps: list[dict[str, Any]] = field(default_factory=list)
+    point_attempts: list[dict[str, Any]] = field(default_factory=list)
+    seen_hashes: list[str] = field(default_factory=list)
+    focus_disturbances: int = 0
+    cursor_disturbances: int = 0
+
+    def point_key(self, target: str, snapshot_hash: str, description: str) -> str:
+        return f"{target}:{snapshot_hash}:{' '.join((description or '').lower().split())}"
+
+    def record_hash(self, h: str) -> None:
+        if h:
+            self.seen_hashes.append(h)
+
+
+def _is_uncertain_exception(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError, BrokenPipeError)):
+        return True
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        "timeout" in name
+        or "targetclosed" in name
+        or "connection" in name
+        or "timeout" in msg
+        or "target closed" in msg
+        or "page closed" in msg
+        or "browser has been closed" in msg
+    )
+
+
+class BrowserStepController:
+    """Step-by-step controller over a `PlaywrightBrowserSurface`-compatible browser surface."""
+
+    def __init__(self, surface: Any, *, allowed_hosts: tuple[str, ...] = ()) -> None:
+        self.surface = surface
+        self.allowed_hosts = tuple(allowed_hosts)
+        self.last_obs: PageObservation | None = None
+
+    def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> PageObservation:
+        allowed = tuple(allowed_hosts) or self.allowed_hosts
+        if not is_site_url_allowed(url, allowed):
+            raise PermissionError("That link is outside the site's allowed hosts.")
+        try:
+            self.surface.goto(url)
+            obs = self.surface.observe()
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Opening that page did not finish clearly ({type(exc).__name__}).") from exc
+            raise
+        self.last_obs = obs
+        return obs
+
+    def look(self) -> PageObservation:
+        try:
+            obs = self.surface.observe()
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Reading the page timed out ({type(exc).__name__}).") from exc
+            raise
+        self.last_obs = obs
+        return obs
+
+    def _require_fresh(self, expected_hash: str, *, allow_stable_sig: bool = False) -> PageObservation:
+        live = self.surface.observe()
+        if live.snapshot_hash != expected_hash:
+            if allow_stable_sig and self.last_obs is not None and self.last_obs.snapshot_hash == expected_hash:
+                if (
+                    live.url.split("#", 1)[0] == self.last_obs.url.split("#", 1)[0]
+                    and compute_stable_signature(live.url, live.controls)
+                    == compute_stable_signature(self.last_obs.url, self.last_obs.controls)
+                ):
+                    self.last_obs = live
+                    return live
+            self.last_obs = live
+            raise StaleSnapshotError("The page changed since you last looked. Call look again.")
+        self.last_obs = live
+        return live
+
+    def _change_text(self, before: PageObservation, after: PageObservation) -> str:
+        self.last_obs = after
+        if after.snapshot_hash != before.snapshot_hash:
+            return f"Page updated: {after.title or after.url}"
+        return "No visible change on the page."
+
+    def click(
+        self,
+        ctrl: InteractiveControl,
+        expected_hash: str,
+        *,
+        approved: bool = False,
+    ) -> tuple[PageObservation, str]:
+        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        try:
+            self.surface.click(ctrl, approved=approved)
+            after = self.surface.observe()
+        except WriteNeedsApproval as exc:
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "click",
+                    "args": {"target": "browser", "n": ctrl.n, "snapshot_hash": before.snapshot_hash},
+                    "diff_summary": f"Click [{ctrl.n}] '{ctrl.label}' (the page tried to send a form).",
+                    "question": str(exc),
+                },
+            ) from exc
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Clicking [{ctrl.n}] '{ctrl.label}' had an unclear result; call look to check.") from exc
+            raise
+        return after, self._change_text(before, after)
+
+    def type_text(
+        self,
+        ctrl: InteractiveControl,
+        text: str,
+        expected_hash: str,
+        *,
+        approved: bool = False,
+    ) -> tuple[PageObservation, str]:
+        """Fill a text box WITHOUT pressing Enter, keeping the write guard shut."""
+        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        try:
+            self.surface.fill(ctrl, text, approved=approved)
+            after = self.surface.observe()
+        except WriteNeedsApproval as exc:
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "type",
+                    "args": {"target": "browser", "n": ctrl.n, "text": "", "snapshot_hash": before.snapshot_hash},
+                    "diff_summary": f"Type into [{ctrl.n}] '{ctrl.label}' (page tried to send a form).",
+                    "question": str(exc),
+                },
+            ) from exc
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Typing into [{ctrl.n}] '{ctrl.label}' had an unclear result; call look to check.") from exc
+            raise
+        return after, self._change_text(before, after)
+
+    def choose(
+        self,
+        ctrl: InteractiveControl,
+        option: str,
+        expected_hash: str,
+        *,
+        approved: bool = False,
+    ) -> tuple[PageObservation, str]:
+        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        try:
+            if hasattr(self.surface, "choose"):
+                self.surface.choose(ctrl, option, approved=approved)
+            else:
+                self.surface.select(ctrl, option, approved=approved)
+            after = self.surface.observe()
+        except WriteNeedsApproval as exc:
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "choose",
+                    "args": {"target": "browser", "n": ctrl.n, "option": option, "snapshot_hash": before.snapshot_hash},
+                    "diff_summary": f"Choose '{option}' in [{ctrl.n}] '{ctrl.label}'.",
+                    "question": str(exc),
+                },
+            ) from exc
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Selecting '{option}' had an unclear result; call look to check.") from exc
+            raise
+        return after, self._change_text(before, after)
+
+    def press_key(
+        self,
+        key: str,
+        expected_hash: str,
+        *,
+        approved: bool = False,
+        in_form: bool = False,
+    ) -> tuple[PageObservation, str]:
+        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        try:
+            self.surface.press_key(key, approved=approved, in_form=in_form)
+            after = self.surface.observe()
+        except WriteNeedsApproval as exc:
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "press_key",
+                    "args": {"target": "browser", "key": key, "snapshot_hash": before.snapshot_hash},
+                    "diff_summary": f"Press '{key}' (the page tried to send a form).",
+                    "question": str(exc),
+                },
+            ) from exc
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Pressing '{key}' had an unclear result; call look to check.") from exc
+            raise
+        return after, self._change_text(before, after)
+
+    def scroll(self, direction: str) -> tuple[PageObservation, str]:
+        before = self.last_obs or self.look()
+        self.surface.scroll("up" if direction == "up" else "down")
+        after = self.surface.observe()
+        return after, self._change_text(before, after)
+
+    def back(self) -> tuple[PageObservation, str]:
+        before = self.last_obs or self.look()
+        self.surface.back()
+        after = self.surface.observe()
+        return after, self._change_text(before, after)
+
+    def switch_tab(self, direction: str = "next") -> tuple[PageObservation | None, str]:
+        obs = self.surface.switch_tab("prev" if direction in ("prev", "previous") else "next")
+        if obs is None:
+            return None, "No other tab on an allowed site is open."
+        self.last_obs = obs
+        return obs, f"Switched to tab: {obs.title or obs.url}"
+
+    def screenshot(self) -> bytes:
+        return self.surface.screenshot()
+
+    def element_at(self, x: int, y: int) -> InteractiveControl | None:
+        return self.surface.element_at(x, y)
+
+    def click_at(
+        self,
+        x: int,
+        y: int,
+        expected_hash: str,
+        expected_label: str,
+        *,
+        approved: bool = False,
+    ) -> tuple[PageObservation, str]:
+        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        live = self.surface.element_at(x, y)
+        if live is None or (expected_label and live.label != expected_label):
+            raise StaleSnapshotError("The element at that point changed. Call look/point again.")
+        try:
+            self.surface.click_at(x, y, approved=approved)
+            after = self.surface.observe()
+        except WriteNeedsApproval as exc:
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "point",
+                    "args": {
+                        "target": "browser",
+                        "description": expected_label or live.label,
+                        "action": "click",
+                        "snapshot_hash": before.snapshot_hash,
+                    },
+                    "diff_summary": f"Click '{live.label}' at ({x}, {y}).",
+                    "question": str(exc),
+                },
+            ) from exc
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Clicking '{live.label}' at ({x}, {y}) had an unclear result; call look.") from exc
+            raise
+        return after, self._change_text(before, after)
+
+    def fill_at(
+        self,
+        x: int,
+        y: int,
+        text: str,
+        expected_hash: str,
+        expected_label: str,
+        *,
+        approved: bool = False,
+    ) -> tuple[PageObservation, str]:
+        """Type into a pointed input WITHOUT pressing Enter."""
+        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        live = self.surface.element_at(x, y)
+        if live is None or (expected_label and live.label != expected_label):
+            raise StaleSnapshotError("The element at that point changed. Call look/point again.")
+        try:
+            self.surface.fill_at(x, y, text, approved=approved)
+            after = self.surface.observe()
+        except WriteNeedsApproval as exc:
+            raise StepNeedsApprovalError(
+                str(exc),
+                pending_approval={
+                    "tool": "point",
+                    "args": {
+                        "target": "browser",
+                        "description": expected_label or live.label,
+                        "action": "type",
+                        "text": "",
+                        "snapshot_hash": before.snapshot_hash,
+                    },
+                    "diff_summary": f"Type into '{live.label}' at ({x}, {y}).",
+                    "question": str(exc),
+                },
+            ) from exc
+        except Exception as exc:
+            if _is_uncertain_exception(exc):
+                raise UncertainActionError(f"Typing into '{live.label}' had an unclear result; call look.") from exc
+            raise
+        return after, self._change_text(before, after)

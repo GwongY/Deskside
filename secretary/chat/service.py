@@ -13,6 +13,7 @@ import json
 import base64
 import hashlib
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -1305,6 +1306,95 @@ def mail_accuracy_text(conn: sqlite3.Connection, *, zh: bool = False) -> str:
     return "\n".join(lines)
 
 
+class _LazyBrowserStepController:
+    """Opens/reuses an Agent Chrome tab lazily when a computer-use step tool actually runs."""
+
+    def __init__(self, service: "UnifiedChatService") -> None:
+        self._svc = service
+        self._inner: Any = None
+        self._allowed: tuple[str, ...] = ()
+        self._ctx_cm: Any = None
+
+    @property
+    def last_obs(self) -> Any:
+        return self._inner.last_obs if self._inner is not None else None
+
+    def _ensure(self, allowed_hosts: tuple[str, ...] | list[str] = ()) -> Any:
+        from secretary.agent_loop.browser_steps import BrowserStepController
+
+        allowed = tuple(h for h in (allowed_hosts or self._allowed) if h)
+        if not allowed:
+            raise RuntimeError("No allowed site hosts configured for browser step.")
+        if self._inner is not None and allowed == self._allowed:
+            return self._inner
+        self._allowed = allowed
+        if self._ctx_cm is None:
+            self._ctx_cm = connect_cdp(self._svc.settings.chrome_cdp_url)
+            browser = self._ctx_cm.__enter__()
+            bctx = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = bctx.new_page()
+        else:
+            page = self._inner.surface._page
+        extra_danger = danger_words_from(self._svc.settings.portal_danger_words)
+        surface = PlaywrightBrowserSurface(
+            page,
+            allowed_hosts=allowed,
+            extra_danger=extra_danger,
+            sso_auto=bool(getattr(self._svc.settings, "polyu_sso_auto", True)),
+        )
+        self._inner = BrowserStepController(surface, allowed_hosts=allowed)
+        return self._inner
+
+    def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> Any:
+        return self._ensure(allowed_hosts).open_url(url, allowed_hosts)
+
+    def look(self) -> Any:
+        return self._ensure().look()
+
+    def click(self, ctrl: Any, expected_hash: str, *, approved: bool = False) -> Any:
+        return self._ensure().click(ctrl, expected_hash, approved=approved)
+
+    def type_text(self, ctrl: Any, text: str, expected_hash: str, *, approved: bool = False) -> Any:
+        return self._ensure().type_text(ctrl, text, expected_hash, approved=approved)
+
+    def choose(self, ctrl: Any, option: str, expected_hash: str, *, approved: bool = False) -> Any:
+        return self._ensure().choose(ctrl, option, expected_hash, approved=approved)
+
+    def press_key(self, key: str, expected_hash: str, *, approved: bool = False, in_form: bool = False) -> Any:
+        return self._ensure().press_key(key, expected_hash, approved=approved, in_form=in_form)
+
+    def scroll(self, direction: str) -> Any:
+        return self._ensure().scroll(direction)
+
+    def back(self) -> Any:
+        return self._ensure().back()
+
+    def switch_tab(self, direction: str = "next") -> Any:
+        return self._ensure().switch_tab(direction)
+
+    def screenshot(self) -> bytes:
+        return self._ensure().screenshot()
+
+    def element_at(self, x: int, y: int) -> Any:
+        return self._ensure().element_at(x, y)
+
+    def click_at(self, x: int, y: int, expected_hash: str, expected_label: str, *, approved: bool = False) -> Any:
+        return self._ensure().click_at(x, y, expected_hash, expected_label, approved=approved)
+
+    def fill_at(self, x: int, y: int, text: str, expected_hash: str, expected_label: str, *, approved: bool = False) -> Any:
+        return self._ensure().fill_at(x, y, text, expected_hash, expected_label, approved=approved)
+
+    def close(self) -> None:
+        if self._ctx_cm is not None:
+            try:
+                self._ctx_cm.__exit__(None, None, None)
+            except Exception:  # noqa: BLE001
+                pass
+        self._ctx_cm = None
+        self._inner = None
+        self._allowed = ()
+
+
 class UnifiedChatService:
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
@@ -1324,7 +1414,10 @@ class UnifiedChatService:
         self._signins: dict[str, PendingSignIn] = {}
         # general agent loop tasks and cancellation tokens (in memory, per running process)
         self._agent_tasks: dict[str, Any] = {}
+        self._agent_browser_controllers: dict[str, Any] = {}
         self._cancel_tokens: dict[str, Any] = {}
+        self._pause_controllers: dict[str, Any] = {}
+        self._paused_task_id: str | None = None
         self._waiting_user_task_id: str | None = None
         self._waiting_since: dict[str, datetime] = {}
 
@@ -1343,10 +1436,41 @@ class UnifiedChatService:
         tok.cancel()
         return True
 
+    def pause_run(self, run_id: str) -> bool:
+        pc = self._pause_controllers.get(run_id)
+        if pc is None:
+            return False
+        pc.pause("owner_paused")
+        return True
+
+    def resume_run(self, run_id: str) -> bool:
+        pc = self._pause_controllers.get(run_id)
+        if pc is None:
+            return False
+        pc.resume()
+        return True
+
+    def _parse_cu_mode_prefix(self, text: str) -> tuple[str, str]:
+        default_mode = str(getattr(self.settings, "computer_use_mode", "live") or "live")
+        if default_mode not in ("live", "dry_run", "guide"):
+            default_mode = "live"
+        raw = (text or "").strip()
+        m = re.match(r"^(dry[\s-]*run|guide(?:\s+me)?)\s*:\s*(.+)$", raw, re.IGNORECASE | re.DOTALL)
+        if m:
+            kind = "dry_run" if m.group(1).lower().startswith("dry") else "guide"
+            return kind, m.group(2).strip()
+        return default_mode, raw
+
     def should_use_agent_loop(self, user_text: str, envelope: IntentEnvelope) -> bool:
-        """True only for open/uncertain prompts when the agent loop and a local model are enabled."""
+        """True only for open/uncertain prompts (or simple computer commands) when the loop is enabled."""
         if not getattr(self.settings, "agent_loop_enabled", True):
             return False
+        if getattr(self.settings, "computer_use_enabled", True):
+            from secretary.agent_loop.fast_commands import parse_simple_computer_command
+
+            _mode, stripped = self._parse_cu_mode_prefix(user_text)
+            if parse_simple_computer_command(stripped) is not None:
+                return True
         if self.llm is None:
             return False
         if callable(getattr(self.llm, "offline", None)) and self.llm.offline():
@@ -1363,6 +1487,9 @@ class UnifiedChatService:
             # The owner moved on to another request (or the question is old): drop the waiting question
             # instead of swallowing this message as its answer.
             self._drop_waiting_question()
+        if self._paused_task_id and self._paused_task_id in self._agent_tasks:
+            if user_text.strip().lower() in ("resume", "continue", "keep going", "繼續"):
+                return True
         if not isinstance(parsed, GeneralHelpIntent):
             return False
         if parsed.topic == "capabilities":
@@ -1378,6 +1505,9 @@ class UnifiedChatService:
         if waiting:
             self._agent_tasks.pop(waiting, None)
             self._waiting_since.pop(waiting, None)
+            ctrl = self._agent_browser_controllers.pop(waiting, None)
+            if ctrl is not None and hasattr(ctrl, "close"):
+                ctrl.close()
         self._waiting_user_task_id = None
 
     def _loop_portal_actor(self, site: dict[str, Any], goal: str, url: str | None) -> str:
@@ -1470,7 +1600,17 @@ class UnifiedChatService:
             raise ToolExecutionError(f"Could not fill the form in Agent Chrome ({type(exc).__name__}).") from None
         return {"filled_count": filled, "skipped": skipped}
 
-    def _build_loop_context(self, user_text: str, *, via: str = "chat", unattended: bool = False) -> Any:
+    def _build_loop_context(
+        self,
+        user_text: str,
+        *,
+        via: str = "chat",
+        unattended: bool = False,
+        session: Any = None,
+        mode: str = "live",
+        browser_steps: Any = None,
+    ) -> Any:
+        from secretary.agent_loop.browser_steps import ComputerUseSession
         from secretary.agent_loop.tools import ToolContext
 
         def _portal_runner(site: dict[str, Any], goal: str, url: str | None) -> str:
@@ -1479,6 +1619,38 @@ class UnifiedChatService:
             target_url = url or str(site.get("start_url") or "")
             w = type("_W", (), {"start_url": target_url, "goal": goal, "site_name": site.get("name", "")})()
             return self.watch_read(w)
+
+        cu_enabled = bool(getattr(self.settings, "computer_use_enabled", True))
+        active_mode = mode if mode in ("live", "dry_run", "guide") else "live"
+        sess = session if session is not None else ComputerUseSession(mode=active_mode)  # type: ignore[arg-type]
+
+        if browser_steps is None and self.allow_network and cu_enabled:
+            browser_steps = _LazyBrowserStepController(self)
+
+        point_fn = None
+        if self.allow_network and cu_enabled and (getattr(self.settings, "vision_base_url", "") or "").strip():
+            def _point_fn(description: str, image_png: bytes, context_label: str) -> Any:
+                from secretary.collectors.portal.vision_cua import ask_fara_point
+
+                return ask_fara_point(
+                    description, image_png, context_label=context_label,
+                    base_url=str(self.settings.vision_base_url),
+                )
+            point_fn = _point_fn
+
+        desktop_surface = None
+        if cu_enabled and getattr(self.settings, "desktop_control_enabled", False) and os.name == "nt":
+            try:
+                from secretary.collectors.desktop import SafeDesktopSurface, Win32DesktopBackend
+
+                desktop_surface = SafeDesktopSurface(
+                    Win32DesktopBackend(),
+                    allowed_apps=str(getattr(self.settings, "desktop_allowed_apps", "explorer,outlook,pdf,word")),
+                    notes_dir=getattr(self.settings, "notes_dir", None),
+                    extra_danger=danger_words_from(self.settings.portal_danger_words),
+                )
+            except Exception:  # noqa: BLE001 - UIA unavailable on non-Windows or headless session
+                desktop_surface = None
 
         return ToolContext(
             db_path=self.db_path,
@@ -1492,8 +1664,35 @@ class UnifiedChatService:
             portal_actor=self._loop_portal_actor if self.allow_network else None,
             download_fetcher=self._loop_download_fetcher if self.allow_network else None,
             web_form_filler=self._loop_web_form_filler if self.allow_network else None,
+            session=sess,
+            browser_steps=browser_steps,
+            desktop_surface=desktop_surface,
+            point_fn=point_fn,
+            mode=active_mode,
+            computer_use=cu_enabled,
             # Email is never sent from inside the loop: a send step becomes the usual signed Send email card.
         )
+
+    def _loop_payload(self, res: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "task_id": res.task_id,
+            "status": res.status,
+            "mode": getattr(res.state, "mode", "live") if getattr(res, "state", None) is not None else "live",
+            "steps": res.ledger.to_dicts(),
+            "sources": res.sources,
+        }
+        ev = getattr(res, "evidence_verified", None)
+        if ev is not None:
+            payload["evidence_verified"] = ev
+        if getattr(res, "evidence_checks", None):
+            payload["evidence_checks"] = list(res.evidence_checks)
+        if getattr(res, "guide_steps", None):
+            payload["guide_steps"] = list(res.guide_steps)
+        if getattr(res, "dry_run_plan", None):
+            payload["dry_run_plan"] = list(res.dry_run_plan)
+        if getattr(res, "step_timings", None):
+            payload["step_timings"] = list(res.step_timings)
+        return payload
 
     def _loop_send_offer(self, res: Any) -> IntentExecutionResult:
         """A loop step that sends email ends the loop with the ordinary signed Send email card (T2S): the same
@@ -1501,7 +1700,7 @@ class UnifiedChatService:
         p = res.pending_approval
         args = dict(p.get("args") or {})
         self._agent_tasks.pop(res.task_id, None)
-        payload = {"task_id": res.task_id, "status": res.status, "steps": res.ledger.to_dicts(), "sources": res.sources}
+        payload = self._loop_payload(res)
         state = res.state
         conn = connect(self.db_path)
         try:
@@ -1527,10 +1726,16 @@ class UnifiedChatService:
             self._waiting_since[res.task_id] = self._now()
         elif self._waiting_user_task_id == res.task_id:
             self._waiting_user_task_id = None
+        if res.status == "paused_user_input" and res.state is not None:
+            self._agent_tasks[res.task_id] = res.state
+            self._paused_task_id = res.task_id
+        elif self._paused_task_id == res.task_id:
+            self._paused_task_id = None
         p0 = res.pending_approval
         if (res.status == "waiting_approval" and p0 is not None and p0.get("tool") == "draft"
                 and (p0.get("args") or {}).get("send")):
             return self._loop_send_offer(res)
+        payload = self._loop_payload(res)
         if res.status == "waiting_approval" and res.state is not None and res.pending_approval is not None:
             self._agent_tasks[res.task_id] = res.state
             p = res.pending_approval
@@ -1554,15 +1759,13 @@ class UnifiedChatService:
             return IntentExecutionResult(
                 summary_text=res.answer,
                 card_tool_name="render_plan_progress",
-                card_payload={"task_id": res.task_id, "status": res.status,
-                              "steps": res.ledger.to_dicts(), "sources": res.sources},
+                card_payload=payload,
                 offer=offer,
             )
         return IntentExecutionResult(
             summary_text=res.answer,
             card_tool_name="render_plan_progress",
-            card_payload={"task_id": res.task_id, "status": res.status,
-                          "steps": res.ledger.to_dicts(), "sources": res.sources},
+            card_payload=payload,
         )
 
     async def run_agent_loop_for_chat(
@@ -1573,16 +1776,27 @@ class UnifiedChatService:
         *,
         via: str = "chat",
     ) -> IntentExecutionResult:
+        from secretary.agent_loop.input_guard import PauseController
         from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
 
         token = CancellationToken()
+        pause_ctrl = PauseController()
         self._cancel_tokens[run_id] = token
+        self._pause_controllers[run_id] = pause_ctrl
+        mode, clean_text = self._parse_cu_mode_prefix(user_text)
+        cu_enabled = bool(getattr(self.settings, "computer_use_enabled", True))
+        keep_ctrl = False
+        ctx: Any = None
         try:
             waiting_id = self._waiting_user_task_id
+            paused_id = self._paused_task_id
             if waiting_id and waiting_id in self._agent_tasks:
                 state = self._agent_tasks.pop(waiting_id)
+                saved_ctrl = self._agent_browser_controllers.pop(waiting_id, None)
                 self._waiting_user_task_id = None
                 if user_text.strip().lower() in _LOOP_STOP_WORDS:
+                    if saved_ctrl is not None and hasattr(saved_ctrl, "close"):
+                        saved_ctrl.close()
                     return IntentExecutionResult(
                         summary_text="Stopped that task.",
                         card_tool_name="render_plan_progress",
@@ -1591,56 +1805,122 @@ class UnifiedChatService:
                     )
                 self._waiting_since.pop(waiting_id, None)
                 state.via = "discord" if "discord" in (via, state.via) else "chat"  # the stricter place wins
-                ctx = self._build_loop_context(state.owner_request, via=state.via)
+                ctx = self._build_loop_context(
+                    state.owner_request, via=state.via, session=getattr(state, "session", None),
+                    mode=getattr(state, "mode", mode), browser_steps=saved_ctrl,
+                )
                 res = await asyncio.to_thread(
                     resume_agent_loop, state, ctx, user_reply=user_text,
-                    cancel_token=token, on_event=on_event,
+                    cancel_token=token, pause_controller=pause_ctrl, on_event=on_event,
+                )
+            elif paused_id and paused_id in self._agent_tasks and user_text.strip().lower() in (
+                "resume", "continue", "keep going", "繼續",
+            ):
+                state = self._agent_tasks.pop(paused_id)
+                saved_ctrl = self._agent_browser_controllers.pop(paused_id, None)
+                self._paused_task_id = None
+                state.via = "discord" if "discord" in (via, state.via) else "chat"
+                ctx = self._build_loop_context(
+                    state.owner_request, via=state.via, session=getattr(state, "session", None),
+                    mode=getattr(state, "mode", mode), browser_steps=saved_ctrl,
+                )
+                res = await asyncio.to_thread(
+                    resume_agent_loop, state, ctx, resume_from_pause=True,
+                    cancel_token=token, pause_controller=pause_ctrl, on_event=on_event,
                 )
             else:
-                ctx = self._build_loop_context(user_text, via=via)
+                ctx = self._build_loop_context(clean_text, via=via, mode=mode)
                 res = await asyncio.to_thread(
-                    run_agent_loop, user_text, ctx, cancel_token=token, on_event=on_event,
+                    run_agent_loop, clean_text, ctx, cancel_token=token, pause_controller=pause_ctrl,
+                    on_event=on_event, computer_use=cu_enabled, mode=mode,
                 )
+            p0 = res.pending_approval
+            is_send_handoff = (
+                res.status == "waiting_approval" and p0 is not None and p0.get("tool") == "draft"
+                and (p0.get("args") or {}).get("send")
+            )
+            if (
+                res.status in ("waiting_approval", "waiting_user", "paused_user_input")
+                and not is_send_handoff
+                and ctx is not None
+                and ctx.browser_steps is not None
+            ):
+                self._agent_browser_controllers[res.task_id] = ctx.browser_steps
+                keep_ctrl = True
             return self._loop_result_to_chat(res)
         finally:
+            if not keep_ctrl and ctx is not None and getattr(ctx, "browser_steps", None) is not None:
+                if hasattr(ctx.browser_steps, "close"):
+                    ctx.browser_steps.close()
             self._cancel_tokens.pop(run_id, None)
+            self._pause_controllers.pop(run_id, None)
 
     def _execute_agent_loop_step(self, task_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
         from secretary.agent_loop.runner import resume_agent_loop
 
         state = self._agent_tasks.pop(task_id, None)
+        saved_ctrl = self._agent_browser_controllers.pop(task_id, None)
         if state is None or state.pending_approval is None:
+            if saved_ctrl is not None and hasattr(saved_ctrl, "close"):
+                saved_ctrl.close()
             return {"ok": False, "message": "That agent-loop step is no longer waiting for approval."}
         p = state.pending_approval
         if (int(arguments.get("step", -1)) != int(p["step"])
                 or str(arguments.get("tool", "")) != str(p["tool"])
                 or dict(arguments.get("args") or {}) != dict(p["args"])):
             self._agent_tasks[task_id] = state
+            if saved_ctrl is not None:
+                self._agent_browser_controllers[task_id] = saved_ctrl
             return {"ok": False, "message": "Approval arguments did not match the paused step."}
         # The task keeps the limits of where it started: a Discord task stays a Discord task after approval.
-        ctx = self._build_loop_context(state.owner_request, via=getattr(state, "via", "chat") or "chat")
-        res = resume_agent_loop(state, ctx, approval_granted=True)
-        p2 = res.pending_approval
-        if (res.status == "waiting_approval" and p2 is not None and p2.get("tool") == "draft"
-                and (p2.get("args") or {}).get("send")):
-            # Email never goes out from inside the loop; this reply has no room for a Send email card.
-            a = dict(p2.get("args") or {})
-            item = f" about #{a.get('item_id')}" if a.get("item_id") else ""
-            return {"ok": True, "status": "done", "steps": res.ledger.to_dicts(), "sources": res.sources,
-                    "message": (f"I drafted the email (not sent):\nSubject: {a.get('subject')}\n\n{a.get('body')}\n\n"
-                                f"To send it, ask me \"email <address>{item}\" and check the Send email card.")}
-        if res.status in ("waiting_approval", "waiting_user") and res.state is not None:
-            self._agent_tasks[res.task_id] = res.state
-            if res.status == "waiting_user":
-                self._waiting_user_task_id = res.task_id
-                self._waiting_since[res.task_id] = self._now()
-        return {
-            "ok": res.status in ("done", "waiting_approval", "waiting_user"),
-            "status": res.status,
-            "message": res.answer,
-            "steps": res.ledger.to_dicts(),
-            "sources": res.sources,
-        }
+        ctx = self._build_loop_context(
+            state.owner_request,
+            via=getattr(state, "via", "chat") or "chat",
+            session=getattr(state, "session", None),
+            mode=getattr(state, "mode", "live"),
+            browser_steps=saved_ctrl,
+        )
+        keep_ctrl = False
+        try:
+            res = resume_agent_loop(state, ctx, approval_granted=True)
+            p2 = res.pending_approval
+            if (res.status == "waiting_approval" and p2 is not None and p2.get("tool") == "draft"
+                    and (p2.get("args") or {}).get("send")):
+                # Email never goes out from inside the loop; this reply has no room for a Send email card.
+                a = dict(p2.get("args") or {})
+                item = f" about #{a.get('item_id')}" if a.get("item_id") else ""
+                return {"ok": True, "status": "done", "steps": res.ledger.to_dicts(), "sources": res.sources,
+                        "message": (f"I drafted the email (not sent):\nSubject: {a.get('subject')}\n\n{a.get('body')}\n\n"
+                                    f"To send it, ask me \"email <address>{item}\" and check the Send email card.")}
+            if res.status in ("waiting_approval", "waiting_user", "paused_user_input") and res.state is not None:
+                self._agent_tasks[res.task_id] = res.state
+                if ctx.browser_steps is not None:
+                    self._agent_browser_controllers[res.task_id] = ctx.browser_steps
+                    keep_ctrl = True
+                if res.status == "waiting_user":
+                    self._waiting_user_task_id = res.task_id
+                    self._waiting_since[res.task_id] = self._now()
+                elif res.status == "paused_user_input":
+                    self._paused_task_id = res.task_id
+            out = {
+                "ok": res.status in ("done", "waiting_approval", "waiting_user", "paused_user_input"),
+                "status": res.status,
+                "message": res.answer,
+                "steps": res.ledger.to_dicts(),
+                "sources": res.sources,
+            }
+            if getattr(res, "evidence_verified", None) is not None:
+                out["evidence_verified"] = res.evidence_verified
+            if getattr(res, "evidence_checks", None):
+                out["evidence_checks"] = list(res.evidence_checks)
+            if getattr(res, "guide_steps", None):
+                out["guide_steps"] = list(res.guide_steps)
+            if getattr(res, "dry_run_plan", None):
+                out["dry_run_plan"] = list(res.dry_run_plan)
+            return out
+        finally:
+            if not keep_ctrl and ctx.browser_steps is not None and hasattr(ctx.browser_steps, "close"):
+                ctx.browser_steps.close()
 
     # -- routing --
 
