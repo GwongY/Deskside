@@ -13,8 +13,9 @@ task. This is the design; nothing here is built yet.
   (`run_hybrid_goal`) is the only real loop, and it has 6 page actions (click, select, search, scroll, read a table,
   back). There is no tool to download a file, read a photo, or write to the vault. Scheduling only arrives with
   PR #25 (watches and reminders). So even a good plan has no hands.
-- **The small model only classifies.** Nanbeige 3B does well on one-step jobs (mail sorting 100% with its expert
-  `[Simulated]`). It has never been trained or tested on choosing tools over several steps.
+- **The model is only used to classify.** The app asks Nanbeige 3B for one-step jobs (mail sorting 100% with its
+  expert `[Simulated]`), with reasoning off. It has never been given tools to choose over several steps here, though
+  its model card reports strong tool use (section 5).
 
 ## 2. What the loop is
 
@@ -75,18 +76,40 @@ filling already does.
 - **Limits:** 12 steps, 5 minutes, 3 cards per task. Every step goes into the activity log and can be undone where
   undo exists.
 
-## 5. Planning with a 3B model
+## 5. Planning: base Nanbeige first
 
-Two ways, used one after the other:
+Bosco remembered right: Nanbeige 4.3 3B is built for tool use. Its model card (Hugging Face, read 21 Dec; numbers
+reported by Nanbeige, not checked by us) calls it a compact agentic model and reports, in thinking mode:
 
-1. **Bigger planner now.** When a bigger local model is set as the planner (Bosco's Qwen4-35B-A3B on his PC scored
-   98.3% on mail sorting at 0.56 s per mail `[Simulated]`), it plans. The 3B and its experts still do the one-step
-   jobs inside tools (sorting, dates, reading). Without a bigger model, the 3B plans with a short tool list and
-   JSON-schema decoding, which keeps its output valid.
-2. **Tool-calling expert next.** The runs from step 1, plus synthetic traces for the open task set, become training
-   data for a Nanbeige tool-calling LoRA (the "router expert" in `docs/TRAINING_EXPERTS.md`, widened from intents to
-   tool calls). Rough cost: about 2,000 traces, about US$22 and 1.5 GPU hours on SCNet. Only traces that pass the
-   verifier count (valid calls, right tier, task done). After that the 3B can plan alone on a laptop.
+| Benchmark | Nanbeige 4.3 3B | Qwen3.5 9B |
+| --- | --- | --- |
+| Toolathlon-verified | 64.80 | 26.85 |
+| Claw-Eval | 71.97 | 47.10 |
+| AutomationBench | 57.17 | 6.87 |
+| DeepPlanning | 35.80 | 23.13 |
+| BrowseComp | 48.83 | 27.77 |
+| BrowseComp-ZH | 54.76 | 42.27 |
+
+It ranks first among the 4B-and-under models on the card and beats the 9B models listed. Two catches:
+
+- **Thinking mode matters.** With thinking off, BrowseComp drops from 48.83 to 37.07, and the average over 19
+  work and research tests drops from 43.42 to 32.96. The app runs Nanbeige with reasoning off today (fast mail
+  sorting), so the planner call has to turn thinking on for that call only, and keep it across steps
+  (`preserve_thinking`, as the card advises for multi-turn tool use).
+- **Its own tool format.** The card recommends XML tool calls (JSON also works) and temperature 1.0 for agent work.
+  The loop gives it the tools in its own chat template and checks every call against the tool's schema before the
+  gate.
+
+So the order is:
+
+1. **Base Nanbeige plans** (thinking on, its native tool format) on the 64 open tasks. If it passes, nothing else
+   is needed and the whole loop runs on the laptop model.
+2. **A bigger local planner** (Bosco's Qwen4-35B-A3B) only if the base model falls short on planning, with
+   Nanbeige still doing the one-step jobs inside tools.
+3. **A tool-calling expert** (LoRA on Nanbeige, about 2,000 verified traces, about US$22 and 1.5 GPU hours on
+   SCNet) only for the task types where the base model still fails. The traces come from steps 1 and 2.
+
+Thinking makes each planning step slower; the step time is measured with the score.
 
 ## 6. How to measure it
 
@@ -104,11 +127,22 @@ Two ways, used one after the other:
 1. **Loop and gate:** the ledger, the planner call with schema decoding, the gate, the stop rules, and the 6 tools
    that exist (`search`, `browse`, `schedule`, `draft`, `tell_user`, `remember`). Fast paths stay first.
 2. **Open task set and baseline:** fixtures for the 64 tasks; score fast paths only and the 3B loop.
-3. **Planner choice:** a Settings → Model row for the planner model; score the bigger planner.
+3. **Planner check:** score base Nanbeige as planner with thinking on. Only if it falls short, add a Settings →
+   Model row for a bigger planner and score that.
 4. **New tools:** `download` (course files), `read` for photos (needs a text-reading model; licence check first),
    web `fill_form` with vault values filled by code.
-5. **Tool-calling expert:** traces from steps 2 to 4, verifier, SCNet run, score again.
+5. **Tool-calling expert, only if needed:** traces from steps 2 to 4, verifier, SCNet run, score again.
 6. **Plan view:** the live step list and Stop button in Ask and on Discord.
+7. **Cut fixed handlers:** each of the 65 handlers is removed once the loop passes that handler's tasks just as
+   well (same answers, same cards, no unsafe step). Some stay on purpose:
+   - **Safety handlers:** secret refusals, approval cards, sign-in cards, T3 refusals and injection handling stay
+     fixed code, so a model mistake can't weaken them.
+   - **Model-down handlers:** keyword answers for the basics (deadlines, timetable, reminders, Settings help) still
+     work when the model has stopped.
+   - **Very common asks:** a few one-step answers ("what's due this week") stay as fast paths, because one fixed
+     step answers in under a second and the loop needs several model calls.
+   The expected result is about 10 to 15 handlers instead of 65. Each cut is its own small PR with the handler's
+   tasks run before and after.
 
 Each step is one PR with tests and the red-team. Nothing in it removes an approval card.
 

@@ -335,7 +335,8 @@ Eighteen ideas from the main chat, checked against main after PR #24 (full table
 
 Instead of one feature per idea, one loop: the model plans, picks one of 10 general tools (search, browse,
 download, read, fill_form, schedule, remember, vault, draft, tell_user), and repeats until done. The approval tiers
-wrap every call, and the current intents stay as fast paths. A bigger local model plans first; its runs train a
-Nanbeige tool-calling expert so the 3B can plan alone. It is measured on 64 open tasks built from the 18 ideas.
+wrap every call, and the current intents stay as fast paths. Base Nanbeige 4.3 3B plans first (its model card reports strong tool use, with
+thinking on); a bigger local planner and a tool-calling expert come only if it falls short. Fixed handlers are cut
+once the loop passes their tasks, keeping safety, model-down and a few very common ones. It is measured on 64 open tasks built from the 18 ideas.
 Design and build order: docs/AGENT_LOOP_DESIGN.md.
 
