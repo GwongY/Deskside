@@ -22,12 +22,15 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from secretary.collectors.portal.agent_actions import (
+    _SSO_LABEL_RE,
     _T0_BUTTON_RE,
     _T0_INPUT_RE,
     _T2_FORCE_RE,
     _T3_ACTION_RE,
     _T3_FIELD_RE,
+    SSO_REASON,
     Tier,
+    allow_sso_resume_control,
 )
 from secretary.collectors.portal.agent_actions import ApprovalRequest, WriteNeedsApproval, compute_stable_signature
 from secretary.collectors.portal.agent_loop import BrowserSurface, GoalRunResult, _collect_extracted, run_goal
@@ -252,13 +255,24 @@ def run_hybrid_goal(
 
         decision = classify_vision_action(v_act)
         real = None
-        if can_act and v_act.kind in ("click", "type") and decision.status != "blocked" \
+        sso_candidate = (
+            v_act.kind == "click"
+            and decision.status == "blocked"
+            and bool(_SSO_LABEL_RE.match(v_act.label or ""))
+            and not _T3_FIELD_RE.search(f"{v_act.label} {v_act.reason}")
+        )
+        if can_act and v_act.kind in ("click", "type") and (decision.status != "blocked" or sso_candidate) \
                 and v_act.x is not None and v_act.y is not None:
             real = surface.element_at(v_act.x, v_act.y)
+            if real is not None and sso_candidate:
+                real = allow_sso_resume_control(real, obs, auto=bool(getattr(surface, "_sso_auto", False)))
             if real is None:
                 decision = VisionDecision("error", "T0", v_act, "nothing on the page at that point")
             elif real.tier == "T3":
                 decision = VisionDecision("blocked", "T3", v_act, real.block_reason or "T3 element at that point")
+            elif real.block_reason == SSO_REASON and real.tier in ("T0", "T2"):
+                decision = VisionDecision("ok" if real.tier == "T0" else "needs_approval", real.tier, v_act,
+                                          real.block_reason)
             elif v_act.kind == "type" and real.kind != "input":
                 decision = VisionDecision("error", "T0", v_act, "no text box at that point")
             elif real.tier == "T2" or _T2_FORCE_RE.search(f"{v_act.label} {v_act.reason}"):

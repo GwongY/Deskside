@@ -313,4 +313,6 @@ def test_setting_and_activity_log(tmp_path):
     lines = [e.text for e in timeline.timeline_events(conn, timezone.utc, now=now, days=1)]
     assert any("pressed PolyU's Login to resume your sign-in on www38.polyu.edu.hk" in x for x in lines)
     html = STATIC.read_text(encoding="utf-8")
-    assert "Resume my PolyU sign-in automatically" in html and "set resume my polyu sign-in automatically to" in html
+    # shown as "school" (other students are not at PolyU); the old PolyU phrase still finds the setting
+    assert "Resume my school sign-in automatically" in html and "set resume my school sign-in automatically to" in html
+    assert "PolyU" not in spec.label and "resume my polyu sign-in automatically" in spec.aliases

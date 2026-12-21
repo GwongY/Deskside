@@ -101,7 +101,7 @@ def _site_status(conn: Any, *, cdp_up: bool, site_probe: Any = None) -> list[dic
     """Per site: "reachable and signed in", "signed out" or "Chrome not open" (spec section 8).
 
     Best effort and offline: without a probe it reports the last collect's result for the site (doctor
-    never opens a page itself). The PolyU defaults are shown, not stored, when no site exists yet."""
+    never opens a page itself). No site is listed until the student adds one."""
     from secretary.collectors import sites as site_profiles
 
     try:
@@ -224,7 +224,7 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
     for site in rep.get("sites") or []:
         ok = site["state"].startswith("reachable") or site["state"] == "off"
         lines.append(f"[{'OK' if ok else 'INFO'}] Site {site['name']} ({site['kind']}, {site['host']}): {site['state']}"
-                     + ("" if site["stored"] else " [PolyU default, added on first collect]"))
+                     + ("" if site["stored"] else " [default, added on first collect]"))
     return "\n".join(lines)
 
 

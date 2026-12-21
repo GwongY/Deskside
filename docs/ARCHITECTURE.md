@@ -4,8 +4,8 @@
 
 ```mermaid
 flowchart TD
-    OUT["PolyU Outlook (Gmail Read-Only IMAP + Local Attachments)"] --> PC
-    LMS["Blackboard Learn Ultra / Canvas / Moodle (Chrome CDP 9333)"] --> PC
+    OUT["School Outlook on the web (Agent Chrome, read actions only) or Gmail read-only IMAP"] --> PC
+    LMS["Canvas / Blackboard / Moodle / any school portal (Agent Chrome CDP 9333, ReadOnlyPage)"] --> PC
 
     subgraph PC["Student Local PC (127.0.0.1 Trust Zone)"]
         direction TB
@@ -17,7 +17,7 @@ flowchart TD
 
     CLOUD["Cloud LLM APIs (OpenAI / Anthropic / Gemini)"] -. "BLOCKED (PrivacyError + AST CI Gate)" .-x PC
     DB -->|"Owner-Only Alerts / T2 .ics / Draft Text"| DISC["Discord Bot (Owner ID Gate)"]
-    PC -->|"T2S: one owner-approved email (signed card, COM)"| OL["Classic Outlook (owner's PolyU account)"]
+    PC -->|"T2S: one owner-approved email (signed card, COM)"| OL["Classic Outlook (owner's school account)"]
 ```
 
 Discord is a cloud service, so it sits outside the trust zone. Forms, ID numbers, notes text and

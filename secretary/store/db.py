@@ -8,7 +8,40 @@ from pathlib import Path
 from secretary.store.schema import MIGRATIONS, SCHEMA
 
 
+def _widen_site_kinds(conn: sqlite3.Connection) -> None:
+    """Databases made before the "outlook" site kind (21 Dec 2026) have a CHECK that refuses it. SQLite cannot
+    change a CHECK, so the site table is rebuilt once with the same rows (SQLite's documented 12-step way:
+    foreign keys off, copy, drop, rename, check, foreign keys on)."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'site'").fetchone()
+    if row is None or "'outlook'" in (row[0] or ""):
+        return
+    new_sql = row[0].replace("'brightspace','generic')", "'brightspace','generic','outlook')", 1)
+    if new_sql == row[0]:
+        return  # not the shape we know: leave it alone
+    new_sql = new_sql.replace("CREATE TABLE site", "CREATE TABLE site_widen_tmp", 1).replace(
+        "CREATE TABLE IF NOT EXISTS site", "CREATE TABLE site_widen_tmp", 1)
+    cols = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(site)"))
+    conn.commit()
+    before = {tuple(r) for r in conn.execute("PRAGMA foreign_key_check")}  # only new breaks count
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(new_sql)
+        conn.execute(f"INSERT INTO site_widen_tmp ({cols}) SELECT {cols} FROM site")
+        conn.execute("DROP TABLE site")
+        conn.execute("ALTER TABLE site_widen_tmp RENAME TO site")
+        if {tuple(r) for r in conn.execute("PRAGMA foreign_key_check")} - before:
+            raise sqlite3.IntegrityError("site rebuild broke a foreign key")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
+    _widen_site_kinds(conn)
     for table, column, definition in MIGRATIONS:
         cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column in cols:

@@ -101,7 +101,7 @@ Take screenshots at deviceScaleFactor 1 and record console errors.
    - timetable `.ics` upload (use a synthetic file).
 
 For each step, record pass or fail. Fix real bugs in the page or backend with small, targeted changes. Write
-the results to `docs/UI_CHECK_17DEC.md`, giving the steps, pass/fail and what was fixed. List screenshot names
+the results to a check note (17 Dec: `docs/UI_CHECK_17DEC.md`, since folded into `docs/HANDOFF.md`), giving the steps, pass/fail and what was fixed. List screenshot names
 only; do not commit the images.
 
 ### E2. Plan card fixes

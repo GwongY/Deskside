@@ -29,6 +29,7 @@ from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.collectors.moodle import collect_moodle
 from secretary.collectors.portal.links import danger_words_from
+from secretary.collectors.portal.outlook_web import collect_outlook_web
 from secretary.collectors.portal.reader import collect_generic
 from secretary.collectors.portal.teach import RecipeError, parse_recipe
 from secretary.collectors.registry import CollectorRegistry, default_registry
@@ -315,6 +316,7 @@ def site_registry() -> CollectorRegistry:
     reg.register("blackboard", collect_blackboard)
     reg.register("moodle", collect_moodle)
     reg.register("generic", collect_generic)
+    reg.register("outlook", collect_outlook_web)  # Outlook on the web: mail read in Agent Chrome, read requests only
     return reg
 
 

@@ -160,6 +160,44 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
     if kind == "delete_recipe":
         return _result("Stays on this PC.", False, extra, "This only changes data stored on this PC.")
 
+    if kind == "web_fill_form":
+        target = str(args.get("target") or "approved site")
+        rows = [_field("Form", target)] + extra
+        return _result(f"Fills fields on {target} in Agent Chrome and stops before Submit.", True, rows,
+                       "Values come from your sealed vault via code only. Nothing is submitted.")
+
+    if kind == "agent_loop_step":
+        tool = str(args.get("tool") or "")
+        target = str(args.get("target") or "")
+        targs = args.get("args_display") if isinstance(args.get("args_display"), dict) else (
+            args.get("args") if isinstance(args.get("args"), dict) else {}
+        )
+        rows = [_field("Tool", tool)]
+        if target:
+            rows.append(_field("Target", target))
+        for k, v in list(targs.items())[:5]:
+            rows.append(_field(str(k), v))
+        rows.extend(extra)
+        leaves = tool in ("browse", "draft") or (
+            tool == "fill_form" and str(targs.get("kind") or "") == "web"
+        ) or (
+            tool == "schedule" and str(targs.get("kind") or "") == "watch"
+        )
+        if tool == "schedule" and str(targs.get("kind") or "") == "watch":
+            dest = f"Schedules read-only checks on {target or 'the site'} in Agent Chrome."
+        elif tool == "fill_form" and str(targs.get("kind") or "") == "web":
+            dest = f"Fills fields on {target or 'the site'} in Agent Chrome; stops before Submit."
+        elif tool == "fill_form":
+            dest = "Creates a new filled PDF on this PC; nothing is uploaded."
+        elif tool == "browse":
+            dest = f"Runs one step on {target or 'the site'} in Agent Chrome."
+        elif tool == "draft":
+            dest = "Sends one approved email through your Outlook."
+        else:
+            dest = "Runs on this PC."
+        return _result(dest, leaves, rows,
+                       "Approved for this single step only. T3 actions (pay, login, drop, submit, delete) stay blocked.")
+
     # An action type this module does not know is shown as leaving, so a new kind cannot look harmless.
     return _result(f"Unknown action '{kind}': check the card before approving.", True, extra,
                    "I could not tell what this action sends.")

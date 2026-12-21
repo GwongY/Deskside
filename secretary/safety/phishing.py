@@ -715,8 +715,8 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
         host = foreign[0]["host"]
         if (strong and not only_trackers) or (hot and (strong or weak)):
             add(_mk("login_link",
-                    f"It asks you to log in, verify or reset an account through {host}, which is not an official PolyU or bank address. I did not open it.",
-                    f"佢叫你經 {host} 登入、驗證或重設帳戶，呢個唔係 PolyU 或銀行嘅官方地址。我冇打開。",
+                    f"It asks you to log in, verify or reset an account through {host}, which is not an official school or bank address. I did not open it.",
+                    f"佢叫你經 {host} 登入、驗證或重設帳戶，呢個唔係學校或銀行嘅官方地址。我冇打開。",
                     phrase, (host,)))
         else:
             add(_mk("login_link_unverified",
@@ -852,6 +852,6 @@ def chat_text(warnings: list[MailWarning], lang: str = "en") -> str:
         mark = {"high": "!!", "medium": "!", "low": "-"}.get(w.severity, "-")
         lines.append(f"{mark} {r['headline']}: {r['reason']}")
     lines.append(NOT_OPENED_ZH if zh else NOT_OPENED_EN)
-    lines.append("唔好撳連結、唔好回覆，如有懷疑請直接向 PolyU 或銀行查詢。" if zh else
-                 "Do not click links or reply. If in doubt, contact PolyU or your bank directly.")
+    lines.append("唔好撳連結、唔好回覆，如有懷疑請直接向學校或銀行查詢。" if zh else
+                 "Do not click links or reply. If in doubt, contact your school or bank directly.")
     return "\n".join(lines)

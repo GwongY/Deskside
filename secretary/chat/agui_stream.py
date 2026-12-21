@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -79,6 +80,8 @@ class SendPreparation:
 # why no email can be staged (sending off, no owner-given recipient, daily limit, ...).
 PreviewT2Fn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
 PrepareSendEmailFn = Callable[[IntentUnion, str | None, str], Awaitable["SendPreparation | str"]]
+ShouldUseLoopFn = Callable[[str, IntentEnvelope], bool]
+RunAgentLoopFn = Callable[[str, str, Callable[[dict[str, Any]], None]], Awaitable[IntentExecutionResult]]
 
 MAX_USER_TEXT_CHARS = 2000
 _CLARIFY_TARGET = (
@@ -156,6 +159,8 @@ def create_agui_router(
     bind_t2_arguments: BindT2ArgumentsFn | None = None,
     prepare_send_email: PrepareSendEmailFn | None = None,
     preview_t2: PreviewT2Fn | None = None,
+    should_use_agent_loop: ShouldUseLoopFn | None = None,
+    run_agent_loop: RunAgentLoopFn | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["ag-ui"])
     resolve_target = resolve_t2_target or _default_t2_target
@@ -292,7 +297,67 @@ def create_agui_router(
                             reply_text = ("Here is the email. Nothing is sent until you check it and "
                                           "click Send email.")
 
-                # Branch C: T0 / T1 Safe Execution
+                # Branch C: General agent loop (for open multi-step prompts that fast paths can't answer)
+                elif should_use_agent_loop is not None and run_agent_loop is not None and should_use_agent_loop(user_text, envelope):
+                    loop = asyncio.get_running_loop()
+                    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+                    def _on_event(ev_payload: dict[str, Any]) -> None:
+                        loop.call_soon_threadsafe(queue.put_nowait, ev_payload)
+
+                    async def _exec_loop() -> IntentExecutionResult:
+                        try:
+                            return await run_agent_loop(user_text, input_data.run_id, _on_event)
+                        finally:
+                            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+                    task = asyncio.create_task(_exec_loop())
+                    active_step: str | None = None
+                    while True:
+                        ev = await queue.get()
+                        if ev is None:
+                            break
+                        etype = ev.get("type")
+                        if etype == "step_started":
+                            active_step = f"step_{ev.get('step', 0)}_{ev.get('tool', 'plan')}"
+                            yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name=active_step))
+                        elif etype == "step_finished":
+                            sname = active_step or f"step_{ev.get('step', 0)}_{ev.get('tool', 'plan')}"
+                            yield encoder.encode(StepFinishedEvent(type=EventType.STEP_FINISHED, step_name=sname))
+                            active_step = None
+                    result = await task
+                    cards.append((result.card_tool_name, result.card_payload))
+                    state_snapshot = result.state_snapshot
+                    reply_text = result.summary_text or "Done."
+                    if result.offer:
+                        offer_proposal = approval_broker.propose(
+                            action_type=str(result.offer.get("action_type") or "agent_loop_step"),
+                            target=str(result.offer.get("target") or ""),
+                            arguments=dict(result.offer["arguments"]),
+                            diff_summary=str(result.offer["diff_summary"]),
+                        )
+                        offer_preview = (await preview_t2(offer_proposal.action_type, offer_proposal.target, offer_proposal.arguments)
+                                         if preview_t2 is not None else None)
+                        cards.append((
+                            "render_t2_approval_card",
+                            {
+                                "tier": "T2S" if offer_proposal.arguments.get("tier") == "T2S" else "T2",
+                                "preview": offer_preview,
+                                "token_id": offer_proposal.token_id,
+                                "signature": offer_proposal.signature,
+                                "action_type": offer_proposal.action_type,
+                                "target": offer_proposal.target,
+                                "arguments": offer_proposal.arguments,
+                                "diff_summary": offer_proposal.diff_summary,
+                                "expires_at": offer_proposal.expires_at,
+                                "require_diff_ack": offer_proposal.require_diff_ack,
+                                "title": str(result.offer.get("question") or "Approve this step?"),
+                                "approve_label": str(result.offer.get("approve_label") or "Approve"),
+                                "cancel_label": str(result.offer.get("cancel_label") or "Cancel"),
+                            },
+                        ))
+
+                # Branch D: T0 / T1 Safe Execution
                 else:
                     yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="execute_service"))
                     result = await execute_safe_intent(envelope.parsed)
@@ -399,7 +464,7 @@ def create_agui_router(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
         arguments = dict(proposal.arguments)  # the server's signed copy, never the client's
-        if proposal.action_type in ("send_email", "export_study_plan", "fill_form", "forget_data", "save_lesson"):
+        if proposal.action_type in ("send_email", "export_study_plan", "fill_form", "forget_data", "save_lesson", "agent_loop_step"):
             arguments["approval_token_id"] = proposal.token_id  # recorded with the action
         outcome = await execute_approved_t2(proposal.action_type, proposal.target, arguments)
         return {"status": "approved", "action_type": proposal.action_type, "result": outcome}

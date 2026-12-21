@@ -40,9 +40,15 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
 
     # gmail
     gmail_ok = bool(settings.gmail_address.strip() and settings.gmail_app_password.strip())
-    checks.append(_check("gmail", "Mail (Gmail forwarding)", "ok" if gmail_ok else "warn",
-                         "Address and app password are set" if gmail_ok else "Not set up",
-                         "" if gmail_ok else "Settings -> Mail account: add your Gmail and an app password"))
+    try:  # Outlook on the web, read in Agent Chrome, counts as mail set up too
+        outlook_ok = any(x.enabled and x.kind == "outlook" for x in repo.list_sites(conn))
+    except sqlite3.Error:
+        outlook_ok = False
+    mail_ok = gmail_ok or outlook_ok
+    checks.append(_check("gmail", "Mail", "ok" if mail_ok else "warn",
+                         ("Outlook is read in Agent Chrome" if outlook_ok else "Address and app password are set")
+                         if mail_ok else "Not set up",
+                         "" if mail_ok else "Settings -> Mail account: press Use Outlook"))
 
     # lms
     if sandbox_public:

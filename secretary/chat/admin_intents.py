@@ -180,7 +180,7 @@ CAPABILITIES_EN = (
     "\"turn egress blocking off\" (each change shows a card with the old and new value; safety settings are marked).\n"
     "- Logs: \"show recent errors\", \"what did you do today\", \"show the audit log for canvas\", \"privacy report\", "
     "\"why didn't the Canvas run work\".\n"
-    "- Sites: \"show my sites\", \"add my PolyU eStudent\", \"add this tab as eStudent\", \"add Canvas for CityU\", "
+    "- Sites: \"show my sites\", \"add my HKU Moodle\", \"add this tab as eStudent\", \"add Canvas for CityU\", "
     "\"add my eStudent https://...\", \"turn off Blackboard\", \"remove site eStudent\". A site whose https address "
     "you typed is added at once (\"undo that\" takes it off for 7 days); one I work out from a name or a tab, and "
     "any extra host, shows a card first.\n"
@@ -204,7 +204,7 @@ CAPABILITIES_ZH = (
     "- 死線同計劃：「今個星期要交咩」、「plan my week」、「mark #12 done」。\n"
     "- 設定：「show my settings」、「set digest time to 07:30」（每個改動都會出卡片俾你批准）。\n"
     "- 紀錄：「show recent errors」、「你今日做咗咩」、「privacy report」。\n"
-    "- 網站：「show my sites」、「add my PolyU eStudent」、「add this tab as eStudent」、「add my eStudent https://...」。"
+    "- 網站：「show my sites」、「add my HKU Moodle」、「add this tab as eStudent」、「add my eStudent https://...」。"
     "你自己打嘅 https 網址即刻加（7 日內講「undo that」可以取消）；我由名或者分頁搵到嘅網址，同埋額外網域，會先出卡俾你批准。\n"
     "- 成績：「我啲成績」。\n"
     "- 睇住網站：「watch eStudent for a seat in COMP1011 every 30 minutes」（先出卡；我只係睇，有變先通知你）。\n"
@@ -346,14 +346,19 @@ def _add_site(text: str) -> IntentUnion | None:
 
         if m3 := _ADD_TAB.match(rest):  # "add this tab as eStudent": the page the owner opened in Agent Chrome
             return AddSiteIntent(name=_clean_name(m3.group("name") or "")[:60] or None, preset=TAB_PRESET)
-        portal = site_profiles.polyu_portal(rest)
-        if portal is not None:  # "add my PolyU eStudent": a built-in address, shown on a card before it is added
+        portal, options = site_profiles.find_portal(rest)
+        if portal is not None:  # "add my HKU Moodle": a built-in address, shown on a card before it is added
             return AddSiteIntent(preset=portal["code"])
-        if re.search(r"\bsite\b", text, re.I) or re.search(r"\b(?:canvas|moodle|blackboard|portal|estudent|polyu)\b",
-                                                         rest, re.I):
+        if options:  # several schools run it and none was named: never guess the student's school
+            schools = ", ".join(sorted({p["school"] for p in options}))
+            label = options[0]["label"]
+            return _help(f"Which school's {label}? Say \"add my <school> {label}\" ({schools}), or give its https "
+                         "address.", zh)
+        if re.search(r"\bsite\b", text, re.I) or re.search(
+                r"\b(?:canvas|moodle|blackboard|brightspace|portal|estudent|lms)\b", rest, re.I):
             return _help(f"I don't know where \"{rest[:30]}\" is, and I don't search the web for it. Open it in "
-                         "Agent Chrome and say \"add this tab as <name>\", or give its https address. I know PolyU "
-                         "eStudent, Blackboard and Canvas by name.", zh)
+                         "Agent Chrome and say \"add this tab as <name>\", or give its https address. I know each "
+                         "Hong Kong university's learning site by name, for example \"add my HKU Moodle\".", zh)
         return None
     if len(urls) > 1:
         return _help("Give one start address per site.", zh)

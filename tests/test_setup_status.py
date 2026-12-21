@@ -34,7 +34,7 @@ def test_every_check_in_order_with_the_expected_shape(tmp_path: Path):
     assert by["model"]["state"] == "ok" and by["lms"]["state"] == "ok"
     assert calls == [("127.0.0.1", 8080), ("127.0.0.1", 9333)]
     assert by["email_send"] == {**by["email_send"], "state": "ok", "detail": "Drafts only"}
-    assert by["gmail"]["state"] == "warn" and by["gmail"]["fix"] == "Settings -> Mail account: add your Gmail and an app password"
+    assert by["gmail"]["state"] == "warn" and by["gmail"]["fix"] == "Settings -> Mail account: press Use Outlook"
     assert by["discord"]["state"] == "off" and by["timetable"]["state"] == "warn"
     assert by["study_plan"]["state"] == "off"
     assert by["triage_labels"]["state"] == "warn"
@@ -97,3 +97,22 @@ def test_public_sandbox_skips_the_probes(tmp_path: Path):
     c = TestClient(create_dashboard_app(db, settings=s, llm=None, sandbox_public=True))
     body = c.get("/api/setup-status").json()
     assert {x["id"]: x for x in body["checks"]}["model"]["state"] == "off"
+
+
+def test_outlook_on_the_web_counts_as_mail_set_up(tmp_path):
+    """Dec 21: Outlook read in Agent Chrome is mail set up, with no Gmail or app password."""
+    from datetime import datetime, timezone
+
+    from secretary.collectors import sites
+    from secretary.config import Settings
+    from secretary.dashboard.setup_status import setup_status
+    from secretary.store.db import connect
+
+    conn = connect(tmp_path / "s.db")
+    p = sites.preset("Outlook")
+    repo.add_site(conn, sites.new_site(name=p["label"], start_url=p["start_url"], kind=p["kind"],
+                                       signin_hosts=p["signin_hosts"]), now=datetime.now(timezone.utc))
+    st = setup_status(Settings(_env_file=None, gmail_address="", gmail_app_password=""), conn,
+                      tcp_probe=lambda h, p: False)
+    mail = next(c for c in st["checks"] if c["id"] == "gmail")
+    assert mail["state"] == "ok" and "Outlook" in mail["detail"]

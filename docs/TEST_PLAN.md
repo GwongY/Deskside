@@ -262,7 +262,12 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] Settings → **Discord bot** → **Bot token**: paste the token from the Discord Developer Portal, press **Save
   token**, then **Confirm**. **Pass:** "Bot token: saved here" and "Sealed with Windows"; the box empties and the
   token is never shown again. **Remove saved token** asks first.
-- [ ] Settings → **Mail account**: type your Gmail address and the 16-letter Google app password, press **Test
+- [ ] Settings → **Mail account** → **Use Outlook**, then **Open Outlook to sign in** and sign in yourself in
+  Agent Chrome. Press **Check for new updates**. **Pass:** the Outlook line in Settings, Sites shows messages read
+  (`rows_seen`, `messages` above 0, `blocked_non_get` counted), the mail shows up sorted on Home, and in Outlook
+  itself the messages are still unread. Leave it an hour and check again: if the tab was signed out, note it.
+- [ ] (Only if you use Gmail forwarding instead) Settings → **Mail account** → **Or read through Gmail
+  forwarding**: type your Gmail address and the 16-letter Google app password, press **Test
   connection**. **Pass:** "Connected to Gmail. I can read your mail (read-only)…". Press **Save**, then **Confirm**.
   **Pass:** "Reading <your Gmail>" and "Sealed with Windows"; the password box empties and is never shown again.
   A wrong app password gives a plain line (no Google error code). Collect now reads your mail with no .env.

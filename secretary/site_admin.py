@@ -79,6 +79,7 @@ def plan_add(conn: sqlite3.Connection, *, name: str | None, url: str | None, pre
             raise SiteError("I don't know that preset. Give the site's https address instead.")
         url, kind, name = url or p["start_url"], p["kind"], name or p["label"]
         signin = tuple(p.get("signin_hosts") or ())
+        extra_hosts = (*extra_hosts, *(p.get("allowed_hosts") or ()))
     if not url:
         raise SiteError("Give the site's https address, for example \"add my eStudent https://...\".")
     clean_url = site_profiles.clean_start_url(url)

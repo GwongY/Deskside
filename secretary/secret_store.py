@@ -78,7 +78,7 @@ def check(name: str, value: str) -> str:
     v = (value or "").strip()
     if name == "gmail_address":
         if not _ADDRESS_RE.match(v):
-            raise SecretError("That is not an email address. Type the Gmail address your PolyU mail is forwarded to.")
+            raise SecretError("That is not an email address. Type the Gmail address your school mail is forwarded to.")
         return v.lower()
     if name == "gmail_app_password":
         v = "".join(v.split()).lower()

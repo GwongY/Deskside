@@ -31,7 +31,7 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          "mail_warning_dismiss", "effort", "study_block_status",
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
-         "setting_change", "site_change", "site_add")
+         "setting_change", "site_change", "site_add", "reminder_add", "file_download")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -146,6 +146,21 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
         if row is None:
             return {"site_id": int(ref["site_id"]), "exists": False}
         return {"site_id": int(ref["site_id"]), "exists": True, **{c: row[c] for c in _SITE_COLS}}
+    if kind == "reminder_add":
+        row = _item_cols(conn, int(ref["item_id"]), "status, title, due_at")
+        if row is None:
+            return {"item_id": int(ref["item_id"]), "exists": False, "raw_item_id": ref.get("raw_item_id")}
+        return {"item_id": int(ref["item_id"]), "exists": True, "status": row["status"],
+                "title": row["title"], "due_at": row["due_at"], "raw_item_id": ref.get("raw_item_id")}
+    if kind == "file_download":
+        from pathlib import Path
+        import hashlib
+
+        p = Path(str(ref["path"]))
+        if not p.exists() or not p.is_file():
+            return {"path": str(ref["path"]), "exists": False, "sha256": None}
+        return {"path": str(ref["path"]), "exists": True,
+                "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -250,6 +265,20 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
         sid = int(before["site_id"])
         conn.execute("DELETE FROM grade WHERE site_id = ?", (sid,))  # same as removing a site; items stay
         conn.execute("DELETE FROM site WHERE id = ?", (sid,))
+    elif kind == "reminder_add":
+        if before.get("exists") is not False:
+            raise ValueError("reminder_add can only remove a newly added reminder")
+        conn.execute("DELETE FROM item WHERE id = ?", (int(before["item_id"]),))
+        if before.get("raw_item_id"):
+            conn.execute("DELETE FROM raw_item WHERE id = ?", (int(before["raw_item_id"]),))
+    elif kind == "file_download":
+        from pathlib import Path
+
+        if before.get("exists") is not False:
+            raise ValueError("file_download can only remove a newly downloaded file")
+        p = Path(str(before["path"]))
+        if p.exists() and p.is_file():
+            p.unlink()
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -295,6 +324,7 @@ _LABEL = {
     "item_retype": "a change of what an item is", "correction_skip_label": "your verdict on a skipped email",
     "lesson_add": "a lesson I remembered", "lesson_remove": "forgetting a lesson",
     "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
+    "reminder_add": "adding a reminder", "file_download": "downloading a file",
 }
 
 
@@ -348,6 +378,10 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"key": before["key"]}
     if kind in ("site_change", "site_add"):
         return {"site_id": before["site_id"]}
+    if kind == "reminder_add":
+        return {"item_id": before["item_id"], "raw_item_id": before.get("raw_item_id")}
+    if kind == "file_download":
+        return {"path": before["path"]}
     raise ValueError(kind)
 
 

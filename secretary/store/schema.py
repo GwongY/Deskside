@@ -340,7 +340,7 @@ CREATE TABLE IF NOT EXISTS site (
   id            INTEGER PRIMARY KEY,
   name          TEXT NOT NULL UNIQUE COLLATE NOCASE,
   start_url     TEXT NOT NULL,
-  kind          TEXT NOT NULL CHECK (kind IN ('canvas','moodle','blackboard','brightspace','generic')),
+  kind          TEXT NOT NULL CHECK (kind IN ('canvas','moodle','blackboard','brightspace','generic','outlook')),
   allowed_hosts TEXT NOT NULL DEFAULT '[]',
   signin_hosts  TEXT NOT NULL DEFAULT '[]',
   recipe        TEXT,                      -- Teach mode path (phase 4), JSON

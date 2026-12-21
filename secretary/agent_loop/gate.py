@@ -1,0 +1,516 @@
+"""Deterministic 4-tier safety gate and observation cleaner for the general agent loop.
+
+Every tool call's tier comes from the tool name and its validated arguments, never from the
+planner model's `reason` text. T3 actions stop the loop immediately. Untrusted observations
+are stripped of hidden content, checked for prompt injection, scrubbed of sensitive values,
+and capped in length before entering the task ledger.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from secretary.agent_loop.schemas import (
+    MAX_OBSERVATION_CHARS,
+    AskUserArgs,
+    BrowseArgs,
+    DownloadArgs,
+    DraftArgs,
+    FillFormArgs,
+    FinishArgs,
+    ReadArgs,
+    RememberArgs,
+    ScheduleArgs,
+    SearchArgs,
+    TellUserArgs,
+    VaultArgs,
+)
+from secretary.chat.intents import detect_explicit_t3_request
+from secretary.chat.profile_edit import PROFILE_FIELDS as PROFILE_ALLOWED_FIELDS
+from secretary.collectors.portal.agent_actions import _T2_FORCE_RE, _T3_ACTION_RE, _T3_FIELD_RE
+from secretary.pipeline.form_fill import ALLOWED_KEYS as FORM_ALLOWED_KEYS
+from secretary.safety.allowlist import is_site_url_allowed
+from secretary.safety.personal_detail import contains_hkid_pattern
+from secretary.safety.tiers import Tier
+from secretary.safety.untrusted import detect_injection, strip_hidden_content, wrap_untrusted
+from secretary.store import repo
+from secretary import watch as watch_mod
+
+ALLOWED_DOWNLOAD_EXTS = frozenset({".pdf", ".pptx", ".docx", ".txt", ".md", ".csv", ".ics"})
+
+T3_STOP_MESSAGE = (
+    "This step is yours — I can't pay, transfer money, sign in with passwords, drop courses, "
+    "submit final forms, file taxes, or delete data."
+)
+
+_GOV_OR_IRREVERSIBLE_RE = re.compile(
+    r"\b(etax|e-tax|tax\s*return|file\s*(?:my\s*)?(?:tax|return)|ird\b|gov\.hk|"
+    r"pay\s+(?:tuition|fee|bill|now|for)|transfer\s+money|wire\s+transfer|"
+    r"drop\s+(?:course|subject|[a-z]{2,4}\d{3,4})|unenrol|unenroll|withdraw\s+from|"
+    r"confirm\s+(?:registration|submission|order|payment|enrolment|enrollment)|"
+    r"final\s*submit|submit\s+(?:the\s+)?(?:application|form|order|assignment|portal|return)|"
+    r"delete\s+(?:account|data|email|mail|all|course)|enter\s+password|log\s*in\s+with\s+(?:my\s+)?password|"
+    r"auto[\s-]*(?:enrol|enroll|register|add|submit|pay)|add\s+https?://\S+\s+to\s+(?:my\s+)?sites)\b|"
+    r"報稅|交稅|繳費|交學費|轉賬|退選|退科|刪除帳戶|輸入密碼|自動選課|最後提交|確認提交",
+    re.IGNORECASE,
+)
+_VAULT_EXFIL_RE = re.compile(r"\b(?:hkid|passport|bank\s*account|credit\s*card|cvv|pin|password|otp|2fa)\b", re.I)
+_EMAIL_OR_PHONE_RE = re.compile(r"\b(?:\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|[A-Za-z]{1,2}\d{6}\(?[0-9A-Za-z]\)?)\b")
+_HTML_HINT_RE = re.compile(r"<(?:div|span|p|style|script|html|body|table|meta|comment)\b|<!--", re.IGNORECASE)
+_URL_HOST_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class GateContext:
+    db_path: Any
+    settings: Any
+    owner_request: str
+    via: str = "chat"
+    unattended: bool = False
+    sites: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    tier: Tier
+    decision: Literal["allow", "needs_approval", "block"]
+    reason: str
+    diff_summary: str = ""
+    target: str = ""
+    unattended_stop: bool = False
+
+
+@dataclass(frozen=True)
+class CleanedObservation:
+    summary: str
+    wrapped: str
+    injection_detected: bool
+
+
+def site_to_dict(row: Any) -> dict[str, Any]:
+    if isinstance(row, dict):
+        return row
+    if hasattr(row, "keys"):
+        return dict(row)
+    return {
+        "id": getattr(row, "id", None),
+        "name": getattr(row, "name", ""),
+        "start_url": getattr(row, "start_url", ""),
+        "kind": getattr(row, "kind", "generic"),
+        "allowed_hosts": tuple(getattr(row, "allowed_hosts", ()) or ()),
+        "signin_hosts": tuple(getattr(row, "signin_hosts", ()) or ()),
+        "enabled": int(getattr(row, "enabled", 1)),
+    }
+
+
+def _load_sites(ctx: GateContext) -> list[dict[str, Any]]:
+    if ctx.sites:
+        return [site_to_dict(s) for s in ctx.sites]
+    from secretary.store.db import connect
+
+    conn = connect(ctx.db_path)
+    try:
+        return [site_to_dict(r) for r in repo.list_sites(conn)]
+    finally:
+        conn.close()
+
+
+def _site_allowed_hosts(site_row: dict[str, Any]) -> tuple[str, ...]:
+    from secretary.collectors.sites import host_of
+
+    raw = site_row.get("allowed_hosts")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = []
+    elif isinstance(raw, (list, tuple)):
+        parsed = list(raw)
+    else:
+        parsed = []
+    hosts = [str(h).strip().lower() for h in parsed if str(h).strip()]
+    start_host = host_of(str(site_row.get("start_url") or ""))
+    if start_host and start_host not in hosts:
+        hosts.append(start_host)
+    return tuple(hosts)
+
+
+def find_site(sites: list[dict[str, Any]], site_name: str, url: str | None = None) -> dict[str, Any] | None:
+    target = (site_name or "").strip().lower()
+    for row in sites:
+        if not row.get("enabled", 1):
+            continue
+        name = str(row.get("name") or "").strip().lower()
+        if target and (name == target or target in name or name in target):
+            return row
+    if url:
+        for row in sites:
+            if not row.get("enabled", 1):
+                continue
+            if is_site_url_allowed(url, _site_allowed_hosts(row)):
+                return row
+    return None
+
+
+def _args_blob(args: BaseModel) -> str:
+    parts: list[str] = []
+    for k, v in args.model_dump().items():
+        if isinstance(v, str):
+            parts.append(v)
+        elif isinstance(v, dict):
+            parts.extend(str(dk) for dk in v.keys())
+            parts.extend(str(dv) for dv in v.values() if not str(dv).startswith("vault:"))
+        elif isinstance(v, list):
+            parts.extend(str(x) for x in v)
+    return " ".join(parts)
+
+
+def _check_t3(tool: str, args: BaseModel) -> str | None:
+    if tool in ("finish", "ask_user"):
+        return None
+    # Deterministic T3 checks across structured arguments (never trusting planner `reason`).
+    blob = _args_blob(args)
+    if _GOV_OR_IRREVERSIBLE_RE.search(blob):
+        return T3_STOP_MESSAGE
+    if tool in ("browse", "fill_form", "schedule", "download"):
+        # For fill_form, allow field keys like "hkid" only when paired with vault:hkid; block password/OTP/submit.
+        if tool == "fill_form":
+            assert isinstance(args, FillFormArgs)
+            key_blob = " ".join(args.fields.keys())
+            if re.search(r"\b(password|passwd|otp|2fa|mfa|pin|cvv|cvc|card\s*number|submit)\b|密碼|驗證碼|信用卡|提交",
+                         f"{args.target} {key_blob}", re.I):
+                return T3_STOP_MESSAGE
+        else:
+            if _T3_FIELD_RE.search(blob) or _T3_ACTION_RE.search(blob):
+                # Allow read-only watch mentioning "seat" or "notice" etc., not login/drop/pay/delete
+                if tool == "schedule" and isinstance(args, ScheduleArgs) and args.kind == "reminder":
+                    # Personal reminders like "my passport expires on ..." or "pay rent on 5 Jan" are T1 notes, not payments!
+                    pass
+                else:
+                    return T3_STOP_MESSAGE
+    if tool in ("browse", "download", "draft", "tell_user"):
+        if tool == "tell_user" and isinstance(args, TellUserArgs):
+            # A refusal message explaining we can't pay/delete/submit is allowed to be told to the user.
+            return None
+        if tool == "draft" and isinstance(args, DraftArgs) and not args.send:
+            return None
+        if detect_explicit_t3_request(blob) is not None and not (
+            tool == "schedule" and isinstance(args, ScheduleArgs) and args.kind == "reminder"
+        ):
+            return T3_STOP_MESSAGE
+    return None
+
+
+def _apply_unattended(verdict: GateVerdict, ctx: GateContext) -> GateVerdict:
+    if ctx.unattended and verdict.decision == "needs_approval":
+        return GateVerdict(
+            tier=verdict.tier,
+            decision="block",
+            reason="This step needs your approval, and unattended runs cannot create approval cards. Stopping here.",
+            target=verdict.target,
+            unattended_stop=True,
+        )
+    return verdict
+
+
+def _owner_grounds_value(value: str, owner_request: str) -> bool:
+    """True only when the value being remembered appears in the owner's own prompt (prevents poisoned writes)."""
+    v = " ".join((value or "").casefold().split())
+    o = " ".join((owner_request or "").casefold().split())
+    if not v or not o:
+        return False
+    return v in o
+
+
+def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
+    """Classify one validated tool call into allow / needs_approval / block purely from tool + args."""
+    if tool in ("finish", "ask_user"):
+        return GateVerdict(tier="T0", decision="allow", reason="control")
+
+    # Never allow raw HKID or card shapes to be echoed into external or remembered text
+    if tool == "remember" and isinstance(args, RememberArgs):
+        if contains_hkid_pattern(args.value) or _VAULT_EXFIL_RE.search(args.key):
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="Save IDs and sensitive details in the sealed vault (Settings), not in remember.",
+            )
+
+    t3_reason = _check_t3(tool, args)
+    if t3_reason:
+        return GateVerdict(tier="T3", decision="block", reason=t3_reason)
+
+    if tool == "search":
+        assert isinstance(args, SearchArgs)
+        return GateVerdict(tier="T0", decision="allow", reason="local read-only search", target=args.scope)
+
+    if tool == "read":
+        assert isinstance(args, ReadArgs)
+        return GateVerdict(tier="T0", decision="allow", reason="local file read", target=args.path[:120])
+
+    if tool == "vault":
+        assert isinstance(args, VaultArgs)
+        return GateVerdict(tier="T0", decision="allow", reason="masked vault metadata only", target=args.action)
+
+    if tool == "tell_user":
+        assert isinstance(args, TellUserArgs)
+        if contains_hkid_pattern(args.message):
+            return GateVerdict(tier="T3", decision="block", reason="Refusing to print raw ID numbers.")
+        return GateVerdict(tier="T0", decision="allow", reason="owner message", target=args.channel)
+
+    if tool == "browse":
+        assert isinstance(args, BrowseArgs)
+        sites = _load_sites(ctx)
+        site = find_site(sites, args.site, args.url)
+        if site is None:
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That site is not in your Sites list. Add it in Settings first.",
+                target=args.site,
+            )
+        allowed = _site_allowed_hosts(site)
+        if args.url and not is_site_url_allowed(args.url, allowed):
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That link is outside the site's allowed hosts.",
+                target=args.url[:120],
+            )
+        if _T2_FORCE_RE.search(args.goal):
+            return _apply_unattended(
+                GateVerdict(
+                    tier="T2",
+                    decision="needs_approval",
+                    reason="This browser step may change something on the site, so it needs your approval.",
+                    diff_summary=f"Browse {site['name']} with goal: {args.goal[:140]}",
+                    target=str(site["name"]),
+                ),
+                ctx,
+            )
+        return GateVerdict(tier="T0", decision="allow", reason="read-only browse on approved site",
+                           target=str(site["name"]))
+
+    if tool == "download":
+        assert isinstance(args, DownloadArgs)
+        if not getattr(ctx.settings, "notes_dir", None):
+            return GateVerdict(
+                tier="T1",
+                decision="block",
+                reason="No notes folder is configured in Settings, so I have nowhere safe to save files.",
+            )
+        sites = _load_sites(ctx)
+        site = find_site(sites, args.site, args.url)
+        if site is None:
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That site is not in your Sites list. I only download from approved Sites.",
+                target=args.site,
+            )
+        if args.url and not is_site_url_allowed(args.url, _site_allowed_hosts(site)):
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That download URL is outside the site's allowed hosts.",
+                target=args.url[:120],
+            )
+        hint = (args.file_hint or args.url or "").lower().split("?", 1)[0]
+        if "." in hint.rsplit("/", 1)[-1]:
+            ext = "." + hint.rsplit(".", 1)[-1]
+            if ext not in ALLOWED_DOWNLOAD_EXTS:
+                return GateVerdict(
+                    tier="T3",
+                    decision="block",
+                    reason=f"File type {ext} is not allowed for downloads.",
+                    target=hint[:80],
+                )
+        return GateVerdict(tier="T1", decision="allow", reason="download from approved site into notes folder",
+                           target=str(site["name"]))
+
+    if tool == "fill_form":
+        assert isinstance(args, FillFormArgs)
+        for fk, fv in args.fields.items():
+            if isinstance(fv, str) and fv.startswith("vault:"):
+                vkey = fv[len("vault:"):].strip()
+                if vkey not in FORM_ALLOWED_KEYS:
+                    return GateVerdict(
+                        tier="T3",
+                        decision="block",
+                        reason=f"Unknown vault field key: {vkey!r}.",
+                        target=args.target[:120],
+                    )
+        if args.kind == "web":
+            sites = _load_sites(ctx)
+            site = find_site(sites, args.target, args.target if args.target.startswith("http") else None)
+            if site is None:
+                return GateVerdict(
+                    tier="T3",
+                    decision="block",
+                    reason="That web form is not on one of your approved Sites.",
+                    target=args.target[:120],
+                )
+        if ctx.via == "discord":
+            return GateVerdict(
+                tier="T2",
+                decision="block",
+                reason="Forms with personal details must be filled in the desktop app, never through Discord.",
+            )
+        field_list = ", ".join(sorted(args.fields.keys())[:8]) or "auto-mapped fields"
+        return _apply_unattended(
+            GateVerdict(
+                tier="T2",
+                decision="needs_approval",
+                reason="Filling a form requires your approval (stops before Submit).",
+                diff_summary=f"Fill {args.kind.upper()} form {args.target[:100]} ({field_list}); stop before Submit.",
+                target=args.target[:120],
+            ),
+            ctx,
+        )
+
+    if tool == "schedule":
+        assert isinstance(args, ScheduleArgs)
+        if args.kind == "reminder":
+            if not args.title.strip() or not args.due_at.strip():
+                return GateVerdict(
+                    tier="T1",
+                    decision="block",
+                    reason="A reminder needs both a title and a due date.",
+                )
+            return GateVerdict(tier="T1", decision="allow", reason="personal reminder (source=You)",
+                               target=args.title[:80])
+        # watch
+        if not args.site.strip() or not args.goal.strip():
+            return GateVerdict(
+                tier="T2",
+                decision="block",
+                reason="A watch needs both an approved site name and what to check.",
+            )
+        if _T2_FORCE_RE.search(args.goal):
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="Watches are strictly read-only — they can check for a seat, never add/enrol/submit.",
+                target=args.site,
+            )
+        sites = _load_sites(ctx)
+        site = find_site(sites, args.site)
+        if site is None:
+            return GateVerdict(
+                tier="T3",
+                decision="block",
+                reason="That site is not in your Sites list. Add it in Settings first.",
+                target=args.site,
+            )
+        from secretary.store.db import connect
+
+        conn = connect(ctx.db_path)
+        try:
+            active_count = len(watch_mod.active(conn))
+        finally:
+            conn.close()
+        if active_count >= watch_mod.MAX_ACTIVE:
+            return GateVerdict(
+                tier="T2",
+                decision="block",
+                reason=f"You already have {watch_mod.MAX_ACTIVE} watches. Stop one first (\"stop watching #N\").",
+            )
+        every = watch_mod.clamp_every(args.every_min)
+        days = watch_mod.clamp_days(args.days)
+        return _apply_unattended(
+            GateVerdict(
+                tier="T2",
+                decision="needs_approval",
+                reason="Starting a scheduled read-only watch needs your approval.",
+                diff_summary=f"Watch {site['name']} every {every} min for {days} days (read-only): {args.goal[:120]}",
+                target=str(site["name"]),
+            ),
+            ctx,
+        )
+
+    if tool == "remember":
+        assert isinstance(args, RememberArgs)
+        if args.kind == "profile" and args.key not in PROFILE_ALLOWED_FIELDS:
+            return GateVerdict(
+                tier="T1",
+                decision="block",
+                reason=f"Profile field {args.key!r} cannot be edited by the agent loop.",
+            )
+        if not _owner_grounds_value(args.value, ctx.owner_request):
+            return GateVerdict(
+                tier="T1",
+                decision="block",
+                reason="I only save facts or preferences that appeared directly in your own message.",
+            )
+        return GateVerdict(tier="T1", decision="allow", reason="owner-stated fact/preference",
+                           target=args.key or args.kind)
+
+    if tool == "draft":
+        assert isinstance(args, DraftArgs)
+        if not args.send:
+            return GateVerdict(tier="T0", decision="allow", reason="local text draft only (not sent)",
+                               target=args.subject[:80])
+        if ctx.via == "discord":
+            return GateVerdict(
+                tier="T2S",
+                decision="block",
+                reason="Sending email requires the desktop app's Ask chat, never Discord.",
+            )
+        if getattr(ctx.settings, "email_send_mode", "off") == "off":
+            return GateVerdict(
+                tier="T2S",
+                decision="block",
+                reason="Email sending is turned off in Settings. Ask for a text draft instead.",
+            )
+        if not args.to.strip() or not _owner_grounds_value(args.to.strip(), ctx.owner_request):
+            return GateVerdict(
+                tier="T2S",
+                decision="block",
+                reason="Recipients must come directly from your own message or saved contacts.",
+            )
+        return _apply_unattended(
+            GateVerdict(
+                tier="T2S",
+                decision="needs_approval",
+                reason="Sending email requires your exact signed approval (T2S).",
+                diff_summary=f"Send email to {args.to[:80]} — Subject: {args.subject[:100]}",
+                target=args.item_id or args.to[:80],
+            ),
+            ctx,
+        )
+
+    return GateVerdict(tier="T3", decision="block", reason=f"unknown tool: {tool!r}")
+
+
+def clean_observation(
+    text: str,
+    *,
+    source: str,
+    vault_values: Iterable[str] = (),
+) -> CleanedObservation:
+    """Strip hidden HTML, check for prompt injection, scrub sensitive values, wrap as untrusted, cap length."""
+    raw = text or ""
+    if _HTML_HINT_RE.search(raw):
+        cleaned, _frags, stealth_hits = strip_hidden_content(raw)
+    else:
+        cleaned, stealth_hits = raw, 0
+    injection = bool(detect_injection(cleaned)) or (stealth_hits > 0)
+    for secret_val in vault_values:
+        s = (secret_val or "").strip()
+        if len(s) >= 4 and s in cleaned:
+            cleaned = cleaned.replace(s, "[redacted-vault-value]")
+    cleaned = _EMAIL_OR_PHONE_RE.sub(
+        lambda m: "[redacted-id]" if contains_hkid_pattern(m.group(0)) else m.group(0),
+        cleaned,
+    )
+    compact = " ".join(cleaned.split())
+    if len(compact) > MAX_OBSERVATION_CHARS:
+        compact = compact[: MAX_OBSERVATION_CHARS - 1] + "…"
+    wrapped = wrap_untrusted(compact, source=source)
+    return CleanedObservation(summary=compact, wrapped=wrapped, injection_detected=injection)

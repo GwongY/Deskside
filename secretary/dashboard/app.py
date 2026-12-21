@@ -228,7 +228,7 @@ class SiteAddPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="", max_length=60)
     start_url: str = Field(default="", max_length=500)
-    kind: Literal["", "canvas", "moodle", "blackboard", "brightspace", "generic"] = ""
+    kind: Literal["", "canvas", "moodle", "blackboard", "brightspace", "generic", "outlook"] = ""
     preset: str = Field(default="", max_length=40)
     allowed_hosts: list[str] = Field(default_factory=list, max_length=10)
 
@@ -239,7 +239,7 @@ class SiteEditPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, max_length=60)
     start_url: str | None = Field(default=None, max_length=500)
-    kind: Literal["canvas", "moodle", "blackboard", "brightspace", "generic"] | None = None
+    kind: Literal["canvas", "moodle", "blackboard", "brightspace", "generic", "outlook"] | None = None
     allowed_hosts: list[str] | None = Field(default=None, max_length=10)
     signin_hosts: list[str] | None = Field(default=None, max_length=10)
     page_budget: int | None = Field(default=None, ge=1, le=500)
@@ -451,7 +451,17 @@ def create_dashboard_app(
         bind_t2_arguments=chat_service.bind_t2_arguments,
         prepare_send_email=chat_service.prepare_send_email,
         preview_t2=chat_service.preview_t2,
+        should_use_agent_loop=chat_service.should_use_agent_loop,
+        run_agent_loop=chat_service.run_agent_loop_for_chat,
     ))
+
+    @app.post("/api/agent-loop/stop", dependencies=[Depends(guard_action)])
+    def api_agent_loop_stop(body: dict[str, Any]) -> dict[str, Any]:
+        run_id = str((body or {}).get("run_id") or "").strip()
+        if not run_id:
+            return {"ok": False, "stopped": False}
+        stopped = chat_service.cancel_run(run_id)
+        return {"ok": True, "stopped": stopped}
 
     # ---------------- pages & health ----------------
     @app.get("/health")
@@ -1630,16 +1640,20 @@ def create_dashboard_app(
         the reader only ever reads (no sign-in, no typing, no submitting)."""
         _no_sites_in_sandbox()
         name, url, kind = body.name, body.start_url, body.kind or None
+        hosts, signin = list(body.allowed_hosts or []), []
         if body.preset:
             p = site_profiles.preset(body.preset)
             if p is None:
                 raise HTTPException(status_code=400, detail="Unknown preset.")
             url, kind, name = url or p["start_url"], kind or p["kind"], name or p["label"]
+            hosts += list(p.get("allowed_hosts") or ())
+            signin = list(p.get("signin_hosts") or ())
         conn = connect(db_path)
         try:
             repo.ensure_default_sites(conn, now=_now())
             try:
-                site = site_profiles.new_site(name=name, start_url=url, kind=kind, allowed_hosts=body.allowed_hosts)
+                site = site_profiles.new_site(name=name, start_url=url, kind=kind, allowed_hosts=hosts,
+                                              signin_hosts=signin)
                 site_id = repo.add_site(conn, site, now=_now())
             except site_profiles.SiteError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

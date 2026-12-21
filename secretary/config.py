@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     vision_model_file: str = ""
     vision_mmproj_file: str = ""
 
+    # General agent loop (docs/AGENT_LOOP_DESIGN.md): planner runs thinking on with preserve_thinking.
+    agent_loop_enabled: bool = True
+    llm_planner_thinking: bool = True
+    llm_planner_model: str = ""  # empty = use llm_model
+    llm_planner_base_url: str = ""  # empty = use llm_base_url (must be loopback)
+    ocr_base_url: str = ""  # optional loopback-only OCR model server for reading letter photos
+
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts
 

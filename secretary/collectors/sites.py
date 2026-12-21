@@ -16,7 +16,11 @@ from urllib.parse import urlsplit
 from secretary.collectors.cdp import EXPIRED_HOSTS
 from secretary.safety.allowlist import normalize_host
 
-KINDS = ("canvas", "moodle", "blackboard", "brightspace", "generic")
+KINDS = ("canvas", "moodle", "blackboard", "brightspace", "generic", "outlook")
+# Outlook on the web (any school or work account, and personal outlook.live.com): read by
+# portal/outlook_web.py, which lets through only Outlook's own read requests.
+OUTLOOK_HOSTS = ("outlook.office.com", "outlook.office365.com", "outlook.live.com", "outlook.cloud.microsoft")
+OUTLOOK_SIGNIN = ("login.live.com", "login.microsoftonline.com")
 DEFAULT_PAGE_BUDGET = 40
 DEFAULT_TIME_LIMIT_S = 90
 MAX_NAME_LEN = 40
@@ -161,6 +165,8 @@ def detect_kind(start_url: str) -> str:
     host = (urlsplit(start_url).hostname or "").lower()
     path = (urlsplit(start_url).path or "").lower()
     labels = host.split(".")
+    if host in OUTLOOK_HOSTS:
+        return "outlook"
     if "canvas" in host or "instructure.com" in host:
         return "canvas"
     if "moodle" in host or path.startswith("/moodle"):
@@ -193,55 +199,113 @@ def new_site(*, name: str, start_url: str, kind: str | None = None, allowed_host
 
 # ---------- presets and defaults ----------
 
-def presets() -> list[dict[str, str]]:
-    """Suggestions only: choosing one pre-fills kind and start URL. The student can add any URL.
-    From collectors/registry.py HK_UGC_UNIVERSITIES, plus PolyU Canvas (PolyU runs both)."""
-    from secretary.collectors.registry import HK_UGC_UNIVERSITIES  # here: registry imports the collectors
-
-    out = [{"code": p.code, "label": f"{p.code} {p.lms_kind.capitalize()}", "university": p.name,
-            "kind": p.lms_kind, "start_url": f"https://{p.lms_domain}"} for p in HK_UGC_UNIVERSITIES.values()]
-    out.insert(0, {"code": "PolyU-Canvas", "label": "PolyU Canvas",
-                   "university": HK_UGC_UNIVERSITIES["PolyU"].name, "kind": "canvas",
-                   "start_url": "https://canvas.polyu.edu.hk"})
-    return out
-
-
 _POLYU_SIGNIN = tuple(sorted(EXPIRED_HOSTS))
+# A school's single sign-on hosts, attached to its portals so "signed out" is recognised. Only schools whose
+# hosts were checked by hand are listed; others get none until the student adds a sign-in host.
+SIGNIN_BY_SCHOOL: dict[str, tuple[str, ...]] = {"PolyU": _POLYU_SIGNIN}
 
-# PolyU's own student portals, by the names students call them, so "add my PolyU eStudent" needs no address.
-# Written here by hand (checked against the address on Bosco's PC, 20 Dec 2026); never looked up on the web.
-POLYU_PORTALS: tuple[dict, ...] = (
-    {"code": "PolyU-eStudent", "label": "eStudent", "kind": "generic", "university": "PolyU",
+# Extra named portals beyond each school's main learning site (from registry.py). Written by hand and never
+# looked up on the web; PolyU's were checked against the addresses on Bosco's PC (20 Dec 2026). A school is
+# never assumed: "add my eStudent" works because only one school here has an eStudent, and "add my Canvas"
+# asks which school when several run Canvas.
+EXTRA_PORTALS: tuple[dict, ...] = (
+    {"school": "PolyU", "code": "PolyU-eStudent", "label": "eStudent", "display": "eStudent", "kind": "generic",
      "start_url": "https://www38.polyu.edu.hk/eStudent/", "names": ("estudent", "e-student", "e student")},
-    {"code": "PolyU-Blackboard", "label": "Blackboard", "kind": "blackboard", "university": "PolyU",
-     "start_url": "https://learn.polyu.edu.hk", "names": ("blackboard", "learn@polyu", "learn")},
-    {"code": "PolyU-Canvas", "label": "PolyU Canvas", "kind": "canvas", "university": "PolyU",
+    {"school": "PolyU", "code": "PolyU-Canvas", "label": "Canvas", "kind": "canvas",
      "start_url": "https://canvas.polyu.edu.hk", "names": ("canvas",)},
+)
+_LMS_NAMES = ("lms", "learning site", "e-learning", "elearning")
+# Portals that belong to no one school: Outlook on the web serves every school and work account.
+GENERAL_PORTALS: tuple[dict, ...] = (
+    {"school": "", "university": "Microsoft", "code": "Outlook", "label": "Outlook", "display": "Outlook",
+     "kind": "outlook", "start_url": "https://outlook.office.com/mail/",
+     "names": ("outlook", "outlook web", "outlook on the web", "school email", "school mail", "email", "mail",
+               "webmail", "owa")},
 )
 
 
-def polyu_portal(name: str) -> dict | None:
-    """A PolyU portal by the name a student uses ("eStudent", "PolyU Blackboard"), or None."""
-    key = " ".join((name or "").casefold().replace("polyu", " ").replace("my", " ").split())
-    return next((p for p in POLYU_PORTALS if key in p["names"] or key == p["label"].casefold()), None)
+def school_portals() -> list[dict]:
+    """Every named portal, for any school: each Hong Kong university's main learning site, then the extras."""
+    from secretary.collectors.registry import HK_UGC_UNIVERSITIES  # here: registry imports the collectors
+
+    out = [{"school": p.code, "university": p.name, "code": p.code, "label": p.lms_kind.capitalize(),
+            "kind": p.lms_kind, "start_url": f"https://{p.lms_domain}", "names": (p.lms_kind,) + _LMS_NAMES}
+           for p in HK_UGC_UNIVERSITIES.values()]
+    for x in EXTRA_PORTALS:
+        out.append(dict(x, university=HK_UGC_UNIVERSITIES[x["school"]].name))
+    return out + [dict(x) for x in GENERAL_PORTALS]
+
+
+def school_domains() -> dict[str, str]:
+    """School code -> its own domain (learn.polyu.edu.hk -> polyu.edu.hk), to tell a school from a site's host."""
+    from secretary.collectors.registry import HK_UGC_UNIVERSITIES
+
+    return {p.code: p.lms_domain.split(".", 1)[1] for p in HK_UGC_UNIVERSITIES.values()}
+
+
+def schools_of_hosts(hosts: Iterable[str]) -> set[str]:
+    """Which schools the student's own sites belong to (from their hosts), so a bare "add my Canvas" can pick."""
+    found = set()
+    for code, dom in school_domains().items():
+        for h in hosts:
+            h = (h or "").lower()
+            if h == dom or h.endswith("." + dom):
+                found.add(code)
+    return found
+
+
+def find_portal(name: str, *, hosts: Iterable[str] = ()) -> tuple[dict | None, list[dict]]:
+    """A portal by the words a student uses ("CityU Canvas", "my eStudent", "HKU Moodle").
+
+    Returns (portal, []) for one match, (None, options) when several schools fit and none was named (the
+    caller asks which school), (None, []) when nothing fits. `hosts` are the student's own site hosts: a
+    school is only inferred from them, never assumed."""
+    words = (name or "").casefold().replace("@", " ").split()
+    codes = {c.casefold(): c for c in school_domains()}
+    school = next((codes[w] for w in words if w in codes), None)
+    key = " ".join(w for w in words if w not in codes and w not in ("my", "the", "our", "school", "uni"))
+    if not key:
+        return None, []
+    hits = [p for p in school_portals() if key in p["names"] or key == p["label"].casefold()]
+    if school:
+        hits = [p for p in hits if p["school"] in (school, "")]
+    elif len(hits) > 1:
+        mine = schools_of_hosts(hosts)
+        narrowed = [p for p in hits if p["school"] in mine]
+        if narrowed:
+            hits = narrowed
+    if len(hits) == 1:
+        return hits[0], []
+    return None, hits
+
+
+def _display(p: dict) -> str:
+    """The name a new site gets: "CityU Canvas", or a portal's own unique name ("eStudent")."""
+    return p.get("display") or f"{p['school']} {p['label']}"
+
+
+def presets() -> list[dict[str, str]]:
+    """Suggestions only: choosing one pre-fills kind and start URL. The student can add any URL.
+    Every school's portals, in the same order for everyone (no school comes first)."""
+    return [{"code": p["code"], "label": _display(p), "university": p["university"],
+             "kind": p["kind"], "start_url": p["start_url"]} for p in school_portals()]
 
 
 def preset(code: str) -> dict[str, str] | None:
     key = (code or "").strip().casefold()
-    found = next((p for p in presets() if p["code"].casefold() == key), None)
-    if found is None:
-        found = next((dict(p, signin_hosts=_POLYU_SIGNIN) for p in POLYU_PORTALS if p["code"].casefold() == key),
-                     None)
-    return found
+    p = next((x for x in school_portals() if x["code"].casefold() == key), None)
+    if p is None:
+        return None
+    signin = OUTLOOK_SIGNIN if p["kind"] == "outlook" else SIGNIN_BY_SCHOOL.get(p["school"], ())
+    # Outlook moves between its own hosts (outlook.office.com now redirects to outlook.cloud.microsoft, seen 21 Dec)
+    extra = ("outlook.office365.com", "outlook.cloud.microsoft") if p["kind"] == "outlook" else ()
+    return {"code": p["code"], "label": _display(p), "university": p["university"],
+            "kind": p["kind"], "start_url": p["start_url"], "signin_hosts": signin, "allowed_hosts": extra}
 
-# What the reader did before site profiles existed: PolyU Canvas, then PolyU Blackboard. Seeded when the
-# `site` table is empty, so an existing install keeps working with no setup.
-DEFAULT_SITES: tuple[Site, ...] = (
-    Site(id=None, name="Canvas", start_url="https://canvas.polyu.edu.hk", kind="canvas",
-         allowed_hosts=("canvas.polyu.edu.hk",), signin_hosts=_POLYU_SIGNIN),
-    Site(id=None, name="Blackboard", start_url="https://learn.polyu.edu.hk", kind="blackboard",
-         allowed_hosts=("learn.polyu.edu.hk",), signin_hosts=_POLYU_SIGNIN),
-)
+
+# No site is added for a new student: which school they attend is theirs to say ("add my HKU Moodle", a
+# preset in Settings, or "add this tab"). Installs from before site profiles already have their sites stored.
+DEFAULT_SITES: tuple[Site, ...] = ()
 
 
 # ---------- what one run of one site found ----------

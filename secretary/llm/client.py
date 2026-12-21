@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Callable, Protocol, TypeVar, get_origin
+from typing import Any, Callable, Protocol, TypeVar, get_origin
 from urllib.parse import urlparse
 
 import httpx
@@ -24,7 +24,59 @@ T = TypeVar("T", bound=BaseModel)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
+_TOOL_CALL_XML = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
+_XML_NAME = re.compile(r"<name>\s*(.*?)\s*</name>", re.DOTALL | re.IGNORECASE)
+_XML_ARGS = re.compile(r"<arguments>\s*(.*?)\s*</arguments>", re.DOTALL | re.IGNORECASE)
+_TEMPLATE_KWARGS_HINTS = ("chat_template_kwargs", "enable_thinking", "preserve_thinking", "unknown", "extra")
 _GPU_LOCK = threading.Lock()
+
+
+def parse_tool_call_text(content: str, schema: type[T]) -> T:
+    """Parse a planner reply as strict JSON or Nanbeige XML `<tool_call>...</tool_call>`.
+    Never quotes private text in errors."""
+    cleaned = _THINK_BLOCK.sub("", content or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else ""
+        cleaned = cleaned.rsplit("```", 1)[0].strip()
+    try:
+        return schema.model_validate_json(cleaned)
+    except ValidationError:
+        pass
+    xml_match = _TOOL_CALL_XML.search(cleaned)
+    if xml_match:
+        inner = xml_match.group(1).strip()
+        try:
+            obj = json.loads(inner)
+            if isinstance(obj, dict) and "name" in obj and "tool" not in obj:
+                obj = {"tool": obj["name"], "args": obj.get("arguments") or obj.get("args") or {},
+                       "reason": str(obj.get("reason") or "")}
+            return schema.model_validate(obj)
+        except (ValueError, ValidationError):
+            nm = _XML_NAME.search(inner)
+            am = _XML_ARGS.search(inner)
+            if nm:
+                raw_args = am.group(1).strip() if am else "{}"
+                try:
+                    parsed_args = json.loads(raw_args) if raw_args else {}
+                except ValueError:
+                    raise LLMOutputError("planner XML tool_call arguments were not valid JSON") from None
+                try:
+                    return schema.model_validate({"tool": nm.group(1).strip(), "args": parsed_args})
+                except ValidationError as exc:
+                    raise LLMOutputError(
+                        f"planner XML tool_call did not match {schema.__name__} ({exc.error_count()} errors)"
+                    ) from None
+    start = cleaned.find("{")
+    if start >= 0:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+            if isinstance(obj, dict) and "name" in obj and "tool" not in obj:
+                obj = {"tool": obj["name"], "args": obj.get("arguments") or obj.get("args") or {},
+                       "reason": str(obj.get("reason") or "")}
+            return schema.model_validate(obj)
+        except (ValueError, ValidationError):
+            pass
+    raise LLMOutputError(f"planner reply did not match {schema.__name__}")
 
 
 class PrivacyError(RuntimeError):
@@ -236,6 +288,150 @@ class LLMClient:
                     tokens_out=tokens_out, error=error,
                 ))
 
+    def complete_planner_turn(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        schema: type[T],
+        step: str = "agent_plan",
+        private: bool = True,
+        max_tokens: int = 2000,
+        temperature: float = 1.0,
+        thinking: bool = True,
+        preserve_thinking: bool = True,
+        model_override: str | None = None,
+    ) -> tuple[T, dict[str, Any]]:
+        """One multi-turn planner call for the general agent loop.
+
+        - Enforces loopback-only privacy guard when private=True.
+        - Does NOT mutate self.reasoning_effort: thinking is enabled per call only, with
+          `chat_template_kwargs={"enable_thinking": True, "preserve_thinking": ...}` when thinking=True.
+        - Retries once without `chat_template_kwargs` if the server rejects unknown fields, and falls back
+          from json_schema to json_object if the server rejects strict schema parameters.
+        - Parses both strict JSON and Nanbeige XML `<tool_call>...</tool_call>`.
+        - Returns `(validated_model, assistant_message_dict)` so `reasoning_content` is kept across turns.
+        """
+        if private and not is_local(self.base_url):
+            raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")
+        if self.offline():
+            raise ModelOfflineError("the local model server is not running")
+        model = (model_override or self.model).strip() or self.model
+        use_kwargs = bool(thinking)
+        use_json_schema = True
+        try:
+            return self._planner_attempt(
+                messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            time.sleep(min(self._retry_wait_s, 0.3))
+            try:
+                return self._planner_attempt(
+                    messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                    temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                self._offline_until = time.monotonic() + OFFLINE_TTL_S
+                raise ModelOfflineError("the local model server is not running") from None
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (400, 422):
+                body_low = (e.response.text or "").lower()
+                if use_kwargs and any(h in body_low for h in _TEMPLATE_KWARGS_HINTS):
+                    use_kwargs = False
+                    return self._planner_attempt(
+                        messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                        temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                        model=model, use_template_kwargs=False, use_json_schema=use_json_schema,
+                    )
+                if self._is_schema_unsupported_error(e):
+                    return self._planner_attempt(
+                        messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                        temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False,
+                    )
+            if e.response.status_code >= 500:
+                time.sleep(self._retry_wait_s)
+                return self._planner_attempt(
+                    messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                    temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+                )
+            raise
+
+    def _planner_attempt(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        schema: type[T],
+        step: str,
+        max_tokens: int,
+        temperature: float,
+        thinking: bool,
+        preserve_thinking: bool,
+        model: str,
+        use_template_kwargs: bool,
+        use_json_schema: bool,
+    ) -> tuple[T, dict[str, Any]]:
+        response_format: dict[str, Any] = (
+            {
+                "type": "json_schema",
+                "json_schema": {"name": schema.__name__, "strict": True,
+                                "schema": inline_refs(schema.model_json_schema())},
+            }
+            if use_json_schema
+            else {"type": "json_object"}
+        )
+        body: dict[str, Any] = {
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": messages,
+            "response_format": response_format,
+        }
+        if thinking:
+            if use_template_kwargs:
+                body["chat_template_kwargs"] = {
+                    "enable_thinking": True,
+                    "preserve_thinking": bool(preserve_thinking),
+                }
+        elif self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
+        if lora := self.lora_for_step(step):
+            body["lora"] = lora
+        started = datetime.now(timezone.utc)
+        t0 = time.perf_counter()
+        tokens_in = tokens_out = None
+        error: str | None = None
+        try:
+            with _GPU_LOCK:
+                resp = self._http.post(f"{self.base_url}/chat/completions", json=body)
+            resp.raise_for_status()
+            try:
+                data = resp.json()
+            except ValueError:
+                raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
+            usage = data.get("usage") or {}
+            tokens_in, tokens_out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+            msg = data["choices"][0]["message"]
+            raw_content = msg.get("content") or ""
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": raw_content}
+            if msg.get("reasoning_content"):
+                assistant_msg["reasoning_content"] = msg["reasoning_content"]
+            parsed = parse_tool_call_text(raw_content, schema)
+            return parsed, assistant_msg
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"[:300]
+            raise
+        finally:
+            if self._on_log:
+                self._on_log(RunLogEntry(
+                    started=started, finished=datetime.now(timezone.utc), step=step, model=model,
+                    ms=int((time.perf_counter() - t0) * 1000), tokens_in=tokens_in,
+                    tokens_out=tokens_out, error=error,
+                ))
+
 
 def server_status(base_url: str, *, timeout_s: float = 1.5,
                   transport: httpx.BaseTransport | None = None) -> dict[str, object]:
@@ -266,3 +462,26 @@ def server_status(base_url: str, *, timeout_s: float = 1.5,
     except (httpx.HTTPError, ValueError) as exc:
         out["error"] = "offline" if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) else type(exc).__name__
     return out
+
+
+def complete_image_ocr(base_url: str, image_b64: str, mime: str, question: str, *, timeout_s: float = 45.0) -> str:
+    """Send a local image to an optional loopback-only OCR model server (never leaves this PC)."""
+    base = (base_url or "").strip().rstrip("/")
+    if not is_local(base):
+        raise PrivacyError("refusing non-local OCR server URL")
+    payload = {
+        "model": "ocr",
+        "temperature": 0.0,
+        "max_tokens": 800,
+        "messages": [
+            {"role": "system", "content": "Transcribe and answer the question about the image text concisely."},
+            {"role": "user", "content": [
+                {"type": "text", "text": question[:300]},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+            ]},
+        ],
+    }
+    with _GPU_LOCK, httpx.Client(timeout=httpx.Timeout(timeout_s, connect=LOCAL_CONNECT_TIMEOUT_S)) as h:
+        resp = h.post(f"{base}/chat/completions", json=payload)
+        resp.raise_for_status()
+        return str(resp.json()["choices"][0]["message"].get("content") or "")

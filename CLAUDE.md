@@ -7,7 +7,7 @@ This document provides conventions, operational commands, and architectural guar
 ## 1. Project Overview & Environment
 
 - **Project:** Campus Secretary Agent (Hong Kong AI Agents Challenge 2026/27 - Student Stream solo entry by Bosco Leung).
-- **Goal:** Local-first autonomous agent reading PolyU campus communications (Outlook via Gmail forwarding, Blackboard Learn Ultra, Canvas LMS), extracting deadlines with local LLM, filtering promo spam, providing 4-tier safety gates, and serving via Discord bot.
+- **Goal:** Local-first autonomous agent reading a student's campus communications (school Outlook, read on the web in Agent Chrome or through Gmail forwarding; school sites such as Canvas, Blackboard, Moodle and any portal, for any Hong Kong university), extracting deadlines with local LLM, filtering promo spam, providing 4-tier safety gates, and serving via Discord bot.
 - **Python Version:** 3.12 (Virtual environment at `.venv`)
 - **Shell / OS:** PowerShell / Windows 11. Run Python tools directly with `.venv\Scripts\python.exe`.
 
@@ -94,68 +94,86 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 ├── secretary/
 │   ├── __main__.py         # CLI: collect | digest | bot | eval | doctor | dashboard | privacy-report | restore | chrome
 │   ├── config.py           # Pydantic Settings (.env loader)
-│   ├── domain.py           # Plain data types (ItemRow, Opportunity)
-│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text)
-│   ├── collectors/         # base, fixture_pages, cdp (Chrome on port 9333), canvas, blackboard, gmail
+│   ├── domain.py           # Plain data types (ItemRow, ItemType, Opportunity)
+│   ├── agents/             # Deterministic 6-node AgentGraph (state, graph, nodes, ports)
+│   ├── bot/                # discord_bot.py (wiring), commands.py (logic), messages.py (text), buttons.py,
+│   │                       #   natural.py (owner DMs / @mentions -> UnifiedChatService, defanged replies)
+│   ├── collectors/         # base, attachments, fixture_pages, cdp (9333), canvas, blackboard, moodle, registry, gmail,
+│   │                       #   finance_drop (bank statements), dev_cortex + notes_cortex (read-only Private Cortex)
+│   │                       #   sites (site profiles, presets for every HK university + Outlook, no default sites), canvas_api (Canvas JSON, GET only),
+│   │                       #   moodle_api (Moodle read methods, 4-name allowlist, GET only),
+│   │                       #   portal/ (generic reader: capture, links (safe list), readonly (ReadOnlyPage),
+│   │                       #   chooser (model picks numbers), reader, teach (recipes, recorder),
+│   │                       #   outlook_web (Outlook on the web: Outlook read actions only))
+│   ├── chat/               # Unified chat: intents, service (T2 binding/execution), agui_stream (POST /api/ag-ui),
+│   │                       #   profile_edit (allowlisted profile fields from the owner's own words),
+│   │                       #   admin_intents (settings / logs / grades / sites from the owner's own words only)
+│   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
+│   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
 │   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
-│   ├── pipeline/           # collect, extract, filter (promo rules), scout, check, plan, actions, portfolio
-│   ├── chat/               # unified chat: intents, service, agui_stream (POST /api/ag-ui)
-│   ├── compliance.py       # PDPO/PCPD/TC260 self-check, decommission_wipe
-│   ├── safety/             # untrusted (delimiters + injection keywords), tiers, allowlist, approval_token,
-│   │                       #   egress (network ledger), outbound (outbound guard), outbound_preview
-│   └── store/              # schema.py, db.py (connect + migrations), repo.py (all SQL), finance_db.py
+│   ├── mydata.py           # My data: inventory, export (categories, optional AES-GCM password file), delete, wipe
+│   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
+│   ├── requestlog.py       # which owner request caused a change (request_log)
+│   ├── undo.py             # Undo for the owner's own changes (undo_entry, 7 days)
+│   ├── settings_edit.py    # settings by chat: allowlist, types, safety flags, override.<name> rows on top of .env
+│   ├── site_admin.py       # sites by chat / edit form: plan, describe, apply (signed cards for add / hosts / remove)
+│   ├── recipe_admin.py     # teach mode by chat / dashboard: start, cancel, save (card), show, replay, delete
+│   ├── logs_view.py        # logs by chat: errors, audit, privacy, site runs, dead letters, request log (capped)
+│   ├── privacy_report.py   # privacy report: network ledger, outbound paths, static checks, offline self-test
+│   ├── pipeline/           # collect, triage, extract, filter, scout, live_scout, check, plan, actions, portfolio, finance,
+│   │                       #   form_fill (PDF form fill), mail_warn (message warnings), notes_answer (cited notes answers),
+│   │                       #   uncertainty (Check this reasons), model_input (what the model saw)
+│   ├── safety/             # untrusted (hidden stripper, canary, confusables, Base64), tiers, allowlist,
+│   │                       #   approval_token (signed single-use T2 approvals), personal_detail (masked vault values),
+│   │                       #   phishing (deterministic message warnings), egress (network ledger and block),
+│   │                       #   outbound (outbound guard and decoys), outbound_preview (Leaves this device box)
+│   └── store/              # schema.py (incl. item_revision, audit_chain, item_fts), db.py, repo.py (all SQL),
+│                           #   finance_db.py (separate data/finance.db)
 ├── eval/
 │   ├── personas.py         # 5 simulated personas with answer keys
 │   ├── runner.py           # Measures every metric; writes report.md
 │   ├── report.md           # Generated: do not edit by hand
 │   └── real_log.csv        # Real catches/misses (git-ignored: personal data)
-├── sandbox/                # app.py (Red-Team Playground), hosted.py (public judge sandbox)
-├── desktop/                # Tauri v2 desktop shell
+├── sandbox/                # app.py (Red-Team Playground), hosted.py (public judge sandbox, simulated only)
+├── desktop/                # Tauri v2 desktop shell (src-tauri/), backend_entry.py for the PyInstaller sidecar
 ├── tests/                  # Offline tests; fixtures/ has synthetic emails, pages, injections, handbooks
 ├── scripts/                # generate_fixtures.py, seed_sim_workstation.py
-└── docs/                   # HANDOFF.md (open work), SPEC.md, ARCHITECTURE.md, UNIFIED_APP_SPEC.md, submission/
+├── Dockerfile, render.yaml # hosted sandbox image / Render deploy
+└── docs/                   # HANDOFF.md (open work), SPEC.md, ARCHITECTURE.md, *_SPEC.md (feature specs the code cites), submission/
 ```
 
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
 `setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). Mail sorting runs in
 `ingest` before extraction (`collect.mail_skip_decision`): fixed guards (course pages, course codes,
-possible injections, muted senders), then the model's triage decides with keep/skip words as prompt hints;
+possible injections, muted senders), then `qwen4-35b-a3b-compact` triage decides with keep/skip words as prompt hints;
 the keyword rules are only the `LLM_TRIAGE=false` fallback. Skipped mail keeps
 `raw_item.filtered_reason` and is judged again when the lists change. Skip lists hide items at display time; items with a course code always show.
 
-**Merged from the 9B kit (20 Nov, each piece reviewed and fixed):** `store/schema.py` MIGRATIONS
-(applied by `db.connect`); `llm/factory.make_llm` records every real call in `run_log`; whole-word
-keep/skip matching; `textutil.chunk_by_tokens` (extract splits long mail by `LLM_CONTEXT_TOKENS`);
-`pipeline/opportunities.py` (cards + fit score, `/interested`); `pipeline/deadlines.py` (strict
-moved-deadline detection, own `moved_alerted_at`); `bot/buttons.py` (persistent Done / Calendar /
-Not relevant; Calendar is T2 approved by the tap); sender muting in `collect.mail_skip_decision`
-(keep words win); `SessionExpired` and rate-limited sign-in DMs; `pipeline/triage.py` (9B judges every
-mail past the fixed guards, untrusted-wrapped, fails open); `pipeline/briefing.py` (digest summary from SQLite facts,
-rejected if it names a number not in them); `/snooze` + Snooze button (`item.snoozed_until`, holds
-the urgent alert only); `/draft` (T2 text-only question email, recorded in `action`).
-**Built by Gemini 21 Nov, reviewed and fixed:**
-`eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`, rates None
-not 1.0); `pipeline/live_scout.py` + `/scout` (check_url, IP-pinned fetch with SNI, manual
-redirects that may not leave the approved host, 200 KB, `scout_url` T2 action with
-`bot/action_buttons.py`; deadline kept only if `date_on_page`); `pipeline/weekly_review.py` +
-`/weekly` (Sun 20:00, once per ISO week). `repo.decide_action` only changes a pending action.
-**Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
-`\\`; use the Write/Edit tools.
-
-**Finance Vault, Private Cortex, AXON dashboard (Phases 7–9, 9 Dec):** see AGENTS.md; finance data lives in a separate
-`data/finance.db`, is read-only (no pay/transfer action type exists) and the dashboard shows aggregates only.
-Low-VRAM alternative model: `Nanbeige4.3-3B` Q4_K_M on llama.cpp (`eval/models.json`). Open work is listed in `docs/HANDOFF.md`.
+**Merged & upgraded features:** `store/schema.py` MIGRATIONS + `item_revision` + `audit_chain` + `item_fts` (FTS5);
+`llm/factory.make_llm` records every real call in `run_log`; `textutil.normalize_for_grounding` + `verify_quote_tokens`
+and `textutil.chunk_by_tokens`; `pipeline/opportunities.py` (cards + fit score + deterministic `Eligibility` checks);
+`pipeline/deadlines.py` (strict moved-deadline detection, source authority hierarchy `LMS > Coordinator > Dept > Org`,
+HK public holiday working-day resolution); `pipeline/plan.py` (`.ics` timetable import, 72h crunch clusters,
+clash lines); study plan (`docs/STUDY_PLAN_SPEC.md`): `pipeline/study_plan.py` (pure deterministic scheduler,
+effort table, `inputs_hash`, stable-UID `.ics`), `pipeline/study_flow.py` (SQLite in/out, uid reuse on re-plan,
+T2 `export_study_plan` refused when the hash changed), `chat/study_commands.py` (effort / study settings /
+block check-off parsed from the owner's own words, never the model); `bot/buttons.py` (persistent Done / Calendar / Snooze / Not relevant + Fix Date modal / Mark Optional);
+`safety/untrusted.py` (CSS hidden-DOM stripper, RTL/homoglyph/Base64/split detection, pre-LLM quarantine, per-call canary);
+`collectors/attachments.py` (local PDF/DOCX/ICS), `moodle.py`, and `registry.py` (8 HK UGC universities);
+`eval/redteam_300.py` (340 `[Simulated]` cases across 17 categories, incl. phishing-invoice and poisoned-statement finance attacks); `secretary doctor` and localhost-only `secretary dashboard`.
+Also: `eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`); `pipeline/live_scout.py`
++ `/scout` (IP-pinned fetch, manual redirects that may not leave the approved host, 200 KB, T2 `scout_url`;
+deadline kept only if `date_on_page`); `pipeline/weekly_review.py` + `/weekly` (Sun 20:00, once per ISO week);
+`pipeline/briefing.py` (digest summary rejected if it names a number not in the SQLite facts); `/snooze`.
+**Phases 7–9 (9 Dec):** read-only Finance Vault (`collectors/finance_drop.py`, `pipeline/finance.py`, `store/finance_db.py`;
+masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
+Private Cortex (`dev_cortex.py`, `notes_cortex.py`, not yet wired into settings/doctor); AXON dashboard
+(`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
 **Agent Chrome (16 Dec):** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner still signs in by hand (logging in stays T3, no password is stored).
-**Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
-**Study plan (11 Dec, `docs/STUDY_PLAN_SPEC.md`):** `pipeline/study_plan.py` is a pure, deterministic scheduler (no model picks a time); `study_flow.py` stores plans in `study_plan` / `study_block`, keeps calendar UIDs across re-plans and exports only after a T2 approval signed over `inputs_hash`; effort, study settings and check-off come from the owner's own words (`chat/study_commands.py`).
-**Plain words, no "/" (11 Dec, `docs/NATURAL_LANGUAGE_SPEC.md`):** chat covers routine days/window, pause, status, digest, opp, profile (edits only for allowlisted fields whose value is in the owner's own text, `chat/profile_edit.py`), skipped, audit. Owner DMs / @mentions to the bot go through the same `UnifiedChatService` (`bot/natural.py`): T2 behind Approve/Cancel, T2S redirected to the desktop app, replies `defang`ed (no masked links or pings from mail titles), no `message_content` intent.
-**Form fill (11 Dec, `docs/FORM_FILL_SPEC.md`):** `POST /api/forms` + `pipeline/form_fill.py`: fillable PDF -> T2 card -> new `_FILLED.pdf` (never stored); the model sees field labels only, values come from `profile` and the vault table `personal_detail` (finance.db, masked everywhere, `safety/personal_detail.py`); "my HKID is ..." is saved before routing and a bare ID never reaches the model; dashboard only, never through Discord; Chinese values left for the owner.
-**Trust upgrades (11 Dec, `docs/TRUST_UPGRADES_SPEC.md`):** U1 `repo.item_provenance` + `deadlines.find_conflicts` (never auto-resolved); U2 `mydata.py` + `timeline.py`, mutation endpoints behind `guard_mutation` (Origin, `X-Secretary-Request: 1`, JSON); U3 `safety/phishing.py` (deterministic, links never fetched; look-alike sender alone is medium unless PolyU or another high sign) + `pipeline/mail_warn.py`; U4 passage-level notes index (`note_chunk`, trigram FTS5, md/txt/pdf, folder read-only) + `pipeline/notes_answer.py` (answers must cite retrieved passages; no Discord by default, `NOTES_IN_DISCORD`).
-**Privacy proof (11 Dec, `docs/PRIVACY_PROOF_SPEC.md`):** `safety/egress.py` audit hook on `socket.getaddrinfo`/`socket.connect` (installed only by the CLI commands collect/bot/dashboard/eval/privacy-report; `EGRESS_ENFORCE` blocks unexpected destinations; counts in `egress_event`; `offline_scope()` for the self-test); `safety/outbound.py` `check_outbound` before every Discord send (only via `bot/send.py`, enforced by `tests/test_outbound_chokepoints.py`), T2S email and scout (personal details, ID/phone/card shapes, planted decoys in a hidden `source.kind='decoy'` message excluded from every list/count/export, prompt canaries); Discord `full|minimal` (`setting.discord_detail`); `privacy_report.py` + `secretary privacy-report [--selftest]` (self-test runs on a temp simulated copy and includes a control connect that must be blocked). `requestlog.py` (owner's own words, 30 days) links audit rows to the request; `undo.py` (`undo_entry`, 7 days, refuses if state changed); `pipeline/uncertainty.py` (Check this reasons, code only); `pipeline/model_input.py` rebuilds what the model saw from the same pure prompt builders; `safety/outbound_preview.py` (Leaves this device box from the signed args); `mydata.plan_restore`/`execute_restore` (fresh start only, sha256 bound to a signed token, `secretary restore FILE`).
-**Encrypted export (13 Dec, C1/C2):** My data downloads can be limited to chosen categories and locked with a password (`.secretary-export`, AES-256-GCM + scrypt, `mydata.make_export_file`; restore asks for the password; the password is never stored or logged), and the privacy report adds a fixed offline / local model / internet table with per-feature self-test status, the app version and the test time.
+**Outlook on the web + general sites (21 Dec):** site kind `outlook` (`collectors/portal/outlook_web.py`) reads the student's Outlook in Agent Chrome; `ReadOnlyPage(read_post=owa_read_post, open_rows=True)` lets through only Outlook read actions (`READ_ACTIONS`), everything else (send, delete, move, mark read, unknown) is aborted. Site shortcuts cover every school (`sites.find_portal`, never assumes a school); no sites are seeded for a new student (tests seed PolyU Canvas + Blackboard via `tests/conftest.py`).
 **Plan card (17 Dec):** class labels in the day columns wrap to two lines then an ellipsis (full text in `title` / `aria-label`); the card's **Settings** button opens the Schedule view and focuses Study settings. Skipping a block flags the item for re-plan even when it was the item's last planned block (`repo.set_study_block_status`).
-**Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
-**Unified app v2 (10 Dec, from `docs/UNIFIED_APP_SPEC.md`):** `secretary/chat/` (intents,
+**Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
+**Unified app v2 (10 Dec):** `secretary/chat/` (intents,
 `service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
 `safety/approval_token.py` (HMAC-signed, single-use T2 tokens covering the exact arguments; the scout
 link is normalised with `safety/allowlist.normalize_url`, signed as `bound_url` and re-checked before
@@ -166,15 +184,26 @@ AI-agent guidelines (Jul 2026), HKMA ART (alignment only), `decommission_wipe` c
 `pipeline/deadlines.resolve_relative_date` (EN/TC/Cantonese). `sandbox/hosted.py`
 (`uvicorn sandbox.hosted:app`, public mode fails closed unless simulated, no model, no secrets),
 `Dockerfile` + `render.yaml`, `desktop/` (Tauri v2) and `.github/workflows/desktop-release.yml`.
-The dashboard page (`static/index.html`, vanilla JS, spec `docs/design/ui-redesign/DESIGN_PLAN.md`) has Home/Schedule/Vault/Settings views, an Ask (chat) / Trust switch and a live graph over a WebGL water background. Untrusted data goes through `textContent` only, and the chat has T2 Approve/Cancel cards, `.ics` download and draft copy. Animations come only from real `/ws/graph` / telemetry events, never fake traffic. It reads `GET /api/home` (`dashboard/home.py`, a grounded briefing with no model) and calls `POST /api/sandbox/test-attack` (simulated data only; the real graph names the stage that caught the attack). The bundled font is `GET /fonts/NotoSansHK.woff2`.
+The dashboard page (`static/index.html`, vanilla JS) has Home/Schedule/Vault/Settings views, an Ask (chat) / Trust switch and a live graph over a WebGL water background. Untrusted data goes through `textContent` only, and the chat has T2 Approve/Cancel cards, `.ics` download and draft copy. Animations come only from real `/ws/graph` / telemetry events, never fake traffic. It reads `GET /api/home` (`dashboard/home.py`, a grounded briefing with no model) and calls `POST /api/sandbox/test-attack` (simulated data only; the real graph names the stage that caught the attack). The bundled font is `GET /fonts/NotoSansHK.woff2`.
+**Study plan (11 Dec, `docs/STUDY_PLAN_SPEC.md`):** `pipeline/study_plan.py` is a pure, deterministic scheduler (no model picks a time); `study_flow.py` stores plans in `study_plan` / `study_block`, keeps calendar UIDs across re-plans and exports only after a T2 approval signed over `inputs_hash`; effort, study settings and check-off come from the owner's own words (`chat/study_commands.py`).
+**Plain words, no "/" (11 Dec, `docs/NATURAL_LANGUAGE_SPEC.md`):** chat covers routine days/window, pause, status, digest, opp, profile (edits only for allowlisted fields whose value is in the owner's own text, `chat/profile_edit.py`), skipped, audit. Owner DMs / @mentions to the bot go through the same `UnifiedChatService` (`bot/natural.py`): T2 behind Approve/Cancel, T2S redirected to the desktop app, replies `defang`ed (no masked links or pings from mail titles), no `message_content` intent.
+**Form fill (11 Dec, `docs/FORM_FILL_SPEC.md`):** `POST /api/forms` + `pipeline/form_fill.py`: fillable PDF -> T2 card -> new `_FILLED.pdf` (never stored); the model sees field labels only, values come from `profile` and the vault table `personal_detail` (finance.db, masked everywhere, `safety/personal_detail.py`); "my HKID is ..." is saved before routing and a bare ID never reaches the model; dashboard only, never through Discord; Chinese values left for the owner.
+**Trust upgrades (11 Dec, `docs/TRUST_UPGRADES_SPEC.md`):** U1 `repo.item_provenance` + `deadlines.find_conflicts` (never auto-resolved); U2 `mydata.py` + `timeline.py`, mutation endpoints behind `guard_mutation` (Origin, `X-Secretary-Request: 1`, JSON); U3 `safety/phishing.py` (deterministic, links never fetched; look-alike sender alone is medium unless PolyU or another high sign) + `pipeline/mail_warn.py`; U4 passage-level notes index (`note_chunk`, trigram FTS5, md/txt/pdf, folder read-only) + `pipeline/notes_answer.py` (answers must cite retrieved passages; no Discord by default, `NOTES_IN_DISCORD`).
+**Privacy proof (11 Dec, `docs/PRIVACY_PROOF_SPEC.md`):** `safety/egress.py` audit hook on `socket.getaddrinfo`/`socket.connect` (installed only by the CLI commands collect/bot/dashboard/eval/privacy-report; `EGRESS_ENFORCE` blocks unexpected destinations; counts in `egress_event`; `offline_scope()` for the self-test); `safety/outbound.py` `check_outbound` before every Discord send (only via `bot/send.py`, enforced by `tests/test_outbound_chokepoints.py`), T2S email and scout (personal details, ID/phone/card shapes, planted decoys in a hidden `source.kind='decoy'` message excluded from every list/count/export, prompt canaries); Discord `full|minimal` (`setting.discord_detail`); `privacy_report.py` + `secretary privacy-report [--selftest]` (self-test runs on a temp simulated copy and includes a control connect that must be blocked). `requestlog.py` (owner's own words, 30 days) links audit rows to the request; `undo.py` (`undo_entry`, 7 days, refuses if state changed); `pipeline/uncertainty.py` (Check this reasons, code only); `pipeline/model_input.py` rebuilds what the model saw from the same pure prompt builders; `safety/outbound_preview.py` (Leaves this device box from the signed args); `mydata.plan_restore`/`execute_restore` (fresh start only, sha256 bound to a signed token, `secretary restore FILE`).
+**Encrypted export + feature table (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` C1/C2):** `mydata.EXPORT_CATEGORIES` + `build_export(categories=)` (the decoy is never in a file), `export_manifest` (counts before download), `.secretary-export` = one JSON header line (scrypt n=2**15, r=8, p=1, salt, nonce, categories; bound as AES-GCM associated data) + base64 AES-256-GCM of the plain export; the password (min 8) is never stored, logged or audited (restore sends it base64 in `X-Export-Password-B64`, CLI uses `getpass`); the signed restore token still binds the sha256 of the uploaded bytes. `privacy_report.FEATURES` / `feature_table` (offline / local model / internet per feature, `tested` only when its self-test probe ran), `app_version`, `tested_at`.
+**Simpler dashboard (21 Dec):** Settings shows the basics (AI helper, setup checklist, Mail account with **Use Outlook** first, Moving background); everything else loads under **Show advanced settings** (`loadAdvancedSettings`, `openSettingsSection` opens it when needed). Chat replies are rendered by `rich()` (DOM-built paragraphs and lists, `textContent` only). User-facing text says "your school", never "your PolyU".
 
 **Cross-site guard on every mutation (17 Dec, `docs/HARDENING_BATCH2_SPEC.md` Package D):** `safety/cross_site.py` `make_guards` gives `guard_mutation` (JSON), `guard_action` (JSON or empty body), `guard_upload` (restore file) and `guard_file` (.ics/PDF body); each checks the Origin (own origin, or `tauri.localhost` outside the public sandbox) and `X-Secretary-Request: 1`. Every POST/PUT/PATCH/DELETE has one, including `/api/ag-ui`, `/api/approvals/confirm`, the sandbox playground and `/api/sandbox/reset`; `tests/test_mutation_guard_routes.py` walks the routes and fails on an unguarded one (the allowlist is empty). The page adds the header in one fetch wrapper; test clients get it by default except tests marked `raw_client`. `phishing._injection_signal`: the "hides instructions" warning is HIGH only for text aimed at an AI; generic IT wording (MFA code, PowerShell, system prompt) is silent, or MEDIUM `hidden_commands` when hidden; `detect_injection` is unchanged. `notes_cortex.short_terms`/`like_passages`: 2-character words use a bounded LIKE scan (2,000 passages, `%`/`_` escaped) merged with the FTS hits.
 
 **Hermes ideas (18 Dec, `docs/HERMES_IDEAS_SPEC.md`, written fresh, no copied code):** taught portal steps repair themselves by code (`teach.replay_with_repair`, staged in `recipe_repair:<id>`, owner approves in Sites, five versions kept); `training/record_runs.py` + `run_recorder.py` turn judged runs on simulated data into scrubbed LLaMA-Factory examples (refuses real data); DM pairing (`bot/pairing.py`, `secretary pairing`, `DISCORD_UNKNOWN_DM`) so only accounts approved on this PC can use the bot.
-**Explain (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package A):** `secretary/explain.py` answers "why did you skip / count / flag X?" from stored facts only (no model); the model's triage reason is stored as untrusted `raw_item.filtered_detail` and shown only as a quote; `detect_explain_request` runs before the model router and leaves "why is the lab due Friday?" to `show_audit`; `GET /api/explain`, `setting.last_explained` for Package B.
-**Corrections and lessons (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package B):** a correction ("you should have kept it", "this is spam", "it's optional") is read by code from the owner's own words (never a model intent), changes one message, lands in `correction` + audit and is undoable; a lesson (`lessons.py`, keep/skip sender or an example for the prompt) is saved only after the signed `save_lesson` card ("Yes, remember" / "Just this once"), and examples enter prompts only as a separate untrusted USER-message block.
+**Explain (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package A):** `secretary/explain.py` answers "why did you skip / count / flag X?" from stored facts only (no model): fixed EN and zh-HK sentences with values filled by code; subjects, evidence quotes and the model's own triage reason (`raw_item.filtered_detail`, cleared with `filtered_reason`, in My data export) are untrusted quotes (textContent in the page, defanged in Discord, rule name only in `discord_detail=minimal`). `chat/intents.detect_explain_request` reads the owner's words before the model router ("why is the lab due Friday?" still goes to `show_audit`); `GET /api/explain` and a Why? link in item detail and Skipped mail; `setting.last_explained` (15 min) is what "that one" means to a correction. The decoy is never explained.
+**Correct, then remember with approval (13 Dec, `docs/EXPLAIN_CORRECT_SPEC.md` Package B):** `chat/intents.detect_correction` / `detect_lesson_request` run in `_route_intent` on the owner's own words (the model's flat intent list has none and a model-made `CorrectionIntent` is dropped); `corrections.apply` changes ONE message (`wrong_skip`/`correct_skip` via `repo.label_skip(extra=...)`, `should_skip` hides one item with no sender feedback, `retype` needs the type from the owner's words, `not_phishing` dismisses that mail's warnings), writes a `correction` row (+ `request_id`, `undone_at` for an undo), an audit row and an audit_chain entry, and records an undo (`item_retype`, `correction_skip_label`, existing `item_done` / `mail_warning_dismiss`). `lessons.propose` (code only) makes `keep_sender` / `skip_sender` (lists in `interests`, applied in `collect.mail_skip_decision` after the fixed guards; keep sender = no model call) or `triage_example` / `type_example` (max 40 active; a block `wrap_untrusted(..., "owner-corrections")` appended to the USER message by `pipeline/lesson_prompt.py`, never the system prompt; `model_input` shows it); nothing for injection, HIGH warnings, decoys, non-mail or the owner's address. A `save_lesson` T2 card (`IntentExecutionResult.offer`, signed in `agui_stream`, same card in `bot/natural.py`; labels "Yes, remember" / "Just this once") is the only way to `lessons.save`, which recomputes the proposal and refuses any other signed value; `lesson_add` / `lesson_remove` are undoable. Tables `correction`, `lesson` are in My data (category `lessons_corrections`, delete, restore) and the timeline (You lines). `eval/runner.corrections_metrics` reads the owner's DB read-only (`label='real'`, no decoys): triage precision/recall need 20 labels, the repeat-mistake rate 5 lessons, otherwise "not enough labels".
+**Portal reader (13 Dec, `docs/PORTAL_READER_SPEC.md`):** sites are rows in `site` (kind canvas / moodle / blackboard / brightspace / generic / outlook) read by `collect_all` through `pipeline/collect.site_registry()`, each with its own hosts, sign-in hosts, page budget and time limit. `collectors/portal/` reads `generic` sites only through `readonly.ReadOnlyPage` (no fill / type / submit / upload; a route aborts every non-GET request and every off-host navigation); `links.safe_links` decides in code which links exist for the model, which only picks numbers (`chooser.py`, wrapped untrusted, canary checked). Teach mode (`portal/teach.py`, `recipe_admin.py`): a recipe is built only from the owner's recorded clicks on links / tabs / menu items, checked again (`parse_recipe`) before every run; saving is a T2 card by chat and on the dashboard when it adds a host; a broken recipe falls back to the generic reader and sets `needs_reteach` (one DM). Recipe and site intents are never in the model's schema. `collectors/moodle_api.py` sends only its four allowlisted read methods, as GET. Brightspace is a stub. The ReadOnlyPage hands Playwright plain functions as handlers (a bound method failed every live read until 21 Dec). The Outlook reader was checked live on 21 Dec; Canvas, Blackboard, Moodle and eStudent are not yet.
+**Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
+**Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
+**Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none` (updated 8 Dec). Never write backslash-escaped code through a shell heredoc: it collapses
+`\\`; use the Write/Edit tools.
 
-**Known gaps (Nov 2026):** on the first 30 real mails the built-in promo rules skipped 0; 9B triage
-would skip 3 of them (counts only, no answer key yet). The Gmail
-collector reads over read-only IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
-`.env`, filled in by Bosco, never by the agent); until both are set, mail is skipped.
+**Mail sources:** the student's Outlook is read on the web (site kind `outlook`, Agent Chrome, the student signs
+in themselves), or over read-only Gmail IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
+`.env` or sealed in Settings, filled in by Bosco, never by the agent). With neither set up, mail is skipped.

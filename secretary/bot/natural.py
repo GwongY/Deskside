@@ -395,6 +395,31 @@ class NaturalChat:
             text = await asyncio.to_thread(self.chat.notes_locations_text, parsed.question)
             return Reply(messages.fit_message(text))
 
+        if self.chat.should_use_agent_loop(user_text, envelope):
+            if await asyncio.to_thread(self._minimal):
+                return Reply(say("minimal", lang))
+            import uuid
+
+            result = await self.chat.run_agent_loop_for_chat(user_text, f"dc_{uuid.uuid4().hex[:8]}", via="discord")
+            steps = result.card_payload.get("steps") if isinstance(result.card_payload, dict) else []
+            step_line = ""
+            if steps:
+                parts = [f"{s.get('step')}. {s.get('tool')} ({s.get('status')})" for s in steps[:6]]
+                step_line = "Steps: " + " · ".join(parts) + "\n\n"
+            body = defang(step_line + result.summary_text)
+            if result.offer and result.offer.get("action_type") == "agent_loop_step":
+                offer = result.offer
+                proposal = self.broker.propose(action_type="agent_loop_step", target=str(offer["target"]),
+                                               arguments=dict(offer["arguments"]), diff_summary=str(offer["diff_summary"]))
+                prev = await self.chat.preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+                return Reply(
+                    messages.fit_message(f"{body}\n\n{preview_text(prev)}"),
+                    view=ApprovalView(self, proposal, lang,
+                                      labels=(str(offer.get("approve_label") or "Approve"),
+                                              str(offer.get("cancel_label") or "Cancel"))),
+                )
+            return Reply(messages.fit_message(body))
+
         result = await self.chat.execute_safe_intent(parsed)
         pill_action = str(result.card_payload.get("action") or "") if isinstance(result.card_payload, dict) else ""
         if result.offer and result.offer.get("action_type") == "browser_step":

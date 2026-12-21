@@ -26,6 +26,7 @@ from typing import Iterable
 from secretary.collectors.portal.agent_actions import (
     SSO_REASON,
     allow_sso_resume,
+    allow_sso_resume_control,
     is_polyu_sso_hop,
     is_signin_page_host,
     is_polyu_identity_host,
@@ -99,6 +100,7 @@ class PlaywrightBrowserSurface:
         self._blocked_write = False
         self.blocked: list[str] = []  # reasons only, never URLs from the page
         self.signin_seen = False
+        self._last_obs: PageObservation | None = None
         route = getattr(page, "route", None)
         if route is not None:
             route("**/*", self._guard)
@@ -225,10 +227,10 @@ class PlaywrightBrowserSurface:
         if self._sso_ok and is_signin_page_host((urlsplit(here).hostname or "").lower()):
             # PolyU's sign-in page stayed open: the session has ended and it wants a password. Never typed here.
             self.signin_seen = True
-            raise ActionRefused("PolyU asked for your password (the saved session has ended)")
+            raise ActionRefused("your school's sign-in page asked for your password (the saved session has ended)")
         if self._sso_ok and here.startswith("chrome-error:"):
             self.signin_seen = True
-            raise ActionRefused("the PolyU sign-in did not come back to the site")
+            raise ActionRefused("the school sign-in did not come back to the site")
         self._assert_host(here)
 
     def goto(self, url: str) -> None:
@@ -293,8 +295,10 @@ class PlaywrightBrowserSurface:
         url = str(getattr(self._page, "url", "") or "")
         self._assert_host(url)
         html = self._page.content()
-        return allow_sso_resume(observe_parts(url, html, frames=self._frames(), aria=self._aria(),
-                                              extra_danger=self._extra_danger), auto=self._sso_auto)
+        obs = allow_sso_resume(observe_parts(url, html, frames=self._frames(), aria=self._aria(),
+                                             extra_danger=self._extra_danger), auto=self._sso_auto)
+        self._last_obs = obs
+        return obs
 
     def _root(self, frame_url: str):
         if not frame_url:
@@ -360,7 +364,19 @@ class PlaywrightBrowserSurface:
             info = self._page.evaluate(_ELEMENT_AT_JS, [px, py])
         except Exception:  # noqa: BLE001
             return None
-        return control_from_point(info, extra_danger=self._extra_danger)
+        ctrl = control_from_point(info, extra_danger=self._extra_danger)
+        if ctrl is None or ctrl.tier != "T3":
+            return ctrl
+        url = str(getattr(self._page, "url", "") or "")
+        obs = self._last_obs
+        if obs is None or obs.url != url:
+            try:
+                obs = observe_parts(url, self._page.content(), frames=self._frames(), aria=self._aria(),
+                                    extra_danger=self._extra_danger)
+                self._last_obs = obs
+            except Exception:  # noqa: BLE001 - fail closed if we cannot verify the page has no password box
+                return ctrl
+        return allow_sso_resume_control(ctrl, obs, auto=self._sso_auto)
 
     def click_at(self, x: int, y: int, *, approved: bool = False) -> None:
         ctrl = self.element_at(x, y)
@@ -368,6 +384,18 @@ class PlaywrightBrowserSurface:
             raise LookupError("nothing to click at that point")
         self._assert_allowed_tier(ctrl, approved=approved)
         px, py = self.to_pixels(x, y)
+        if ctrl.block_reason == SSO_REASON and (approved or (ctrl.tier == "T0" and self._sso_auto)):
+            self._sso_ok = True
+            self.sso_resumed += 1
+            try:
+                def _resume() -> None:
+                    self._page.mouse.click(px, py)
+                    self._wait_sso()
+
+                self._guarded(True, _resume)
+            finally:
+                self._sso_ok = False
+            return
         self._guarded(approved, lambda: self._page.mouse.click(px, py))
 
     def type_at(self, x: int, y: int, text: str, *, approved: bool = False) -> None:

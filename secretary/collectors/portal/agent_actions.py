@@ -652,27 +652,46 @@ def is_signin_page_host(host: str) -> bool:
     return is_polyu_identity_host(host) or host in EXPIRED_HOSTS or is_identity_host(host)
 
 
+def _sso_resume_page_ok(obs: PageObservation) -> bool:
+    """True only on a PolyU page with no password, code, or other T3 input/select box."""
+    from urllib.parse import urlsplit
+
+    if obs.has_password or not _polyu(urlsplit(obs.url or "").hostname or ""):
+        return False
+    if any(c.kind in ("input", "select") and c.tier == "T3" for c in obs.controls):
+        return False  # a code, PIN or identity box: this is a real sign-in form
+    return True
+
+
+def allow_sso_resume_control(ctrl: InteractiveControl, obs: PageObservation, *, auto: bool = False) -> InteractiveControl:
+    """Downgrade one plain PolyU Login / Sign in / Continue button or link from T3 to T2 (or T0 when `auto`)
+    if `obs` is a PolyU page with no password, code, or other sensitive box. Sign-out and off-PolyU targets stay T3."""
+    from urllib.parse import urlsplit
+
+    if not _sso_resume_page_ok(obs):
+        return ctrl
+    target = (urlsplit(ctrl.url).hostname or "") if ctrl.url else ""
+    if (ctrl.tier == "T3" and ctrl.kind in ("button", "link") and _SSO_LABEL_RE.match(ctrl.label or "")
+            and (not ctrl.url or _polyu(target))):
+        return replace(ctrl, tier="T0" if auto else "T2", block_reason=SSO_REASON)
+    return ctrl
+
+
 def allow_sso_resume(obs: PageObservation, *, auto: bool = False) -> PageObservation:
     """eStudent's Login button with a PolyU session already open signs the owner in without a password. On a PolyU
     page with no password, code or other sensitive box, a plain Login / Sign in / Continue control becomes T2 (an
     approval card) instead of T3, or T0 with `auto` (the owner's setting "resume my PolyU sign-in automatically":
     the agent presses it itself during a read). A password or code box anywhere on the page keeps it T3; typing them
     never happens. Sign-out stays T3."""
-    from urllib.parse import urlsplit
-
-    if obs.has_password or not _polyu(urlsplit(obs.url or "").hostname or ""):
+    if not _sso_resume_page_ok(obs):
         return obs
-    if any(c.kind in ("input", "select") and c.tier == "T3" for c in obs.controls):
-        return obs  # a code, PIN or identity box: this is a real sign-in form
     changed = False
     out = []
     for c in obs.controls:
-        target = (urlsplit(c.url).hostname or "") if c.url else ""
-        if (c.tier == "T3" and c.kind in ("button", "link") and _SSO_LABEL_RE.match(c.label or "")
-                and (not c.url or _polyu(target))):
-            c = replace(c, tier="T0" if auto else "T2", block_reason=SSO_REASON)
+        nc = allow_sso_resume_control(c, obs, auto=auto)
+        if nc is not c:
             changed = True
-        out.append(c)
+        out.append(nc)
     if not changed:
         return obs
     return PageObservation(url=obs.url, title=obs.title, text=obs.text, tables=obs.tables, controls=out,

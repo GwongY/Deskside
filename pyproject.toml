@@ -46,4 +46,5 @@ markers = [
   "live: needs local LLM server (Strata) running at LLM_BASE_URL (run with: pytest -m live)",
   "raw_client: the test client does not add X-Secretary-Request (a test about the cross-site guard)",
   "real_kdf: the export password uses the app's full scrypt cost (other tests use a light one to save memory)",
+  "real_default_sites: no test sites are seeded (other tests start with PolyU Canvas and Blackboard added)",
 ]

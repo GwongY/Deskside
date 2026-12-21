@@ -1,6 +1,7 @@
 # Campus Secretary Agent
 
-A local-first agent that reads campus mail and course pages (Outlook, Blackboard, Canvas), extracts
+A local-first agent that reads campus mail and course pages (your school Outlook, Canvas, Blackboard, Moodle or any school portal, for
+any Hong Kong university), extracts
 deadlines and events with a local LLM (Strata), stores them in SQLite and sends you a Discord
 daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
 quote from the source text, and untrusted page text is treated as data, never as instructions.
@@ -37,10 +38,10 @@ Keys in `.env` (see `.env.example` for defaults):
 | `DISCORD_BOT_TOKEN` | **secret** bot token |
 | `DISCORD_OWNER_ID` | your numeric Discord user id; until set, every command is refused and DMs are off |
 | `FIXTURE_PAGES_DIR` | folder of simulated pages (leave empty for real use) |
-| `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` | Gmail that PolyU Outlook forwards to; the app password is **secret**. Empty = mail skipped |
+| `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` | only if you read mail through Gmail forwarding instead of Outlook on the web; the app password is **secret** |
 | `GMAIL_QUERY`, `GMAIL_MAX_MESSAGES` | which mail to read (Gmail search syntax) and how many per run |
 | `EMAIL_SEND_MODE` | `off` (default: text drafts only), `drafts` (approved mail goes to Outlook Drafts) or `send` |
-| `OUTLOOK_SEND_ACCOUNT`, `EMAIL_SEND_MAX_PER_DAY` | the classic-Outlook account to send from (your PolyU address) and the daily limit (5) |
+| `OUTLOOK_SEND_ACCOUNT`, `EMAIL_SEND_MAX_PER_DAY` | the classic-Outlook account to send from (your school address) and the daily limit (5) |
 | `NOTES_DIR` | folder of your own `.md`, `.txt` and `.pdf` notes to search. The agent only reads it. Empty = notes search off |
 | `NOTES_IN_DISCORD` | `false` (default): a notes question in Discord gets "open the desktop app". `true`: Discord shows the file name and location only, never a snippet or an answer |
 
@@ -64,7 +65,19 @@ which of your sites look signed in, with **Open to sign in**. If an Agent Chrome
 without the agent connection (Chrome then hands the new start over to it and quits, so port 9333 never opens),
 the page says so and **Close and restart** closes only the Agent Chrome profile's windows and starts it again.
 
-## Gmail setup (PolyU Outlook is forwarded to Gmail)
+## Mail: Outlook on the web (main way)
+
+Settings → **Mail account** → **Use Outlook** adds your school Outlook as a site. Press **Open Outlook to sign
+in**, sign in yourself in the Agent Chrome window (the agent never types a password), and the next check reads
+your inbox there: it opens each message (up to 30, or the site's page budget) and sends it through the same
+sorting, extraction and warning checks as any mail. Only Outlook's own read requests are let through
+(FindItem, FindConversation, GetItem, GetConversationItems, FindFolder, GetFolder); sending, deleting, moving,
+flagging and mark-as-read are blocked before they leave the browser. Checked live on 21 Dec 2026.
+
+## Mail: Gmail forwarding (fallback)
+
+If your school forwards mail to a Gmail, the app can read that Gmail instead (Settings → Mail account →
+**Or read through Gmail forwarding**).
 
 Mail is read over IMAP, read-only: nothing is marked read, moved or deleted, and it goes
 straight from Google to this PC (then only to the local model).
@@ -145,9 +158,10 @@ Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Or, without a command line
 ## Sites (which portals are read)
 
 The collect reads the sites listed under **Settings, Sites** on the dashboard, in the agent Chrome
-window where you signed in yourself. With no setup it reads PolyU Canvas (`canvas.polyu.edu.hk`) and
-PolyU Blackboard (`learn.polyu.edu.hk`), as before. Add a site by name and start address, or pick a
-preset (HKUST Canvas, HKU Moodle, ...); the kind (canvas, moodle, blackboard, brightspace, generic) is
+window where you signed in yourself. A new install has no sites: add your own by name and start address, pick a
+preset (each Hong Kong university's learning site, PolyU eStudent, Outlook), or say "add my HKU Moodle" in chat
+(the app asks which school if you don't say; it never assumes one). The kind (canvas, moodle, blackboard,
+brightspace, generic, outlook) is
 guessed from the address and can be changed. Adding or switching off a site from that form needs no
 approval card. **Edit** on a site changes its name, start address, kind, hosts, page budget, time limit
 or on/off; a change that adds a host (allowed or sign-in) shows the signed approval card first, the
@@ -501,7 +515,7 @@ The chat can send a question email about an item from your own Outlook. It is of
 it on, and every email is shown in full and sent only when you click **Send email**.
 
 1. Install the Outlook bridge once: `.venv\Scripts\python -m pip install -e ".[outlook]"` (pywin32).
-2. Use **classic Outlook** with your PolyU account signed in (new Outlook cannot be driven by other
+2. Use **classic Outlook** with your school account signed in (new Outlook cannot be driven by other
    apps; switch back with the toggle at the top right of Outlook).
 3. In `.env`: `EMAIL_SEND_MODE=send` (or `drafts` to start with Drafts only) and
    `OUTLOOK_SEND_ACCOUNT=your-id@connect.polyu.hk`. Restart the app.

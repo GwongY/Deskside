@@ -41,7 +41,16 @@ def conn(tmp_path):
 
 # ---- the site table --------------------------------------------------------------------------------------
 
+@pytest.mark.real_default_sites
+def test_a_new_student_gets_no_site_and_no_school_is_assumed(conn):
+    """Dec 21: no PolyU sites for everyone; which school a student attends is theirs to say."""
+    assert site_profiles.DEFAULT_SITES == ()
+    assert repo.ensure_default_sites(conn, now=NOW) == 0
+    assert repo.list_sites(conn) == []
+
+
 def test_default_sites_are_polyu_canvas_and_blackboard_and_seeded_once(conn):
+    # with conftest's two test sites standing in for a student's own list
     assert repo.list_sites(conn) == []
     assert repo.ensure_default_sites(conn, now=NOW) == 2
     assert repo.ensure_default_sites(conn, now=NOW) == 0
@@ -115,7 +124,7 @@ def test_kind_is_detected_from_the_address():
 def test_presets_come_from_the_university_registry():
     ps = site_profiles.presets()
     codes = [p["code"] for p in ps]
-    assert codes[0] == "PolyU-Canvas"
+    assert codes[0] != "PolyU-Canvas" and "PolyU-Canvas" in codes  # no school is put first
     assert {"PolyU", "HKU", "CUHK", "HKUST", "CityU", "HKBU", "Lingnan", "EdUHK"} <= set(codes)
     hkust = site_profiles.preset("hkust")
     assert hkust["kind"] == "canvas" and hkust["start_url"] == "https://canvas.ust.hk"
@@ -447,7 +456,7 @@ def test_dashboard_lists_seeded_sites_and_presets(tmp_path):
     client, _ = _client(tmp_path)
     d = client.get("/api/sites").json()
     assert [s["name"] for s in d["sites"]] == ["Canvas", "Blackboard"]
-    assert d["presets"][0]["code"] == "PolyU-Canvas" and "generic" in d["kinds"]
+    assert "PolyU-Canvas" in [p["code"] for p in d["presets"]] and "generic" in d["kinds"]
 
 
 def test_dashboard_adds_a_site_by_url_or_preset_without_an_approval_card(tmp_path):

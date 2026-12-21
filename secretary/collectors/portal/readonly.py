@@ -12,10 +12,15 @@ Two guards sit under it in the browser itself:
   leaves the page, whoever asks for it), and aborts any navigation to a host outside the site's allowed
   hosts (a sign-in host is remembered, so the reader can report "signed out" without loading the page);
 - new tabs a click opens are closed at once.
+One narrow exception, only when a reader passes `read_post` (portal/outlook_web.py): a POST that is not a navigation,
+on an allowed host, that the reader's own predicate names as a read (Outlook's web app fetches the mail list and
+each message by POST) is let through. Every other POST is still aborted. `open_rows` likewise lets that reader open
+one message-list row (role=option) by its id to show the message; a reader that does not ask for it cannot.
 After every navigation the main frame's host is checked again (an HTTP redirect is not seen by the route).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Callable, Iterable
 from urllib.parse import urlsplit
@@ -28,7 +33,8 @@ from secretary.safety.allowlist import is_site_url_allowed
 MAX_FILE_BYTES = 10 * 1024 * 1024
 READ_METHODS = ("GET", "HEAD")
 PUBLIC_METHODS = ("url", "title", "goto", "click_link", "content", "frames", "screenshot", "fetch_file",
-                  "close", "signin_url", "blocked")
+                  "close", "signin_url", "blocked", "open_row", "read_posts")
+_ROW_ID = re.compile(r"^[A-Za-z0-9+/=_\-:.]{8,400}$")
 
 
 class ReadOnlyViolation(AttributeError):
@@ -51,13 +57,19 @@ class FrameSnapshot:
 
 
 def decide_request(method: str, url: str, *, is_navigation: bool, allowed_hosts: Iterable[str],
-                   signin_hosts: Iterable[str] = ()) -> str:
+                   signin_hosts: Iterable[str] = (), read_post: bool = False) -> str:
     """'continue', 'abort' or 'signin' for one browser request. Pure, so it is tested without a browser.
 
     Every non-GET/HEAD request is aborted. A navigation (document request, any frame) must be https on an
     allowed host; a navigation to a sign-in host is aborted and reported as 'signin'. Sub-resources (images,
-    scripts, styles) may come from other hosts with GET, as any page needs."""
+    scripts, styles) may come from other hosts with GET, as any page needs.
+
+    `read_post` is the reader's verdict that this POST only reads (see the module docstring); it counts only
+    for a POST that is not a navigation and goes to an allowed host."""
     if (method or "").upper() not in READ_METHODS:
+        if (read_post and (method or "").upper() == "POST" and not is_navigation
+                and is_site_url_allowed(url, tuple(allowed_hosts))):
+            return "continue"
         return "abort"
     if not is_navigation:
         return "continue"
@@ -75,8 +87,12 @@ class _State:
     """The private state of a ReadOnlyPage. Not reachable through the ReadOnlyPage's public surface."""
 
     def __init__(self, page, allowed: tuple[str, ...], signin: tuple[str, ...], extra_danger: tuple[str, ...],
-                 timeout_ms: Callable[[], int], fetch: Callable | None) -> None:
+                 timeout_ms: Callable[[], int], fetch: Callable | None,
+                 read_post: Callable[[str, str, dict], bool] | None = None, open_rows: bool = False) -> None:
         self.page = page
+        self.read_post = read_post
+        self.open_rows = open_rows
+        self.read_posts = 0
         self.allowed = allowed
         self.signin = signin
         self.extra_danger = extra_danger
@@ -92,19 +108,24 @@ class ReadOnlyPage:
 
     def __init__(self, page, *, allowed_hosts: Iterable[str], signin_hosts: Iterable[str] = (),
                  extra_danger: Iterable[str] = (), timeout_ms: Callable[[], int] | int = 30_000,
-                 fetch: Callable | None = None) -> None:
+                 fetch: Callable | None = None, read_post: Callable[[str, str, dict], bool] | None = None,
+                 open_rows: bool = False) -> None:
         allowed = tuple(h for h in allowed_hosts if h)
         if not allowed:
             raise NavigationRefused("a site needs at least one allowed host")
         tm = timeout_ms if callable(timeout_ms) else (lambda v=int(timeout_ms): v)
         object.__setattr__(self, "_ReadOnlyPage__s",
-                           _State(page, allowed, tuple(signin_hosts), tuple(extra_danger), tm, fetch))
+                           _State(page, allowed, tuple(signin_hosts), tuple(extra_danger), tm, fetch,
+                                  read_post=read_post, open_rows=bool(open_rows)))
+        # Plain functions, not bound methods: Playwright stores a mapping on the handler it is given, and this
+        # object refuses every attribute change (a live Agent Chrome failed here, 21 Dec).
+        guard, close_popup = self.__guard, self.__close_popup
         route = getattr(page, "route", None)
         if route is not None:
-            route("**/*", self.__guard)
+            route("**/*", lambda r, q: guard(r, q))
         on = getattr(page, "on", None)
         if on is not None:
-            on("popup", self.__close_popup)
+            on("popup", lambda pop: close_popup(pop))
 
     # ---- the guard (browser side)
 
@@ -114,9 +135,18 @@ class ReadOnlyPage:
             nav = bool(request.is_navigation_request())
         except Exception:  # noqa: BLE001
             nav = getattr(request, "resource_type", "") == "document"
+        reads = False
+        if s.read_post is not None and not nav and (request.method or "").upper() == "POST":
+            try:
+                headers = dict(getattr(request, "headers", None) or {})
+                reads = bool(s.read_post(request.method, request.url, headers))
+            except Exception:  # noqa: BLE001 - a predicate that fails says no
+                reads = False
         verdict = decide_request(request.method, request.url, is_navigation=nav, allowed_hosts=s.allowed,
-                                 signin_hosts=s.signin)
+                                 signin_hosts=s.signin, read_post=reads)
         if verdict == "continue":
+            if reads:
+                s.read_posts += 1
             route.continue_()
             return
         if verdict == "signin":
@@ -259,6 +289,34 @@ class ReadOnlyPage:
         loc = frame.get_by_role(c.role, name=c.text, exact=True)
         if loc.count() != 1:
             raise ElementMissing("the menu item is missing or not unique")
+        try:
+            loc.click(timeout=max(1_000, min(10_000, s.timeout_ms())))
+        except Exception as e:  # noqa: BLE001
+            if s.signin_url:
+                return
+            raise ElementMissing(f"the click did not happen: {type(e).__name__}") from e
+        self.__settle()
+        self.__check_landed()
+
+    def read_posts(self) -> int:
+        """How many POSTs the reader's read predicate let through (a count only)."""
+        return self.__s.read_posts
+
+    def open_row(self, row_id: str, *, attr: str = "data-convid") -> None:
+        """Open one message-list row (role=option, in the main frame) by its id attribute, to show that message.
+        Only for a reader built with open_rows=True; the id must look like an id and match exactly one row."""
+        s = self.__s
+        if not s.open_rows:
+            raise ReadOnlyViolation("this reader cannot open list rows")
+        if attr not in ("data-convid", "data-item-id", "id") or not _ROW_ID.match(row_id or ""):
+            s.blocked.append("row_refused")
+            raise NavigationRefused("not a message row id")
+        frame = self.__frame("")
+        if frame is None:
+            raise ElementMissing("the page has no main frame")
+        loc = frame.locator(f'[role="option"][{attr}="{row_id}"]')
+        if loc.count() != 1:
+            raise ElementMissing("the row is missing or not unique")
         try:
             loc.click(timeout=max(1_000, min(10_000, s.timeout_ms())))
         except Exception as e:  # noqa: BLE001

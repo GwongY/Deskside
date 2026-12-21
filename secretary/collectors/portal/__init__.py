@@ -12,6 +12,7 @@ Read only. Modules:
 - chooser.py: which safe links to open next: the local model picks numbers from the list (anything else is
   dropped and counted as suspicious), or a keyword rule when no model is running.
 - reader.py: GenericReader and collect_generic (the collector for kind="generic" sites).
+- outlook_web.py: collect_outlook_web (kind="outlook": Outlook on the web, read requests only).
 - teach.py: Teach mode: a route the student clicks once, saved as a recipe of safe steps and replayed by
   visible text and role.
 """

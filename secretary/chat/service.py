@@ -1299,12 +1299,171 @@ class UnifiedChatService:
         self._browser_steps: dict[str, PendingBrowserStep] = {}
         # sites waiting for the owner to sign in by hand: id -> PendingSignIn (newest one is the live one)
         self._signins: dict[str, PendingSignIn] = {}
+        # general agent loop tasks and cancellation tokens (in memory, per running process)
+        self._agent_tasks: dict[str, Any] = {}
+        self._cancel_tokens: dict[str, Any] = {}
+        self._waiting_user_task_id: str | None = None
 
     def mail_client(self) -> MailClient:
         return self._mail_client or OutlookComClient()
 
     def _now(self) -> datetime:
         return datetime.now(self.settings.tz)
+
+    # -- general agent loop --
+
+    def cancel_run(self, run_id: str) -> bool:
+        tok = self._cancel_tokens.get(run_id)
+        if tok is None:
+            return False
+        tok.cancel()
+        return True
+
+    def should_use_agent_loop(self, user_text: str, envelope: IntentEnvelope) -> bool:
+        """True only for open/uncertain prompts when the agent loop and a local model are enabled."""
+        if not getattr(self.settings, "agent_loop_enabled", True):
+            return False
+        if self.llm is None:
+            return False
+        if callable(getattr(self.llm, "offline", None)) and self.llm.offline():
+            return False
+        if self._waiting_user_task_id and self._waiting_user_task_id in self._agent_tasks:
+            return True
+        parsed = envelope.parsed
+        if not isinstance(parsed, GeneralHelpIntent):
+            return False
+        if parsed.topic == "capabilities":
+            return False
+        if float(getattr(envelope, "confidence", 1.0)) >= 1.0:
+            return False
+        if greeting_reply(user_text, envelope.reply_language):
+            return False
+        return True
+
+    def _build_loop_context(self, user_text: str, *, via: str = "chat", unattended: bool = False) -> Any:
+        from secretary.agent_loop.tools import ToolContext
+
+        def _portal_runner(site: dict[str, Any], goal: str, url: str | None) -> str:
+            if not self.allow_network:
+                return "Live browser reads are off here."
+            target_url = url or str(site.get("start_url") or "")
+            w = type("_W", (), {"start_url": target_url, "goal": goal, "site_name": site.get("name", "")})()
+            return self.watch_read(w)
+
+        return ToolContext(
+            db_path=self.db_path,
+            settings=self.settings,
+            llm=self.llm,
+            now_fn=self._now,
+            owner_request=user_text,
+            via=via,
+            unattended=unattended,
+            portal_runner=_portal_runner if self.allow_network else None,
+        )
+
+    def _loop_result_to_chat(self, res: Any) -> IntentExecutionResult:
+        if res.status == "waiting_user" and res.state is not None:
+            self._agent_tasks[res.task_id] = res.state
+            self._waiting_user_task_id = res.task_id
+        elif self._waiting_user_task_id == res.task_id:
+            self._waiting_user_task_id = None
+        if res.status == "waiting_approval" and res.state is not None and res.pending_approval is not None:
+            self._agent_tasks[res.task_id] = res.state
+            p = res.pending_approval
+            offer = {
+                "action_type": "agent_loop_step",
+                "target": res.task_id,
+                "arguments": {
+                    "task_id": res.task_id,
+                    "step": p["step"],
+                    "tool": p["tool"],
+                    "args": p["args"],
+                    "args_display": p["args_display"],
+                    "tier": p["tier"],
+                    "target": p["target"],
+                },
+                "diff_summary": p["diff_summary"],
+                "question": p["question"],
+                "approve_label": "Approve",
+                "cancel_label": "Cancel",
+            }
+            return IntentExecutionResult(
+                summary_text=res.answer,
+                card_tool_name="render_plan_progress",
+                card_payload={"task_id": res.task_id, "status": res.status,
+                              "steps": res.ledger.to_dicts(), "sources": res.sources},
+                offer=offer,
+            )
+        return IntentExecutionResult(
+            summary_text=res.answer,
+            card_tool_name="render_plan_progress",
+            card_payload={"task_id": res.task_id, "status": res.status,
+                          "steps": res.ledger.to_dicts(), "sources": res.sources},
+        )
+
+    async def run_agent_loop_for_chat(
+        self,
+        user_text: str,
+        run_id: str,
+        on_event: Any = None,
+        *,
+        via: str = "chat",
+    ) -> IntentExecutionResult:
+        from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
+
+        token = CancellationToken()
+        self._cancel_tokens[run_id] = token
+        try:
+            waiting_id = self._waiting_user_task_id
+            if waiting_id and waiting_id in self._agent_tasks:
+                state = self._agent_tasks.pop(waiting_id)
+                self._waiting_user_task_id = None
+                if user_text.strip().lower() in ("stop", "cancel", "停", "取消"):
+                    return IntentExecutionResult(
+                        summary_text="Stopped that task.",
+                        card_tool_name="render_plan_progress",
+                        card_payload={"task_id": state.task_id, "status": "cancelled",
+                                      "steps": state.ledger.to_dicts(), "sources": state.ledger.all_sources()},
+                    )
+                ctx = self._build_loop_context(state.owner_request, via=via)
+                res = await asyncio.to_thread(
+                    resume_agent_loop, state, ctx, user_reply=user_text,
+                    cancel_token=token, on_event=on_event,
+                )
+            else:
+                ctx = self._build_loop_context(user_text, via=via)
+                res = await asyncio.to_thread(
+                    run_agent_loop, user_text, ctx, cancel_token=token, on_event=on_event,
+                )
+            return self._loop_result_to_chat(res)
+        finally:
+            self._cancel_tokens.pop(run_id, None)
+
+    def _execute_agent_loop_step(self, task_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        from secretary.agent_loop.runner import resume_agent_loop
+
+        state = self._agent_tasks.pop(task_id, None)
+        if state is None or state.pending_approval is None:
+            return {"ok": False, "message": "That agent-loop step is no longer waiting for approval."}
+        p = state.pending_approval
+        if (int(arguments.get("step", -1)) != int(p["step"])
+                or str(arguments.get("tool", "")) != str(p["tool"])
+                or dict(arguments.get("args") or {}) != dict(p["args"])):
+            self._agent_tasks[task_id] = state
+            return {"ok": False, "message": "Approval arguments did not match the paused step."}
+        ctx = self._build_loop_context(state.owner_request, via="chat")
+        res = resume_agent_loop(state, ctx, approval_granted=True)
+        if res.status in ("waiting_approval", "waiting_user") and res.state is not None:
+            self._agent_tasks[res.task_id] = res.state
+            if res.status == "waiting_user":
+                self._waiting_user_task_id = res.task_id
+        return {
+            "ok": res.status in ("done", "waiting_approval", "waiting_user"),
+            "status": res.status,
+            "message": res.answer,
+            "steps": res.ledger.to_dicts(),
+            "sources": res.sources,
+        }
 
     # -- routing --
 
@@ -2056,8 +2215,8 @@ class UnifiedChatService:
                 outcome = execute_approved_action(surface, step.approval)
                 if outcome.status != "ok" and surface.signin_seen:
                     return {"ok": False, "message": (
-                        "PolyU 要你打密碼（之前嘅登入已經過期）。喺 Agent Chrome 自己登入，再叫我。" if zh else
-                        "PolyU asked for your password (the saved sign-in has ended). Sign in yourself in Agent "
+                        "學校登入頁要你打密碼（之前嘅登入已經過期）。喺 Agent Chrome 自己登入，再叫我。" if zh else
+                        "Your school's sign-in page asked for your password (the saved sign-in has ended). Sign in yourself in Agent "
                         "Chrome (Settings -> Agent Chrome -> Open to sign in), then ask me again.")}
                 if outcome.status != "ok":
                     msg = {"stale": "The page changed since you approved, so I did not press it.",
@@ -2122,20 +2281,23 @@ class UnifiedChatService:
         try:
             repo.ensure_default_sites(conn, now=self._now())
             enabled = [x for x in repo.list_sites(conn) if x.enabled]
+            codes = {c.casefold() for c in site_profiles.school_domains()}
+            my_hosts = [site_profiles.host_of(x.start_url) for x in enabled]
             for raw_name in candidates:
-                key = " ".join(raw_name.casefold().replace("polyu", " ").replace("my ", " ").split())
+                key = " ".join(w for w in raw_name.casefold().split() if w not in codes and w != "my")
                 site = next((x for x in enabled if x.name.casefold() in (key, raw_name.casefold())), None)
                 if site is not None:
                     break
-                portal = site_profiles.polyu_portal(raw_name)
+                portal, _options = site_profiles.find_portal(raw_name, hosts=my_hosts)
                 if portal is not None:
                     site = next((x for x in enabled if
                                  site_profiles.host_of(x.start_url) == site_profiles.host_of(portal["start_url"])), None)
                     if site is None:
+                        say = f"add my {portal['school']} {portal['label']}"
                         return GeneralHelpIntent(reply_language=lang, clarification_prompt=(
-                            f"{portal['label']} 未喺你嘅 Sites。講「add my PolyU {portal['label']}」，批准張卡，再叫我。"
+                            f"{portal['label']} 未喺你嘅 Sites。講「{say}」，批准張卡，再叫我。"
                             if lang == "zh-HK" else
-                            f"{portal['label']} is not in your Sites yet. Say \"add my PolyU {portal['label']}\", "
+                            f"{portal['label']} is not in your Sites yet. Say \"{say}\", "
                             "approve the card, then ask me again."))
                     break
         finally:
@@ -3540,6 +3702,8 @@ class UnifiedChatService:
         """Acts on the signed `target` id only; arguments add wording, never pick the item."""
         if action_type == "browser_step":  # its target is a pending step id, kept in memory
             return self._execute_browser_step(str(target), arguments)
+        if action_type == "agent_loop_step":  # its target is a paused agent-loop task id, kept in memory
+            return self._execute_agent_loop_step(str(target), arguments)
         if action_type == "forget_data":  # its target is "scope:key", not a bare id
             conn = connect(self.db_path)
             try:

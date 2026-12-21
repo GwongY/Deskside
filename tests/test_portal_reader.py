@@ -190,7 +190,10 @@ def test_read_only_page_surface_is_read_methods_only_and_cannot_be_changed():
     public = {n for n in dir(type(page)) if not n.startswith("_")}
     assert public <= set(PUBLIC_METHODS)
     assert set(PUBLIC_METHODS) == {"url", "title", "goto", "click_link", "content", "frames", "screenshot",
-                                   "fetch_file", "close", "signin_url", "blocked"}
+                                   "fetch_file", "close", "signin_url", "blocked",
+                                   # Outlook on the web (Dec 21): open one message row, only when the reader asks
+                                   # for it (open_rows=True), and a count of read POSTs (tests/test_outlook_web.py)
+                                   "open_row", "read_posts"}
     with pytest.raises(ReadOnlyViolation):
         page.fill = raw.fill
     with pytest.raises(ReadOnlyViolation):

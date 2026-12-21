@@ -99,3 +99,22 @@ def _no_live_agent_chrome(monkeypatch):
         return real_new_tab(cdp_url, target, transport=transport)
 
     monkeypatch.setattr(cdp, "open_new_tab", open_new_tab)
+
+
+# Two sites a student added (PolyU Canvas, then PolyU Blackboard). The app seeds no site for a new student any
+# more (no school is assumed, Dec 21); many older tests were written against these two, so they are seeded here
+# unless a test is marked real_default_sites (those check the app's own empty default).
+
+@pytest.fixture(autouse=True)
+def _student_sites(request, monkeypatch):
+    if request.node.get_closest_marker("real_default_sites") is None:
+        from secretary.collectors import sites
+        from secretary.collectors.sites import Site, SIGNIN_BY_SCHOOL
+
+        signin = SIGNIN_BY_SCHOOL["PolyU"]
+        monkeypatch.setattr(sites, "DEFAULT_SITES", (
+            Site(id=None, name="Canvas", start_url="https://canvas.polyu.edu.hk", kind="canvas",
+                 allowed_hosts=("canvas.polyu.edu.hk",), signin_hosts=signin),
+            Site(id=None, name="Blackboard", start_url="https://learn.polyu.edu.hk", kind="blackboard",
+                 allowed_hosts=("learn.polyu.edu.hk",), signin_hosts=signin)))
+    yield

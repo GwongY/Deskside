@@ -204,19 +204,39 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .pane:not(.on) { opacity: 0; visibility: hidden; transform: translateX(28px) scale(.985); transition: opacity .2s, transform .28s, visibility 0s .28s; }
 .sheet-head { display: none; }
 
-.chat-log { padding: 24px 26px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; scrollbar-width: none; }
+.chat-log { padding: 24px 22px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; scrollbar-width: none; }
 .chat-log > :first-child { margin-top: auto; }
-.msg-user { align-self: flex-end; max-width: 86%; padding: 12px 16px; border-radius: var(--r); background: var(--user-bg); box-shadow: inset 0 0 0 1px var(--user-rim); white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg-bot { line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg-bot.hello { color: var(--text2); }
-.msg-err { color: var(--danger); font-weight: 500; overflow-wrap: anywhere; }
-.card h3 { font-size: 20px; font-weight: 600; line-height: 1.3; margin-bottom: 4px; }
+.msg-user { align-self: flex-end; max-width: 86%; padding: 12px 16px; border-radius: var(--r); background: var(--user-bg); box-shadow: inset 0 0 0 1px var(--user-rim); white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.55; }
+/* AI replies: one soft bubble each, roomy lines, real paragraphs and lists (rich() below); words only break when one cannot fit */
+.msg-bot, .chat-log > .card { align-self: flex-start; max-width: 94%; padding: 14px 18px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line);
+  line-height: 1.65; letter-spacing: .005em; word-spacing: .04em; white-space: normal; overflow-wrap: break-word; }
+.chat-log > .card { width: 94%; }
+.msg-bot p { margin: 0 0 .75em; }
+.msg-bot p:last-child, .msg-bot ul:last-child, .msg-bot ol:last-child { margin-bottom: 0; }
+.msg-bot ul, .msg-bot ol { margin: .25em 0 .85em; padding-left: 1.35em; }
+.msg-bot li { margin: .35em 0; padding-left: .2em; }
+.msg-bot li::marker { color: var(--text2); }
+.msg-bot strong { font-weight: 650; }
+.msg-bot .rh { font-weight: 650; margin-top: .4em; }
+.msg-bot code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; padding: 1px 6px; border-radius: var(--r); background: var(--lens-tint); }
+.msg-bot > .btn { display: flex; margin-top: 12px; }
+.msg-bot.hello { color: var(--text2); background: none; box-shadow: none; padding: 4px 2px; }
+.msg-bot.notice-note { background: var(--notice-bg); box-shadow: none; color: var(--text); font-size: 17px; }
+.hello-title { color: var(--text); font-size: 20px; font-weight: 600; margin-bottom: 4px; }
+.chips { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 14px; }
+.chip { min-height: 44px; padding: 8px 16px; border: 0; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; font-size: 17px; text-align: left; cursor: pointer; }
+.chip:hover { filter: brightness(1.2); }
+.chip:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
+.msg-err { color: var(--danger); font-weight: 500; overflow-wrap: break-word; }
+.card h3 { font-size: 20px; font-weight: 600; line-height: 1.3; margin-bottom: 6px; }
 .items { margin-top: 2px; }
-.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+/* title left, date right; when space runs out the date drops under the title instead of squeezing it */
+.item { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 16px; padding: 10px 0; border-bottom: 1px solid var(--line); line-height: 1.45; }
 .item:last-child { border-bottom: 0; }
-.item > span:first-child { overflow-wrap: anywhere; }
-.item .q { grid-column: 1 / -1; font-size: 16px; color: var(--text2); overflow-wrap: anywhere; }
-.item .tag { grid-column: 1 / -1; justify-self: start; margin: 4px 0; }
+.item > span:first-child { flex: 1 1 12em; min-width: 0; overflow-wrap: break-word; }
+.item > span:nth-child(2) { flex: none; white-space: nowrap; }
+.item .q { flex-basis: 100%; font-size: 16px; color: var(--text2); overflow-wrap: break-word; }
+.item .tag { margin: 4px 0; }
 .item.bad > span:first-child { color: var(--danger); }
 .leaves { margin: 10px 0 0; padding: 12px 14px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); background: var(--field); }
 .leaves.out { box-shadow: inset 0 0 0 2px var(--warn, #b45309); }
@@ -347,6 +367,9 @@ html.frost .sec-nav { -webkit-backdrop-filter: none; backdrop-filter: none; back
 .sec-top { position: fixed; right: 20px; bottom: 20px; z-index: 5; font-size: 16px; padding: 8px 16px; min-height: 40px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg); color: inherit; cursor: pointer; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
 .sec-top[hidden] { display: none; }
 .sec:first-of-type { margin-top: 22px; }
+.set-intro { margin: 6px 0 0; max-width: 60ch; }
+.adv { margin-top: 40px; padding-top: 24px; border-top: 1px solid var(--line); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; scroll-margin-top: 20px; }
+#set-advanced { margin-top: 8px; }
 .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 8px; }
 .tscroll { overflow-x: auto; scrollbar-width: thin; }
 table.t { border-collapse: collapse; width: 100%; }
@@ -516,7 +539,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
       <div class="seg" id="switch" role="tablist" aria-label="Right pane">
         <span class="lens" aria-hidden="true"></span>
         <button type="button" role="tab" id="tab-ask" aria-selected="true" aria-controls="pane-ask" data-pane="ask">Ask<i class="dot"></i></button>
-        <button type="button" role="tab" id="tab-trust" aria-selected="false" aria-controls="pane-trust" data-pane="trust">Trust</button>
+        <button type="button" role="tab" id="tab-trust" aria-selected="false" aria-controls="pane-trust" data-pane="trust">Privacy</button>
       </div>
       <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span></div>
     </div>
@@ -529,7 +552,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
         <div class="date" id="h-date">&nbsp;</div>
         <p class="brief" id="h-brief" hidden></p>
         <p class="muted small" id="h-cleaned" hidden></p>
-        <div class="pd-btns"><button type="button" class="btn" id="collect-now">Collect now</button><span class="muted small" id="collect-msg" role="status" aria-live="polite"></span></div>
+        <div class="pd-btns"><button type="button" class="btn" id="collect-now" title="Reads new mail and your school sites now">Check for new updates</button><span class="muted small" id="collect-msg" role="status" aria-live="polite"></span></div>
         <div class="next">
           <div class="label">Next deadline</div>
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
@@ -548,7 +571,15 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
       <div class="sheet-head"><button type="button" class="btn icon" id="sheet-close" aria-label="Close panel"><span data-icon="x"></span></button></div>
       <div class="pane on" id="pane-ask" role="tabpanel" aria-labelledby="tab-ask">
         <div class="chat-log" id="chat-log" role="log" aria-live="polite" tabindex="0" aria-label="Conversation">
-          <div class="msg-bot hello" id="chat-hello">What would you like to know?</div>
+          <div class="msg-bot hello" id="chat-hello">
+            <div class="hello-title">Hi! Ask me about your classes and deadlines.</div>
+            <div>Type in English, 中文 or 廣東話. You can also tap one of these:</div>
+            <div class="chips">
+              <button type="button" class="chip" data-ask="What's due this week?">What's due this week?</button>
+              <button type="button" class="chip" data-ask="Make me a study plan">Make me a study plan</button>
+              <button type="button" class="chip" data-ask="What can you do?">What can you do?</button>
+            </div>
+          </div>
         </div>
         <form class="composer" id="chat-form" autocomplete="off">
           <button type="button" class="btn icon" id="chat-attach" aria-label="Attach a PDF form to fill in"><span data-icon="paperclip"></span></button>
@@ -648,7 +679,7 @@ button.tl-blk:focus-visible, button.tl-blk[aria-pressed="true"] { outline: 3px s
   </main>
 </div>
 
-<button type="button" class="btn" id="sheetbar" aria-controls="side" aria-expanded="false"><span>Ask or check trust</span><span data-icon="arrow-up"></span></button>
+<button type="button" class="btn" id="sheetbar" aria-controls="side" aria-expanded="false"><span>Ask a question</span><span data-icon="arrow-up"></span></button>
 
 <script>
 (function () {
@@ -1341,7 +1372,7 @@ var homeTimer = 0;
     }).catch(function () { b.disabled = false; });
   }
   b.onclick = function () {
-    b.disabled = true; m.textContent = 'Collecting...';
+    b.disabled = true; m.textContent = 'Checking your mail and school sites...';
     sendJSON('POST', '/api/collect', {}).then(function (x) { m.textContent = x.message || ''; if (x.httpOk) poll(); else b.disabled = false; });
   };
 })();
@@ -1359,6 +1390,41 @@ var threadId = 'thread_' + Math.random().toString(36).slice(2, 10);
 function add(node) {
   var hello = $('chat-hello'); if (hello) hello.remove();
   log.appendChild(node); log.scrollTop = log.scrollHeight; return node;
+}
+/* AI replies arrive as plain text, often with light markdown (**bold**, "- " bullets, "1. " steps, "# " headings).
+   Shown raw, the stars and dashes made replies hard to read. rich() rebuilds them as paragraphs and lists
+   using only createElement + textContent: the model's text never becomes HTML. */
+function richInline(parent, text) {
+  var re = /\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|`([^`\n]+?)`/g, last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    parent.appendChild(el(m[3] !== undefined ? 'code' : 'strong', null, m[1] || m[2] || m[3]));
+    last = re.lastIndex;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+function rich(node, text) {
+  clear(node);
+  var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n'), para = null, lst = null;
+  function endPara() { para = null; }
+  function endList() { lst = null; }
+  lines.forEach(function (raw) {
+    var line = raw.replace(/\s+$/, ''), m;
+    if (!line.trim()) { endPara(); endList(); return; }
+    if ((m = /^\s*(?:[-*\u2022\u00b7]|\d{1,3}[.)])\s+(.*)$/.exec(line))) {
+      var ordered = /^\s*\d/.test(line), tag = ordered ? 'ol' : 'ul';
+      if (!lst || lst.tagName.toLowerCase() !== tag) {
+        lst = node.appendChild(el(tag));
+        if (ordered) { var n = parseInt(line, 10); if (n > 1) lst.start = n; }
+      }
+      endPara(); richInline(lst.appendChild(el('li')), m[1]); return;
+    }
+    if ((m = /^\s*#{1,4}\s+(.*)$/.exec(line))) { endPara(); endList(); richInline(node.appendChild(el('p', 'rh')), m[1]); return; }
+    if (lst && /^\s{2,}\S/.test(raw)) { var li = lst.lastChild; li.appendChild(el('br')); richInline(li, line.trim()); return; }  // a wrapped list line
+    endList();
+    if (para) para.appendChild(el('br')); else para = node.appendChild(el('p'));
+    richInline(para, line);
+  });
 }
 function card(title) { var c = el('div', 'card seq'); if (title) c.appendChild(el('h3', null, title)); return c; }
 function list(parent, rows, line) {
@@ -1681,7 +1747,10 @@ function loadSetupChecklist(host) {
   var s = sec(host, 'Setup checklist'), body = el('div'); s.appendChild(body);
   getJSON('/api/setup-status').then(function (d) {
     var cs = d.checks || []; if (!cs.length) { empty(body, 'No checks to show.'); return; }
-    var w = el('div', 'items');
+    // a summary first; only what needs you is listed, the ready ones wait behind "Show all"
+    var ready = cs.filter(function (c) { return c.state === 'ok'; }).length;
+    body.appendChild(el('div', 'muted', ready === cs.length ? 'Everything is set up.' : ready + ' of ' + cs.length + ' ready. These need a look:'));
+    var w = el('div', 'items'), hiddenOk = [];
     cs.forEach(function (c) {
       var row = el('div', 'pl-item'), st = c.state === 'ok' || c.state === 'warn' ? c.state : 'off';
       row.appendChild(el('div', 't', c.label));
@@ -1690,9 +1759,15 @@ function loadSetupChecklist(host) {
       row.appendChild(tg);
       if (c.detail) row.appendChild(el('div', 'sub', c.detail));
       if (c.fix) row.appendChild(el('div', 'warnline', 'To fix: ' + c.fix));
+      if (st === 'ok') { row.hidden = true; hiddenOk.push(row); }
       w.appendChild(row);
     });
     body.appendChild(w);
+    if (hiddenOk.length && hiddenOk.length < cs.length) {
+      var all = btn('Show all ' + cs.length + ' checks');
+      all.onclick = function () { hiddenOk.forEach(function (r) { r.hidden = false; }); all.remove(); };
+      body.appendChild(all);
+    } else if (hiddenOk.length) hiddenOk.forEach(function (r) { r.hidden = false; });
   }).catch(function (e) { loadError(body, e); });
 }
 
@@ -1897,6 +1972,25 @@ var RENDER = {
     r.appendChild(el('div', 'detail', d.safe_t2_alternative));
     return r;
   },
+  render_plan_progress: function (d) {
+    var steps = Array.isArray(d && d.steps) ? d.steps : [];
+    var label = 'Plan progress' + (d && d.status ? ' · ' + cap(String(d.status).replace(/_/g, ' ')) : '');
+    var c = card(label);
+    if (!steps.length) {
+      c.appendChild(el('div', 'muted small', 'No tool steps ran.'));
+    } else {
+      list(c, steps, function (s) {
+        var row = item('Step ' + (s.step || '') + ': ' + (s.tool || ''), '', s.observation || '');
+        var cls = s.status === 'ok' ? 'ok' : (s.status === 'blocked' || s.status === 'error' ? 'danger' : 'quiet');
+        row.replaceChild(el('span', 'tag ' + cls, s.status || ''), row.children[1]);
+        return row;
+      });
+    }
+    if (d && Array.isArray(d.sources) && d.sources.length) {
+      c.appendChild(el('div', 'muted small', 'Sources: ' + d.sources.join(', ')));
+    }
+    return c;
+  },
   render_t2_approval_card: function (d) { return approvalCard(d); }
 };
 function genericCard(name, d) {
@@ -2012,8 +2106,24 @@ function showResult(wrap, r, skipMessage) {
 }
 function handle(ev, st) {
   switch (ev.type) {
-    case 'TEXT_MESSAGE_START': st.text[ev.messageId] = add(el('div', 'msg-bot seq', '')); break;
-    case 'TEXT_MESSAGE_CONTENT': if (st.text[ev.messageId]) st.text[ev.messageId].textContent += ev.delta; break;
+    case 'STEP_STARTED':
+      if (st.liveSteps && ev.stepName && ev.stepName.indexOf('step_') === 0) {
+        var sl = el('div', 'muted small', 'Running ' + ev.stepName.replace(/_/g, ' ') + '…');
+        sl.dataset.step = ev.stepName;
+        st.liveSteps.appendChild(sl);
+        log.scrollTop = log.scrollHeight;
+      }
+      break;
+    case 'STEP_FINISHED':
+      if (st.liveSteps && ev.stepName) {
+        var doneEl = st.liveSteps.querySelector('[data-step="' + String(ev.stepName).replace(/"/g, '') + '"]');
+        if (doneEl) doneEl.textContent = 'Done: ' + ev.stepName.replace(/_/g, ' ');
+      }
+      break;
+    case 'TEXT_MESSAGE_START': st.text[ev.messageId] = add(el('div', 'msg-bot seq', '')); st.text[ev.messageId]._raw = ''; break;
+    case 'TEXT_MESSAGE_CONTENT':
+      var tn = st.text[ev.messageId]; if (!tn) break;
+      tn._raw += ev.delta; rich(tn, tn._raw); log.scrollTop = log.scrollHeight; break;
     case 'TOOL_CALL_START': st.tools[ev.toolCallId] = {name: ev.toolCallName, args: ''}; break;
     case 'TOOL_CALL_ARGS': if (st.tools[ev.toolCallId]) st.tools[ev.toolCallId].args += ev.delta; break;
     case 'TOOL_CALL_END':
@@ -2034,12 +2144,13 @@ function modelNote() {  // once per offline spell: say plainly that answers use 
     if (d.up && !d.crashed) { modelNoted = false; return; }
     if (modelNoted) return;
     modelNoted = true;
-    var n = el('div', 'msg-bot hello seq', d.crashed ? ('The local model stopped' + (d.crash_reason ? ': ' + d.crash_reason : '') + '. Until it runs again I understand you by keywords only. ') : d.loading ? 'The local model is still loading, so for now I understand you by keywords only.' : 'The local model is offline, so I understand you by keywords only. ');
+    // plain words: the student does not need to know what a "local model" is, only that answers are simpler for now
+    var n = el('div', 'msg-bot notice-note seq', d.crashed ? ('The AI helper stopped' + (d.crash_reason ? ' (' + d.crash_reason + ')' : '') + '. Until it runs again I understand you by keywords only, so short questions work best.') : d.loading ? 'The AI helper is still starting, so for now I understand you by keywords only.' : 'The AI helper is turned off, so I understand you by keywords only. Short questions like \u201cwhat\u2019s due this week\u201d still work.');
     if (d.crashed && d.can_restart) {
       var r = btn('Restart the model', 'primary');
       r.onclick = function () { r.disabled = true; sendJSON('POST', '/api/model-server/restart', {}).then(function (x) { n.appendChild(el('div', 'muted small', x.message || '')); modelNoted = false; }); };
       n.appendChild(r);
-    } else if (!d.loading) { var b = btn(d.crashed ? 'Open Settings, Model' : 'Start it in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
+    } else if (!d.loading) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
     add(n);
   }).catch(function () {});
 }
@@ -2052,13 +2163,27 @@ function ask(text) {
   var thinking = add(typingEl());
   S.chatBusy = true; updateEnergy();
   var runId = 'run_' + Math.random().toString(36).slice(2, 10);
+  var liveWrap = el('div', 'msg-bot seq');
+  var liveSteps = el('div', '');
+  var stopBtn = btn('Stop', 'small');
+  stopBtn.onclick = function () {
+    stopBtn.disabled = true;
+    stopBtn.textContent = 'Stopping…';
+    fetch('/api/agent-loop/stop', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({run_id: runId})
+    }).catch(function () {});
+  };
+  liveWrap.appendChild(liveSteps);
+  liveWrap.appendChild(stopBtn);
+  var liveShown = false;
   fetch('/api/ag-ui', {
     method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
     body: JSON.stringify({threadId: threadId, runId: runId, state: {}, tools: [], context: [], forwardedProps: {},
                           messages: [{id: 'u_' + runId, role: 'user', content: text}]})
   }).then(function (r) {
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}}, first = true;
+    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}, liveSteps: liveSteps}, first = true;
     function pump() {
       return reader.read().then(function (res) {
         if (res.done) return;
@@ -2069,7 +2194,13 @@ function ask(text) {
                           .map(function (l) { return l.slice(5).trim(); }).join('\n');
           if (!data) return;
           if (first) { thinking.remove(); first = false; }
-          try { handle(JSON.parse(data), st); } catch (e) { /* skip a malformed frame */ }
+          try {
+            var parsedEv = JSON.parse(data);
+            if (!liveShown && parsedEv.type === 'STEP_STARTED' && parsedEv.stepName && parsedEv.stepName.indexOf('step_') === 0) {
+              add(liveWrap); liveShown = true;
+            }
+            handle(parsedEv, st);
+          } catch (e) { /* skip a malformed frame */ }
         });
         return pump();
       });
@@ -2077,9 +2208,10 @@ function ask(text) {
     return pump();
   }).catch(function (e) {
     thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
-  }).then(function () { if (thinking.parentNode) thinking.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
+  }).then(function () { if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
+log.addEventListener('click', function (e) { var c = e.target.closest('.chip[data-ask]'); if (c) ask(c.dataset.ask); });
 
 /* ---------------------------------------------------------------- fill a PDF form: upload, one approval card, download */
 var attachBtn = $('chat-attach'), fileInput = $('chat-file'), askPane = $('pane-ask');
@@ -2506,6 +2638,13 @@ function table(cols, rows, parent) {
   });
   w.appendChild(t); parent.appendChild(w);
 }
+/* A "Show more" button with a hidden box under it: the box is returned so sections can go into it. */
+function moreBlock(host, showText, hideText, hint) {
+  var wrap = el('div', 'adv'), b = el('button', 'btn adv-toggle', showText), h = el('div', 'muted small', hint), box = el('div');
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); box.hidden = true;
+  b.onclick = function () { var on = box.hidden; box.hidden = !on; b.textContent = on ? hideText : showText; b.setAttribute('aria-expanded', String(on)); h.hidden = on; };
+  wrap.appendChild(b); wrap.appendChild(h); host.appendChild(wrap); host.appendChild(box); return box;
+}
 function empty(parent, text) { parent.appendChild(el('div', 'empty', text)); }
 function loadError(parent, e) { empty(parent, 'This part could not be loaded (' + (e && e.message ? e.message : 'error') + ').'); }
 
@@ -2619,12 +2758,24 @@ function loadVault() {
   getJSON('/api/finance').then(function (d) {
     if (d.label) finBody.appendChild(el('div', 'muted small', d.label));
     if (!d.configured) { empty(finBody, 'The finance vault is not set up on this PC.' + (d.reason ? ' ' + d.reason : '')); return; }
-    kvl(d.summary || {}, finBody);
-    if (d.vault) kvl(d.vault, finBody);
+    // plain words up front; the raw summary and vault fields go under "Show technical details"
+    var sm = d.summary || {}, bills = sm.bills_due_7d || {}, an = sm.anomalies || {}, plain = {};
+    if (sm.month) plain['Month'] = sm.month;
+    if (sm.total_spend_hkd !== undefined) plain['Spent so far'] = 'HK$' + sm.total_spend_hkd;
+    if (bills.count !== undefined) plain['Bills due in the next 7 days'] = bills.count + (bills.next_due_date ? ' (next on ' + bills.next_due_date + ')' : '');
+    if (an.total !== undefined) plain['Unusual payments'] = an.total;
+    plain['Last updated'] = sm.last_ingest_at ? fmtWhen(sm.last_ingest_at) : 'Not yet';
+    kvl(plain, finBody);
+    var raw = el('div'); kvl(sm, raw); if (d.vault) kvl(d.vault, raw);
+    finTech.appendChild(sec(el('div'), 'Finance details')).appendChild(raw);
   }).catch(function (e) { loadError(finBody, e); });
+  var finTech = el('div');
 
   loadMailWarnings(host);
 
+  var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
+  var tech = moreBlock(host, 'Show technical details', 'Hide technical details', 'Messages held as suspicious, and developer info.');
+  host = tech; host.appendChild(finTech);
   var qs = sec(host, 'Quarantined', null), qBody = el('div'); qs.appendChild(qBody);
   getJSON('/api/quarantine').then(function (d) {
     qs.querySelector('.sec-head').appendChild(el('span', 'tag ' + (d.items.length ? 'danger' : 'ok'), d.items.length ? plural(d.items.length, 'held as data', 'held as data') : 'None held'));
@@ -2633,7 +2784,6 @@ function loadVault() {
     table([['Id', 'id'], ['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Created', 'created_at', function (v) { return v ? fmtWhen(v) : ''; }]], d.items, qBody);
   }).catch(function (e) { loadError(qBody, e); });
 
-  var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
   var inp = el('input', 'field search'); inp.type = 'search'; inp.placeholder = 'Search your notes on this PC'; inp.setAttribute('aria-label', 'Search notes');
   var out = el('div'); nBody.appendChild(inp); nBody.appendChild(out);
   getJSON('/api/memory').then(function (d) { if (!d.indexed_notes) out.appendChild(el('div', 'muted', 'No notes are indexed yet.')); else out.appendChild(el('div', 'muted small', plural(d.indexed_notes, 'note', 'notes') + ' indexed.')); }).catch(function () {});
@@ -2944,6 +3094,7 @@ function openSettingsSection(title) {  // jump to one Settings section by its he
   (function look() {
     var host = $('p-settings'), hit = null;
     if (host) Array.prototype.forEach.call(host.querySelectorAll('.sec h2'), function (h) { if (!hit && h.textContent === title) hit = h.parentNode.parentNode; });
+    if (!hit && tries === 2 && !settingsAdvancedOpen) openAdvancedSettings();  // not among the basics: it lives under Advanced
     if (hit) { hit.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = hit.querySelector('button, input, select'); if (f) f.focus({preventScroll: true}); return; }
     if (++tries < 20) setTimeout(look, 150);
   })();
@@ -3043,13 +3194,13 @@ function loadAgentChrome(host) {
   body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
   settingPathRow(body, 'chrome_path', 'Chrome program (only if Chrome is not found)', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'chrome program');
-  /* PolyU's Login button when your PolyU session is already open: pressed by the agent, or a card each time */
+  /* Your school's Login button when your school sign-in is already open: pressed by the agent, or a card each time */
   var sso = el('div'); body.appendChild(sso);
   settingValues().then(function (v) {
     var on = String((v.polyu_sso_auto || {}).raw || 'true').toLowerCase() !== 'false';
     var r = el('div', 'crow');
-    r.appendChild(el('span', null, 'Resume my PolyU sign-in automatically: ' + (on ? 'On. When a PolyU page shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing PolyU\u2019s Login.')));
-    var b = btn(on ? 'Turn off' : 'Turn on'); b.onclick = function () { openAsk('set resume my polyu sign-in automatically to ' + (on ? 'off' : 'on')); };
+    r.appendChild(el('span', null, 'Resume my school sign-in automatically: ' + (on ? 'On. When a school page shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing your school\u2019s Login.')));
+    var b = btn(on ? 'Turn off' : 'Turn on'); b.onclick = function () { openAsk('set resume my school sign-in automatically to ' + (on ? 'off' : 'on')); };
     var bw = el('div', 'pd-btns'); bw.appendChild(b); r.appendChild(bw); sso.appendChild(r);
     sso.appendChild(el('div', 'muted small', 'A page that asks for your password or a code always stops; you sign in yourself. Each press is in the activity log.'));
   }).catch(function () {});
@@ -3090,16 +3241,51 @@ function loadAgentChrome(host) {
 }
 
 /* Email sending (default off) and the notes folder: shown with buttons; a card in Ask saves the change. */
-/* The Gmail that PolyU Outlook forwards to: address and app password, pasted here once (never in chat).
+/* The Gmail your school Outlook forwards to: address and app password, pasted here once (never in chat).
    The page shows the address and whether a password is saved, never the password. */
+function loadOutlookWeb(host) {
+  /* the first choice: Outlook on the web, read in Agent Chrome where the student signs in themselves */
+  var box = el('div'), msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  box.appendChild(el('p', 'set-intro', 'Read your school email straight from Outlook. It works with any school or work Outlook, and with outlook.com. I open Outlook in Agent Chrome, where you sign in yourself, and I only read: nothing is sent, deleted, moved or marked read.'));
+  var state = el('div'), btns = el('div', 'pd-btns'); box.appendChild(state); box.appendChild(btns); box.appendChild(msg); host.appendChild(box);
+  function render() {
+    clear(btns);
+    getJSON('/api/sites').then(function (d) {
+      var mine = (d.sites || []).filter(function (x) { return x.kind === 'outlook'; })[0];
+      if (!mine) {
+        state.textContent = 'Outlook is not added yet.';
+        var add = btn('Use Outlook', 'primary');
+        add.onclick = function () {
+          add.disabled = true; msg.textContent = 'Adding Outlook...';
+          sendJSON('POST', '/api/sites', {preset: 'Outlook'}).then(function (x) { msg.textContent = (x.message || 'Outlook added.') + ' Now sign in once in Agent Chrome.'; render(); })
+            .catch(function (e) { msg.textContent = 'Not added: ' + e.message; add.disabled = false; });
+        };
+        btns.appendChild(add);
+        return;
+      }
+      state.textContent = mine.enabled ? (mine.last_status === 'signed_out' ? 'Outlook is added, but you need to sign in again in Agent Chrome.' : 'Outlook is added. I read it each time I check for updates.') : 'Outlook is added but turned off (Advanced settings, Sites).';
+      var open = btn('Open Outlook to sign in');
+      open.onclick = function () {
+        open.disabled = true;
+        sendJSON('POST', '/api/agent-chrome/open-site', {name: mine.name}).then(function (y) { msg.textContent = y.message || ''; open.disabled = false; })
+          .catch(function (e) { msg.textContent = e.message; open.disabled = false; });
+      };
+      btns.appendChild(open);
+    }).catch(function () { state.textContent = 'Could not read your sites.'; });
+  }
+  render();
+}
+
 function loadMailAccount(host) {
-  var s = sec(host, 'Mail account'), body = el('div'); s.appendChild(body);
+  var s = sec(host, 'Mail account'), body;
+  loadOutlookWeb(s);
+  body = moreBlock(s, 'Or read through Gmail forwarding', 'Hide Gmail forwarding', 'Only if you already forward your school mail to a Gmail.');
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  body.appendChild(el('div', 'muted small', 'Your PolyU Outlook forwards mail to a Gmail; I read that Gmail read-only (nothing is marked read, moved or deleted). The only change I ever make is archiving a mail you approve on a card.'));
+  body.appendChild(el('div', 'muted small', 'Your school email forwards a copy of each mail to a Gmail, and I read that Gmail. I only read: nothing is marked read, moved or deleted, except a mail you approve archiving on a card.'));
   /* first-time guide: how to get the app password, step by step (the Google page opens in this browser) */
   var guide = el('details'), sum = el('summary', null, 'How to set it up (5 steps)'); guide.appendChild(sum);
   var ol = el('ol'), guideLink = null;  /* its address comes from the app (this page holds no web address) */
-  [['In PolyU Outlook: Settings, Mail, Forwarding: forward your mail to your Gmail and keep a copy.'],
+  [['In your school Outlook: Settings, Mail, Forwarding: forward your mail to your Gmail and keep a copy.'],
    ['In your Google Account, turn on 2-Step Verification (Security). Google only makes app passwords after that.'],
    ['Open Google\u2019s App passwords page: ', true, 'myaccount.google.com/apppasswords'],
    ['Name it Campus Secretary and press Create. Google shows 16 letters in four groups.'],
@@ -3162,6 +3348,7 @@ function loadMailAccount(host) {
       clear(line);
       var row = el('div', 'crow'), p = d.password || {};
       row.appendChild(el('span', null, d.configured ? ('Reading ' + d.address) : (d.address ? (d.address + ': app password needed') : 'No mail account yet')));
+      if ((d.configured || d.address) && body.hidden) body.previousSibling.firstChild.click();  /* already used: show it */
       row.appendChild(el('span', 'tag ' + (d.configured ? 'ok' : 'notice'), d.configured ? (p.protection === 'windows' ? 'Sealed with Windows' : p.protection === 'env' ? 'From .env' : 'Saved') : 'Not set up'));
       line.appendChild(row);
       if (guideLink && d.guide_url) guideLink.href = d.guide_url;
@@ -3892,6 +4079,7 @@ function loadSites(host) {
   function refresh() {
     getJSON('/api/sites').then(function (d) {
       clear(list); (d.sites || []).forEach(function (x) { list.appendChild(siteRow(x)); });
+      if (!(d.sites || []).length) empty(list, 'No school sites yet. Pick your school\u2019s site from the list below, or say \u201cadd my HKU Moodle\u201d in chat.');
       if (!preset.options.length) {
         var o = el('option', null, 'No preset (type the URL)'); o.value = ''; preset.appendChild(o);
         (d.presets || []).forEach(function (p) { var op = el('option', null, p.label + ' (' + p.start_url.split('//').pop() + ')'); op.value = p.code; preset.appendChild(op); });
@@ -3969,8 +4157,51 @@ function loadGrades(host) {
   }
 }
 
+/* The AI helper in plain words: is it on, and one button to turn it on or off. File paths, experts and the
+   screen-reading helper stay in Advanced settings, Model. */
+function loadAiHelper(host) {
+  var s = sec(host, 'AI helper'), body = el('div'); s.appendChild(body);
+  var line = el('div', 'crow'), text = el('span'), tg = el('span', 'tag quiet', '...');
+  line.appendChild(text); line.appendChild(tg); body.appendChild(line);
+  var note = el('div', 'muted small'), btns = el('div', 'pd-btns'), go = btn('Turn on', 'primary'), off = btn('Turn off');
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  btns.appendChild(go); btns.appendChild(off); body.appendChild(note); body.appendChild(btns); body.appendChild(status);
+  var timer = null;
+  function render() {
+    getJSON('/api/model-server').then(function (d) {
+      var on = d.up && !d.crashed;
+      text.textContent = on ? 'On. It reads your mail and answers your questions, all on this PC.'
+        : d.loading ? 'Starting... this can take a minute.'
+        : d.crashed ? 'It stopped unexpectedly.'
+        : 'Off. The app still works, but answers are simpler.';
+      tg.className = 'tag ' + (on ? 'ok' : d.loading || d.crashed ? 'notice' : 'quiet');
+      tg.textContent = on ? 'On' : d.loading ? 'Starting' : d.crashed ? 'Stopped' : 'Off';
+      var canStart = d.crashed ? d.can_restart : d.can_start_base;
+      go.textContent = d.crashed ? 'Restart' : 'Turn on';
+      go.hidden = on || d.loading || !canStart; go.disabled = false;
+      off.hidden = !d.started_here || (!on && !d.loading);
+      note.textContent = !on && !d.loading && !canStart ? 'It is not set up on this PC yet. Whoever installed the app can set it up under Advanced settings, Model.' : '';
+      if (d.loading || (d.started_here && !d.up && !d.crashed)) { clearTimeout(timer); timer = setTimeout(render, 3000); }
+    }).catch(function (e) { text.textContent = ''; loadError(body, e); });
+  }
+  go.onclick = function () {
+    go.disabled = true; status.textContent = 'Turning on...';
+    var crashed = go.textContent === 'Restart';
+    sendJSON('POST', crashed ? '/api/model-server/restart' : '/api/model-server/start', crashed ? {} : {experts: false}).then(function (x) { status.textContent = x.message || ''; render(); });
+  };
+  off.onclick = function () { off.disabled = true; status.textContent = 'Turning off...'; sendJSON('POST', '/api/model-server/stop', {}).then(function (x) { status.textContent = x.message || ''; off.disabled = false; render(); }); };
+  render();
+}
+
+/* Settings shows only what a student needs; everything else loads under one "Show advanced settings" button
+   (the full list with its jump bar is unchanged there). */
+var settingsAdvancedOpen = false, openAdvancedSettings = function () {};
 function loadSettings() {
   var host = $('p-settings'); clear(host);
+  host.appendChild(el('p', 'muted set-intro', 'Just the basics. Most people never need anything else; the rest is under Advanced settings at the bottom.'));
+  loadAiHelper(host);
+  loadSetupChecklist(host);
+  loadMailAccount(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
   crow.appendChild(el('span', null, 'Moving water behind the panels'));
   var seg = el('div', 'seg'); seg.id = 'motion-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Moving background');
@@ -3990,7 +4221,24 @@ function loadSettings() {
   crow.appendChild(seg); bg.appendChild(crow);
   if (!Water.ok) bg.appendChild(el('div', 'muted small', 'This window cannot draw the moving background, so a still one is used.'));
 
-  loadSetupChecklist(host); loadModelServer(host); loadAgentChrome(host); loadMailAccount(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
+  var advWrap = el('div', 'adv'), advBtn = el('button', 'btn adv-toggle'); advBtn.type = 'button';
+  advBtn.setAttribute('aria-expanded', 'false'); advBtn.setAttribute('aria-controls', 'set-advanced');
+  var advHint = el('div', 'muted small', 'Model files, Chrome, school sites, Discord, your data, privacy checks and more.');
+  var advHost = el('div'); advHost.id = 'set-advanced'; advHost.hidden = true;
+  advWrap.appendChild(advBtn); advWrap.appendChild(advHint); host.appendChild(advWrap); host.appendChild(advHost);
+  function showAdv(on) {
+    settingsAdvancedOpen = on; advHost.hidden = !on;
+    advBtn.textContent = on ? 'Hide advanced settings' : 'Show advanced settings';
+    advBtn.setAttribute('aria-expanded', String(on)); advHint.hidden = on;
+    if (on && !advHost.childNodes.length) loadAdvancedSettings(advHost);
+  }
+  advBtn.onclick = function () { showAdv(!settingsAdvancedOpen); if (settingsAdvancedOpen) advBtn.scrollIntoView({behavior: 'smooth', block: 'start'}); };
+  openAdvancedSettings = function () { showAdv(true); };
+  showAdv(settingsAdvancedOpen);
+}
+
+function loadAdvancedSettings(host) {
+  loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMemory(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   setTimeout(function () { settingsNav(host); }, 0);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);

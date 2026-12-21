@@ -130,7 +130,7 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
          "sends": "This PC fetches the page you approved. That site sees your IP address and the URL, nothing else."},
         {"key": "chrome", "title": "Chrome collectors", "on": bool(settings.chrome_cdp_url),
          "state": "on" if settings.chrome_cdp_url else "off",
-         "sends": ("The agent's own Chrome profile talks to PolyU, Blackboard and Canvas itself. "
+         "sends": ("The agent's own Chrome profile talks to your school's sites (such as Blackboard and Canvas) itself. "
                    "The Python app only talks to Chrome on 127.0.0.1.")},
         {"key": "files", "title": "Calendar, PDF and export files", "on": True, "state": "files on this PC",
          "sends": "They are saved to this PC. They leave only if you upload or import them somewhere."},

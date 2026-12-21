@@ -48,8 +48,17 @@ def test_polyu_portals_by_name():
     assert detect_admin_request("add my eStudent").preset == "PolyU-eStudent"
     p = site_profiles.preset("PolyU-eStudent")
     assert p["start_url"] == "https://www38.polyu.edu.hk/eStudent/" and "adfs.polyu.edu.hk" in p["signin_hosts"]
-    unknown = detect_admin_request("add my Moodle")
+    # general for any school (Dec 21): a named school's learning site is known; with several schools and none
+    # named, it asks which one instead of assuming PolyU
+    assert detect_admin_request("add my HKU Moodle").preset == "HKU"
+    assert detect_admin_request("add my CityU Canvas").preset == "CityU"
+    which = detect_admin_request("add my Moodle")
+    assert isinstance(which, GeneralHelpIntent) and "Which school" in which.clarification_prompt
+    assert "PolyU" not in which.clarification_prompt
+    unknown = detect_admin_request("add my library portal")
     assert isinstance(unknown, GeneralHelpIntent) and "add this tab as" in unknown.clarification_prompt
+    assert site_profiles.find_portal("canvas", hosts=["canvas.cityu.edu.hk"])[0]["school"] == "CityU"
+    assert site_profiles.find_portal("canvas")[0] is None and len(site_profiles.find_portal("canvas")[1]) == 3
     assert detect_admin_request("add this tab as eStudent").preset == TAB_PRESET
 
 
