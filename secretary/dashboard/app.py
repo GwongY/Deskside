@@ -389,7 +389,30 @@ def create_dashboard_app(
                 except Exception:  # noqa: BLE001 - a ledger problem must not stop the dashboard
                     pass
 
+        async def watch_loop() -> None:
+            """Watches run here only while the Discord bot is off (the bot runs them and sends the message)."""
+            from secretary import watch as watch_mod
+            from secretary.bot import process as bot_process
+
+            def work() -> None:
+                if bot_process.status(settings)["running"]:
+                    return
+                conn = connect(db_path)
+                try:
+                    if not repo.is_paused(conn):
+                        watch_mod.run_due(conn, chat_service.watch_read, now=_now())
+                finally:
+                    conn.close()
+
+            while True:
+                await asyncio.sleep(300)
+                try:
+                    await asyncio.to_thread(work)
+                except Exception:  # noqa: BLE001 - a watch problem must not stop the dashboard
+                    pass
+
         flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
+        watcher = None if sandbox_public else asyncio.create_task(watch_loop())
         try:
             yield
         finally:
@@ -397,6 +420,8 @@ def create_dashboard_app(
                 task.cancel()
             if flusher is not None:
                 flusher.cancel()
+            if watcher is not None:
+                watcher.cancel()
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)

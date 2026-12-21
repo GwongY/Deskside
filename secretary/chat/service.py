@@ -17,7 +17,7 @@ import re
 import secrets
 import sqlite3
 from dataclasses import dataclass, replace as dc_replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -47,6 +47,14 @@ from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.chat.intents import (
+    AddReminderIntent,
+    MailAccuracyIntent,
+    WatchListIntent,
+    WatchSiteIntent,
+    detect_watch_list,
+    detect_watch_request,
+    detect_mail_accuracy_request,
+    detect_reminder_request,
     ArchiveMailIntent,
     detect_archive_request,
     AgentStatusIntent,
@@ -1180,6 +1188,100 @@ def _portal_model_note(answer: str, suspicious: int) -> str:
     return _NOTE_URL_RE.sub("", answer).strip()[:300]
 
 
+_IN_N_RE = re.compile(r"\bin\s+(\d{1,3}|a|an|one|two|three)\s+(day|week|month)s?\b", re.I)
+_ZH_MD_RE = re.compile(r"(\d{1,2})月(\d{1,2})[日號]")
+
+
+from secretary.domain import ItemRow  # noqa: E402 - the owner's reminders are stored as items
+from secretary import watch as watch_mod  # noqa: E402
+
+
+def reminder_due(when_text: str, *, now: datetime, tz: Any) -> tuple[datetime | None, bool]:
+    """The day (and time, when stated) of an owner's reminder. A day without a year that has passed this year is
+    next year's. None when no day can be read; never a guess."""
+    from secretary.pipeline.deadlines import resolve_relative_date
+    from secretary.pipeline.extract import _extract_clock_time, parse_due
+
+    v = re.sub(r"^\s*(?:on|by|at|before)\s+", "", when_text or "", flags=re.I).strip(" .,")
+    today = now.astimezone(tz).date()
+    clock = _extract_clock_time(v)
+    day = None
+    m = _IN_N_RE.search(v)
+    if m:
+        n = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3}.get(m.group(1).lower())
+        n = n if n is not None else int(m.group(1))
+        unit = m.group(2).lower()
+        day = today + timedelta(days=n * (7 if unit == "week" else 30 if unit == "month" else 1))
+    z = _ZH_MD_RE.search(v)
+    if day is None and z:
+        try:
+            day = date(today.year, int(z.group(1)), int(z.group(2)))
+        except ValueError:
+            return None, False
+        if day < today:
+            day = day.replace(year=today.year + 1)
+    if day is None:
+        day = resolve_relative_date(v, today, skip_if_explicit=True)
+    if day is None:
+        if not re.search(r"\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec", v, re.I):
+            return None, False
+        dt, known = parse_due(v, tz=tz, reference=now, evidence=v, source_text=v)
+        if dt is None:
+            return None, False
+        if dt.date() < today and not re.search(r"\b\d{4}\b", v):
+            try:
+                dt = dt.replace(year=dt.year + 1)
+            except ValueError:
+                return None, False
+        return dt, known
+    if clock is not None:
+        return datetime(day.year, day.month, day.day, clock[0], clock[1], tzinfo=tz), True
+    return datetime(day.year, day.month, day.day, tzinfo=tz), False
+
+
+def mail_accuracy_text(conn: sqlite3.Connection, *, zh: bool = False) -> str:
+    """Mail sorting on the owner's real mail, from what he checked himself ([Real]). Counts only: no sender,
+    subject or text."""
+    def one(sql: str, *args: Any) -> int:
+        row = conn.execute(sql, args).fetchone()
+        return int(row[0] or 0) if row else 0
+
+    real = "r.label = 'real'"
+    read = one(f"SELECT COUNT(*) FROM raw_item r JOIN source s ON s.id = r.source_id WHERE {real} AND s.kind = 'outlook'")
+    skipped = one(f"SELECT COUNT(*) FROM raw_item r JOIN source s ON s.id = r.source_id WHERE {real} "
+                  "AND s.kind = 'outlook' AND r.filtered_reason IS NOT NULL")
+    ok = one(f"SELECT COUNT(*) FROM triage_label t JOIN raw_item r ON r.id = t.raw_item_id WHERE {real} "
+             "AND t.verdict = 'correct_skip'")
+    bad = one(f"SELECT COUNT(*) FROM triage_label t JOIN raw_item r ON r.id = t.raw_item_id WHERE {real} "
+              "AND t.verdict = 'wrong_skip'")
+    should_skip = one("SELECT COUNT(*) FROM correction WHERE kind = 'should_skip' AND undone_at IS NULL")
+    retype = one("SELECT COUNT(*) FROM correction WHERE kind = 'retype' AND undone_at IS NULL")
+    checked = ok + bad
+    if zh:
+        if not read:
+            return "仲未讀過你嘅真電郵，所以未有真數字。收一次信先，再喺 Settings → Skipped mail 檢查幾封。"
+        lines = [f"你嘅真電郵 [Real]：讀咗 {read} 封，skip 咗 {skipped} 封。"]
+        lines.append(f"你檢查咗 {checked} 封 skip 咗嘅：{ok} 封啱，{bad} 封應該留低。" if checked else
+                     "你仲未檢查過 skip 咗嘅信。去 Settings → Skipped mail — was this right? 揀幾封。")
+        lines.append(f"留低嘅項目你改咗：{should_skip} 個應該 skip，{retype} 個類型唔啱。")
+        return "\n".join(lines)
+    if not read:
+        return ("I haven't read any of your real mail yet, so there are no real numbers. Collect once, then check a "
+                "few in Settings → Skipped mail — was this right?")
+    lines = [f"On your real mail [Real]: I read {read} and skipped {skipped}."]
+    if checked:
+        pct = round(100 * ok / checked, 1)
+        lines.append(f"You checked {checked} skipped mails: {ok} were right to skip ({pct}%), {bad} should have been "
+                     "kept." + (" That is too few to call it a result; check about 50 for a fair number."
+                                if checked < 50 else ""))
+    else:
+        lines.append("You haven't checked any skipped mail yet. Open Settings → Skipped mail — was this right? and "
+                     "mark a few; this number then fills in.")
+    lines.append(f"On kept items you corrected {should_skip} that should have been skipped and {retype} with the "
+                 "wrong type.")
+    return "\n".join(lines)
+
+
 class UnifiedChatService:
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
@@ -1250,6 +1352,21 @@ class UnifiedChatService:
         undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
         if undo_req is not None:
             return IntentEnvelope(parsed=undo_req, reply_language=lang, confidence=1.0)
+        watch_list = detect_watch_list(user_text)  # "what are you watching" / "stop watching #3"
+        if watch_list is not None:
+            return IntentEnvelope(parsed=watch_list.model_copy(update={"reply_language": lang}), reply_language=lang,
+                                  confidence=1.0)
+        watch_parts = detect_watch_request(user_text)  # "watch eStudent for a seat in COMP1011 every 30 minutes"
+        if watch_parts is not None:
+            watch_intent = await asyncio.to_thread(self._resolve_watch, watch_parts, lang)
+            if watch_intent is not None:
+                return IntentEnvelope(parsed=watch_intent, reply_language=lang, confidence=1.0)
+        reminder = detect_reminder_request(user_text)  # "remind me to ... on ...": the owner's own deadline
+        if reminder is not None:
+            return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
+        accuracy = detect_mail_accuracy_request(user_text)  # "how accurate is mail sorting on my real mail?"
+        if accuracy is not None:
+            return IntentEnvelope(parsed=accuracy, reply_language=accuracy.reply_language, confidence=1.0)
         archive = detect_archive_request(user_text)  # "archive #12": a card first; never the model's choice
         if archive is not None:
             problem = await asyncio.to_thread(self._archive_problem, archive)
@@ -1486,6 +1603,11 @@ class UnifiedChatService:
                     return None
             if isinstance(intent, ArchiveMailIntent):
                 return intent.item_id if self._archive_source(conn, int(intent.item_id)) else None
+            if isinstance(intent, WatchSiteIntent):
+                if not is_site_url_allowed(intent.url, self._portal_hosts(conn, self._now())):
+                    return None
+                return "watch-" + hashlib.sha256(
+                    f"{intent.url}|{intent.goal}|{intent.every_min}|{intent.days}".encode("utf-8")).hexdigest()[:16]
             if isinstance(intent, ScoutOpportunityIntent):
                 oid = resolve_opp_id(conn, intent.opp_id, intent.title_hint)
             elif isinstance(intent, (ExportCalendarIntent, StageDraftIntent, SendEmailIntent)):
@@ -1506,6 +1628,9 @@ class UnifiedChatService:
             return await asyncio.to_thread(self._bind_admin, intent, target)
         if isinstance(intent, ArchiveMailIntent):
             return await asyncio.to_thread(self._bind_archive, target)
+        if isinstance(intent, WatchSiteIntent):
+            return {"url": intent.url, "site_name": intent.site_name, "goal": intent.goal,
+                    "every_min": intent.every_min, "days": intent.days}
         if not isinstance(intent, ScoutOpportunityIntent):
             return {}
         return await asyncio.to_thread(self._bind_scout_url, target)
@@ -2208,6 +2333,11 @@ class UnifiedChatService:
                     text += (" This link came from an email and has not been checked; "
                              "opening it tells the sender you read the mail.")
                 return text
+            if isinstance(intent, WatchSiteIntent):
+                return (f"Check {intent.site_name} every {intent.every_min} minutes for {intent.days} days for: "
+                        f"{intent.goal}. Agent Chrome opens {intent.url} signed in as you and only reads; it never "
+                        "presses Add, Confirm, Submit, Pay or any step that needs a card. You get a message when the "
+                        "answer changes. Say \"stop watching\" with its number to stop.")
             if isinstance(intent, ArchiveMailIntent):
                 src = self._archive_source(conn, int(target)) or {}
                 return (f"Archive in Gmail the mail \"{src.get('subject', '')}\" (item #{target}). It leaves your "
@@ -2648,6 +2778,22 @@ class UnifiedChatService:
                     card_tool_name="render_compliance_card",
                     card_payload=report,
                 )
+
+            if isinstance(intent_obj, WatchListIntent):
+                if intent_obj.stop_id is not None:
+                    done = watch_mod.stop(conn, intent_obj.stop_id, now=now)
+                    msg = (f"Stopped watch #{intent_obj.stop_id}." if done else
+                           f"There is no active watch #{intent_obj.stop_id}.")
+                else:
+                    msg = watch_mod.describe(conn, self.settings.tz)
+                return self._text_result(msg, "watch_list")
+
+            if isinstance(intent_obj, AddReminderIntent):
+                return self._text_result(self._add_reminder(conn, intent_obj, now), "add_reminder")
+
+            if isinstance(intent_obj, MailAccuracyIntent):
+                return self._text_result(mail_accuracy_text(conn, zh=intent_obj.reply_language == "zh-HK"),
+                                         "mail_accuracy")
 
             if isinstance(intent_obj, (MarkDoneIntent, SnoozeItemIntent)):
                 iid = resolve_item_id(conn, intent_obj.item_id, intent_obj.title_hint)
@@ -3183,6 +3329,90 @@ class UnifiedChatService:
             return "Which date should I keep? Say \"use the email date\", or \"use #<number>\"."
         return commands.cmd_resolve_conflict(conn, keep, keep, now=now, tz=tz)
 
+    def _resolve_watch(self, parts: dict[str, Any], lang: str) -> IntentUnion | None:
+        """The site of "watch <site> for <goal>", found the same way as "open <site> and <goal>" (the owner's Sites,
+        PolyU portals by name, or an address he typed). None when it names no site of his."""
+        site, goal = parts["site"], parts["goal"]
+        found = detect_portal_goal(f"open {site} and find {goal}")
+        if found is None:
+            found = self._named_site_goal(f"open {site} and find {goal}", lang)
+        if found is None:
+            return None
+        if not isinstance(found, RunPortalGoalIntent):
+            return found  # "eStudent is not in your Sites yet": the same answer as a one-off read
+        from secretary.collectors import sites as site_profiles
+
+        name = site
+        conn = connect(self.db_path)
+        try:
+            host = site_profiles.host_of(found.url)
+            for x in repo.list_sites(conn):
+                if x.enabled and site_profiles.host_of(x.start_url) == host:
+                    name = x.name
+                    break
+        finally:
+            conn.close()
+        return WatchSiteIntent(url=found.url, site_name=name[:60], goal=goal[:300],
+                               every_min=watch_mod.clamp_every(parts.get("every")),
+                               days=watch_mod.clamp_days(parts.get("days")),
+                               reply_language="zh-HK" if lang == "zh-HK" else "en")
+
+    def watch_read(self, w: Any) -> str:
+        """One scheduled check of a watch: open its page in Agent Chrome, read with the usual limits, close the tab.
+        A step that needs a card ends the run (no card is made: nobody is there to approve it)."""
+        if not self.allow_network:
+            return "Live browser reads are off here."
+        now = self._now()
+        conn = connect(self.db_path)
+        try:
+            allowed_hosts = self._portal_hosts(conn, now)
+        finally:
+            conn.close()
+        if not is_site_url_allowed(w.start_url, allowed_hosts):
+            return "This site is no longer in your Sites, so I did not open it."
+        extra_danger = danger_words_from(self.settings.portal_danger_words)
+        with connect_cdp(self.settings.chrome_cdp_url) as browser:
+            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = ctx.new_page()
+            try:
+                surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
+                                                   sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
+                surface.goto(w.start_url)
+                res = self._drive_portal(page, surface, w.goal, allowed_hosts, max_steps=8)
+            finally:
+                try:
+                    page.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        if res.status == "signed_out":
+            return "You are signed out of this site, so I could not check. Sign in once in Agent Chrome."
+        return _portal_reply(res, zh=False, card=False)
+
+    def _add_reminder(self, conn: sqlite3.Connection, intent: AddReminderIntent, now: datetime) -> str:
+        """Store the owner's own reminder as a deadline (source "You"), so the digest, alerts and Discord show it."""
+        zh = intent.reply_language == "zh-HK"
+        due, time_known = reminder_due(intent.when_text, now=now, tz=self.settings.tz)
+        if due is None:
+            return ("我睇唔明幾時。講個日子，例如「提醒我 2027-03-01 續護照」。" if zh else
+                    "I couldn't tell which day. Say it with a date, like \"remind me to renew my passport on "
+                    "1 March 2027\" or \"remind me on Friday to pay the rent\".")
+        if due.astimezone(self.settings.tz).date() < now.astimezone(self.settings.tz).date():
+            return "嗰日已經過咗。" if zh else "That day has already passed, so I didn't add it."
+        src = repo.upsert_source(conn, "owner", "owner:reminders")
+        words = f"{intent.what} ({intent.when_text})"
+        raw_id, _new = repo.insert_raw_item(conn, source_id=src, external_id=f"reminder-{secrets.token_hex(6)}",
+                                            title=intent.what, body_text=words, url=None, fetched_at=now,
+                                            label=getattr(self.settings, "data_label", "real"))
+        iid = repo.insert_item(conn, raw_id, ItemRow(type="deadline", title=intent.what[:120], evidence_quote=words,
+                                                     due_at=due, time_known=time_known), now=now)
+        repo.audit(conn, "owner", "reminder_added", {"item_id": iid}, now=now)
+        day = due.astimezone(self.settings.tz)
+        when = f"{day:%a} {day.day} {day:%b %Y}" + (f" {day:%H:%M}" if time_known else "")  # no %-d on Windows
+        if zh:
+            return f"加咗提醒 #{iid}：{intent.what}，{when}。會同其他死線一齊提你；做完講「done #{iid}」。"
+        return (f"Added reminder #{iid}: {intent.what}, due {when}. It shows with your deadlines and alerts "
+                f"(Discord too); say \"done #{iid}\" when it's done.")
+
     @staticmethod
     def _text_result(text: str, action: str) -> IntentExecutionResult:
         """A ready-made text answer (the same text the slash command sends)."""
@@ -3276,6 +3506,33 @@ class UnifiedChatService:
 
     # -- T2, after a verified approval token --
 
+    def _execute_watch(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Store an approved watch. The card was signed over the page, the question, how often and how long."""
+        now = self._now()
+        conn = connect(self.db_path)
+        try:
+            url = str(arguments.get("url") or "")
+            if not is_site_url_allowed(url, self._portal_hosts(conn, now)):
+                return {"ok": False, "message": "That site is no longer in your Sites, so nothing was set up."}
+            try:
+                wid = watch_mod.add(conn, site_name=str(arguments.get("site_name") or "site"), start_url=url,
+                                    goal=str(arguments.get("goal") or ""),
+                                    every_min=int(arguments.get("every_min") or 30),
+                                    days=int(arguments.get("days") or 7), now=now)
+            except ValueError as exc:
+                return {"ok": False, "message": str(exc)}
+            from secretary.bot import process as bot_process
+
+            runner = ("The Discord bot checks it and messages you." if bot_process.status(self.settings)["running"]
+                      else "The dashboard checks it while it is open; start the Discord bot (Settings -> Discord "
+                           "bot) to get a message on your phone.")
+            return {"ok": True, "watch_id": wid,
+                    "message": f"Watching #{wid}: {arguments.get('site_name')} every {arguments.get('every_min')} "
+                               f"minutes for {arguments.get('days')} days. {runner} The first check runs within "
+                               "5 minutes."}
+        finally:
+            conn.close()
+
     async def execute_approved_t2(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(self._execute_t2_sync, action_type, target, arguments)
 
@@ -3296,6 +3553,8 @@ class UnifiedChatService:
                 return self._execute_admin(conn, action_type, str(target), arguments, self._now())
             finally:
                 conn.close()
+        if action_type == "watch_site":  # "watch-<hash>": the card names the page and the question
+            return self._execute_watch(str(target), arguments)
         if not str(target).isdigit():
             return {"ok": False, "message": "Approval target is not a stored id."}
         tid = int(target)

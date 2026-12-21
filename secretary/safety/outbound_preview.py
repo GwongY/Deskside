@@ -73,6 +73,13 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result(f"Sent from {sender} through Outlook to {recipients}.", True, rows,
                        "Only the fields above go out. No stored mail, LMS text or personal detail is added.")
 
+    if kind == "watch_site":
+        return _result(f"Your Agent Chrome opens {args.get('url') or ''} every {args.get('every_min')} minutes, "
+                       "signed in as you, and reads it.", True,
+                       [_field("Page", args.get("url") or ""), _field("Looks for", args.get("goal") or "")],
+                       "Nothing is typed or pressed that needs a card; the answer stays on this PC and goes to your "
+                       "Discord DM when it changes.")
+
     if kind == "archive_mail":
         return _result("A label change in your Gmail (it leaves the inbox; nothing else is sent).", True,
                        [_field("Mail", args.get("subject") or "")],

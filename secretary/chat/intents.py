@@ -276,6 +276,47 @@ class MarkDoneIntent(_StrictBase):
     title_hint: str | None = Field(default=None, max_length=120)
 
 
+class AddReminderIntent(_StrictBase):
+    """'remind me to renew my passport on 1 March 2027' / 'my rent is due on the 5th': the owner's own deadline,
+    kept with the others (digest, alerts, Discord). Built only from the owner's words by `detect_reminder_request`,
+    never by the model. T1: a local note; 'done #N' removes it."""
+
+    intent: Literal["add_reminder"] = "add_reminder"
+    what: str = Field(..., min_length=1, max_length=120)
+    when_text: str = Field(..., min_length=1, max_length=80)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
+class MailAccuracyIntent(_StrictBase):
+    """'how accurate is mail sorting on my real mail?': numbers from the owner's own checks of real mail ([Real]),
+    read by code. T0."""
+
+    intent: Literal["mail_accuracy"] = "mail_accuracy"
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
+class WatchSiteIntent(_StrictBase):
+    """'watch eStudent for a seat in COMP1011 every 30 minutes': a read-only check of one site on a schedule, with a
+    message when the answer changes (secretary/watch.py). T2: a card first, because it then reads the site on its own
+    for days. It never presses a step that needs a card, so it never registers, buys or sends anything."""
+
+    intent: Literal["watch_site"] = "watch_site"
+    url: str = Field(..., min_length=8, max_length=500)
+    site_name: str = Field(..., min_length=1, max_length=60)
+    goal: str = Field(..., min_length=3, max_length=300)
+    every_min: int = Field(default=30, ge=15, le=1440)
+    days: int = Field(default=7, ge=1, le=30)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
+class WatchListIntent(_StrictBase):
+    """'what are you watching' (show) / 'stop watching #3' (stop, T1)."""
+
+    intent: Literal["watch_list"] = "watch_list"
+    stop_id: int | None = None
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class SnoozeItemIntent(_StrictBase):
     intent: Literal["snooze_item"] = "snooze_item"
     item_id: str | None = Field(default=None, max_length=64)
@@ -624,6 +665,10 @@ IntentUnion = Annotated[
     | ComplianceReportIntent
     | GeneralHelpIntent
     | MarkDoneIntent
+    | WatchSiteIntent
+    | WatchListIntent
+    | AddReminderIntent
+    | MailAccuracyIntent
     | SnoozeItemIntent
     | UpdatePreferencesIntent
     | PauseAgentIntent
@@ -698,6 +743,10 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "compliance_report": IntentTier.T0_READ,
     "general_help": IntentTier.T0_READ,
     "mark_done": IntentTier.T1_STATE,
+    "add_reminder": IntentTier.T1_STATE,
+    "watch_site": IntentTier.T2_APPROVAL,
+    "watch_list": IntentTier.T1_STATE,
+    "mail_accuracy": IntentTier.T0_READ,
     "snooze_item": IntentTier.T1_STATE,
     "update_preferences": IntentTier.T1_STATE,
     "pause_agent": IntentTier.T1_STATE,
@@ -1693,3 +1742,126 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- Changing a setting or adding, editing or removing a site is never yours to choose: those are read from the "
         "student's exact words by code. For such a message return general_help."
     )
+
+
+# ---------------------------------------------------------------- the owner's own reminders and deadlines
+
+_WHEN_START = (r"(?:on|by|at|before|in|next|this|tomorrow|today|tonight|the\s+day\s+after|"
+               r"\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|"
+               r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}|\d{4}-\d{2}-\d{2}|"
+               r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?)\b")
+_REMIND_RES = (
+    # "remind me to renew my passport on 1 March 2027"
+    re.compile(r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?remind\s+me\s+(?:to\s+|about\s+|that\s+|of\s+)?"
+               r"(?P<what>.{2,120}?)\s+(?P<when>" + _WHEN_START + r".{0,70}?)\s*[.!?]*\s*$", re.I),
+    # "remind me on Friday to pay the rent"
+    re.compile(r"^\s*(?:please\s+)?remind\s+me\s+(?P<when>" + _WHEN_START + r".{0,60}?)\s+(?:to|about|that|of)\s+"
+               r"(?P<what>.{2,120}?)\s*[.!?]*\s*$", re.I),
+    # "add a deadline: tax return due 2 May" / "add reminder renew Octopus on 3 Jan"
+    re.compile(r"^\s*(?:add|set|create|make)\s+(?:a\s+|an\s+|my\s+)?(?:deadline|reminder|due\s+date)\s*[:\-]?\s*"
+               r"(?P<what>.{2,120}?)\s+(?:due\s+|on\s+|by\s+|for\s+)?(?P<when>" + _WHEN_START + r".{0,70}?)\s*[.!?]*\s*$",
+               re.I),
+    # "my passport expires on 3 March 2028" / "my rent is due on 5 Jan"
+    re.compile(r"^\s*my\s+(?P<what>[\w'’\- ]{2,50}?)\s+(?:expires?|is\s+due|are\s+due|due|ends|runs\s+out|renews?)"
+               r"\s+(?P<when>" + _WHEN_START + r".{0,70}?)\s*[.!?]*\s*$", re.I),
+)
+_REMIND_ZH = re.compile(r"^\s*(?:請|麻煩)?提(?:醒|我)我?\s*(?P<rest>.{2,120}?)\s*$")
+_ZH_WHEN = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月\d{1,2}[日號]|聽日|後日|今日|(?:下|今|呢)?(?:個)?(?:星期|禮拜)[一二三四五六日天]")
+
+
+def detect_reminder_request(text: str) -> AddReminderIntent | None:
+    """The owner's own reminder or deadline, with a day stated in his words. The day is resolved later by code."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 220 or "http" in raw.casefold():
+        return None
+    for rx in (_REMIND_RES[1], _REMIND_RES[0], _REMIND_RES[2], _REMIND_RES[3]):  # "remind me on Friday to ..." first
+        m = rx.match(raw)
+        if m:
+            what = m.group("what").strip(" ,:;-")
+            what = re.sub(r"^(?:that\s+|to\s+)", "", what, flags=re.I)
+            if m.re is _REMIND_RES[3]:
+                verb = re.search(r"(expires?|is\s+due|are\s+due|due|ends|runs\s+out|renews?)", raw[m.end("what"):], re.I)
+                v = " ".join((verb.group(1) if verb else "is due").lower().split())
+                what = f"My {what}" if "due" in v else f"My {what} {v}"
+            return AddReminderIntent(what=what[:120], when_text=m.group("when").strip()[:80], reply_language="en")
+    z = _REMIND_ZH.match(raw)
+    if z:
+        rest = z.group("rest")
+        w = _ZH_WHEN.search(rest)
+        if w:
+            what = (rest[:w.start()] + rest[w.end():]).strip(" ，,：:要去")
+            if what:
+                return AddReminderIntent(what=what[:120], when_text=w.group(0), reply_language="zh-HK")
+    return None
+
+
+_ACCURACY_RE = re.compile(
+    r"\b(?:how\s+(?:accurate|good|well|right)|accuracy|how\s+often\s+(?:are\s+you|is\s+it)\s+(?:right|wrong))\b.*"
+    r"\b(?:mail|emails?|sort(?:ing)?|triage|inbox|skip(?:ping|ped)?)\b|"
+    r"\b(?:mail|email)\s+sort(?:ing)?\s+(?:accuracy|results?|score)\b|real[\s-]+mail\s+(?:results?|accuracy|test)|"
+    r"分類.{0,6}(?:準|準確)|準唔準", re.I)
+
+
+def detect_mail_accuracy_request(text: str) -> MailAccuracyIntent | None:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 200 or not _ACCURACY_RE.search(raw):
+        return None
+    return MailAccuracyIntent(reply_language="zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en")
+
+
+# ---------------------------------------------------------------- watches: a read-only check on a schedule
+
+_EVERY_RE = re.compile(r"\s*,?\s*(?:every\s+(?:(?P<n>\d{1,4})\s*)?(?P<u>min(?:ute)?s?|h(?:ou)?rs?|hours?|day)\b|"
+                       r"(?P<hourly>hourly|daily|each\s+hour|every\s+half\s+an?\s+hour))", re.I)
+_DAYS_RE = re.compile(r"\s*,?\s*(?:for|over)\s+(?:the\s+)?(?:next\s+)?(?P<d>\d{1,2})\s+days?\b", re.I)
+_TELL_RE = re.compile(r"\s*,?\s*(?:and\s+)?(?:tell|alert|notify|message|ping|dm|let)\s+me\b.*$", re.I)
+_WATCH_RE = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?P<verb>watch|monitor|keep\s+(?:an\s+eye\s+on|checking|watching)|"
+    r"track|check)\s+(?:my\s+|the\s+)?(?P<site>[\w@.\-/: ]{2,60}?)\s+(?:for|to\s+see\s+(?:if|whether|when)|whether|if|until|"
+    r"in\s+case)\s+(?P<goal>.{3,250}?)\s*[.!?]*\s*$", re.I)
+_WATCH_LIST_RE = re.compile(r"^\s*(?:what\s+are\s+you\s+watching|(?:show|list)\s+(?:my\s+)?watch(?:es|ers)?|my\s+watches)"
+                            r"\s*[?.!]*\s*$", re.I)
+_WATCH_STOP_RE = re.compile(r"^\s*(?:stop|cancel|end|remove)\s+(?:watching|watch(?:er)?)\s*#?\s*(\d{1,6})\s*[.!]*\s*$", re.I)
+
+
+def detect_watch_request(text: str) -> dict | None:
+    """The owner's own 'watch <site> for <what> every N minutes'. Returns the parts (site words, goal, minutes,
+    days); the site is resolved by the service against his Sites. 'check X for Y' counts only with 'every'."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 320:
+        return None
+    every = None
+    m = _EVERY_RE.search(raw)
+    if m:
+        if m.group("hourly"):
+            word = m.group("hourly").lower()
+            every = 1440 if word == "daily" else 30 if "half" in word else 60
+        else:
+            n = int(m.group("n") or 1)
+            u = m.group("u").lower()
+            every = n * (1440 if u.startswith("day") else 60 if u.startswith("h") else 1)
+        raw = (raw[:m.start()] + raw[m.end():]).strip()
+    days = None
+    d = _DAYS_RE.search(raw)
+    if d:
+        days = int(d.group("d"))
+        raw = (raw[:d.start()] + raw[d.end():]).strip()
+    raw = _TELL_RE.sub("", raw).strip()
+    w = _WATCH_RE.match(raw)
+    if not w:
+        return None
+    if w.group("verb").lower() == "check" and every is None:
+        return None  # "check eStudent for my timetable" is a one-off read
+    lang = "zh-HK" if re.search(r"[\u4e00-\u9fff]", text) else "en"
+    return {"site": w.group("site").strip(" ,"), "goal": w.group("goal").strip(" ,"), "every": every, "days": days,
+            "lang": lang}
+
+
+def detect_watch_list(text: str) -> WatchListIntent | None:
+    raw = (text or "").strip()
+    m = _WATCH_STOP_RE.match(raw)
+    if m:
+        return WatchListIntent(stop_id=int(m.group(1)))
+    if _WATCH_LIST_RE.match(raw):
+        return WatchListIntent()
+    return None
