@@ -261,7 +261,7 @@ A. Step tools for Agent Chrome with the per-control gate (reusing `browser_surfa
    plus the two NOCA checks (§9.3b) and Freefall's dry run and guide modes (§9.7).
 B. The 15 computer-use tasks and a baseline score with base Nanbeige.
 C. `point` with Fara as the vision fallback inside the loop.
-D. A read-only reader for allowed desktop apps (Cua Driver or our own UI Automation code, §9.6).
+D. A read-only reader for allowed desktop apps, our own UI Automation code (§9.6).
 E. Acting in desktop apps, each action through the gate and cards.
 F. Training (Fara pointing, then the Nanbeige step expert) only where B and C show it is needed.
 
@@ -271,9 +271,9 @@ Each is one PR with tests and the red-team, and Bosco's word before it merges.
 
 - Which desktop apps are on the allowed list by default.
 - Whether Ask should show a live picture of what the agent sees while it works.
-- Desktop layer: use Cua Driver (MIT) as a library behind our gate, the way Playwright drives Chrome, or write our
-  own UI Automation code. Cua Driver already handles the hard Windows cases (Win32, WPF, UWP, Electron, canvases)
-  and background input; our own code keeps every line ours. Its perception extension is not MIT and stays out.
+- Desktop layer: **decided 22 Dec (Bosco): write our own** UI Automation code, not Cua Driver as a library. Cua
+  Driver stays a source of ideas only (§9.7). Our own code has to cover the hard Windows cases ourselves: MSAA for
+  old apps, and apps that refuse background input (the tool then says so and asks before taking the foreground).
 
 ### 9.7 What this design takes from other projects (checked 22 Dec)
 
