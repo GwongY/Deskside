@@ -318,3 +318,24 @@ Not checked: the licences of BFCL, τ-bench and any Whisper runtime. Nothing fro
 - [ ] Is a classmate willing to rerun the red-team for the test report?
 
 **Credit line for the deck:** “Ideas for the offline switch, inspectable memory, mail cleaning, approval-ready steps and per-account vaults came from Loyal AI (loyal.ai). The code is our own.”
+
+## 10. Add-on ideas (21 Dec 2026)
+
+Eighteen ideas from the main chat, checked against main after PR #24 (full table: docs/ADDON_AUDIT.md):
+
+- **Student:** seat watcher, course file autopilot, rule keeper, group project tracker, exam hint catcher, change
+  alerts, learning from corrections, workload planning, application prep, real-mail results.
+- **Life admin:** document vault, form filler, money watcher, letter inbox, tax helper, family mode, job tracker,
+  bills and claims.
+- **From a prompt today:** change alerts, workload planning and money watcher; on PR #25 also seat watcher (watches),
+  real-mail results and your own reminders. Ten work in part; group project tracker, tax helper and family mode are
+  not built.
+
+## 11. General agent loop (21 Dec 2026)
+
+Instead of one feature per idea, one loop: the model plans, picks one of 10 general tools (search, browse,
+download, read, fill_form, schedule, remember, vault, draft, tell_user), and repeats until done. The approval tiers
+wrap every call, and the current intents stay as fast paths. A bigger local model plans first; its runs train a
+Nanbeige tool-calling expert so the 3B can plan alone. It is measured on 64 open tasks built from the 18 ideas.
+Design and build order: docs/AGENT_LOOP_DESIGN.md.
+
