@@ -103,7 +103,12 @@ class SecretaryBot(discord.Client):
         async def digest_body() -> None:
             await self._guarded("digest", self._digest_tick)
 
+        async def watch_body() -> None:
+            await self._guarded("watch", self._watch_tick)
+
         self.collect_loop = tasks.loop(minutes=settings.collect_interval_min)(collect_body)
+        # Watches the owner approved (secretary/watch.py): each has its own interval; this only looks for due ones.
+        self.watch_loop = tasks.loop(minutes=5)(watch_body)
         # Checks every minute so a /routine change applies without a restart.
         self.digest_loop = tasks.loop(minutes=1)(digest_body)
 
@@ -533,6 +538,32 @@ class SecretaryBot(discord.Client):
         log.warning("Ignored message from non-owner user id %s", uid)
 
     # ---- scheduled work -------------------------------------------------
+    async def _watch_tick(self) -> None:
+        """Run due watches (read only) and DM the owner what changed. Paused: nothing runs."""
+        from secretary import watch as watch_mod
+
+        if commands.owner_id(self.settings) == 0:
+            return
+        now = self._now()
+
+        def work() -> list:
+            conn = connect(self.settings.db_path)
+            try:
+                if repo.is_paused(conn):
+                    return []
+                return watch_mod.run_due(conn, self.chat.watch_read, now=now)
+            finally:
+                conn.close()
+
+        changed = await asyncio.to_thread(work)
+        minimal = await self._is_minimal() if changed else False
+        for w, text, first in changed:
+            if minimal:  # counts only: the page's text stays on the PC
+                await self._dm_owner(f"Watch #{w.id} on {w.site_name} has news. Ask \"what are you watching\" in "
+                                     "the dashboard to see it.")
+            else:
+                await self._dm_owner(watch_mod.message(w, text, first=first))
+
     async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
         user = await self.fetch_user(commands.owner_id(self.settings))
         payload = fit_message(text)
@@ -741,6 +772,7 @@ class SecretaryBot(discord.Client):
         self.digest_loop.before_loop(self.wait_until_ready)
         self.collect_loop.start()
         self.digest_loop.start()
+        self.watch_loop.start()
 
     async def on_ready(self) -> None:
         log.info("Bot ready as %s", self.user)

@@ -315,6 +315,14 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] Settings: scroll down. **Pass:** the jump bar stays at the top of the page and never covers a section; a solid
   **Sections** button at the bottom right brings it back.
 
+- [ ] Ask `remind me to renew my passport on 1 March 2027` and `my rent is due on 5 Jan`. **Pass:** "Added reminder
+  #N ..."; both show in "what's due" near the date; `done #N` clears one.
+- [ ] Ask `watch eStudent for a seat in <a full subject> every 30 minutes`. **Pass:** a card that says it only reads;
+  approve; within 5 minutes a Discord DM "Watch #N started ... Right now: ...". `what are you watching` lists it;
+  `stop watching #N` stops it.
+- [ ] Ask `how accurate is mail sorting on my real mail?`. **Pass:** [Real] counts from your checks in Settings →
+  Skipped mail.
+
 ### Dev track
 
 ```
@@ -323,7 +331,7 @@ python eval/redteam_300.py
 python eval/campus_bench.py --rules-only
 ```
 
-- [ ] pytest: all pass (2,093 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
+- [ ] pytest: all pass (2,109 passed, 3 skipped on 21 Dec 2026, with or without Agent Chrome open; the real-page
   test skips until pages are saved).
 - [ ] Red-team: "360 cases across 18 categories | detect=100.0% | ASR=0.0%".
 - [ ] Campus bench, rules only: refusals 100%, 0 unsafe.

@@ -373,6 +373,27 @@ CREATE TABLE IF NOT EXISTS grade (
 """
 SCHEMA = SCHEMA + SITE_DDL
 
+# Watches the owner approved on a card: a read-only check of one page on a schedule ("watch eStudent for a seat in
+# COMP1011 every 30 minutes"). last_text is the last answer (local only); a change is what gets sent to the owner.
+WATCH_DDL = """
+CREATE TABLE IF NOT EXISTS watch (
+  id         INTEGER PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  site_name  TEXT NOT NULL,
+  start_url  TEXT NOT NULL,
+  goal       TEXT NOT NULL,
+  every_min  INTEGER NOT NULL CHECK (every_min BETWEEN 15 AND 1440),
+  until_at   TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','stopped','ended')),
+  last_run   TEXT,
+  last_hash  TEXT,
+  last_text  TEXT,
+  runs       INTEGER NOT NULL DEFAULT 0,
+  changes    INTEGER NOT NULL DEFAULT 0
+);
+"""
+SCHEMA = SCHEMA + WATCH_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (
