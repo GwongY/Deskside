@@ -300,6 +300,7 @@ class LLMClient:
         thinking: bool = True,
         preserve_thinking: bool = True,
         model_override: str | None = None,
+        base_url_override: str | None = None,
     ) -> tuple[T, dict[str, Any]]:
         """One multi-turn planner call for the general agent loop.
 
@@ -311,9 +312,10 @@ class LLMClient:
         - Parses both strict JSON and Nanbeige XML `<tool_call>...</tool_call>`.
         - Returns `(validated_model, assistant_message_dict)` so `reasoning_content` is kept across turns.
         """
-        if private and not is_local(self.base_url):
-            raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")
-        if self.offline():
+        base_url = (base_url_override or "").strip().rstrip("/") or self.base_url
+        if not is_local(base_url):  # a planner turn always carries the owner's request: loopback only
+            raise PrivacyError(f"refusing to send private data to non-local model at {base_url}")
+        if base_url == self.base_url and self.offline():
             raise ModelOfflineError("the local model server is not running")
         model = (model_override or self.model).strip() or self.model
         use_kwargs = bool(thinking)
@@ -322,7 +324,7 @@ class LLMClient:
             return self._planner_attempt(
                 messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                 temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+                model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             time.sleep(min(self._retry_wait_s, 0.3))
@@ -330,7 +332,7 @@ class LLMClient:
                 return self._planner_attempt(
                     messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                     temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._offline_until = time.monotonic() + OFFLINE_TTL_S
@@ -343,20 +345,20 @@ class LLMClient:
                     return self._planner_attempt(
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                        model=model, use_template_kwargs=False, use_json_schema=use_json_schema,
+                        model=model, use_template_kwargs=False, use_json_schema=use_json_schema, base_url=base_url,
                     )
                 if self._is_schema_unsupported_error(e):
                     return self._planner_attempt(
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False,
+                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False, base_url=base_url,
                     )
             if e.response.status_code >= 500:
                 time.sleep(self._retry_wait_s)
                 return self._planner_attempt(
                     messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                     temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
                 )
             raise
 
@@ -373,6 +375,7 @@ class LLMClient:
         model: str,
         use_template_kwargs: bool,
         use_json_schema: bool,
+        base_url: str = "",
     ) -> tuple[T, dict[str, Any]]:
         response_format: dict[str, Any] = (
             {
@@ -406,7 +409,7 @@ class LLMClient:
         error: str | None = None
         try:
             with _GPU_LOCK:
-                resp = self._http.post(f"{self.base_url}/chat/completions", json=body)
+                resp = self._http.post(f"{base_url or self.base_url}/chat/completions", json=body)
             resp.raise_for_status()
             try:
                 data = resp.json()

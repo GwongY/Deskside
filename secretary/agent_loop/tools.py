@@ -74,6 +74,9 @@ class ToolContext:
     unattended: bool = False
     # Optional adapters (wired by UnifiedChatService in production, fakes in tests/eval)
     portal_runner: Callable[[dict[str, Any], str, str | None], str] | None = None
+    # After the owner approves a browse step that changes something: the hybrid browser agent, which acts on
+    # the page and still pauses on its own exact-step card for every control that changes something.
+    portal_actor: Callable[[dict[str, Any], str, str | None], str] | None = None
     download_fetcher: Callable[[dict[str, Any], DownloadArgs], tuple[str, bytes]] | None = None
     web_form_filler: Callable[[dict[str, Any], FillFormArgs, dict[str, str]], dict[str, Any]] | None = None
     ocr_fn: Callable[[Path, str], str] | None = None
@@ -234,6 +237,17 @@ def run_browse(args: BrowseArgs, ctx: ToolContext, *, approved: bool = False) ->
         conn.close()
     if site is None:
         raise ToolExecutionError("Site not found in your Sites list.")
+    if approved:
+        # An approved step must act or say plainly that it did not: never fall back to a read and report it.
+        if ctx.portal_actor is None:
+            return ToolResult(
+                text=f"Nothing was changed on {site['name']}: I can't act on that site from here. "
+                     "Open it in Agent Chrome and do that step yourself.",
+                sources=[f"site:{site['name']}"],
+                data={"changed": False},
+            )
+        answer = ctx.portal_actor(site, args.goal, args.url)
+        return ToolResult(text=answer, sources=[f"site:{site['name']}"])
     if ctx.portal_runner is None:
         return ToolResult(
             text=f"Browser runner is not connected right now; open {site['name']} in Agent Chrome to check.",
@@ -420,16 +434,20 @@ def run_fill_form(args: FillFormArgs, ctx: ToolContext, *, approved: bool = Fals
             )
         outcome = ctx.web_form_filler(site, args, resolved_values)
         filled_count = int(outcome.get("filled_count", len(resolved_values)))
+        skipped = [str(k)[:40] for k in (outcome.get("skipped") or [])][:10]
         now = ctx.now_fn()
         conn = connect(ctx.db_path)
         try:
             repo.audit(conn, "owner", "web_form_filled", {"site": site["name"], "filled_count": filled_count}, now=now)
         finally:
             conn.close()
+        left = (f" I left these for you: {', '.join(skipped)}." if skipped else "")
         return ToolResult(
-            text=f"Filled {filled_count} fields on {site['name']} (stopped before Submit). Check and submit it yourself.",
+            text=f"Filled {filled_count} fields on {site['name']} (stopped before Submit).{left} "
+                 "Check the page in Agent Chrome and submit it yourself.",
             sources=[f"site:{site['name']}"],
-            data={"filled_count": filled_count, "fields_masked": masked_summary, "stopped_before_submit": True},
+            data={"filled_count": filled_count, "fields_masked": masked_summary, "stopped_before_submit": True,
+                  "skipped": skipped},
         )
 
     # PDF form inside notes_dir

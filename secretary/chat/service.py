@@ -983,6 +983,29 @@ class PendingBrowserStep:
 
 
 SIGNIN_TTL_S = 15 * 60
+AGENT_QUESTION_TTL_S = 15 * 60  # an agent-loop question takes the owner's next message only for this long
+_LOOP_STOP_WORDS = ("stop", "cancel", "停", "取消")
+_NO_FILL_TYPES = frozenset({"password", "file", "hidden", "submit", "button", "image", "reset"})
+
+
+def _form_words(text: str) -> str:
+    return " ".join(re.sub(r"[_\-:*]+", " ", (text or "").casefold()).split())
+
+
+def _match_form_control(controls: Any, key: str) -> Any:
+    """The one form box that a field key names, by its label or name: an exact match first, then a box whose
+    label holds the key's words. None when no box or more than one box fits (the owner fills it)."""
+    want = _form_words(key)
+    if not want:
+        return None
+    boxes = [c for c in controls if c.kind in ("input", "select")]
+    exact = [c for c in boxes if want in (_form_words(c.label), _form_words(c.name))]
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        return None
+    loose = [c for c in boxes if want in _form_words(c.label) or (c.name and want in _form_words(c.name))]
+    return loose[0] if len(loose) == 1 else None
 
 
 @dataclass
@@ -1303,6 +1326,7 @@ class UnifiedChatService:
         self._agent_tasks: dict[str, Any] = {}
         self._cancel_tokens: dict[str, Any] = {}
         self._waiting_user_task_id: str | None = None
+        self._waiting_since: dict[str, datetime] = {}
 
     def mail_client(self) -> MailClient:
         return self._mail_client or OutlookComClient()
@@ -1327,9 +1351,18 @@ class UnifiedChatService:
             return False
         if callable(getattr(self.llm, "offline", None)) and self.llm.offline():
             return False
-        if self._waiting_user_task_id and self._waiting_user_task_id in self._agent_tasks:
-            return True
         parsed = envelope.parsed
+        waiting = self._waiting_user_task_id
+        if waiting and waiting in self._agent_tasks:
+            asked = self._waiting_since.get(waiting)
+            fresh = asked is not None and (self._now() - asked).total_seconds() <= AGENT_QUESTION_TTL_S
+            stop = user_text.strip().lower() in _LOOP_STOP_WORDS
+            if fresh and (stop or isinstance(parsed, GeneralHelpIntent)
+                          or float(getattr(envelope, "confidence", 1.0)) < 1.0):
+                return True
+            # The owner moved on to another request (or the question is old): drop the waiting question
+            # instead of swallowing this message as its answer.
+            self._drop_waiting_question()
         if not isinstance(parsed, GeneralHelpIntent):
             return False
         if parsed.topic == "capabilities":
@@ -1339,6 +1372,103 @@ class UnifiedChatService:
         if greeting_reply(user_text, envelope.reply_language):
             return False
         return True
+
+    def _drop_waiting_question(self) -> None:
+        waiting = self._waiting_user_task_id
+        if waiting:
+            self._agent_tasks.pop(waiting, None)
+            self._waiting_since.pop(waiting, None)
+        self._waiting_user_task_id = None
+
+    def _loop_portal_actor(self, site: dict[str, Any], goal: str, url: str | None) -> str:
+        """An approved browse step that changes something: the hybrid browser agent runs it. It still pauses on
+        its own exact-step card for each control that changes something, and T3 stays blocked."""
+        if not self.allow_network:
+            return "Nothing was changed: live browser actions are off here."
+        target_url = url or str(site.get("start_url") or "")
+        zh = bool(re.search(r"[\u3400-\u9fff]", goal or ""))
+        try:
+            intent = RunPortalGoalIntent(url=target_url, goal=(goal or "")[:400],
+                                         reply_language="zh-HK" if zh else "en")
+        except ValueError:
+            return "Nothing was changed: that site's address or the step was not valid."
+        conn = connect(self.db_path)
+        try:
+            text, offer, _signin = self._run_portal_goal_full(conn, intent, self._now())
+        finally:
+            conn.close()
+        if offer is not None:
+            text += ("\n講「繼續瀏覽器步驟」攞下一張批准卡。" if zh else
+                     "\nSay \"continue browser step\" to get the approval card for the next step.")
+        return text
+
+    def _loop_download_fetcher(self, site: dict[str, Any], args: Any) -> tuple[str, bytes]:
+        """Fetch one file from an approved site with the owner's own Agent Chrome session (read only, GET)."""
+        from secretary.agent_loop.gate import _site_allowed_hosts
+        from secretary.agent_loop.tools import MAX_DOWNLOAD_BYTES, ToolExecutionError
+        from secretary.collectors.portal.download import DownloadRefused, fetch_site_file
+
+        if not self.allow_network:
+            raise ToolExecutionError("Live downloads are off here.")
+        url = (args.url or "").strip()
+        if not url:
+            raise ToolExecutionError(
+                f"Which file? Open it on {site.get('name', 'the site')}, copy its address, and ask me again with it.")
+        try:
+            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                bctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                name, data = fetch_site_file(bctx.request, url, _site_allowed_hosts(site),
+                                             max_bytes=MAX_DOWNLOAD_BYTES)
+        except DownloadRefused as exc:
+            raise ToolExecutionError(str(exc)) from None
+        except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused / timeout
+            raise ToolExecutionError(f"Could not reach Agent Chrome ({type(exc).__name__}). Start it in Settings, "
+                                     "then ask again.") from None
+        return name or args.file_hint or "download.pdf", data
+
+    def _loop_web_form_filler(self, site: dict[str, Any], args: Any, values: dict[str, str]) -> dict[str, Any]:
+        """Fill an approved site's form in Agent Chrome and stop before Submit. Never types into a password,
+        code or identity box (T3), never presses Enter, and leaves the tab open for the owner to check."""
+        from secretary.agent_loop.gate import _site_allowed_hosts
+        from secretary.agent_loop.tools import ToolExecutionError
+
+        if not self.allow_network:
+            raise ToolExecutionError("Live form filling is off here.")
+        allowed = _site_allowed_hosts(site)
+        target = args.target if str(args.target).startswith("http") else str(site.get("start_url") or "")
+        if not is_site_url_allowed(target, allowed):
+            raise ToolExecutionError("That form is outside the site's allowed hosts.")
+        extra_danger = danger_words_from(self.settings.portal_danger_words)
+        filled, skipped = 0, []
+        try:
+            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                bctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                page = bctx.new_page()
+                surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed, extra_danger=extra_danger,
+                                                   sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
+                surface.goto(target)
+                obs = surface.observe()
+                if obs.has_password:
+                    raise ToolExecutionError("That page asks you to sign in first. Sign in in Agent Chrome, "
+                                             "then ask me again.")
+                for key, value in values.items():
+                    ctrl = _match_form_control(obs.controls, key)
+                    if ctrl is None or ctrl.tier == "T3" or (ctrl.type_attr or "").lower() in _NO_FILL_TYPES:
+                        skipped.append(key)
+                        continue
+                    try:
+                        if ctrl.kind == "select":
+                            surface.choose(ctrl, value, approved=True)
+                        else:
+                            surface.fill(ctrl, value, approved=True)
+                        filled += 1
+                    except Exception:  # noqa: BLE001 - one box failed or the page tried to send: leave it
+                        skipped.append(key)
+        except ToolExecutionError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ToolExecutionError(f"Could not fill the form in Agent Chrome ({type(exc).__name__}).") from None
+        return {"filled_count": filled, "skipped": skipped}
 
     def _build_loop_context(self, user_text: str, *, via: str = "chat", unattended: bool = False) -> Any:
         from secretary.agent_loop.tools import ToolContext
@@ -1359,14 +1489,48 @@ class UnifiedChatService:
             via=via,
             unattended=unattended,
             portal_runner=_portal_runner if self.allow_network else None,
+            portal_actor=self._loop_portal_actor if self.allow_network else None,
+            download_fetcher=self._loop_download_fetcher if self.allow_network else None,
+            web_form_filler=self._loop_web_form_filler if self.allow_network else None,
+            # Email is never sent from inside the loop: a send step becomes the usual signed Send email card.
         )
+
+    def _loop_send_offer(self, res: Any) -> IntentExecutionResult:
+        """A loop step that sends email ends the loop with the ordinary signed Send email card (T2S): the same
+        recipient, outbound and daily-limit checks, checked again when Send is clicked."""
+        p = res.pending_approval
+        args = dict(p.get("args") or {})
+        self._agent_tasks.pop(res.task_id, None)
+        payload = {"task_id": res.task_id, "status": res.status, "steps": res.ledger.to_dicts(), "sources": res.sources}
+        state = res.state
+        conn = connect(self.db_path)
+        try:
+            prep = self._send_prep(conn, str(args.get("item_id") or ""), str(args.get("subject") or ""),
+                                   str(args.get("body") or ""), state.owner_request if state else "", self._now())
+        finally:
+            conn.close()
+        if isinstance(prep, str):
+            draft = f"To: {args.get('to') or '(choose recipient)'}\nSubject: {args.get('subject')}\n\n{args.get('body')}"
+            return IntentExecutionResult(summary_text=f"{prep}\n\nDraft (not sent):\n{draft}",
+                                         card_tool_name="render_plan_progress", card_payload=payload)
+        offer = {"action_type": "send_email", "target": str(args.get("item_id")), "arguments": prep.arguments,
+                 "diff_summary": prep.diff_summary, "question": "Send this email?", "approve_label": "Send email",
+                 "cancel_label": "Cancel", "email": prep.email, "warnings": list(prep.warnings)}
+        return IntentExecutionResult(
+            summary_text="Here is the email. Nothing is sent until you check it and click Send email.",
+            card_tool_name="render_plan_progress", card_payload=payload, offer=offer)
 
     def _loop_result_to_chat(self, res: Any) -> IntentExecutionResult:
         if res.status == "waiting_user" and res.state is not None:
             self._agent_tasks[res.task_id] = res.state
             self._waiting_user_task_id = res.task_id
+            self._waiting_since[res.task_id] = self._now()
         elif self._waiting_user_task_id == res.task_id:
             self._waiting_user_task_id = None
+        p0 = res.pending_approval
+        if (res.status == "waiting_approval" and p0 is not None and p0.get("tool") == "draft"
+                and (p0.get("args") or {}).get("send")):
+            return self._loop_send_offer(res)
         if res.status == "waiting_approval" and res.state is not None and res.pending_approval is not None:
             self._agent_tasks[res.task_id] = res.state
             p = res.pending_approval
@@ -1418,14 +1582,16 @@ class UnifiedChatService:
             if waiting_id and waiting_id in self._agent_tasks:
                 state = self._agent_tasks.pop(waiting_id)
                 self._waiting_user_task_id = None
-                if user_text.strip().lower() in ("stop", "cancel", "停", "取消"):
+                if user_text.strip().lower() in _LOOP_STOP_WORDS:
                     return IntentExecutionResult(
                         summary_text="Stopped that task.",
                         card_tool_name="render_plan_progress",
                         card_payload={"task_id": state.task_id, "status": "cancelled",
                                       "steps": state.ledger.to_dicts(), "sources": state.ledger.all_sources()},
                     )
-                ctx = self._build_loop_context(state.owner_request, via=via)
+                self._waiting_since.pop(waiting_id, None)
+                state.via = "discord" if "discord" in (via, state.via) else "chat"  # the stricter place wins
+                ctx = self._build_loop_context(state.owner_request, via=state.via)
                 res = await asyncio.to_thread(
                     resume_agent_loop, state, ctx, user_reply=user_text,
                     cancel_token=token, on_event=on_event,
@@ -1451,12 +1617,23 @@ class UnifiedChatService:
                 or dict(arguments.get("args") or {}) != dict(p["args"])):
             self._agent_tasks[task_id] = state
             return {"ok": False, "message": "Approval arguments did not match the paused step."}
-        ctx = self._build_loop_context(state.owner_request, via="chat")
+        # The task keeps the limits of where it started: a Discord task stays a Discord task after approval.
+        ctx = self._build_loop_context(state.owner_request, via=getattr(state, "via", "chat") or "chat")
         res = resume_agent_loop(state, ctx, approval_granted=True)
+        p2 = res.pending_approval
+        if (res.status == "waiting_approval" and p2 is not None and p2.get("tool") == "draft"
+                and (p2.get("args") or {}).get("send")):
+            # Email never goes out from inside the loop; this reply has no room for a Send email card.
+            a = dict(p2.get("args") or {})
+            item = f" about #{a.get('item_id')}" if a.get("item_id") else ""
+            return {"ok": True, "status": "done", "steps": res.ledger.to_dicts(), "sources": res.sources,
+                    "message": (f"I drafted the email (not sent):\nSubject: {a.get('subject')}\n\n{a.get('body')}\n\n"
+                                f"To send it, ask me \"email <address>{item}\" and check the Send email card.")}
         if res.status in ("waiting_approval", "waiting_user") and res.state is not None:
             self._agent_tasks[res.task_id] = res.state
             if res.status == "waiting_user":
                 self._waiting_user_task_id = res.task_id
+                self._waiting_since[res.task_id] = self._now()
         return {
             "ok": res.status in ("done", "waiting_approval", "waiting_user"),
             "status": res.status,
@@ -2699,34 +2876,61 @@ class UnifiedChatService:
                     f"{_owner_question(user_text, intent.question)}\n\n"
                     f"Thank you.\n\nBest regards," + (f"\n{name}" if name else ""))
             subject = f"{('[' + course + '] ') if course else ''}Question about {title}"[:200]
-            try:
-                email = OutgoingEmail(from_account=self.settings.outlook_send_account.strip().lower(),
-                                      to=tuple(to), cc=tuple(cc), subject=subject, body=body).validate()
-            except EmailValidationError as exc:
-                return f"I can't stage that email: {exc}."
-
-            verdict = self._email_verdict(conn, email, now)
-            if not verdict.ok:
-                return self._email_held_back(conn, verdict, now)
-            warnings = tuple(f"This email contains: {h}. Check that you mean to send it." for h in verdict.hits)
-
-            fields = email.as_signed_fields()
-            mode = self.settings.email_send_mode
-            verb = "Send this email" if mode == "send" else "Save this email to your Outlook Drafts (not sent)"
-            diff_summary = (f"{verb} from Outlook ({email.from_account}):\n"
-                            f"To: {', '.join(email.to)}\n"
-                            + (f"Cc: {', '.join(email.cc)}\n" if email.cc else "")
-                            + f"Subject: {email.subject}\n\n{email.body}")
-            if warnings:
-                diff_summary += "\n\n" + "\n".join(f"⚠ {w}" for w in warnings)
-            return SendPreparation(
-                arguments={"email": fields, "item_id": str(target), "recipient_sources": sources, "mode": mode},
-                email=fields,
-                diff_summary=diff_summary,
-                warnings=warnings,
-            )
+            return self._signed_send_prep(conn, str(target), to, cc, sources, subject, body, now)
         finally:
             conn.close()
+
+    def _send_prep(self, conn: sqlite3.Connection, target: str, subject: str, body: str, owner_request: str,
+                   now: datetime) -> SendPreparation | str:
+        """An email the agent loop wrote, made into the same signed Send email card as a typed request: the
+        same item, recipient (typed by the owner or a saved contact he named), outbound and limit checks."""
+        if detect_injection(owner_request) or detect_injection(f"{subject}\n{body}"):
+            return _INJECTION_REPLY
+        if (blocked := self._send_blocker(conn, now)) is not None:
+            return blocked
+        if not target or not str(target).isdigit():
+            return "Which item is the email about? Give its #number, then ask me again."
+        row = repo.item_with_source(conn, int(target))
+        if not row or row["status"] != "active":
+            return f"No open item #{target}."
+        if row["suspicious"]:
+            return f"#{target} is flagged suspicious, so no email can come from it. Do not reply to that message."
+        to, cc, sources = self._owner_recipients(conn, owner_request)
+        if not to:
+            return ("Who should get it? Type their address in your message, or save a contact first: "
+                    "\"save contact name@polyu.edu.hk as Dr Chan\".")
+        if len(to) + len(cc) > MAX_RECIPIENTS:
+            return f"At most {MAX_RECIPIENTS} recipients (To and Cc) per email."
+        return self._signed_send_prep(conn, str(target), to, cc, sources, subject.strip()[:200], body.strip(), now)
+
+    def _signed_send_prep(self, conn: sqlite3.Connection, target: str, to: list[str], cc: list[str],
+                          sources: dict[str, str], subject: str, body: str, now: datetime) -> SendPreparation | str:
+        try:
+            email = OutgoingEmail(from_account=self.settings.outlook_send_account.strip().lower(),
+                                  to=tuple(to), cc=tuple(cc), subject=subject, body=body).validate()
+        except EmailValidationError as exc:
+            return f"I can't stage that email: {exc}."
+
+        verdict = self._email_verdict(conn, email, now)
+        if not verdict.ok:
+            return self._email_held_back(conn, verdict, now)
+        warnings = tuple(f"This email contains: {h}. Check that you mean to send it." for h in verdict.hits)
+
+        fields = email.as_signed_fields()
+        mode = self.settings.email_send_mode
+        verb = "Send this email" if mode == "send" else "Save this email to your Outlook Drafts (not sent)"
+        diff_summary = (f"{verb} from Outlook ({email.from_account}):\n"
+                        f"To: {', '.join(email.to)}\n"
+                        + (f"Cc: {', '.join(email.cc)}\n" if email.cc else "")
+                        + f"Subject: {email.subject}\n\n{email.body}")
+        if warnings:
+            diff_summary += "\n\n" + "\n".join(f"⚠ {w}" for w in warnings)
+        return SendPreparation(
+            arguments={"email": fields, "item_id": str(target), "recipient_sources": sources, "mode": mode},
+            email=fields,
+            diff_summary=diff_summary,
+            warnings=warnings,
+        )
 
     def _execute_send(self, conn: sqlite3.Connection, tid: int, arguments: dict[str, Any],
                       now: datetime) -> dict[str, Any]:

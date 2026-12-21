@@ -341,7 +341,8 @@ def create_agui_router(
                         cards.append((
                             "render_t2_approval_card",
                             {
-                                "tier": "T2S" if offer_proposal.arguments.get("tier") == "T2S" else "T2",
+                                "tier": ("T2S" if offer_proposal.action_type == "send_email"
+                                         or offer_proposal.arguments.get("tier") == "T2S" else "T2"),
                                 "preview": offer_preview,
                                 "token_id": offer_proposal.token_id,
                                 "signature": offer_proposal.signature,
@@ -351,6 +352,8 @@ def create_agui_router(
                                 "diff_summary": offer_proposal.diff_summary,
                                 "expires_at": offer_proposal.expires_at,
                                 "require_diff_ack": offer_proposal.require_diff_ack,
+                                **({"email": result.offer["email"], "warnings": list(result.offer.get("warnings") or [])}
+                                   if result.offer.get("email") else {}),
                                 "title": str(result.offer.get("question") or "Approve this step?"),
                                 "approve_label": str(result.offer.get("approve_label") or "Approve"),
                                 "cancel_label": str(result.offer.get("cancel_label") or "Cancel"),

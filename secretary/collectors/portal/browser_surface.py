@@ -464,6 +464,26 @@ class PlaywrightBrowserSurface:
 
         self._guarded(approved, _do)
 
+    def fill(self, ctrl: InteractiveControl, text: str, *, approved: bool = False) -> None:
+        """Put text in one form box without pressing Enter, so nothing is submitted. A T3 box (password, code,
+        identity number) stays refused even when approved. The guard stays shut while typing: if the page
+        tries to send the form by itself, that post is blocked and WriteNeedsApproval is raised."""
+        if ctrl.kind != "input":
+            raise LookupError("that control is not a text box")
+        self._assert_allowed_tier(ctrl, approved=approved)
+        loc = self._locate(ctrl)
+        self._guarded(False, lambda: loc.fill(text[:500], timeout=self._timeout_ms))
+
+    def choose(self, ctrl: InteractiveControl, value: str, *, approved: bool = False) -> None:
+        """Pick one dropdown option for a form fill, with the guard shut like `fill`."""
+        if ctrl.kind != "select":
+            raise LookupError("that control is not a dropdown")
+        self._assert_allowed_tier(ctrl, approved=approved)
+        if ctrl.options and value not in ctrl.options:
+            raise ValueError("option not in dropdown list")
+        loc = self._locate(ctrl)
+        self._guarded(False, lambda: loc.select_option(label=value, timeout=self._timeout_ms))
+
     def scroll(self, direction: str) -> None:
         delta = -_SCROLL_PX if direction == "up" else _SCROLL_PX
         self._page.evaluate(f"window.scrollBy(0, {delta})")
