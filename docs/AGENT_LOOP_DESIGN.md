@@ -111,6 +111,24 @@ So the order is:
 
 Thinking makes each planning step slower; the step time is measured with the score.
 
+## 5b. The computer-use model (Fara1.5-4B) and reading photos
+
+- **How much the loop needs it:** little. The `browse` tool reads page text first (the DOM agent), and the vision
+  helper only takes over when that is stuck, for at most 4 clicks. In the PC test rounds (20 and 21 Dec) every
+  successful read came from page text: Blackboard courses (9 and 12 rows), Canvas (26 rows) and the eStudent
+  timetable (32 rows). The loop's other tools (search, download, schedule, vault, draft) don't use it at all.
+- **Known weak spots on PolyU pages:**
+  - It was often not running ("vision_off"), or unreachable (a URLError in round 2), so it has hardly been tested
+    on real PolyU pages.
+  - It can say a task is done when the page shows no data to prove it; those answers are marked unverified.
+  - The element under its click point is classified without the PolyU sign-in rule, so a Login it points at stays
+    blocked. This is the one gap to fix in code, not by training.
+- **Training:** not now. Train it only if the open task set shows tasks that fail because page text was not enough.
+  A vision LoRA needs screenshots with the right click marked, which costs more than the text experts. The text-side
+  browse expert in docs/TRAINING_EXPERTS.md is the better spend.
+- **Letter photos need a different model.** Fara is trained to click, not to read a whole page of text. The `read`
+  tool needs a text-reading (OCR) model that runs on the PC, with its licence checked first. Fara stays for clicking.
+
 ## 6. How to measure it
 
 - **Open task set:** the 18 add-on ideas (docs/ADDON_AUDIT.md), each asked 3 ways (English, Cantonese, vague), plus
