@@ -105,6 +105,36 @@ def test_memory_api_reads_and_forgets(tmp_path):
 
 
 
+@pytest.mark.raw_client  # checks the cross-site guard: sends the header itself
+def test_student_chooses_mail_topics_on_the_dashboard(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from secretary.dashboard.app import create_dashboard_app
+
+    settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db",
+                        data_label="simulated")
+    hdr, url = {"X-Secretary-Request": "1"}, "/api/remembered/interest"
+    client = TestClient(create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW))
+
+    def lists():
+        return client.get("/api/remembered").json()["interests"]
+
+    assert client.post(url, json={"choice": "skip", "term": "career talks"}).status_code == 403
+    assert client.post(url, json={"choice": "skip", "term": "Career talks"}, headers=hdr).json()["ok"]
+    assert lists() == {"keep": [], "skip": ["career talks"]}
+    # the other choice moves the topic, and undo puts the first one back
+    assert client.post(url, json={"choice": "keep", "term": "career talks"}, headers=hdr).json()["ok"]
+    assert lists() == {"keep": ["career talks"], "skip": []}
+    conn = connect(settings.db_path)
+    assert undo.undo(conn, undo.latest_undoable(conn, now=NOW), now=NOW).ok
+    conn.close()
+    assert lists() == {"keep": [], "skip": ["career talks"]}
+    for bad in ({"choice": "skip", "term": " "}, {"choice": "delete", "term": "x"}, {"choice": "keep", "term": "x" * 41}):
+        assert client.post(url, json=bad, headers=hdr).status_code == 400
+    sandbox = TestClient(create_dashboard_app(settings.db_path, settings=settings, sandbox_public=True))
+    assert sandbox.post(url, json={"choice": "keep", "term": "x"}, headers=hdr).status_code == 403
+
+
 def test_forget_shows_on_the_timeline_with_undo(tmp_path):
     from zoneinfo import ZoneInfo
 

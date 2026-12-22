@@ -62,7 +62,7 @@ def list_sources(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: str, title: str,
                     body_text: str, url: str | None, fetched_at: datetime, label: str,
-                    meta_json: str | None = None) -> tuple[int, bool]:
+                    meta_json: str | None = None, received_at: datetime | None = None) -> tuple[int, bool]:
     """Store a fetched item. Returns (raw_item_id, is_new).
 
     Dedupe is against the LATEST stored version of the same external_id:
@@ -85,9 +85,11 @@ def insert_raw_item(conn: sqlite3.Connection, *, source_id: int, external_id: st
             (source_id, external_id),
         )
     cur = conn.execute(
-        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label, meta_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label, meta_json),
+        """INSERT INTO raw_item(source_id, external_id, fetched_at, title, body_text, url, hash, label, meta_json,
+                                received_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (source_id, external_id, utc_iso(fetched_at), title, body_text, url, digest, label, meta_json,
+         utc_iso(received_at) if received_at else None),
     )
     conn.commit()
     return cur.lastrowid, True
@@ -104,6 +106,15 @@ def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqli
            ORDER BY r.id LIMIT ?""",
         (limit,),
     ).fetchall()
+
+
+def count_pending_raw_items(conn: sqlite3.Connection) -> int:
+    """How many messages wait to be read by the AI (same rule as pending_raw_items)."""
+    return int(conn.execute(
+        """SELECT COUNT(*) FROM raw_item r
+           WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL
+             AND r.id = (SELECT MAX(id) FROM raw_item
+                         WHERE source_id = r.source_id AND external_id = r.external_id)""").fetchone()[0])
 
 
 def latest_real_outlook_raw_items(conn: sqlite3.Connection, *, exclude_ids: set[int] | None = None,

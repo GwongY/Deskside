@@ -101,7 +101,11 @@ on the same Google page.
 
 ## Running
 
-Start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the GPU (`run-qwen4-35b-a3b-compact.bat` in `%LOCALAPPDATA%\Strata\install`). A 32,768-token context is configured by default.
+**One click (Windows):** `.venv\Scripts\python scripts\open_app.py --shortcut` puts **Campus Secretary** on the desktop. It starts the model, opens the app window (built once, see `desktop/README.md`) and stops the model again when you quit from the tray.
+
+**In the background:** Settings, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
+
+By hand: start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the GPU (`run-qwen4-35b-a3b-compact.bat` in `%LOCALAPPDATA%\Strata\install`). A 32,768-token context is configured by default.
 
 ```powershell
 & "$env:LOCALAPPDATA\Strata\install\run-qwen4-35b-a3b-compact.bat"
@@ -249,6 +253,9 @@ When the model is running, the digest opens with a 2-3 sentence summary (🧠). 
 only from the items in the digest and is dropped if it names any number that is not in them.
 
 ## Your own routine and interests
+
+Mail topics can also be kept or skipped in the dashboard (Settings, **Show advanced settings**, Memory) or by asking in
+chat. Optional mail such as career talks is skipped unless you keep that topic.
 
 Everyone wants different mail, so the agent asks you instead of guessing. Changes apply at once
 (no restart) and are stored in the local database.

@@ -69,6 +69,17 @@ def _light_export_kdf(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_load_the_real_ai(monkeypatch):
+    """No test may load or stop the model on this PC: Strata's real start file is found through LOCALAPPDATA.
+    A test about on-demand loading patches `start_file` itself."""
+    from secretary.llm import on_demand
+
+    monkeypatch.setattr(on_demand, "start_file", lambda settings: None)
+    monkeypatch.setattr(on_demand, "gpu", lambda *a, **k: None)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_live_agent_chrome(monkeypatch):
     """No test reaches a real Agent Chrome left open on this PC (port 9333): its tabs would change what the test
     sees (Bosco's Dec 20 PC run: an open eStudent sign-in tab failed test_agent_chrome_endpoints). A test that

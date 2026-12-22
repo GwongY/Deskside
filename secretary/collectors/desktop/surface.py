@@ -221,10 +221,25 @@ class SafeDesktopSurface:
         self.last_obs = obs
         return obs
 
-    def _require_fresh(self, window_id: str, expected_hash: str) -> DesktopObservation:
+    def _same_harmless_control(self, live: DesktopObservation, expected_hash: str, control_n: int) -> bool:
+        """Only text changed by itself (a clock, a word count) and control n is still the same T0 control.
+        Anything needing approval keeps the exact check, because what is on screen is what was approved."""
+        seen = self.last_obs
+        if seen is None or seen.snapshot_hash != expected_hash or (
+            (seen.window_id, seen.title, seen.folder_path) != (live.window_id, live.title, live.folder_path)
+        ):
+            return False
+
+        def key(c: DesktopControl) -> tuple:
+            return (c.n, c.control_type, c.automation_id, c.tier, c.is_password, "" if c.control_type == "text" else c.label)
+
+        ctrl = next((c for c in live.controls if c.n == control_n), None)
+        return ctrl is not None and ctrl.tier == "T0" and [key(c) for c in seen.controls] == [key(c) for c in live.controls]
+
+    def _require_fresh(self, window_id: str, expected_hash: str, *, control_n: int = 0) -> DesktopObservation:
         tree = self.backend.observe_window(window_id)
         live = self._build_observation(tree)
-        if live.snapshot_hash != expected_hash:
+        if live.snapshot_hash != expected_hash and not self._same_harmless_control(live, expected_hash, control_n):
             self.last_obs = live
             raise StaleDesktopSnapshotError("The desktop window changed since you last looked. Call look again.")
         return live
@@ -319,7 +334,7 @@ class SafeDesktopSurface:
         approved: bool = False,
         allow_foreground: bool = False,
     ) -> DesktopActionResult:
-        obs = self._require_fresh(window_id, expected_hash)
+        obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
         ctrl = self._require_control(obs, control_n)
         self._assert_tier(ctrl, approved=approved)
 

@@ -110,7 +110,7 @@ def test_failed_extraction_is_retried_and_audit_has_error_type_only(conn, settin
     assert len(_items(conn)) == 5
 
 
-def test_retry_uses_page_received_when_known_else_fetched_at(conn, settings, pages):
+def test_retry_uses_the_arrival_time_else_fetched_at(conn, settings, pages):
     later = datetime(2026, 11, 19, 9, 0, tzinfo=TZ)
 
     ingest(conn, FakeLLM(fail_on="Anatomy Quiz 3"), settings, pages, now=NOW)
@@ -121,8 +121,12 @@ def test_retry_uses_page_received_when_known_else_fetched_at(conn, settings, pag
     conn2 = connect(":memory:")
     ingest(conn2, FakeLLM(fail_on="Anatomy Quiz 3"), settings, pages, now=NOW)
     llm2 = FakeLLM()
-    ingest(conn2, llm2, settings, [], now=later)  # old pending row, page not re-fetched: fetched_at fallback
-    assert "received at 2026-11-18T09:00" in llm2.calls[0]["system"]
+    ingest(conn2, llm2, settings, [], now=later)  # not re-fetched: the stored arrival time is used
+    assert "received at 2026-11-16T14:00" in llm2.calls[0]["system"]
+    conn2.execute("UPDATE raw_item SET received_at = NULL, extracted_at = NULL")  # stored before that column existed
+    llm3 = FakeLLM()
+    ingest(conn2, llm3, settings, [], now=later)
+    assert "received at 2026-11-18T09:00" in llm3.calls[0]["system"]
     conn2.close()
 
 

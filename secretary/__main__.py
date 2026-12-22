@@ -488,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
                                             "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing",
-                                            "portal-capture", "portal-check"])
+                                            "portal-capture", "portal-check", "background"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
                         "restore; pairing: list | approve | revoke | clear; vaults: list, migrate, rollback or forget")
     parser.add_argument("value", nargs="?", help="pairing approve: the code; pairing revoke: the Discord user id")
@@ -510,9 +510,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=7, help="privacy-report: days of the network ledger to show")
     parser.add_argument("--out", help="it-sheet: also save the page here (.md or .html)")
     parser.add_argument("--autostart", action="store_true",
-                        help="chrome: also start the agent Chrome when you sign in to Windows")
+                        help="chrome / background: also start it when you sign in to Windows")
     parser.add_argument("--remove-autostart", action="store_true",
-                        help="chrome: stop starting the agent Chrome at Windows sign-in")
+                        help="chrome / background: stop starting it at Windows sign-in")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -529,6 +529,18 @@ def main(argv: list[str] | None = None) -> int:
 
         return chrome_launcher.run(settings, autostart=args.autostart, remove_autostart=args.remove_autostart,
                                    tcp_probe=_tcp_open)
+    if args.command == "background":
+        # Used by the Startup file: starts the bot as its own process, so Settings can show and stop it.
+        from secretary.bot import process as bot_process
+
+        if args.autostart or args.remove_autostart:
+            code, msg = bot_process.set_autostart(not args.remove_autostart)
+        elif settings.offline_mode:
+            code, msg = 2, "Offline mode is on, so the background part does not start."
+        else:
+            code, msg = bot_process.start(settings)
+        print(msg)
+        return code
     if args.command == "pairing":
         return run_pairing(settings, args.file or "list", args.value)
     if args.command == "doctor":

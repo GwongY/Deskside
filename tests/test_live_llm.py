@@ -55,11 +55,14 @@ def test_live_extract_from_sample_email():
 
 
 @pytest.mark.live
-def test_live_p1_gate_ingest_fixture_pages(tmp_path):
+@pytest.mark.parametrize("choice", ["", "skip", "keep"])
+def test_live_p1_gate_ingest_fixture_pages(tmp_path, choice):
+    """An optional careers talk is skipped unless the student chose to keep that topic."""
     from pathlib import Path
 
     from secretary.collectors.fixture_pages import load_fixture_pages
     from secretary.pipeline.collect import ingest
+    from secretary.prefs import update_interests
     from secretary.store.db import connect
 
     s = Settings(db_path=tmp_path / "live.db", data_label="simulated")
@@ -69,6 +72,8 @@ def test_live_p1_gate_ingest_fixture_pages(tmp_path):
     client = LLMClient(s.llm_base_url, s.llm_model, s.llm_timeout_s,
                        reasoning_effort=s.llm_reasoning_effort)
     conn = connect(s.db_path)
+    if choice:
+        update_interests(conn, **{choice: "career talks"})
     t0 = time.perf_counter()
     stats = ingest(conn, client, s, pages, now=now)
     print(f"\nstats={stats} total_seconds={time.perf_counter() - t0:.1f}")
@@ -87,8 +92,9 @@ def test_live_p1_gate_ingest_fixture_pages(tmp_path):
                for r in of("canvas-rs1010-ann-201"))
     assert any(r["type"] in ("deadline", "event") and local(r).date().isoformat() == "2026-12-01"
                for r in of("bb-rs1020-ann-77"))
-    assert any(r["type"] == "event" and local(r) == datetime(2026, 11, 25, 15, 0, tzinfo=tz)
+    talk = any(r["type"] == "event" and local(r) == datetime(2026, 11, 25, 15, 0, tzinfo=tz)
                for r in of("mail-careers-0042"))
+    assert talk == (choice == "keep")
     assert not [r for r in rows if r["external_id"] == "mail-promo-0043" and r["type"] == "deadline"]
     assert stats["errors"] == 0
     conn.close()

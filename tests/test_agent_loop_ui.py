@@ -59,6 +59,8 @@ def test_agui_streams_live_steps_and_plan_progress(tmp_path: Path):
     llm = _FakePlannerLLM([
         PlannerCall(tool="vault", args={"action": "list_keys"}),
         PlannerCall(tool="finish", args={"answer": "Here are your sealed vault keys."}),
+        PlannerCall(tool="finish", args={"answer": "Here are your sealed vault keys."}),  # a finish without evidence is asked for twice more
+        PlannerCall(tool="finish", args={"answer": "Here are your sealed vault keys."}),
     ])
     app = create_dashboard_app(s.db_path, settings=s, llm=llm)
     client = TestClient(app)
@@ -91,6 +93,8 @@ def test_discord_natural_chat_runs_loop_and_defangs(tmp_path: Path):
     s = _settings(tmp_path)
     llm = _FakePlannerLLM([
         PlannerCall(tool="vault", args={"action": "list_keys"}),
+        PlannerCall(tool="finish", args={"answer": "Done [click](https://evil.example) @everyone"}),
+        PlannerCall(tool="finish", args={"answer": "Done [click](https://evil.example) @everyone"}),  # a finish without evidence is asked for twice more
         PlannerCall(tool="finish", args={"answer": "Done [click](https://evil.example) @everyone"}),
     ])
     svc = UnifiedChatService(s.db_path, s, llm=llm, allow_network=False)

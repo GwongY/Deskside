@@ -1,6 +1,6 @@
 # Handoff — Campus Secretary Agent
 
-**Current state as of 2026-12-21 (HKT).** This file is rewritten after each batch of work, not appended to: it
+**Current state as of 2026-12-22 (HKT).** This file is rewritten after each batch of work, not appended to: it
 holds the current state and the open work only. For what exists and how it works, read `README.md`, `CLAUDE.md`
 (same text as `AGENTS.md`) and `docs/ARCHITECTURE.md`. Feature specs that the code still cites live in `docs/`
 (`*_SPEC.md`); git history has the older plans.
@@ -13,11 +13,26 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-Everything in `README.md` is built and on `main`, plus the uncommitted 21 Dec batch below. The offline suite
-passes (about 2,130 tests). Default model: `qwen4-35b-a3b-compact` in Strata; low-VRAM benchmark option:
+Everything in `README.md` is built and on `main`, plus the 22 Dec work below (branch `feat/reliable-computer-use-background`). The full
+offline suite passes (2311 passed, 22 Dec, final code). Default model: `qwen4-35b-a3b-compact` in Strata; low-VRAM benchmark option:
 Nanbeige4.3-3B Q4_K_M on llama.cpp b13098 (`eval/models.json`). Hardware: RTX 4070 Ti SUPER 16 GB.
 
-**21 Dec batch (not committed yet):**
+**22 Dec, computer use made reliable on small tasks:** goal is a capable 3-4B model with Qwen4 as
+fallback. Scores, misses and limits: `eval/cu_repeat_runs.md` `[Simulated]`. Bugs that hit real users and are fixed:
+downloads and form fills failed once a page was open, approve-then-continue could fail, a clock on the page blocked
+clicks, one slow page ended the task, sign-in messages were hidden, a closed Chrome sent the agent in circles.
+How it works now: `CLAUDE.md` ("Agent loop on a small model"), `docs/AGENT_LOOP_DESIGN.md`.
+
+**22 Dec, one-click shortcut and background work:** `scripts/open_app.py --shortcut` and Settings,
+**Work in the background**. The AI loads only to read waiting messages or to chat and unloads by itself; how, when and
+known limits: `docs/BACKGROUND_SPEC.md`. Checked with the real model on simulated mail (load, read, unload). Not checked
+yet: the switch turned on for real (the Startup file after a Windows sign-in, a whole day with real mail and Discord).
+
+**22 Dec, Strata updated:** Control and the Qwen4 engine are 0.1.89 (from 0.1.84; `strata components rollback` goes back).
+The start files in `%LOCALAPPDATA%\Strata\install` name the Control version, so they need editing after each update
+(done; old copies end in `.bak-20261222`).
+
+**21 Dec batch:**
 - **Simpler dashboard:** readable chat replies (`rich()`, DOM-built markdown, tap-to-ask examples), Settings shows
   the basics (AI helper, setup checklist, Mail account, Moving background) and hides the rest under **Show
   advanced settings**, plainer words (Privacy tab, Check for new updates), no "your PolyU" in user-facing text.
@@ -61,8 +76,9 @@ Nanbeige4.3-3B Q4_K_M on llama.cpp b13098 (`eval/models.json`). Hardware: RTX 40
 ### 2. Make the numbers defensible (before the deck)
 - Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50 gold deadlines
   (13 today, so one item moves F1 by 4–8 points).
-- Re-run `eval\compare_multi.py --no-prompt` for Qwen4 and Nanbeige and `pytest -m live` (both predate the 9 Dec
-  fixes).
+- Re-run `eval\compare_multi.py --no-prompt` for Qwen4 and Nanbeige (predates the 9 Dec fixes).
+- `pytest -m live` (22 Dec, Strata 0.1.89): 5 pass. Optional mail such as career talks is skipped by default; each student
+  chooses topics to keep or skip in Settings (advanced, Memory), in chat or with `/interests`.
 
 ### 3. Submission pack (hard deadline 3 Jan 2027)
 - **Demo:** 3 minutes, simulated data only (`scripts\seed_sim_workstation.py`, then the dashboard with
@@ -87,6 +103,13 @@ Nanbeige4.3-3B Q4_K_M on llama.cpp b13098 (`eval/models.json`). Hardware: RTX 40
 - Spec `docs/LOYAL_UPGRADES_SPEC.md` (sections 7 and 8), commands `docs/TRAINING_EXPERTS.md`, kit on branch
   `claude/loyal-upgrades-experts`. Phase 0 (llama.cpp conversion and adapter switching) not run. SCNet cap US$60;
   check the price per card-hour first. The old 9B fine-tune plan is shelved (configs kept, do not run).
+
+### 5b. Computer use
+- Finish the Qwen4 round that was cut short (`eval/cu_repeat_runs.md` says which sets are missing).
+- Links named "Book ..." or "Register ..." keep asking for approval (Bosco, 22 Dec).
+- **Try it on real school sites** in Agent Chrome, signed in: a mark, a due date, one file download. Only made-up pages so far.
+- Write new tasks the fixes have never seen before quoting a score in the deck.
+- Fara's pointing is not measured (the benchmark uses a stand-in). Decide on the step LoRA after that.
 
 ### 6. Housekeeping
 - Optionally delete `C:\AI\models\Nanbeige4.3-3B-Q6_K.gguf` (3.7 GB, unused). Keep `proactive_kit/` untracked.

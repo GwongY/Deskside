@@ -62,6 +62,7 @@ from secretary.collectors.desktop.policy import (
 )
 from secretary.collectors.desktop.surface import StaleDesktopSnapshotError
 from secretary.collectors.portal.agent_actions import render_controls
+from secretary.collectors.portal.browser_surface import ActionRefused
 from secretary.pipeline import form_fill
 from secretary.pipeline.deadlines import resolve_relative_date
 from secretary.safety import outbound, personal_detail
@@ -299,6 +300,35 @@ def _default_download_fetch(site: dict[str, Any], args: DownloadArgs) -> tuple[s
     )
 
 
+class BrowserOfflineError(RuntimeError):
+    """Agent Chrome is not running: only the owner can start it, so the task ends with that message."""
+
+
+def _file_words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]+|\d+|[\u4e00-\u9fff]+", re.sub(r"%[0-9a-f]{2}", " ", text.lower()))) - {"the", "file", "pdf", "download"}
+
+
+def _link_from_a_read_page(args: DownloadArgs, ctx: ToolContext) -> str:
+    """The real address of the file, taken from a link on a page this task read or from the owner's message.
+    The planner sees link names, not addresses, so an address it writes itself is a guess."""
+    sess = _session(ctx)
+    url = (args.url or "").strip()
+    if url and url in (ctx.owner_request or ""):
+        return url
+    # The closest name first: the hint, then the last part of the address it wrote.
+    for wanted in (args.file_hint, url.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]):
+        words = _file_words(wanted)
+        hits = [u for u, label in sess.seen_links.items() if words and words <= _file_words(label)]
+        exact = [u for u in hits if _file_words(sess.seen_links[u]) == words]
+        if len(exact or hits) == 1:
+            return (exact or hits)[0]
+    if url.split("#", 1)[0].rstrip("/") in sess.seen_links and url.rstrip("/") not in sess.opened_urls:
+        return url
+    raise ToolExecutionError(
+        "No link with that name is on the pages read so far, and a guessed address is not used. Open the page that lists "
+        "the file, then call download with file_hint set to the link's exact name.")
+
+
 def run_download(args: DownloadArgs, ctx: ToolContext) -> ToolResult:
     notes_dir = getattr(ctx.settings, "notes_dir", None)
     if not notes_dir:
@@ -310,6 +340,8 @@ def run_download(args: DownloadArgs, ctx: ToolContext) -> ToolResult:
         conn.close()
     if site is None:
         raise ToolExecutionError("Site not found in your Sites list.")
+    if ctx.computer_use:
+        args = args.model_copy(update={"url": _link_from_a_read_page(args, ctx)})
     if args.url and not is_site_url_allowed(args.url, _site_allowed_hosts(site)):
         raise ToolExecutionError("Download URL is outside the site's allowed hosts.")
 
@@ -348,7 +380,7 @@ def run_download(args: DownloadArgs, ctx: ToolContext) -> ToolResult:
                    now=now)
         uid = undo.finish(tr, conn, now=now)
         return ToolResult(
-            text=f"Saved {rel_label} ({len(data)} bytes) from {site['name']} into your notes folder.",
+            text=f"Saved {rel_label} ({len(data)} bytes) from {site['name']} into your notes folder. The download is complete.",
             sources=[f"note:{rel_label}"],
             undo_id=uid,
             data={"path": str(dest), "relative": rel_label, "bytes": len(data)},
@@ -395,6 +427,8 @@ def run_read(args: ReadArgs, ctx: ToolContext) -> ToolResult:
     if not notes_dir:
         raise ToolExecutionError("No notes folder is configured in Settings.")
     path = _safe_path_under(Path(notes_dir), args.path)
+    if not path.is_file() and re.match(r"(?:notes_dir|notes)[/\\]", args.path):  # the folder's own name in front
+        path = _safe_path_under(Path(notes_dir), re.split(r"[/\\]", args.path, maxsplit=1)[1])
     if not path.exists() or not path.is_file():
         raise ToolExecutionError(f"File not found in notes folder: {args.path}")
     ext = path.suffix.lower()
@@ -806,32 +840,71 @@ def _sync_disturbances(ctx: ToolContext, sess: ComputerUseSession) -> None:
         sess.cursor_disturbances = int(getattr(ds, "cursor_disturbances", sess.cursor_disturbances))
 
 
-def _format_browser_obs(obs: Any) -> str:
-    ctrls = render_controls(getattr(obs, "controls", ()) or ())
-    body = " ".join((getattr(obs, "text", "") or "").split())[:220]
-    head = f"hash={obs.snapshot_hash} url={obs.url} title={obs.title}"
-    parts = [head]
+_TEXT_ROOM = 2000  # characters of page text shown to the planner
+_CONTROL_ROOM = 1700  # characters of the numbered control list
+_WORD_RE = re.compile(r"[a-z0-9]{3,}|[\u4e00-\u9fff]{2}", re.I)
+_COMMON_WORDS = frozenset(
+    "the and for from into with what when where which who how does did are was that this there then open look find check tell "
+    "show read page site canvas please can you your get see have has not but just".split())
+
+
+def _request_words(ctx: ToolContext) -> set[str]:
+    return {w.lower() for w in _WORD_RE.findall(ctx.owner_request or "")} - _COMMON_WORDS
+
+
+def _fit(pieces: list[str], words: set[str], room: int, *, keep_first: int) -> tuple[list[int], bool]:
+    """Which pieces fit in `room`: all of them if they do, else the first few, then those that share most words with
+    the owner's request (each with its neighbours), then the rest from the top. Returned in page order."""
+    if sum(len(p) + 3 for p in pieces) <= room:
+        return list(range(len(pieces))), False
+    score = [sum(1 for w in words if w in p.lower()) for p in pieces]
+    order = list(range(min(keep_first, len(pieces))))
+    for i in sorted((i for i, n in enumerate(score) if n), key=lambda i: (-score[i], i)):
+        order += [i, i + 1, i - 1]
+    order += range(len(pieces))
+    kept: set[int] = set()
+    for i in order:
+        if 0 <= i < len(pieces) and i not in kept and len(pieces[i]) + 3 <= room:
+            kept.add(i)
+            room -= len(pieces[i]) + 3
+    return sorted(kept), True
+
+
+def _page_view(text: str, controls: Any, rendered: str, words: set[str], *, drop_labels: bool) -> list[str]:
+    """Page text first, then the numbered controls. A school page has a long menu: its words are listed once, as
+    controls, so they never crowd out the text the owner asked about."""
+    labels = {" ".join(str(getattr(c, "label", "") or "").split()).lower() for c in controls} if drop_labels else set()
+    lines = [t for t in (" ".join(raw.split()) for raw in (text or "").splitlines()) if t and t.lower() not in labels]
+    pieces = [ln[k:k + 400] for ln in lines for k in range(0, len(ln), 400)]
+    out: list[str] = []
+    if pieces:
+        kept, cut = _fit(pieces, words, _TEXT_ROOM, keep_first=4)
+        out.append("text: " + " | ".join(pieces[i] for i in kept)
+                   + (" | (long page: only the parts closest to the request are shown)" if cut else ""))
+    ctrls = [ln[:200] for ln in rendered.splitlines() if ln.strip()]
     if ctrls:
-        parts.append("controls: " + ctrls[:260].replace("\n", " | "))
-    if body:
-        parts.append("text: " + body)
-    return "\n".join(parts)
+        kept, cut = _fit(ctrls, words, _CONTROL_ROOM, keep_first=0)
+        out.append("controls: " + " | ".join(ctrls[i] for i in kept)
+                   + (f" | ({len(ctrls) - len(kept)} more controls not listed)" if cut else ""))
+    return out
 
 
-def _format_desktop_obs(obs: Any) -> str:
-    ctrls = render_desktop_controls(getattr(obs, "controls", ()) or ())
-    body = " ".join((getattr(obs, "text", "") or "").split())[:220]
+def _format_browser_obs(obs: Any, ctx: ToolContext) -> str:
+    controls = getattr(obs, "controls", ()) or ()
+    return "\n".join([f"hash={obs.snapshot_hash} url={obs.url} title={obs.title}",
+                      *_page_view(getattr(obs, "text", ""), controls, render_controls(controls), _request_words(ctx),
+                                  drop_labels=True)])
+
+
+def _format_desktop_obs(obs: Any, ctx: ToolContext) -> str:
+    controls = getattr(obs, "controls", ()) or ()
     loc = f" folder={obs.folder_path}" if getattr(obs, "folder_path", "") else ""
     head = (
         f"hash={obs.snapshot_hash} app={obs.app_id} backend={obs.source_backend} "
         f"window={obs.window_id} title={obs.title}{loc}"
     )
-    parts = [head]
-    if ctrls:
-        parts.append("controls: " + ctrls[:260].replace("\n", " | "))
-    if body:
-        parts.append("text: " + body)
-    return "\n".join(parts)
+    return "\n".join([head, *_page_view(getattr(obs, "text", ""), controls, render_desktop_controls(controls),
+                                        _request_words(ctx), drop_labels=False)])
 
 
 def _resolve_single_value(raw: str, ctx: ToolContext) -> tuple[str, str]:
@@ -865,6 +938,16 @@ def _get_ctrl(obs: Any, n: int) -> Any:
 def _mark_reconciled(sess: ComputerUseSession) -> None:
     sess.needs_reconcile = False
     sess.reconcile_reason = ""
+
+
+def _reconcile_note(sess: ComputerUseSession, before: Any, after: Any) -> str:
+    """After an unclear step, say in fixed words whether the screen differs from before that step."""
+    if not sess.needs_reconcile or before is None:
+        return ""
+    changed = before.snapshot_hash != after.snapshot_hash
+    return (f"Check after an unclear step ({sess.reconcile_reason[:120]}) The screen has "
+            + ("CHANGED since before that step, so it probably took effect; do not repeat it.\n" if changed
+               else "NOT changed since before that step, so it may not have taken effect.\n"))
 
 
 def _raise_foreground_card(tool: str, args_dict: dict[str, Any], obs: Any, ctrl: Any, msg: str) -> None:
@@ -902,7 +985,7 @@ def run_open(args: OpenArgs, ctx: ToolContext) -> ToolResult:
     sess.record_hash(obs.snapshot_hash)
     _mark_reconciled(sess)
     return ToolResult(
-        text=_format_browser_obs(obs),
+        text=_format_browser_obs(obs, ctx),
         sources=[f"site:{site['name']}"],
         data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
     )
@@ -915,25 +998,35 @@ def run_look(args: LookArgs, ctx: ToolContext) -> ToolResult:
             raise ToolExecutionError("Desktop reading is turned off or unavailable on this machine.")
         target = args.window_id or args.app or sess.active_desktop_window or ""
         obs = ctx.desktop_surface.observe(target)
+        prev = sess.last_desktop_obs
+        note = _reconcile_note(sess, prev, obs) if prev is not None and prev.window_id == obs.window_id else ""
         sess.last_desktop_obs = obs
         sess.active_desktop_window = obs.window_id
         sess.record_hash(obs.snapshot_hash)
         _mark_reconciled(sess)
         _sync_disturbances(ctx, sess)
         return ToolResult(
-            text=_format_desktop_obs(obs),
+            text=note + _format_desktop_obs(obs, ctx),
             sources=[f"desktop:{obs.app_id}"],
             data={"snapshot_hash": obs.snapshot_hash, "app_id": obs.app_id, "backend": obs.source_backend},
         )
     if ctx.browser_steps is None:
         raise ToolExecutionError("Browser step controller is not connected right now.")
-    obs = ctx.browser_steps.look()
+    try:
+        obs = ctx.browser_steps.look()
+    except ActionRefused:
+        if sess.last_browser_obs is not None:
+            raise  # a page this task opened went somewhere it may not read
+        # The browser starts on a blank tab or on another site. Nothing was read; the task only has to open a page.
+        return ToolResult(text="No page of the owner's Sites is open yet. Call open with the site and its link first.",
+                          sources=["site:browser"])
+    note = _reconcile_note(sess, sess.last_browser_obs, obs)
     sess.last_browser_obs = obs
     sess.record_hash(obs.snapshot_hash)
     _mark_reconciled(sess)
     site_name = (sess.current_site or {}).get("name") or "browser"
     return ToolResult(
-        text=_format_browser_obs(obs),
+        text=note + _format_browser_obs(obs, ctx),
         sources=[f"site:{site_name}"],
         data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
     )
@@ -969,9 +1062,10 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
         if after is not None:
             sess.record_hash(after.snapshot_hash)
         _sync_disturbances(ctx, sess)
+        obs_tail = f"\n{_format_desktop_obs(after, ctx)}" if after is not None else ""
         return ToolResult(
             text=f"Clicked [{ctrl.n}] '{ctrl.label}' in {obs.app_id}. {res.change_summary} "
-                 f"(new hash={res.new_snapshot_hash})",
+                 f"(new hash={res.new_snapshot_hash}){obs_tail}",
             sources=[f"desktop:{obs.app_id}"],
             data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash, "used_foreground": res.used_foreground},
         )
@@ -993,7 +1087,7 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
     sess.record_hash(after.snapshot_hash)
     site_name = (sess.current_site or {}).get("name") or "browser"
     return ToolResult(
-        text=f"Clicked [{ctrl.n}] '{ctrl.label}'. {change}\n{_format_browser_obs(after)}",
+        text=f"Clicked [{ctrl.n}] '{ctrl.label}'. {change}\n{_format_browser_obs(after, ctx)}",
         sources=[f"site:{site_name}"],
         data={"snapshot_hash": after.snapshot_hash, "url": after.url},
     )
@@ -1057,8 +1151,12 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
     sess.last_browser_obs = after
     sess.record_hash(after.snapshot_hash)
     site_name = (sess.current_site or {}).get("name") or "browser"
+    go = next((c for c in after.controls if c.kind == "button" and c.tier == "T0" and re.search(
+        r"^(?:search|go|find)\b|\u641c|\u67e5\u627e", c.label, re.I)), None) if ctrl.tier == "T0" else None
+    search_hint = f" To search, click [{go.n}] '{go.label}'; Enter would need the owner's approval." if go else ""
     return ToolResult(
-        text=f"Typed {label_shown} into [{ctrl.n}] '{ctrl.label}' (no Enter). {change} (new hash={after.snapshot_hash})",
+        text=f"Typed {label_shown} into [{ctrl.n}] '{ctrl.label}' (no Enter). {change} "
+             f"(new hash={after.snapshot_hash}){search_hint}",
         sources=[f"site:{site_name}"],
         data={"snapshot_hash": after.snapshot_hash, "url": after.url},
     )
@@ -1214,7 +1312,7 @@ def run_scroll(args: ScrollArgs, ctx: ToolContext) -> ToolResult:
     sess.last_browser_obs = after
     sess.record_hash(after.snapshot_hash)
     return ToolResult(
-        text=f"Scrolled {args.direction}. {change}\n{_format_browser_obs(after)}",
+        text=f"Scrolled {args.direction}. {change}\n{_format_browser_obs(after, ctx)}",
         sources=[f"site:{(sess.current_site or {}).get('name') or 'browser'}"],
         data={"snapshot_hash": after.snapshot_hash},
     )
@@ -1229,7 +1327,7 @@ def run_back(args: BackArgs, ctx: ToolContext) -> ToolResult:
     sess.last_browser_obs = after
     sess.record_hash(after.snapshot_hash)
     return ToolResult(
-        text=f"Went back. {change}\n{_format_browser_obs(after)}",
+        text=f"Went back. {change}\n{_format_browser_obs(after, ctx)}",
         sources=[f"site:{(sess.current_site or {}).get('name') or 'browser'}"],
         data={"snapshot_hash": after.snapshot_hash},
     )
@@ -1245,7 +1343,7 @@ def run_switch_tab(args: SwitchTabArgs, ctx: ToolContext) -> ToolResult:
     sess.last_browser_obs = obs
     sess.record_hash(obs.snapshot_hash)
     return ToolResult(
-        text=f"{msg}\n{_format_browser_obs(obs)}",
+        text=f"{msg}\n{_format_browser_obs(obs, ctx)}",
         sources=[f"site:{(sess.current_site or {}).get('name') or 'browser'}"],
         data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
     )
@@ -1256,10 +1354,30 @@ def _call_point_helper(ctx: ToolContext, description: str, png: bytes, context_l
         return ctx.point_fn(description, png, context_label)
     base = (getattr(ctx.settings, "vision_base_url", "") or "").strip()
     if not base:
-        raise ToolExecutionError("No local vision pointing helper (Fara) is configured in Settings.")
+        raise ToolExecutionError("Pointing at a picture is not set up on this PC. Use click with a number from the controls list.")
     from secretary.collectors.portal.vision_cua import ask_fara_point
 
-    return ask_fara_point(description, png, context_label=context_label, base_url=base)
+    try:
+        return ask_fara_point(description, png, context_label=context_label, base_url=base)
+    except OSError as exc:  # the helper is optional and usually not running
+        raise ToolExecutionError(
+            "Pointing at a picture is not available right now. Use click with a number from the controls list.") from exc
+
+
+def _listed_control(description: str, controls: Any) -> Any | None:
+    """The one numbered control whose whole label is in the description ("the Grades link" -> Grades)."""
+    words = re.findall(r"\w+", description.lower())
+    best: list[Any] = []
+    size = 0
+    for c in controls:
+        label = re.findall(r"\w+", str(getattr(c, "label", "") or "").lower())
+        if not label or not any(words[i:i + len(label)] == label for i in range(len(words))):
+            continue
+        if len(label) > size:
+            best, size = [c], len(label)
+        elif len(label) == size:
+            best.append(c)
+    return best[0] if len(best) == 1 else None
 
 
 def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
@@ -1275,7 +1393,6 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
         obs = sess.last_desktop_obs if (sess.last_desktop_obs and not args.app) else ctx.desktop_surface.observe(win)
         sess.last_desktop_obs = obs
         sess.active_desktop_window = obs.window_id
-        png = ctx.desktop_surface.screenshot(obs.window_id)
         ctx_label = f"{obs.app_id}:{obs.title}"
         src_label = f"desktop:{obs.app_id}"
     else:
@@ -1283,10 +1400,16 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
             raise ToolExecutionError("Browser step controller is not connected.")
         obs = sess.last_browser_obs or ctx.browser_steps.look()
         sess.last_browser_obs = obs
-        png = ctx.browser_steps.screenshot()
         ctx_label = obs.url
         src_label = f"site:{(sess.current_site or {}).get('name') or 'browser'}"
 
+    listed = _listed_control(args.description, getattr(obs, "controls", ()) or ())
+    if listed is not None:  # no picture is needed, and nothing is pressed: click has its own checks
+        return ToolResult(
+            text=f"'{listed.label}' is control [{listed.n}] in the list. Use click with n={listed.n} and "
+                 f"snapshot_hash={obs.snapshot_hash}.",
+            sources=[src_label])
+    png = ctx.desktop_surface.screenshot(obs.window_id) if is_desktop else ctx.browser_steps.screenshot()
     pt = _call_point_helper(ctx, args.description, png, ctx_label)
     found = bool(getattr(pt, "found", False))
     x = getattr(pt, "x", None)

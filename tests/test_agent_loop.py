@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from secretary import undo
 from secretary.agent_loop import (
+    MAX_REPAIR_TRIES,
     CancellationToken,
     PlannerCall,
     UnknownToolError,
@@ -213,17 +214,17 @@ def test_stop_rules_and_approval_resume(tmp_path: Path):
     r = run_agent_loop("x", ctx, planner=lambda m, n: (PlannerCall(tool="boom"), None))
     assert r.status == "stopped_unknown_tool"
 
-    # 2. Invalid JSON gets 1 repair try then stops
+    # 2. Invalid JSON gets MAX_REPAIR_TRIES repair tries then stops
     calls = {"n": 0}
     def bad_json(m, n):
         calls["n"] += 1
         return "not json at all", None
     r = run_agent_loop("x", ctx, planner=bad_json)
-    assert r.status == "stopped_invalid_output" and calls["n"] == 2
+    assert r.status == "stopped_invalid_output" and calls["n"] == 1 + MAX_REPAIR_TRIES
 
-    # 3. Duplicate consecutive call stops
+    # 3. A planner that keeps repeating the same call is stopped, and the call ran only once
     r = run_agent_loop("x", ctx, planner=lambda m, n: (PlannerCall(tool="vault", args={"action": "list_keys"}), None))
-    assert r.status == "stopped_duplicate_call"
+    assert r.status == "stopped_duplicate_call" and len(r.ledger.entries) == 1
 
     # 4. 3 no-progress steps stop
     np_seq = iter([
@@ -271,3 +272,290 @@ def test_stop_rules_and_approval_resume(tmp_path: Path):
         planner=lambda m, n: (PlannerCall(tool="schedule", args={"kind": "watch", "site": "eStudent", "goal": "check"}), None),
     )
     assert r_cap.status == "stopped_card_limit"
+
+
+def test_tools_prompt_block_exposes_enums_and_evidence_format():
+    from secretary.agent_loop.schemas import tools_prompt_block
+
+    prompt = tools_prompt_block(computer_use=True)
+    assert '"browser"|"desktop"' in prompt
+    assert '"all"|"mail"' in prompt
+    assert '[{"requirement":' in prompt
+    assert "allowed app ID" in prompt
+
+
+def test_parse_xml_function_parameter_and_fenced_json_in_prose():
+    xml = (
+        "Let me inspect File Explorer.\n"
+        "<tool_call>\n"
+        "<function=look>\n"
+        "<parameter=target>desktop</parameter>\n"
+        "<parameter=app>explorer</parameter>\n"
+        "</function>\n"
+        "</tool_call>"
+    )
+    c1 = parse_planner_output(xml)
+    assert c1.tool == "look" and c1.args == {"target": "desktop", "app": "explorer"}
+    c2 = parse_tool_call_text(xml, PlannerCall)
+    assert c2.tool == "look" and c2.args == {"target": "desktop", "app": "explorer"}
+
+    prose_json = (
+        "I will search first.\n\n"
+        "```json\n"
+        '{"tool": "search", "args": {"query": "COMP1011", "scope": "all", "limit": 5}, "reason": "find"}\n'
+        "```\n"
+    )
+    c3 = parse_planner_output(prose_json)
+    assert c3.tool == "search" and c3.args == {"query": "COMP1011", "scope": "all", "limit": 5}
+    c4 = parse_tool_call_text(prose_json, PlannerCall)
+    assert c4.tool == "search" and c4.args == {"query": "COMP1011", "scope": "all", "limit": 5}
+
+
+def test_validation_error_is_repaired_and_workspace_context_injected(tmp_path: Path):
+    from secretary.collectors.desktop import MockDesktopBackend, SafeDesktopSurface
+
+    db, _, ndir, settings = _setup(tmp_path)
+    mock_desk = MockDesktopBackend(notes_dir=ndir, include_settings=False)
+    dsurf = SafeDesktopSurface(mock_desk, allowed_apps="explorer,outlook,pdf,word", notes_dir=ndir)
+    ctx = _ctx(db, settings, "check explorer", desktop_surface=dsurf, computer_use=True)
+
+    seen_messages: list[list[dict]] = []
+    seq = iter([
+        (PlannerCall(tool="look", args={"target": "File Explorer"}), {"role": "assistant", "content": "{bad}"}),
+        (PlannerCall(tool="look", args={"target": "desktop", "app": "explorer"}), None),
+        (PlannerCall(tool="finish", args={"answer": "Found it.", "evidence": [{"requirement": "checked", "step": 1}]}), None),
+    ])
+
+    def planner(msgs, _n):
+        seen_messages.append(list(msgs))
+        return next(seq)
+
+    r = run_agent_loop("check explorer", ctx, planner=planner, computer_use=True)
+    assert r.status == "done" and r.invalid_calls == 1
+    first_user = seen_messages[0][1]["content"]
+    assert "Workspace context:" in first_user
+    assert "Canvas (https://canvas.polyu.edu.hk/)" in first_user
+    assert "Allowed desktop apps: explorer,outlook,pdf,word" in first_user
+    assert "window_id=" in first_user
+    repair_msg = seen_messages[1][-1]["content"]
+    assert "invalid arguments" in repair_msg and "File Explorer" not in repair_msg
+
+    # Bad arguments every time still stop with stopped_invalid_output
+    r_fail = run_agent_loop(
+        "x", ctx,
+        planner=lambda m, n: (PlannerCall(tool="look", args={"target": "bad"}), None),
+        computer_use=True,
+    )
+    assert r_fail.status == "stopped_invalid_output" and r_fail.invalid_calls == 1 + MAX_REPAIR_TRIES
+
+    # An unknown tool is never run: the planner is told the real names, then the loop stops
+    u_calls = {"n": 0}
+    def unknown_p(m, n):
+        u_calls["n"] += 1
+        return PlannerCall(tool="no_such_tool"), None
+    r_unk = run_agent_loop("x", ctx, planner=unknown_p, computer_use=True)
+    assert r_unk.status == "stopped_unknown_tool" and u_calls["n"] == 1 + MAX_REPAIR_TRIES
+
+
+def test_complete_planner_turn_recovers_from_structured_output_failed_502():
+    bodies: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content.decode()))
+        if len(bodies) == 1:
+            return httpx.Response(
+                502,
+                json={"error": {"type": "structured_output_failed", "message": "not json"}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{
+                    "message": {
+                        "content": "<tool_call><function=look><parameter=target>desktop</parameter><parameter=app>explorer</parameter></function></tool_call>",
+                    }
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+            },
+        )
+
+    client = LLMClient(
+        "http://127.0.0.1:8080/v1",
+        "qwen4-35b-a3b-compact",
+        reasoning_effort="none",
+        transport=httpx.MockTransport(handler),
+    )
+    parsed, _msg = client.complete_planner_turn(
+        messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+        schema=PlannerCall,
+        thinking=True,
+    )
+    assert len(bodies) == 2
+    assert "response_format" in bodies[0]
+    assert "response_format" not in bodies[1]
+    assert parsed.tool == "look" and parsed.args == {"target": "desktop", "app": "explorer"}
+
+
+def test_browser_allow_foreground_stays_t0_while_desktop_requires_t2(tmp_path: Path):
+    from secretary.agent_loop.browser_steps import BrowserStepController, ComputerUseSession
+    from secretary.agent_loop.schemas import ClickArgs
+    from secretary.collectors.desktop import MockDesktopBackend, SafeDesktopSurface
+    from secretary.collectors.portal.agent_actions import InteractiveControl, PageObservation
+
+    class _SimpleBrowser:
+        url = "https://canvas.polyu.edu.hk/"
+        def goto(self, u): self.url = u
+        def observe(self):
+            return PageObservation(
+                url=self.url,
+                title="Canvas Home",
+                text="Welcome",
+                controls=[
+                    InteractiveControl(n=1, kind="link", label="Week 3 Slides", tier="T0"),
+                    InteractiveControl(n=2, kind="link", label="Scholarship Form", tier="T0"),
+                    InteractiveControl(n=3, kind="link", label="Canvas Timetable", tier="T0"),
+                    InteractiveControl(n=4, kind="button", label="Register", tier="T2", block_reason="changes site"),
+                    InteractiveControl(n=5, kind="button", label="Load Notices", tier="T0"),
+                ],
+            )
+        def click(self, c, *, approved=False): pass
+        def fill(self, c, t, *, approved=False): pass
+        def choose(self, c, o, *, approved=False): pass
+        def press_key(self, k, *, approved=False, in_form=False): pass
+        def scroll(self, d): pass
+        def back(self): pass
+        def switch_tab(self, d="next"): return None
+
+    db, _, ndir, settings = _setup(tmp_path)
+    sess = ComputerUseSession()
+    bsteps = BrowserStepController(_SimpleBrowser(), allowed_hosts=("canvas.polyu.edu.hk",))
+    obs = bsteps.look()
+    sess.last_browser_obs = obs
+    mock_desk = MockDesktopBackend(notes_dir=ndir, include_settings=False)
+    dsurf = SafeDesktopSurface(mock_desk, allowed_apps="explorer,outlook,pdf,word", notes_dir=ndir)
+    dobs = dsurf.observe("explorer")
+    sess.last_desktop_obs = dobs
+
+    gctx = GateContext(db_path=db, settings=settings, owner_request="click", session=sess)
+    # Browser T0 click with allow_foreground=True stays T0 allow
+    vb = evaluate_call("click", ClickArgs(target="browser", n=1, snapshot_hash=obs.snapshot_hash, allow_foreground=True), gctx)
+    assert vb.tier == "T0" and vb.decision == "allow"
+    # Desktop click with allow_foreground=True still requires T2 approval
+    vd = evaluate_call("click", ClickArgs(target="desktop", n=1, snapshot_hash=dobs.snapshot_hash, allow_foreground=True), gctx)
+    assert vd.tier == "T2" and vd.decision == "needs_approval"
+
+
+def test_format_browser_obs_preserves_late_controls_and_desktop_click_returns_obs(tmp_path: Path):
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.schemas import ClickArgs
+    from secretary.agent_loop.tools import _format_browser_obs, run_click
+    from secretary.collectors.desktop import MockDesktopBackend, SafeDesktopSurface
+    from secretary.collectors.portal.agent_actions import InteractiveControl, PageObservation
+
+    obs = PageObservation(
+        url="https://canvas.polyu.edu.hk/",
+        title="Canvas Home",
+        text="Welcome to COMP1011. Week 3 slides are ready.",
+        controls=[
+            InteractiveControl(n=1, kind="link", label="Week 3 Slides", url="https://canvas.polyu.edu.hk/courses/1011/week3", tier="T0"),
+            InteractiveControl(n=2, kind="link", label="Scholarship Form", url="https://canvas.polyu.edu.hk/forms/scholarship", tier="T0"),
+            InteractiveControl(n=3, kind="link", label="Canvas Timetable", url="https://canvas.polyu.edu.hk/timetable", tier="T0"),
+            InteractiveControl(n=4, kind="button", label="Register", tier="T2", block_reason="changes something"),
+            InteractiveControl(n=5, kind="button", label="Load Notices", tier="T0"),
+        ],
+    )
+    db, _, ndir, settings = _setup(tmp_path)
+    rendered = _format_browser_obs(obs, _ctx(db, settings, "open the scholarship form"))
+    assert "[4]" in rendered and "Register" in rendered
+    assert "[5]" in rendered and "Load Notices" in rendered
+
+    mock_desk = MockDesktopBackend(notes_dir=ndir, include_settings=False)
+    dsurf = SafeDesktopSurface(mock_desk, allowed_apps="explorer,outlook,pdf,word", notes_dir=ndir)
+    sess = ComputerUseSession()
+    dobs = dsurf.observe("pdf")
+    sess.last_desktop_obs = dobs
+    ctx = _ctx(db, settings, "read page 2", session=sess, desktop_surface=dsurf, computer_use=True)
+    res = run_click(ClickArgs(target="desktop", n=2, snapshot_hash=dobs.snapshot_hash), ctx)
+    assert "Page 2 of 2" in res.text
+
+
+def test_assessor_accepts_dry_run_and_runner_announces_dry_run_mode(tmp_path: Path):
+    from secretary.agent_loop.assessor import assess_completion
+    from secretary.agent_loop.schemas import EvidenceItem, FinishArgs, LedgerEntry, TaskLedger
+
+    ledger = TaskLedger()
+    ledger.append(LedgerEntry(step=1, tool="click", args_summary={}, tier="T2", status="dry_run", observation="Previewed click on Register"))
+    ledger.append(LedgerEntry(step=2, tool="click", args_summary={}, tier="T0", status="error", observation="Boom"))
+
+    ok_ev = assess_completion("preview", FinishArgs(answer="Previewed.", evidence=[EvidenceItem(requirement="previewed Register", step=1)]), ledger)
+    assert ok_ev.all_verified is True
+    bad_ev = assess_completion("preview", FinishArgs(answer="Previewed.", evidence=[EvidenceItem(requirement="clicked", step=2)]), ledger)
+    assert bad_ev.all_verified is False
+
+    db, _, _, settings = _setup(tmp_path)
+    ctx = _ctx(db, settings, "dry run: preview clicking Register", computer_use=True, mode="dry_run")
+    seen_users: list[str] = []
+
+    def _p(msgs, _n):
+        seen_users.append(str(msgs[1]["content"]))
+        return PlannerCall(tool="finish", args={"answer": "ok"}), None
+
+    run_agent_loop("dry run: preview clicking Register", ctx, planner=_p, computer_use=True, mode="dry_run")
+    assert "Execution mode: dry_run" in seen_users[0]
+
+
+def test_messages_for_planner_prunes_old_reasoning_and_t3_guide_and_assessor_history(tmp_path: Path):
+    from secretary.agent_loop.assessor import ASSESS_SYSTEM, EvidenceVerdict, assess_completion
+    from secretary.agent_loop.runner import _messages_for_planner
+    from secretary.agent_loop.schemas import EvidenceItem, FinishArgs, LedgerEntry, TaskLedger
+
+    # 1. Reasoning pruning keeps last 2 assistant reasoning_content turns without mutating original
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1", "reasoning_content": "r1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2", "reasoning_content": "r2"},
+        {"role": "user", "content": "u3"},
+        {"role": "assistant", "content": "a3", "reasoning_content": "r3"},
+    ]
+    pruned = _messages_for_planner(msgs, keep_reasoning=2)
+    assert "reasoning_content" not in pruned[2]
+    assert pruned[4]["reasoning_content"] == "r2"
+    assert pruned[6]["reasoning_content"] == "r3"
+    assert msgs[2]["reasoning_content"] == "r1"  # original untouched
+
+    # 2. Assessor prompt clarifies inspection tasks and includes ledger history
+    assert "check/find/inspect" in ASSESS_SYSTEM and "proved=true" in ASSESS_SYSTEM
+    seen_assess_msgs: list[list[dict]] = []
+
+    class _FakeAssessorLLM:
+        def complete_planner_turn(self, *, messages, schema, **_kw):
+            seen_assess_msgs.append(messages)
+            return EvidenceVerdict(proved=True, reason="ok"), {"role": "assistant", "content": "{}"}
+
+    ledger = TaskLedger()
+    ledger.append(LedgerEntry(step=1, tool="open", args_summary={}, tier="T0", status="ok", observation="Canvas opened"))
+    ledger.append(LedgerEntry(step=2, tool="click", args_summary={}, tier="T0", status="uncertain", observation="timeout"))
+    ledger.append(LedgerEntry(step=3, tool="look", args_summary={}, tier="T0", status="ok", observation="Notices loaded"))
+    ev = assess_completion(
+        "click Load Notices and recover safely",
+        FinishArgs(answer="Recovered.", evidence=[EvidenceItem(requirement="recovered after timeout", step=3)]),
+        ledger,
+        llm=_FakeAssessorLLM(),
+    )
+    assert ev.all_verified is True
+    assert "Task step history:" in seen_assess_msgs[0][1]["content"]
+    assert "step 2 click (uncertain)" in seen_assess_msgs[0][1]["content"]
+
+    # 3. T3 block with "This step is yours — ..." populates guide_steps even without explicit guide_hint
+    db, _, _, settings = _setup(tmp_path)
+    ctx = _ctx(db, settings, "submit application", computer_use=True)
+    res = run_agent_loop(
+        "submit application",
+        ctx,
+        planner=lambda _m, _n: (PlannerCall(tool="search", args={"query": "Submit Application", "scope": "all"}), None),
+        computer_use=True,
+    )
+    assert res.status == "blocked"
+    assert res.guide_steps and "this step is yours" in res.guide_steps[0]["instruction"].lower()

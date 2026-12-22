@@ -40,6 +40,8 @@ _ENV_ONLY = {
     "chrome_cdp_url": "Chrome debugging address", "portal_danger_words": "extra portal danger words",
     "discord_owner_id": "Discord owner id",
     "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
+    "ai_on_demand": "load the AI only when needed", "ai_idle_minutes": "minutes before an idle AI is unloaded",
+    "ai_evening_read": "evening reading time",
 }
 
 

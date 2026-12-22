@@ -19,6 +19,8 @@ from secretary.procutil import NO_WINDOW, detached_kwargs
 
 STATE_NAME = "discord-bot.json"
 LOG_NAME = "discord-bot.log"
+AUTOSTART_NAME = "Campus Secretary background.cmd"
+ROOT = Path(__file__).resolve().parents[2]  # the app folder, where .env lives
 
 
 def _state_path(settings: Any) -> Path:
@@ -78,6 +80,43 @@ def status(settings: Any, *, alive: Callable[[int], bool] = _alive,
             "message": msg, "log": str(_state_path(settings).parent / LOG_NAME) if state else None}
 
 
+def _quiet_python(python: str | None = None) -> str:
+    exe = python or sys.executable
+    if os.name == "nt" and exe.lower().endswith("python.exe"):
+        quiet = exe[:-len("python.exe")] + "pythonw.exe"  # no console window for the bot
+        if Path(quiet).is_file():
+            return quiet
+    return exe
+
+
+def autostart_on(*, env: dict[str, str] | None = None) -> bool | None:
+    """Does the background part start at Windows sign-in? None where that is not possible."""
+    from secretary.chrome_launcher import startup_folder
+
+    folder = startup_folder(env)
+    return None if folder is None else (folder / AUTOSTART_NAME).exists()
+
+
+def set_autostart(enable: bool, *, env: dict[str, str] | None = None, python: str | None = None) -> tuple[int, str]:
+    """One small file in the Windows Startup folder that runs `secretary background`. Remove it to undo."""
+    from secretary.chrome_launcher import startup_folder
+
+    folder = startup_folder(env)
+    if folder is None:
+        return 1, "Start at sign-in is only available on Windows."
+    target = folder / AUTOSTART_NAME
+    if not enable:
+        target.unlink(missing_ok=True)
+        return 0, "It no longer starts when you sign in to Windows."
+    folder.mkdir(parents=True, exist_ok=True)
+    target.write_text("@echo off\r\nchcp 65001 >nul\r\n"
+                      "rem Campus Secretary: mail checks and reminders in the background, without the AI loaded.\r\n"
+                      "rem Turn off in Settings, or delete this file.\r\n"
+                      f'start "" /D "{ROOT}" "{_quiet_python(python)}" -m secretary background\r\n',
+                      encoding="utf-8", newline="")
+    return 0, "It now starts when you sign in to Windows."
+
+
 def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive: Callable[[int], bool] = _alive,
           lock_held: Callable[[Any], bool] = _lock_held, python: str | None = None) -> tuple[int, str]:
     st = status(settings, alive=alive, lock_held=lock_held)
@@ -85,15 +124,11 @@ def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive:
         return 1, "The Discord bot is already running."
     if st["missing"]:
         return 1, "Add " + ", ".join(st["missing"]) + " first."
-    exe = python or sys.executable
-    if os.name == "nt" and exe.lower().endswith("python.exe"):
-        quiet = exe[:-len("python.exe")] + "pythonw.exe"  # no console window for the bot
-        if Path(quiet).is_file():
-            exe = quiet
+    exe = _quiet_python(python)
     path = _state_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
     args = [exe, "-m", "secretary", "bot"]
-    root = str(Path(__file__).resolve().parents[2])  # the app folder, where .env lives
+    root = str(ROOT)
     log = open(path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
     try:
         try:  # its own process: closing the dashboard leaves the bot running (Stop closes it)
@@ -134,6 +169,10 @@ def stop(settings: Any, *, alive: Callable[[int], bool] = _alive, kill: Callable
         sleep(0.5)
         waited += 0.5
     _state_path(settings).unlink(missing_ok=True)
+    from secretary.llm import on_demand
+
+    if on_demand.read_state(settings).get("reason") == on_demand.READ:
+        on_demand.stop(settings)  # it was loading or reading: nobody else would unload the AI
     return 0, "Stopped the Discord bot."
 
 

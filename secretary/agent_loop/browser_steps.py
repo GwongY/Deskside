@@ -9,6 +9,7 @@ Wraps `PlaywrightBrowserSurface` (or an offline fake implementing the same metho
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -50,6 +51,8 @@ class ComputerUseSession:
     last_desktop_obs: DesktopObservation | None = None
     last_point_hits: dict[str, dict[str, Any]] = field(default_factory=dict)
     current_site: dict[str, Any] | None = None
+    seen_links: dict[str, str] = field(default_factory=dict)  # address -> label of plain T0 links on pages read so far
+    opened_urls: set[str] = field(default_factory=set)
     active_desktop_window: str | None = None
     uncertain_actions: set[str] = field(default_factory=set)
     needs_reconcile: bool = False
@@ -63,6 +66,18 @@ class ComputerUseSession:
 
     def point_key(self, target: str, snapshot_hash: str, description: str) -> str:
         return f"{target}:{snapshot_hash}:{' '.join((description or '').lower().split())}"
+
+    def note_page(self, obs: PageObservation | None) -> None:
+        """Remember which pages were read and which links they offered (for "is it really not there?")."""
+        if obs is None:
+            return
+        self.opened_urls.add(str(obs.url or "").split("#", 1)[0].rstrip("/"))
+        for c in obs.controls:
+            if c.kind == "link" and c.tier == "T0" and c.url and c.label:
+                self.seen_links.setdefault(c.url.split("#", 1)[0].rstrip("/"), c.label)
+
+    def unopened_links(self) -> list[tuple[str, str]]:
+        return [(label, url) for url, label in self.seen_links.items() if url not in self.opened_urls]
 
     def record_hash(self, h: str) -> None:
         if h:
@@ -83,6 +98,9 @@ def _is_uncertain_exception(exc: BaseException) -> bool:
         or "page closed" in msg
         or "browser has been closed" in msg
     )
+
+
+_DIGITS = re.compile(r"\d+")
 
 
 class BrowserStepController:
@@ -117,15 +135,27 @@ class BrowserStepController:
         self.last_obs = obs
         return obs
 
-    def _require_fresh(self, expected_hash: str, *, allow_stable_sig: bool = False) -> PageObservation:
+    def _require_fresh(self, expected_hash: str, *, ctrl: InteractiveControl | None = None) -> PageObservation:
+        """The live page, if it is still the page the planner looked at.
+
+        Text that changes by itself (a clock, an unread count, a late notice) does not make a step stale: real
+        school pages do that all the time, and every click would be refused. The address and every control in
+        order must be the same. A plain T0 link only needs to still be there itself, because it is opened by its
+        own address. Tiers and approvals are unaffected: the gate has already judged this exact control.
+        """
         live = self.surface.observe()
         if live.snapshot_hash != expected_hash:
-            if allow_stable_sig and self.last_obs is not None and self.last_obs.snapshot_hash == expected_hash:
-                if (
-                    live.url.split("#", 1)[0] == self.last_obs.url.split("#", 1)[0]
-                    and compute_stable_signature(live.url, live.controls)
-                    == compute_stable_signature(self.last_obs.url, self.last_obs.controls)
-                ):
+            seen = self.last_obs
+            if seen is not None and seen.snapshot_hash == expected_hash and (
+                live.url.split("#", 1)[0] == seen.url.split("#", 1)[0]
+            ):
+                same_controls = (compute_stable_signature(live.url, live.controls)
+                                 == compute_stable_signature(seen.url, seen.controls))
+                same_link = (ctrl is not None and ctrl.kind == "link" and ctrl.tier == "T0" and bool(ctrl.url)
+                             and not ctrl.in_form and any(
+                                 c.kind == "link" and c.tier == "T0" and c.url == ctrl.url and c.label == ctrl.label
+                                 and not c.in_form for c in live.controls))
+                if same_controls or same_link:
                     self.last_obs = live
                     return live
             self.last_obs = live
@@ -135,7 +165,8 @@ class BrowserStepController:
 
     def _change_text(self, before: PageObservation, after: PageObservation) -> str:
         self.last_obs = after
-        if after.snapshot_hash != before.snapshot_hash:
+        # the hash covers only the top of the page; numbers are left out so a ticking clock is not a change
+        if after.snapshot_hash != before.snapshot_hash or _DIGITS.sub("#", after.text) != _DIGITS.sub("#", before.text):
             return f"Page updated: {after.title or after.url}"
         return "No visible change on the page."
 
@@ -146,7 +177,7 @@ class BrowserStepController:
         *,
         approved: bool = False,
     ) -> tuple[PageObservation, str]:
-        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        before = self._require_fresh(expected_hash, ctrl=ctrl)
         try:
             self.surface.click(ctrl, approved=approved)
             after = self.surface.observe()
@@ -175,7 +206,7 @@ class BrowserStepController:
         approved: bool = False,
     ) -> tuple[PageObservation, str]:
         """Fill a text box WITHOUT pressing Enter, keeping the write guard shut."""
-        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        before = self._require_fresh(expected_hash)
         try:
             self.surface.fill(ctrl, text, approved=approved)
             after = self.surface.observe()
@@ -203,7 +234,7 @@ class BrowserStepController:
         *,
         approved: bool = False,
     ) -> tuple[PageObservation, str]:
-        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        before = self._require_fresh(expected_hash)
         try:
             if hasattr(self.surface, "choose"):
                 self.surface.choose(ctrl, option, approved=approved)
@@ -234,7 +265,7 @@ class BrowserStepController:
         approved: bool = False,
         in_form: bool = False,
     ) -> tuple[PageObservation, str]:
-        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        before = self._require_fresh(expected_hash)
         try:
             self.surface.press_key(key, approved=approved, in_form=in_form)
             after = self.surface.observe()
@@ -288,7 +319,7 @@ class BrowserStepController:
         *,
         approved: bool = False,
     ) -> tuple[PageObservation, str]:
-        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        before = self._require_fresh(expected_hash)
         live = self.surface.element_at(x, y)
         if live is None or (expected_label and live.label != expected_label):
             raise StaleSnapshotError("The element at that point changed. Call look/point again.")
@@ -327,7 +358,7 @@ class BrowserStepController:
         approved: bool = False,
     ) -> tuple[PageObservation, str]:
         """Type into a pointed input WITHOUT pressing Enter."""
-        before = self._require_fresh(expected_hash, allow_stable_sig=approved)
+        before = self._require_fresh(expected_hash)
         live = self.surface.element_at(x, y)
         if live is None or (expected_label and live.label != expected_label):
             raise StaleSnapshotError("The element at that point changed. Call look/point again.")

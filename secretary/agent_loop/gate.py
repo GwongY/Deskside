@@ -624,7 +624,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                     ),
                     ctx,
                 )
-        allow_fg = bool(getattr(args, "allow_foreground", False))
+        allow_fg = (target_kind == "desktop") and bool(getattr(args, "allow_foreground", False))
         if ctrl.tier == "T2" or allow_fg:
             if tool == "click":
                 summary = f"Click [{ctrl.n}] '{ctrl.label}' on {target_kind}."
@@ -660,7 +660,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             hint = f"This shortcut is yours: please press '{args.key}' yourself if you intend to."
             return GateVerdict(tier="T3", decision="block", reason=f"{reason}. {hint}",
                                target=args.key, guide_hint=hint)
-        if tier == "T2" or args.allow_foreground:
+        if tier == "T2" or (args.target == "desktop" and args.allow_foreground):
             return _apply_unattended(
                 GateVerdict(
                     tier="T2", decision="needs_approval",
@@ -714,7 +714,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                         reason=f"{hit.get('block_reason') or T3_STOP_MESSAGE} {hint}",
                         target=hlabel, guide_hint=hint,
                     )
-                if htier == "T2" or args.allow_foreground:
+                if htier == "T2" or (args.target == "desktop" and args.allow_foreground):
                     return _apply_unattended(
                         GateVerdict(
                             tier="T2", decision="needs_approval",

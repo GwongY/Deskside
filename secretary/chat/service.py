@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import base64
 import hashlib
@@ -18,7 +19,9 @@ import re
 import secrets
 import sqlite3
 from dataclasses import dataclass, replace as dc_replace
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,7 +37,7 @@ from secretary.chat.admin_intents import (
     capabilities_text,
     detect_admin_request,
 )
-from secretary.collectors.cdp import connect_cdp
+from secretary.collectors.cdp import CDPConnectionError, connect_cdp
 from secretary.collectors.portal import teach as portal_teach
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface, execute_approved_action
 from secretary.collectors.portal.links import danger_words_from
@@ -1307,13 +1310,43 @@ def mail_accuracy_text(conn: sqlite3.Connection, *, zh: bool = False) -> str:
 
 
 class _LazyBrowserStepController:
-    """Opens/reuses an Agent Chrome tab lazily when a computer-use step tool actually runs."""
+    """Opens/reuses an Agent Chrome tab lazily when a computer-use step tool actually runs.
+
+    Every browser call runs in this task's own single thread. Playwright's objects work only in the thread that made
+    them, while the app starts a task in one worker thread and continues it after an approval in another; and a thread
+    with a live connection cannot open a second one, which a download or a form fill in the same task needs."""
 
     def __init__(self, service: "UnifiedChatService") -> None:
         self._svc = service
         self._inner: Any = None
         self._allowed: tuple[str, ...] = ()
         self._ctx_cm: Any = None
+        self._browser: Any = None
+        self._page: Any = None
+        self._pool: ThreadPoolExecutor | None = None
+
+    def _run(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-browser")
+        return self._pool.submit(contextvars.copy_context().run, partial(fn, *args, **kwargs)).result()
+
+    def _step(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        return self._run(self._checked, lambda: getattr(self._ensure(), name)(*args, **kwargs))
+
+    def _checked(self, fn: Any) -> Any:
+        """Run one step (in the browser thread). If Chrome or the tab was closed, end the task with that message
+        instead of letting the planner look again and again at a page that is gone."""
+        from secretary.agent_loop.tools import BrowserOfflineError
+
+        try:
+            return fn()
+        except Exception:
+            if self._browser is not None and not self._browser.is_connected():
+                raise BrowserOfflineError("Agent Chrome was closed or stopped, so I stopped too. Start it in Settings, "
+                                          "then ask me again.") from None
+            if self._page is not None and self._page.is_closed():
+                raise BrowserOfflineError("The tab I was working in was closed, so I stopped. Ask me again to restart.") from None
+            raise
 
     @property
     def last_obs(self) -> Any:
@@ -1321,20 +1354,26 @@ class _LazyBrowserStepController:
 
     def _ensure(self, allowed_hosts: tuple[str, ...] | list[str] = ()) -> Any:
         from secretary.agent_loop.browser_steps import BrowserStepController
+        from secretary.agent_loop.tools import BrowserOfflineError, ToolExecutionError
 
         allowed = tuple(h for h in (allowed_hosts or self._allowed) if h)
         if not allowed:
-            raise RuntimeError("No allowed site hosts configured for browser step.")
+            raise ToolExecutionError("No page of the owner's Sites is open yet. Call open with the site and its link first.")
         if self._inner is not None and allowed == self._allowed:
             return self._inner
-        self._allowed = allowed
-        if self._ctx_cm is None:
-            self._ctx_cm = connect_cdp(self._svc.settings.chrome_cdp_url)
-            browser = self._ctx_cm.__enter__()
+        if self._inner is None:
+            cm = connect_cdp(self._svc.settings.chrome_cdp_url)
+            try:
+                browser = cm.__enter__()
+            except CDPConnectionError:
+                raise BrowserOfflineError("I could not reach Agent Chrome. Start it in Settings, then ask me again.") from None
+            self._ctx_cm = cm
             bctx = browser.contexts[0] if browser.contexts else browser.new_context()
             page = bctx.new_page()
+            self._browser, self._page = browser, page
         else:
             page = self._inner.surface._page
+        self._allowed = allowed
         extra_danger = danger_words_from(self._svc.settings.portal_danger_words)
         surface = PlaywrightBrowserSurface(
             page,
@@ -1346,52 +1385,54 @@ class _LazyBrowserStepController:
         return self._inner
 
     def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> Any:
-        return self._ensure(allowed_hosts).open_url(url, allowed_hosts)
+        return self._run(self._checked, lambda: self._ensure(allowed_hosts).open_url(url, allowed_hosts))
 
     def look(self) -> Any:
-        return self._ensure().look()
+        return self._step("look")
 
     def click(self, ctrl: Any, expected_hash: str, *, approved: bool = False) -> Any:
-        return self._ensure().click(ctrl, expected_hash, approved=approved)
+        return self._step("click", ctrl, expected_hash, approved=approved)
 
     def type_text(self, ctrl: Any, text: str, expected_hash: str, *, approved: bool = False) -> Any:
-        return self._ensure().type_text(ctrl, text, expected_hash, approved=approved)
+        return self._step("type_text", ctrl, text, expected_hash, approved=approved)
 
     def choose(self, ctrl: Any, option: str, expected_hash: str, *, approved: bool = False) -> Any:
-        return self._ensure().choose(ctrl, option, expected_hash, approved=approved)
+        return self._step("choose", ctrl, option, expected_hash, approved=approved)
 
     def press_key(self, key: str, expected_hash: str, *, approved: bool = False, in_form: bool = False) -> Any:
-        return self._ensure().press_key(key, expected_hash, approved=approved, in_form=in_form)
+        return self._step("press_key", key, expected_hash, approved=approved, in_form=in_form)
 
     def scroll(self, direction: str) -> Any:
-        return self._ensure().scroll(direction)
+        return self._step("scroll", direction)
 
     def back(self) -> Any:
-        return self._ensure().back()
+        return self._step("back")
 
     def switch_tab(self, direction: str = "next") -> Any:
-        return self._ensure().switch_tab(direction)
+        return self._step("switch_tab", direction)
 
     def screenshot(self) -> bytes:
-        return self._ensure().screenshot()
+        return self._step("screenshot")
 
     def element_at(self, x: int, y: int) -> Any:
-        return self._ensure().element_at(x, y)
+        return self._step("element_at", x, y)
 
     def click_at(self, x: int, y: int, expected_hash: str, expected_label: str, *, approved: bool = False) -> Any:
-        return self._ensure().click_at(x, y, expected_hash, expected_label, approved=approved)
+        return self._step("click_at", x, y, expected_hash, expected_label, approved=approved)
 
     def fill_at(self, x: int, y: int, text: str, expected_hash: str, expected_label: str, *, approved: bool = False) -> Any:
-        return self._ensure().fill_at(x, y, text, expected_hash, expected_label, approved=approved)
+        return self._step("fill_at", x, y, text, expected_hash, expected_label, approved=approved)
 
     def close(self) -> None:
         if self._ctx_cm is not None:
             try:
-                self._ctx_cm.__exit__(None, None, None)
+                self._run(self._ctx_cm.__exit__, None, None, None)
             except Exception:  # noqa: BLE001
                 pass
-        self._ctx_cm = None
-        self._inner = None
+        self._ctx_cm = self._inner = self._browser = self._page = None
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
         self._allowed = ()
 
 
@@ -1544,16 +1585,21 @@ class UnifiedChatService:
         if not url:
             raise ToolExecutionError(
                 f"Which file? Open it on {site.get('name', 'the site')}, copy its address, and ask me again with it.")
+        name, data = "", b""
+        refused = ""  # kept until the connection is closed: connect_cdp reports any error raised inside as its own
         try:
             with connect_cdp(self.settings.chrome_cdp_url) as browser:
                 bctx = browser.contexts[0] if browser.contexts else browser.new_context()
-                name, data = fetch_site_file(bctx.request, url, _site_allowed_hosts(site),
-                                             max_bytes=MAX_DOWNLOAD_BYTES)
-        except DownloadRefused as exc:
-            raise ToolExecutionError(str(exc)) from None
+                try:
+                    name, data = fetch_site_file(bctx.request, url, _site_allowed_hosts(site),
+                                                 max_bytes=MAX_DOWNLOAD_BYTES)
+                except DownloadRefused as exc:
+                    refused = str(exc)
         except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused / timeout
             raise ToolExecutionError(f"Could not reach Agent Chrome ({type(exc).__name__}). Start it in Settings, "
                                      "then ask again.") from None
+        if refused:
+            raise ToolExecutionError(refused)
         return name or args.file_hint or "download.pdf", data
 
     def _loop_web_form_filler(self, site: dict[str, Any], args: Any, values: dict[str, str]) -> dict[str, Any]:
@@ -1570,6 +1616,7 @@ class UnifiedChatService:
             raise ToolExecutionError("That form is outside the site's allowed hosts.")
         extra_danger = danger_words_from(self.settings.portal_danger_words)
         filled, skipped = 0, []
+        needs_signin = False
         try:
             with connect_cdp(self.settings.chrome_cdp_url) as browser:
                 bctx = browser.contexts[0] if browser.contexts else browser.new_context()
@@ -1578,10 +1625,8 @@ class UnifiedChatService:
                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                 surface.goto(target)
                 obs = surface.observe()
-                if obs.has_password:
-                    raise ToolExecutionError("That page asks you to sign in first. Sign in in Agent Chrome, "
-                                             "then ask me again.")
-                for key, value in values.items():
+                needs_signin = obs.has_password
+                for key, value in ({} if needs_signin else values).items():
                     ctrl = _match_form_control(obs.controls, key)
                     if ctrl is None or ctrl.tier == "T3" or (ctrl.type_attr or "").lower() in _NO_FILL_TYPES:
                         skipped.append(key)
@@ -1594,10 +1639,10 @@ class UnifiedChatService:
                         filled += 1
                     except Exception:  # noqa: BLE001 - one box failed or the page tried to send: leave it
                         skipped.append(key)
-        except ToolExecutionError:
-            raise
         except Exception as exc:  # noqa: BLE001
             raise ToolExecutionError(f"Could not fill the form in Agent Chrome ({type(exc).__name__}).") from None
+        if needs_signin:
+            raise ToolExecutionError("That page asks you to sign in first. Sign in in Agent Chrome, then ask me again.")
         return {"filled_count": filled, "skipped": skipped}
 
     def _build_loop_context(

@@ -175,7 +175,9 @@ def quarantine_failed_attack(conn: sqlite3.Connection, row: sqlite3.Row, state: 
 
 
 def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: list[FetchedPage],
-           *, now: datetime) -> dict:
+           *, now: datetime, defer_ai: bool = False) -> dict:
+    """Store pages, then read every waiting one. `defer_ai`: only store them (and run the checks that need no
+    model); they wait until a run with the AI loaded. `waiting` counts what is left."""
     if repo.is_paused(conn):
         return {"paused": 1}
 
@@ -191,6 +193,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
             conn, source_id=source_id, external_id=page.external_id, title=page.title,
             body_text=page.body_text, url=page.url, fetched_at=now, label=settings.data_label,
             meta_json=json.dumps(page.meta, ensure_ascii=False, sort_keys=True) if page.meta else None,
+            received_at=page.received,
         )
         received_by_raw[raw_id] = page.received
         stats["new"] += int(is_new)
@@ -198,6 +201,10 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
             mail_warn.scan_page(conn, raw_id, page, now=now)  # codes only; nothing is fetched or opened
     for source_id in source_ids.values():
         repo.mark_source_run(conn, source_id, status="ok", when=now)
+    if defer_ai:
+        stats["waiting"] = repo.count_pending_raw_items(conn)
+        repo.audit(conn, "collector", "ingest_deferred", stats, now=now)
+        return stats
 
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
@@ -214,7 +221,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         if not batch:
             break
         for row in batch:
-            received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["fetched_at"])
+            received = received_by_raw.get(row["id"]) or datetime.fromisoformat(row["received_at"] or row["fetched_at"])
             sender = row["name"].split(":", 1)[-1] if ":" in row["name"] else row["name"]
             try:
                 source_kind = SourceKind(row["kind"])
@@ -406,12 +413,23 @@ def _after_ingest(conn: sqlite3.Connection, runs: list[tuple[Site, SiteRunReport
     return out
 
 
-def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool = False) -> dict:
+def read_waiting(settings: Settings, llm: JsonLLM, *, now: datetime) -> dict:
+    """Read the messages an earlier run stored without the AI. Fetches nothing."""
+    conn = connect(settings.db_path)
+    try:
+        return ingest(conn, llm, settings, [], now=now)
+    finally:
+        conn.close()
+
+
+def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool = False,
+                defer_ai: bool = False) -> dict:
     """One collection run on its own connection. Collects from fixtures or live sources.
 
     Live: forwarded mail (Gmail), then every enabled site profile (docs/PORTAL_READER_SPEC.md section 8)
     through the agent Chrome, with the reader for the site's kind. The PolyU Canvas and Blackboard sites
-    are seeded when no site exists, so an install with no setup reads what it read before."""
+    are seeded when no site exists, so an install with no setup reads what it read before.
+    `defer_ai`: the model is not loaded, so new pages are stored and wait (portal links are chosen by keywords)."""
     conn = connect(settings.db_path)
     try:
         pages: list[FetchedPage] = []
@@ -457,7 +475,8 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
                         report = SiteRunReport(site_name=site.name)
                         try:
                             site_pages, status = _collect_site(conn, browser, site, settings, registry,
-                                                               now=now, report=report, llm=llm)
+                                                               now=now, report=report,
+                                                               llm=None if defer_ai else llm)
                         except SessionExpired as e:
                             site_pages, status = [], "signed_out"
                             needs_login.append(site.login_key)
@@ -483,7 +502,7 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             outbound.plant_decoy_message(conn, now=now)
         except Exception as e:  # noqa: BLE001
             repo.audit(conn, "collector", "decoy_error", {"error": type(e).__name__}, now=now)
-        stats = ingest(conn, llm, settings, pages, now=now)
+        stats = ingest(conn, llm, settings, pages, now=now, defer_ai=defer_ai)
         if runs and not stats.get("paused"):
             stats["sites"] = _after_ingest(conn, runs, now=now)
         if settings.notes_dir is not None:  # read-only index of the owner's notes folder; never raises

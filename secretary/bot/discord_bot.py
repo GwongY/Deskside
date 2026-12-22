@@ -25,10 +25,11 @@ from secretary.bot.messages import detail_level, fit_message
 from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, say
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
-from secretary.llm.client import JsonLLM
+from secretary.llm import on_demand
+from secretary.llm.client import JsonLLM, server_status
 from secretary.llm.factory import make_llm
 from secretary.collectors.notes_cortex import sync_notes
-from secretary.pipeline.collect import collect_all
+from secretary.pipeline.collect import collect_all, read_waiting
 from secretary.safety import egress
 from secretary.store import repo
 from secretary.store.db import connect
@@ -67,6 +68,9 @@ COMMAND_NAMES = (
     "sites",
 )
 NOT_AUTHORISED = "Not authorised."
+READ_LEAD = dt.timedelta(minutes=20)  # the AI reads what is waiting this long before the digest
+READ_RETRY = dt.timedelta(minutes=15)  # the graphics card was busy: look again after this
+SETTLE_S = 600.0  # after the bot starts (often Windows sign-in), leave the PC alone this long before loading the AI
 ALERT_QUIET_MIN = 5  # alerts wait while the owner has written to the bot in the last few minutes
 
 
@@ -97,6 +101,15 @@ class SecretaryBot(discord.Client):
         self._rate_notified = False
         self._last_owner_message: float | None = None
 
+        # The AI is loaded only when there is work (secretary/llm/on_demand.py, docs/BACKGROUND_SPEC.md)
+        self._reading = asyncio.Lock()  # one collect or read at a time
+        self._started = time.monotonic()
+        self._read_after: dt.datetime | None = None
+        self._left_unread = 0  # messages the last read could not finish: not tried again until there is a new one
+
+        async def read_body() -> None:
+            await self._guarded("read", self._read_tick)
+
         async def collect_body() -> None:
             await self._guarded("collect", self._collect_tick)
 
@@ -109,6 +122,7 @@ class SecretaryBot(discord.Client):
         self.collect_loop = tasks.loop(minutes=settings.collect_interval_min)(collect_body)
         # Watches the owner approved (secretary/watch.py): each has its own interval; this only looks for due ones.
         self.watch_loop = tasks.loop(minutes=5)(watch_body)
+        self.read_loop = tasks.loop(minutes=1)(read_body)
         # Checks every minute so a /routine change applies without a restart.
         self.digest_loop = tasks.loop(minutes=1)(digest_body)
 
@@ -495,6 +509,7 @@ class SecretaryBot(discord.Client):
             return
         self._rate_notified = False
         self._last_owner_message = time.monotonic()
+        await asyncio.to_thread(on_demand.wake_for_chat, self.settings)
         # a server message is answered in the owner's DMs: private data must not land in a channel
         target = message.channel if message.guild is None else message.author
         try:
@@ -678,8 +693,104 @@ class SecretaryBot(discord.Client):
         return last is not None and time.monotonic() - last < ALERT_QUIET_MIN * 60
 
     async def _collect_tick(self) -> None:
+        async with self._reading:
+            await self._collect()
+
+    def _ai_down(self) -> bool:
+        """True when this app loads the AI on demand and it is not loaded now. Blocking: call it in a thread."""
+        return on_demand.available(self.settings) and not server_status(self.settings.llm_base_url).get("up")
+
+    async def _collect(self) -> None:
         now = self._now()
-        stats = await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True) or {}
+        kw = {"defer_ai": True} if await asyncio.to_thread(self._ai_down) else {}  # new mail waits for the next read
+        stats = await asyncio.to_thread(collect_all, self.settings, self.llm, now=now, live=True, **kw) or {}
+        await self._send_alerts(stats, now)
+
+    def _read_slot(self, now: dt.datetime) -> tuple[str | None, bool]:
+        """(the reading time that is due and not done yet, whether the AI should stay loaded for today's digest)."""
+        conn = connect(self.settings.db_path)
+        try:
+            routine = commands.prefs.load_routine(conn, self.settings)
+            done, sent = repo.get_setting(conn, "last_ai_read"), repo.get_setting(conn, "last_digest")
+            if repo.is_paused(conn):
+                return None, False
+        finally:
+            conn.close()
+        tz = self.settings.tz
+        local = now.astimezone(tz)
+        digest = dt.datetime.combine(local.date(), routine.digest_time, tzinfo=tz)
+        slots = [dt.datetime.combine(local.date(), self.settings.ai_evening_read, tzinfo=tz)]
+        slots += [digest + dt.timedelta(days=d) - READ_LEAD for d in (0, 1)]
+        slots += [s - dt.timedelta(days=1) for s in slots]
+        latest = max(s for s in slots if s <= local).isoformat()
+        hold = (local.weekday() in routine.digest_days and sent != local.date().isoformat()
+                and digest - READ_LEAD <= local < digest + commands.DIGEST_GRACE)
+        return (None if done == latest else latest), hold
+
+    def _waiting(self) -> int:
+        conn = connect(self.settings.db_path)
+        try:
+            return repo.count_pending_raw_items(conn)
+        finally:
+            conn.close()
+
+    def _slot_done(self, slot: str) -> None:
+        conn = connect(self.settings.db_path)
+        try:
+            repo.set_setting(conn, "last_ai_read", slot)
+        finally:
+            conn.close()
+
+    async def _read_tick(self) -> None:
+        """Every minute: unload an idle AI; read waiting messages if it is loaded anyway; load it at a reading time."""
+        s = self.settings
+        if not await asyncio.to_thread(on_demand.available, s) or self._reading.locked():
+            return
+        now = self._now()
+        slot, hold = await asyncio.to_thread(self._read_slot, now)
+        await asyncio.to_thread(on_demand.tick, s, hold=hold)
+        async with self._reading:
+            if not await asyncio.to_thread(self._ai_down):
+                waiting = await asyncio.to_thread(self._waiting)
+                if waiting and waiting != self._left_unread:
+                    await self._read(now)
+                    if slot:
+                        await asyncio.to_thread(self._slot_done, slot)
+                return
+            if slot is None or time.monotonic() - self._started < SETTLE_S or (self._read_after or now) > now:
+                return
+            if await asyncio.to_thread(on_demand.running_here, s):
+                return  # already loading (someone opened the app): the next tick reads
+            await self._collect()  # fetch the newest mail first, still without the AI
+            if not await asyncio.to_thread(self._waiting):
+                await asyncio.to_thread(self._slot_done, slot)
+                return  # nothing to read: the AI is not loaded at all
+            self._read_after = now + READ_RETRY
+            if await asyncio.to_thread(on_demand.gpu_in_use, quiet=True):
+                log.info("reading waits: the graphics card is in use")
+                return
+            if not await asyncio.to_thread(on_demand.start, s, reason=on_demand.READ) or \
+                    not await asyncio.to_thread(on_demand.wait_ready, s):
+                log.error("reading waits: the AI did not start")
+                await asyncio.to_thread(on_demand.stop, s)
+                return
+            try:
+                await self._read(self._now())
+                await asyncio.to_thread(self._slot_done, slot)
+            finally:
+                # Loaded only for this: unload now, unless the digest still needs it or someone started to chat.
+                _slot, hold = await asyncio.to_thread(self._read_slot, self._now())
+                if not hold and (await asyncio.to_thread(on_demand.read_state, s)).get("reason") == on_demand.READ:
+                    await asyncio.to_thread(on_demand.stop, s)
+
+    async def _read(self, now: dt.datetime) -> None:
+        if hasattr(self.llm, "mark_online"):
+            self.llm.mark_online()
+        stats = await asyncio.to_thread(read_waiting, self.settings, self.llm, now=now) or {}
+        self._left_unread = await asyncio.to_thread(self._waiting)
+        await self._send_alerts(stats, now)
+
+    async def _send_alerts(self, stats: dict, now: dt.datetime) -> None:
         if commands.owner_id(self.settings) == 0:
             return
 
@@ -736,6 +847,10 @@ class SecretaryBot(discord.Client):
         def build() -> tuple[str | None, str | None]:
             conn = connect(self.settings.db_path)
             try:
+                if self._reading.locked() and commands.digest_due(  # still reading new mail: a few more minutes
+                        commands.prefs.load_routine(conn, self.settings), now=now + dt.timedelta(minutes=5),
+                        tz=self.settings.tz, last_sent=repo.get_setting(conn, "last_digest")):
+                    return None, None
                 minimal = detail_level(conn, self.settings) == "minimal"
                 llm = None if minimal else self.llm  # a minimal digest has no model-written sentence
                 daily = commands.scheduled_digest(conn, self.settings, now=now, llm=llm)
@@ -751,6 +866,9 @@ class SecretaryBot(discord.Client):
         daily, weekly = await asyncio.to_thread(build)
         if daily:
             await self._dm_owner(daily)
+            if (await asyncio.to_thread(on_demand.read_state, self.settings)).get("reason") == on_demand.READ \
+                    and not self._reading.locked():
+                await asyncio.to_thread(on_demand.stop, self.settings)  # it was kept loaded only for this digest
         if weekly:
             await self._dm_owner(weekly)
 
@@ -773,6 +891,7 @@ class SecretaryBot(discord.Client):
         self.collect_loop.start()
         self.digest_loop.start()
         self.watch_loop.start()
+        self.read_loop.start()
 
     async def on_ready(self) -> None:
         log.info("Bot ready as %s", self.user)

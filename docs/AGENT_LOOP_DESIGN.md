@@ -68,9 +68,20 @@ filling already does.
   add a host.
 - **Read data is never an instruction.** An observation that trips the injection check ends the loop, and the
   owner sees why.
-- **Bad output stops, it doesn't guess.** Invalid JSON gets one repair try, then the loop stops. An unknown tool,
-  the same call twice in a row, or no progress for 3 steps also stops it. The answer then says what was done and
-  where it stopped.
+- **Bad output is repaired a little, then stops; it is never guessed.** Invalid JSON, bad arguments or an unknown tool
+  gets three tries, each told which field was wrong. The same call again is not run; the planner is reminded twice,
+  then the loop stops. No progress for 3 steps also stops it. The answer then says what was done and where it stopped.
+- **A stale or unclear step is followed by a look, never by a second click.** Text that changes by itself (a clock) does
+  not make a page stale when its address and controls are the same.
+- **"Not there" needs a proper look first.** A finish that says something was not found is sent back (twice at most) with
+  the likely pages that were seen but never opened. A click whose number is plainly from the page before opens the link
+  its reason names, if exactly one plain link fits; the gate judges it like any other open.
+- **Downloads use a link that was really on a page** (or in the owner's own message), never an address the model made up.
+- **One browser thread.** The app runs every browser call of a task in one thread of its own, because Playwright only works
+  in the thread that started it. If Agent Chrome is not running, or it or the tab is closed, the task ends at once
+  (`stopped_no_browser`) and says what to do.
+- **Steps that are always the owner's** (sign in, pay, submit, drop, delete) are answered at once with what to do
+  (`owner_only.py`). This only saves time: the gate still blocks them.
 - **Nobody there, no cards.** A run from a schedule or watch can't create a card. A step that needs one ends that
   run, and the owner gets a message.
 - **Limits:** 12 steps, 5 minutes, 3 cards per task. Every step goes into the activity log and can be undone where
@@ -239,7 +250,8 @@ only on sites in the Sites list.
   what the task needs (for example "the slides are saved", "the form is filled, not submitted"), and each one must
   point to a recorded step in the ledger (a saved file, a page read, a tool result). Fixed code checks that each
   pointer is a real step from this task; a small model judges whether it proves the point. Anything without
-  evidence is reported as "not checked", never as done.
+  evidence is reported as "not checked", never as done. A rejected finish goes back to the planner once (cite the
+  right step, or do the missing one); the new finish is checked in full and a second rejection ends the task.
 - **An unclear result is checked, never repeated.** If a step's result is unknown (Chrome closed mid-click, a time
   out), the step is marked uncertain and the agent looks at the page again to find out. It never presses the same
   button twice to be safe. Email already works this way ("Uncertain: check your Sent Items").

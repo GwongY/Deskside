@@ -148,18 +148,15 @@ def test_reconciliation_instead_of_replay_after_timeout(tmp_path: Path):
             return PlannerCall(tool="look", args={"target": "browser"}), None
         if step == 2:
             return PlannerCall(tool="click", args={"target": "browser", "n": 1, "snapshot_hash": hashes[-1]}), None
-        if step == 3:
-            # Attempt a mutating step before reconciling with look -> refused as stale
-            return PlannerCall(tool="click", args={"target": "browser", "n": 2, "snapshot_hash": hashes[-1]}), None
-        if step == 4:
-            return PlannerCall(tool="look", args={"target": "browser"}), None
+        assert step == 4  # step 3 is the look that fixed code takes itself after the unclear click
         return PlannerCall(tool="finish", args={
             "answer": "Loaded after reconciliation.",
-            "evidence": [{"requirement": "page shows Loaded!", "step": 4}],
+            "evidence": [{"requirement": "page shows Loaded!", "step": 3}],
         }), None
 
     res = run_agent_loop("load", ctx, planner=planner, computer_use=True)
     assert res.status == "done" and br.clicks == 1
+    assert [e.tool for e in res.ledger.entries] == ["look", "click", "look"]
     assert any(e.status == "uncertain" for e in res.ledger.entries)
 
 

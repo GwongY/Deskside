@@ -1083,6 +1083,8 @@ function placeLenses() {
   placeLens(sw, sw.querySelector('[aria-selected="true"]'), 'lens-switch');
   var mb = document.querySelector('#motion-seg [aria-pressed="true"]');
   if (mb) placeLens($('motion-seg'), mb, 'lens-motion');
+  var bb = document.querySelector('#background-seg [aria-pressed="true"]');
+  if (bb) placeLens($('background-seg'), bb, 'lens-background');
 }
 function showView(name) {
   var prev = S.view; S.view = name;
@@ -2987,6 +2989,23 @@ function loadMemory(host) {
     rows.forEach(function (r) { b.appendChild(r); });
     body.appendChild(b);
   }
+  // optional mail (career talks, club events...) is the student's own choice; course and warning mail is never skipped
+  function topicForm() {
+    var f = el('form', 'crow'), inp = el('input', 'field'), bt = el('div', 'pd-btns'), keep = btn('Keep'), skip = btn('Skip');
+    inp.type = 'text'; inp.maxLength = 40; inp.placeholder = 'Topic, such as career talks'; inp.setAttribute('aria-label', 'Mail topic to keep or skip');
+    function save(choice) {
+      if (!inp.value.trim()) { status.textContent = 'Type a topic first.'; inp.focus(); return; }
+      keep.disabled = skip.disabled = true;
+      sendJSON('POST', '/api/remembered/interest', {choice: choice, term: inp.value}).then(function (r) {
+        status.textContent = r.message || ''; if (r.ok) render();
+      }).catch(function () { status.textContent = 'Could not save. Try again.'; })
+        .then(function () { keep.disabled = skip.disabled = false; });
+    }
+    keep.onclick = function () { save('keep'); }; skip.onclick = function () { save('skip'); };
+    f.onsubmit = function (e) { e.preventDefault(); status.textContent = 'Choose Keep or Skip.'; };
+    bt.appendChild(keep); bt.appendChild(skip); f.appendChild(inp); f.appendChild(bt);
+    return f;
+  }
   function pre(title, text) {
     var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
     var p = el('pre', 'small'); p.textContent = text || '(nothing)'; p.style.whiteSpace = 'pre-wrap'; b.appendChild(p);
@@ -2998,8 +3017,8 @@ function loadMemory(host) {
       body.appendChild(el('div', 'muted small', d.rule || ''));
       body.appendChild(status);
       block('Profile', (d.profile || []).map(function (p) { return row(p.key.replace(/_/g, ' ') + ': ' + p.value, forgetBtn('profile', p.key, 'your ' + p.key.replace(/_/g, ' '))); }));
-      block('Interests', (d.interests.keep || []).map(function (t) { return row('Keep mail about: ' + t, forgetBtn('keep_term', t, '"' + t + '"')); })
-        .concat((d.interests.skip || []).map(function (t) { return row('Skip mail about: ' + t, forgetBtn('skip_term', t, '"' + t + '"')); })));
+      block('Mail topics you keep or skip', [topicForm()].concat((d.interests.keep || []).map(function (t) { return row('Keep mail about: ' + t, forgetBtn('keep_term', t, '"' + t + '"')); })
+        .concat((d.interests.skip || []).map(function (t) { return row('Skip mail about: ' + t, forgetBtn('skip_term', t, '"' + t + '"')); }))));
       block('Lessons and sender rules', (d.lessons || []).map(function (l) { return row('#' + l.id + ' ' + l.text, forgetBtn('lesson', l.id, 'lesson #' + l.id)); }));
       block('Saved contacts', (d.contacts || []).map(function (c) { return row((c.name ? c.name + ' ' : '') + c.address); }));
       var sp = d.study_prefs;
@@ -4217,9 +4236,10 @@ function loadAiHelper(host) {
       text.textContent = on ? 'On. It reads your mail and answers your questions, all on this PC.'
         : d.loading ? 'Starting... this can take a minute.'
         : d.crashed ? 'It stopped unexpectedly.'
+        : d.on_demand ? 'Resting. It loads again when you chat, unless you turned it off.'
         : 'Off. The app still works, but answers are simpler.';
       tg.className = 'tag ' + (on ? 'ok' : d.loading || d.crashed ? 'notice' : 'quiet');
-      tg.textContent = on ? 'On' : d.loading ? 'Starting' : d.crashed ? 'Stopped' : 'Off';
+      tg.textContent = on ? 'On' : d.loading ? 'Starting' : d.crashed ? 'Stopped' : d.on_demand ? 'Resting' : 'Off';
       var canStart = d.crashed ? d.can_restart : d.can_start_base;
       go.textContent = d.crashed ? 'Restart' : 'Turn on';
       go.hidden = on || d.loading || !canStart; go.disabled = false;
@@ -4237,6 +4257,37 @@ function loadAiHelper(host) {
   render();
 }
 
+/* The background switch: light checks all day, the AI only at reading times (docs/BACKGROUND_SPEC.md). */
+function loadBackground(host) {
+  var s = sec(host, 'Work in the background'), body = el('div'); s.appendChild(body);
+  var line = el('div', 'crow'), text = el('span'), seg = el('div', 'seg'), btns = {};
+  seg.id = 'background-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Work in the background');
+  seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
+  line.appendChild(text); line.appendChild(seg); body.appendChild(line);
+  body.appendChild(el('div', 'muted small', 'Checks your mail and sites and sends reminders on Discord, starting when you sign in to Windows. The AI is loaded only to read new messages: shortly before your morning summary and once in the evening. It waits while a game is using the graphics card.'));
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); body.appendChild(status);
+  ['On', 'Off'].forEach(function (lab) {
+    var b = el('button', null, lab); b.type = 'button'; b.setAttribute('aria-pressed', 'false'); btns[lab] = b; seg.appendChild(b);
+    b.onclick = function () {
+      btns.On.disabled = btns.Off.disabled = true; status.textContent = 'Working...';
+      sendJSON('POST', '/api/background', {on: lab === 'On'}).then(function (x) {
+        status.textContent = x.message || x.detail || ''; setTimeout(render, 1500);
+      }).catch(function (e) { status.textContent = 'Not changed: ' + e.message; render(); });
+    };
+  });
+  function render() {
+    getJSON('/api/discord-bot').then(function (d) {
+      var on = d.autostart === true;
+      text.textContent = d.running ? (on ? 'Running, and starts when you sign in.' : 'Running until you turn off the PC.')
+        : on ? 'Starts the next time you sign in.' : 'Off. Nothing is checked while the app is closed.';
+      btns.On.setAttribute('aria-pressed', String(on)); btns.Off.setAttribute('aria-pressed', String(!on));
+      btns.On.disabled = d.autostart === null; btns.Off.disabled = d.autostart === null;
+      placeLenses();
+    }).catch(function (e) { text.textContent = ''; loadError(status, e); });
+  }
+  render();
+}
+
 /* Settings shows only what a student needs; everything else loads under one "Show advanced settings" button
    (the full list with its jump bar is unchanged there). */
 var settingsAdvancedOpen = false, openAdvancedSettings = function () {};
@@ -4244,6 +4295,7 @@ function loadSettings() {
   var host = $('p-settings'); clear(host);
   host.appendChild(el('p', 'muted set-intro', 'Just the basics. Most people never need anything else; the rest is under Advanced settings at the bottom.'));
   loadAiHelper(host);
+  loadBackground(host);
   loadSetupChecklist(host);
   loadMailAccount(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');

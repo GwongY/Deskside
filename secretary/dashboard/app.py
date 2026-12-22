@@ -39,6 +39,7 @@ from secretary.dashboard.setup_status import setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
 from secretary import (explain, lessons, mydata, privacy_report, recipe_admin, requestlog, settings_edit, site_admin,
                        timeline, undo)
+from secretary.llm.client import server_status
 from secretary.pipeline import deadlines, form_fill, mail_warn, model_input, study_flow, uncertainty
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.prefs import describe_study_prefs, update_study_prefs
@@ -389,6 +390,18 @@ def create_dashboard_app(
                 except Exception:  # noqa: BLE001 - a ledger problem must not stop the dashboard
                     pass
 
+        async def ai_idle_loop() -> None:
+            """Unload an AI this app loaded once nobody uses it (the bot does the same while it runs)."""
+            from secretary.llm import on_demand
+
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    if not collect_state["running"]:
+                        await asyncio.to_thread(on_demand.tick, settings)
+                except Exception:  # noqa: BLE001 - never stops the dashboard
+                    pass
+
         async def watch_loop() -> None:
             """Watches run here only while the Discord bot is off (the bot runs them and sends the message)."""
             from secretary import watch as watch_mod
@@ -413,6 +426,7 @@ def create_dashboard_app(
 
         flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         watcher = None if sandbox_public else asyncio.create_task(watch_loop())
+        idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
         try:
             yield
         finally:
@@ -422,6 +436,8 @@ def create_dashboard_app(
                 flusher.cancel()
             if watcher is not None:
                 watcher.cancel()
+            if idler is not None:
+                idler.cancel()
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
@@ -440,8 +456,15 @@ def create_dashboard_app(
     guard_upload = _guards["upload"]
     guard_file = _guards["file"]
 
+    def _wake_ai() -> None:
+        """A chat message loads the AI again if it was unloaded while idle (this answer uses keywords)."""
+        if not sandbox_public:
+            from secretary.llm import on_demand
+
+            on_demand.wake_for_chat(settings)
+
     # Natural-language chat (AG-UI stream) + signed T2 approvals
-    app.include_router(dependencies=[Depends(guard_mutation)], router=create_agui_router(
+    app.include_router(dependencies=[Depends(guard_mutation), Depends(_wake_ai)], router=create_agui_router(
         parse_intent=chat_service.parse_intent,
         execute_safe_intent=chat_service.execute_safe_intent,
         execute_approved_t2=chat_service.execute_approved_t2,
@@ -908,6 +931,28 @@ def create_dashboard_app(
         finally:
             conn.close()
 
+    @app.post("/api/remembered/interest", dependencies=[Depends(guard_mutation)])
+    def api_memory_interest(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep or skip mail about a topic: the same change (audit, undo, re-check) as chat and /interests."""
+        _no_my_data_in_sandbox()
+        from secretary import prefs
+
+        choice, terms = body.get("choice"), prefs._clean_terms(str(body.get("term") or ""))
+        if choice not in ("keep", "skip") or not terms:
+            raise HTTPException(status_code=400,
+                                detail=f"Type a topic of up to {prefs.MAX_TERM_LEN} letters, then choose Keep or Skip.")
+        conn = connect(db_path)
+        try:
+            commands.cmd_interests(conn, now=_now(), use_model=settings.llm_triage, **{choice: ", ".join(terms)})
+            cur = prefs.load_interests(conn)
+        finally:
+            conn.close()
+        if not set(terms) <= set(cur.keep if choice == "keep" else cur.skip):
+            return {"ok": False, "message": f"That list is full ({prefs.MAX_TERMS} topics). Forget one first."}
+        verb = "keep" if choice == "keep" else "skip"
+        return {"ok": True, "message": f"Saved: I will {verb} mail about {', '.join(terms)}. "
+                                       "You can undo this from the timeline."}
+
     @app.get("/api/accounts")
     def api_accounts() -> dict[str, Any]:
         """Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): label, size, encryption, key and last move. No path."""
@@ -1063,8 +1108,19 @@ def create_dashboard_app(
         from secretary.llm import server as model_server
 
         st = _llm_seen(model_server.status(settings))
+        st["on_demand"] = False
         if sandbox_public:
             st.update(can_start_base=False, can_start_experts=False, log=None)
+            return st
+        from secretary.llm import on_demand
+
+        if on_demand.available(settings):
+            st.update(on_demand=True, can_start_base=True, idle_minutes=settings.ai_idle_minutes)
+            if not st["started_here"] and on_demand.running_here(settings):
+                st["started_here"] = True
+                if not st["up"]:
+                    st.update(loading=True, message="The model server is starting and loading the model. The first "
+                                                    "time after a restart this can take about 4 minutes.")
         return st
 
     @app.post("/api/model-server/start", dependencies=[Depends(guard_mutation)])
@@ -1072,6 +1128,14 @@ def create_dashboard_app(
         _no_my_data_in_sandbox()
         from secretary.llm import server as model_server
 
+        from secretary.llm import on_demand
+
+        on_demand.set_owner_off(settings, False)
+        if not body.experts and on_demand.start_file(settings) is not None and settings.ai_on_demand:
+            # the same model the desktop shortcut and the background reading use
+            if await asyncio.to_thread(on_demand.start, settings):
+                return {"ok": True, "message": "Turning on. The first time after a restart this can take about 4 minutes."}
+            raise HTTPException(status_code=409, detail="The AI could not be started. Restart the PC and try again.")
         code, msg = await asyncio.to_thread(model_server.start, settings, experts=body.experts)
         if code:
             raise HTTPException(status_code=409, detail=msg)
@@ -1085,6 +1149,7 @@ def create_dashboard_app(
 
         st = bot_process.status(settings)
         st["token"] = secret_store.describe(settings, "discord_bot_token")
+        st["autostart"] = None if sandbox_public else bot_process.autostart_on()
         if sandbox_public:
             st.update(can_start=False, log=None)
         return st
@@ -1228,6 +1293,29 @@ def create_dashboard_app(
             msg += " Stop and start the bot to use it."
         return {"ok": True, "message": msg, "token": info}
 
+    @app.post("/api/background", dependencies=[Depends(guard_mutation)])
+    async def api_background(body: dict[str, Any]) -> dict[str, Any]:
+        """The background switch: on = start now and at every Windows sign-in; off = stop now and stay off."""
+        _no_my_data_in_sandbox()
+        from secretary.bot import process as bot_process
+
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(status_code=400, detail="Send on: true or false.")
+        if on and (need := bot_process.missing(settings)):
+            raise HTTPException(status_code=409, detail="Add " + ", ".join(need) + " first.")
+        code, msg = await asyncio.to_thread(bot_process.set_autostart, on)
+        if code:
+            raise HTTPException(status_code=409, detail=msg)
+        running = (await asyncio.to_thread(bot_process.status, settings))["running"]
+        if on and not running:
+            _code, more = await asyncio.to_thread(bot_process.start, settings)
+            msg += " " + more
+        elif not on and running:
+            _code, more = await asyncio.to_thread(bot_process.stop, settings)
+            msg += " " + more
+        return {"ok": True, "on": on, "message": msg}
+
     @app.post("/api/discord-bot/start", dependencies=[Depends(guard_mutation)])
     async def api_discord_bot_start() -> dict[str, Any]:
         _no_my_data_in_sandbox()
@@ -1267,6 +1355,11 @@ def create_dashboard_app(
         _no_my_data_in_sandbox()
         from secretary.llm import server as model_server
 
+        from secretary.llm import on_demand
+
+        on_demand.set_owner_off(settings, True)
+        if await asyncio.to_thread(on_demand.stop, settings):
+            return {"ok": True, "message": "Turned off. Chat will not load it again until you turn it on."}
         code, msg = await asyncio.to_thread(model_server.stop, settings)
         if code:
             raise HTTPException(status_code=409, detail=msg)
@@ -1449,6 +1542,8 @@ def create_dashboard_app(
                          " (Settings -> Agent Chrome).")
         if stats.get("chrome_closed"):
             parts.append("Agent Chrome was closed, so your sites were skipped (Settings -> Agent Chrome).")
+        if int(stats.get("waiting", 0)):
+            parts.append(f"{int(stats['waiting'])} waiting: they are read the next time the AI is on.")
         if int(stats.get("errors", 0)):
             parts.append(f"{int(stats['errors'])} could not be read.")
         return " ".join(parts)
@@ -1467,10 +1562,20 @@ def create_dashboard_app(
         collect_state.update(running=True, message="Collecting…")
 
         def work() -> None:
-            from secretary.pipeline.collect import collect_all
+            from secretary.llm import on_demand
+            from secretary.pipeline.collect import collect_all, read_waiting
 
             try:
-                stats = collect_all(settings, model, now=_now(), live=True) or {}
+                down = on_demand.available(settings) and not server_status(settings.llm_base_url).get("up")
+                stats = collect_all(settings, model, now=_now(), live=True, **({"defer_ai": True} if down else {})) or {}
+                if down and stats.get("waiting"):
+                    collect_state["message"] = (f"{int(stats['waiting'])} waiting to be read. Loading the AI first, "
+                                                "which can take about 4 minutes…")
+                    if on_demand.wake_for_chat(settings) and on_demand.wait_ready(settings):
+                        if hasattr(model, "mark_online"):
+                            model.mark_online()
+                        read = read_waiting(settings, model, now=_now()) or {}
+                        stats.update({k: v for k, v in read.items() if k not in ("pages", "new")}, waiting=0)
                 collect_state["message"] = _collect_message(stats)
             except Exception as exc:  # noqa: BLE001 - type only: a message may hold private text
                 collect_state["message"] = f"Collect stopped ({type(exc).__name__}). Check Settings -> Model and Mail account."

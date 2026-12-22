@@ -15,11 +15,11 @@ def can_execute_tier(tier: Tier | str, *, approved: bool = False) -> tuple[bool,
 
     - T0: Read & parse. Automatic.
     - T1: Local DB write, send owner notification. Automatic.
-    - T2: Staged output on this PC (calendar file, text draft, checking a link). Needs approval.
+    - T2: Staged output on this PC (calendar file, text draft, checking a link), or one exact website step. Needs approval.
     - T2S: Send one email through the owner's Outlook. Needs a signed approval of the exact
       message; the extra rules (owner-sourced recipients, daily limit, no suspicious source)
       are enforced in `chat/service.py` and `pipeline/send_mail.py`.
-    - T3: Pay, transfer, submit a portal, log in, delete. Never allowed.
+    - T3: Pay, transfer, make a final submission, log in, drop, delete. Never allowed.
     """
     tier_upper = tier.upper()
     if tier_upper in ("T0", "T1"):

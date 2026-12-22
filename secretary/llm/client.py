@@ -19,22 +19,23 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from secretary.domain import RunLogEntry
+from secretary.llm.toolcall import FENCED_JSON, TOOL_CALL_XML, XML_ARGS, XML_NAME, parse_xml_func_call
 
 T = TypeVar("T", bound=BaseModel)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
-_TOOL_CALL_XML = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
-_XML_NAME = re.compile(r"<name>\s*(.*?)\s*</name>", re.DOTALL | re.IGNORECASE)
-_XML_ARGS = re.compile(r"<arguments>\s*(.*?)\s*</arguments>", re.DOTALL | re.IGNORECASE)
 _TEMPLATE_KWARGS_HINTS = ("chat_template_kwargs", "enable_thinking", "preserve_thinking", "unknown", "extra")
 _GPU_LOCK = threading.Lock()
 
 
 def parse_tool_call_text(content: str, schema: type[T]) -> T:
-    """Parse a planner reply as strict JSON or Nanbeige XML `<tool_call>...</tool_call>`.
+    """Parse a planner reply as strict JSON, fenced JSON in prose, or XML `<tool_call>...</tool_call>`.
     Never quotes private text in errors."""
-    cleaned = _THINK_BLOCK.sub("", content or "").strip()
+    text = _THINK_BLOCK.sub("", content or "").strip()
+    if not text:
+        raise LLMOutputError("the reply was empty")
+    cleaned = text
     if cleaned.startswith("```"):
         cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else ""
         cleaned = cleaned.rsplit("```", 1)[0].strip()
@@ -42,7 +43,16 @@ def parse_tool_call_text(content: str, schema: type[T]) -> T:
         return schema.model_validate_json(cleaned)
     except ValidationError:
         pass
-    xml_match = _TOOL_CALL_XML.search(cleaned)
+    for fm in FENCED_JSON.finditer(text):
+        try:
+            obj = json.loads(fm.group(1))
+            if isinstance(obj, dict) and "name" in obj and "tool" not in obj:
+                obj = {"tool": obj["name"], "args": obj.get("arguments") or obj.get("args") or {},
+                       "reason": str(obj.get("reason") or "")}
+            return schema.model_validate(obj)
+        except (ValueError, ValidationError):
+            continue
+    xml_match = TOOL_CALL_XML.search(text)
     if xml_match:
         inner = xml_match.group(1).strip()
         try:
@@ -52,8 +62,8 @@ def parse_tool_call_text(content: str, schema: type[T]) -> T:
                        "reason": str(obj.get("reason") or "")}
             return schema.model_validate(obj)
         except (ValueError, ValidationError):
-            nm = _XML_NAME.search(inner)
-            am = _XML_ARGS.search(inner)
+            nm = XML_NAME.search(inner)
+            am = XML_ARGS.search(inner)
             if nm:
                 raw_args = am.group(1).strip() if am else "{}"
                 try:
@@ -66,6 +76,22 @@ def parse_tool_call_text(content: str, schema: type[T]) -> T:
                     raise LLMOutputError(
                         f"planner XML tool_call did not match {schema.__name__} ({exc.error_count()} errors)"
                     ) from None
+            func_obj = parse_xml_func_call(inner)
+            if func_obj is not None:
+                try:
+                    return schema.model_validate(func_obj)
+                except ValidationError as exc:
+                    raise LLMOutputError(
+                        f"planner XML tool_call did not match {schema.__name__} ({exc.error_count()} errors)"
+                    ) from None
+    func_obj = parse_xml_func_call(text)
+    if func_obj is not None:
+        try:
+            return schema.model_validate(func_obj)
+        except ValidationError as exc:
+            raise LLMOutputError(
+                f"planner XML tool_call did not match {schema.__name__} ({exc.error_count()} errors)"
+            ) from None
     start = cleaned.find("{")
     if start >= 0:
         try:
@@ -74,9 +100,12 @@ def parse_tool_call_text(content: str, schema: type[T]) -> T:
                 obj = {"tool": obj["name"], "args": obj.get("arguments") or obj.get("args") or {},
                        "reason": str(obj.get("reason") or "")}
             return schema.model_validate(obj)
-        except (ValueError, ValidationError):
+        except ValidationError as exc:  # field names and rules only, never the reply's own text
+            why = "; ".join(f"{'.'.join(str(p) for p in e['loc'])[:60] or 'reply'}: {e['type']}" for e in exc.errors()[:4])
+            raise LLMOutputError(f"planner reply did not match {schema.__name__} ({why})") from None
+        except ValueError:
             pass
-    raise LLMOutputError(f"planner reply did not match {schema.__name__}")
+    raise LLMOutputError(f"planner reply did not match {schema.__name__} (not a JSON object)")
 
 
 class PrivacyError(RuntimeError):
@@ -102,6 +131,18 @@ def model_unreachable(exc: BaseException) -> bool:
 
 class LLMOutputError(RuntimeError):
     """The model's reply did not match the requested schema."""
+
+
+def server_failure(exc: BaseException) -> str | None:
+    """A short reason when the running model server answered with an error or too slowly, else None.
+
+    Never includes the response text. ModelOfflineError (nothing listening) is not one: callers handle it themselves.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"error {exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "no answer in time"
+    return None
 
 
 def _wrap_bare_reply(schema: type[BaseModel], content: str) -> BaseModel | None:
@@ -318,7 +359,7 @@ class LLMClient:
         if base_url == self.base_url and self.offline():
             raise ModelOfflineError("the local model server is not running")
         model = (model_override or self.model).strip() or self.model
-        use_kwargs = bool(thinking)
+        use_kwargs = True
         use_json_schema = True
         try:
             return self._planner_attempt(
@@ -353,13 +394,34 @@ class LLMClient:
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                         model=model, use_template_kwargs=use_kwargs, use_json_schema=False, base_url=base_url,
                     )
+            if e.response.status_code >= 500 and "structured_output_failed" in (e.response.text or "").lower():
+                try:
+                    return self._planner_attempt(
+                        messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                        temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False,
+                        base_url=base_url, omit_response_format=True,
+                    )
+                except httpx.HTTPStatusError as retry_exc:
+                    if retry_exc.response.status_code >= 500 and "structured_output_failed" in (retry_exc.response.text or "").lower():
+                        raise LLMOutputError(f"{step}: local server reported structured_output_failed") from None
+                    raise
             if e.response.status_code >= 500:
-                time.sleep(self._retry_wait_s)
-                return self._planner_attempt(
-                    messages=messages, schema=schema, step=step, max_tokens=max_tokens,
-                    temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                    model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
-                )
+                last_exc: httpx.HTTPStatusError = e
+                for wait_s in (min(self._retry_wait_s, 1.5), min(self._retry_wait_s * 2, 3.0)):
+                    time.sleep(wait_s)
+                    try:
+                        return self._planner_attempt(
+                            messages=messages, schema=schema, step=step, max_tokens=max_tokens,
+                            temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
+                            model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
+                            base_url=base_url,
+                        )
+                    except httpx.HTTPStatusError as retry_exc:
+                        if retry_exc.response.status_code < 500:
+                            raise
+                        last_exc = retry_exc
+                raise last_exc
             raise
 
     def _planner_attempt(
@@ -376,6 +438,7 @@ class LLMClient:
         use_template_kwargs: bool,
         use_json_schema: bool,
         base_url: str = "",
+        omit_response_format: bool = False,
     ) -> tuple[T, dict[str, Any]]:
         response_format: dict[str, Any] = (
             {
@@ -391,16 +454,20 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
             "messages": messages,
-            "response_format": response_format,
         }
+        if not omit_response_format:
+            body["response_format"] = response_format
         if thinking:
             if use_template_kwargs:
                 body["chat_template_kwargs"] = {
                     "enable_thinking": True,
                     "preserve_thinking": bool(preserve_thinking),
                 }
-        elif self.reasoning_effort:
-            body["reasoning_effort"] = self.reasoning_effort
+        else:
+            if use_template_kwargs:
+                body["chat_template_kwargs"] = {"enable_thinking": False}
+            if self.reasoning_effort:
+                body["reasoning_effort"] = self.reasoning_effort
         if lora := self.lora_for_step(step):
             body["lora"] = lora
         started = datetime.now(timezone.utc)

@@ -78,6 +78,11 @@ class Settings(BaseSettings):
     digest_time: time = time(7, 30)  # matches Bosco's weekday morning briefing
     digest_weekdays_only: bool = True  # no scheduled digest on Sat/Sun (/digest still works)
     collect_interval_min: int = 60
+    # The AI is loaded only when there is work (secretary/llm/on_demand.py): the hourly checks run without it, waiting
+    # messages are read shortly before the digest and once in the evening, and it is unloaded when idle.
+    ai_on_demand: bool = True
+    ai_idle_minutes: int = 15
+    ai_evening_read: time = time(19, 0)
 
     discord_bot_token: str = ""  # SECRET: never log
     discord_owner_id: int = 0
