@@ -1,4 +1,4 @@
-"""Playwright BrowserSurface adapter for running agent_loop.run_goal() on a live Agent Chrome tab.
+"""Playwright BrowserSurface adapter: the agent loop's hands on a live Agent Chrome tab.
 
 Gives the agent limited, real human-like browser control (clicking links/tabs/pagination, selecting
 filter dropdowns, typing in search boxes, scrolling, extracting tables) WITHOUT dropping the safety
@@ -29,7 +29,6 @@ from secretary.collectors.portal.agent_actions import (
     allow_sso_resume_control,
     is_polyu_sso_hop,
     is_signin_page_host,
-    is_polyu_identity_host,
     ActionOutcome,
     ApprovalRequest,
     InteractiveControl,
@@ -39,7 +38,6 @@ from secretary.collectors.portal.agent_actions import (
     control_from_point,
     observe_parts,
 )
-from secretary.collectors.portal.agent_loop import GoalRunResult, run_goal
 from secretary.collectors.portal.readonly import READ_METHODS, decide_request
 from secretary.safety.allowlist import is_site_url_allowed
 
@@ -553,7 +551,9 @@ class PlaywrightBrowserSurface:
         self._page.evaluate(f"window.scrollBy(0, {delta})")
 
     def back(self) -> None:
-        self._guarded(False, lambda: self._page.go_back(wait_until="domcontentloaded", timeout=self._timeout_ms))
+        # "commit", not "load": Chrome brings the last page back from memory and never sends a load event for it,
+        # so waiting for one failed after the full timeout although the page was there. observe() waits for content.
+        self._guarded(False, lambda: self._page.go_back(wait_until="commit", timeout=self._timeout_ms))
 
 
 def _same_page(live: str, approved: str) -> bool:
@@ -603,8 +603,6 @@ def execute_approved_action(
     if ctrl.tier == "T3":
         return ActionOutcome(status="blocked", tier="T3", message=ctrl.block_reason or "T3 action forbidden")
     kind = approval.action_kind
-    if kind == "ask_approval" and ctrl.kind not in ("select", "input"):
-        kind = "click"  # a card staged before the step was named: pressing that same control is what was shown
     try:
         if kind == "click":
             surface.click(ctrl, approved=True)
@@ -619,20 +617,3 @@ def execute_approved_action(
         return ActionOutcome(status="blocked", tier="T3", message=str(exc))
     except Exception as exc:
         return ActionOutcome(status="error", tier="T2", message=type(exc).__name__)
-
-
-def run_portal_goal_on_page(
-    page,
-    *,
-    start_url: str,
-    goal: str,
-    allowed_hosts: Iterable[str],
-    llm=None,
-    max_steps: int = 12,
-    extra_danger: Iterable[str] = (),
-) -> GoalRunResult:
-    """Navigate an existing Playwright page (Agent Chrome tab) to `start_url` and run `goal` safely."""
-    allowed = tuple(allowed_hosts)
-    surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed, extra_danger=extra_danger)
-    surface.goto(start_url)
-    return run_goal(goal, surface=surface, allowed_hosts=allowed, llm=llm, max_steps=max_steps)

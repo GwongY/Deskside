@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from secretary.chat import service as service_mod
 from secretary.chat.intents import RunPortalGoalIntent, detect_browser_step_request, tier_for_intent
 from secretary.chat.service import FlatIntentCall, UnifiedChatService
-from secretary.collectors.portal.agent_actions import AgentAction
+from secretary.agent_loop.schemas import PlannerCall
 from secretary.config import Settings
 from secretary.safety.outbound_preview import preview
 from secretary.store import repo
@@ -106,14 +106,22 @@ class _Browser:
         self.contexts = [_Ctx(page)]
 
 
+def _hash(user: str) -> str:
+    return re.findall(r"hash=([0-9a-f]+)", user)[-1]
+
+
 class _LLM:
     """Wants to press Submit while the form is there, then says done."""
 
     def complete_json(self, *, system, user, schema, step, **kw):
+        if schema is not PlannerCall:  # the check that the answer is on the page
+            shown = "Thank you" in user
+            return schema(proved=shown) if "proved" in schema.model_fields else schema(supported=shown)
         m = re.search(r"\[(\d+)\][^\n]*Submit feedback", user)
         if m:
-            return AgentAction(kind="click", target=int(m.group(1)), reason="press submit")
-        return AgentAction(kind="done", answer="Submitted.")
+            return PlannerCall(tool="click", args={"n": int(m.group(1)), "snapshot_hash": _hash(user)}, reason="press submit")
+        return PlannerCall(tool="finish", args={"answer": "Submitted.", "evidence": [
+            {"requirement": "Your feedback was submitted", "step": 1}]})
 
 
 def _service(tmp_path, monkeypatch, page):
@@ -129,7 +137,7 @@ def _service(tmp_path, monkeypatch, page):
         yield _Browser(page)
 
     monkeypatch.setattr(service_mod, "connect_cdp", fake_cdp)
-    monkeypatch.setattr(service_mod, "ask_fara_vision", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no vision")))
+    monkeypatch.setattr(svc, "_vision_ready", lambda: False)
     monkeypatch.setattr(svc, "_portal_hosts", lambda conn, now: (HOST,))
     return svc, now
 

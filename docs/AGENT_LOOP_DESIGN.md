@@ -1,7 +1,8 @@
 # General agent loop: design (21 Dec 2026)
 
 Bosco's aim: the agent should finish far more tasks from a plain prompt by itself, instead of a new feature for each
-task. This is the design; nothing here is built yet.
+task. This is the design as it was decided; all of it but the photo reading is built (section 9 has the status). Section 1
+describes the app before the loop; the older browsing loop it names (`run_hybrid_goal`) was removed on 23 Dec 2026.
 
 ## 1. Why plain prompts fail today (checked against the code)
 
@@ -45,7 +46,7 @@ repeat up to 12 steps or 5 minutes:
 | Tool | What it does | Tier | Exists today |
 | --- | --- | --- | --- |
 | `search` | Mail, course pages, notes, opportunities | T0 | Yes (`search_memory`, `ask_notes`) |
-| `browse` | Read or act on one of the owner's sites | T0 to read; a card for any change | Yes (hybrid browser agent) |
+| `browse` | Read or act on one of the owner's sites | T0 to read; a card for any change | Yes (`agent_loop/site_goal.py`) |
 | `download` | Save files from a site into the notes folder, by subject and week | T1 | No |
 | `read` | Read a file or a photo and answer a question about it | T0 | Files yes; photos no (needs a text-reading model) |
 | `fill_form` | Fill a PDF or web form from saved details, stop before Submit | T2 | PDF yes; web no |
@@ -190,8 +191,8 @@ type and move between apps, not only call one big tool. **Status (22 Dec):** Ste
 `[Simulated]` (`secretary/agent_loop/`, `secretary/collectors/desktop/`, `eval/computer_use.py`); live Windows UIA /
 Agent Chrome / Fara checks and Step F (optional training) remain gated on live PC runs of Steps B and C.
 
-**Where it stands (1466fd8 plus the gap fixes):** `browse` is one call. Inside it, the DOM agent and Fara pick the
-clicks, so the planner never sees the controls and can't plan the clicks itself. It works in Agent Chrome only, and
+**Before the step tools (1466fd8):** `browse` was one call. Inside it, an older page agent and Fara picked the
+clicks, so the planner never saw the controls and could not plan the clicks itself. It worked in Agent Chrome only, and
 only on sites in the Sites list.
 
 ### 9.1 Three layers

@@ -207,21 +207,18 @@ def test_recommend_goal_names_matching_subjects_from_the_last_page():
     assert "found no list of subjects" in _portal_findings({"page_end": empty}, zh=False)
 
 
-def test_a_run_with_nothing_read_looks_at_the_last_page(tmp_path):
+def test_a_run_with_nothing_read_looks_at_the_last_page(tmp_path, monkeypatch):
     from secretary.chat import service as svc_mod
-    from secretary.collectors.portal.agent_loop import GoalRunResult
+    from secretary.agent_loop.site_goal import GoalRunResult
 
     svc = _svc(tmp_path)
     svc._vision_ready = lambda: False
     page = SimpleNamespace(screenshot=lambda **k: b"")
     surface = SimpleNamespace(signin_seen=False, observe=lambda: SimpleNamespace(
         title="Subject Search", text="COMP3511 Artificial Intelligence Concepts"))
-    orig = svc_mod.run_hybrid_goal
-    svc_mod.run_hybrid_goal = lambda *a, **k: GoalRunResult(status="done", goal="g", steps=[{}, {}, {}])
-    try:
-        res = svc._drive_portal(page, surface, "recommend an AI course", ("www38.polyu.edu.hk",))
-    finally:
-        svc_mod.run_hybrid_goal = orig
+    monkeypatch.setattr("secretary.agent_loop.site_goal.run_site_goal",
+                        lambda *a, **k: GoalRunResult(status="done", goal="g", steps=[{}, {}, {}]))
+    res = svc._drive_portal(page, surface, "recommend an AI course", ("www38.polyu.edu.hk",))
     reply = svc_mod._portal_reply(res, zh=False, card=False)
     assert "Done (3 steps)." in reply and "COMP3511" in reply
 

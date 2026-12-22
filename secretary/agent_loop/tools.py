@@ -115,6 +115,7 @@ class ToolContext:
     assessor_fn: Callable[[str, Any], tuple[bool, str]] | None = None
     mode: str = "live"
     computer_use: bool = False
+    allowed_tools: frozenset[str] | None = None  # only these tools exist for the task (None: all of them)
 
     def gate_ctx(self) -> GateContext:
         return GateContext(

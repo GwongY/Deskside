@@ -41,7 +41,6 @@ from secretary.collectors.cdp import CDPConnectionError, connect_cdp
 from secretary.collectors.portal import teach as portal_teach
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface, execute_approved_action
 from secretary.collectors.portal.links import danger_words_from
-from secretary.collectors.portal.vision_cua import ask_fara_vision, run_hybrid_goal
 from secretary.collectors.sites import SiteError
 from secretary.bot import commands, messages
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
@@ -994,6 +993,7 @@ class PendingBrowserStep:
     allowed_hosts: tuple[str, ...]
     zh: bool
     created: datetime
+    approved: tuple[Any, ...] = ()  # the earlier steps of this request that were approved and pressed
 
 
 SIGNIN_TTL_S = 15 * 60
@@ -1111,10 +1111,10 @@ def browser_step_arguments(approval: Any) -> dict[str, Any]:
 
 
 def browser_step_offer(step: PendingBrowserStep) -> dict[str, Any]:
+    from secretary.agent_loop.site_goal import step_words
+
     a = step.approval
-    host = read_url(a.url)[1]
-    verb = "Type" if a.action_kind == "search" else ("Choose" if a.action_kind == "select" else "Press")
-    what = f"{verb} '{a.control_label}'" + (f" with '{a.value}'" if a.value else "") + f" on {host}"
+    what = f"{step_words(a)} on {read_url(a.url)[1]}"
     why = f" ({a.reason})" if a.reason else ""
     return {
         "action_type": "browser_step",
@@ -1139,9 +1139,8 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
             head = "讀完咗頁面資料。" if zh else "I read the page data."
         return "\n".join(x for x in (head, found, note) if x)
     if res.status == "unverified":
-        head = (f"視覺模型話做完，但頁面冇資料證明，請自己核對（{steps_n} 步）。" if zh else
-                f"The vision model says it is done, but the page gave no data to prove it, "
-                f"so check this yourself ({steps_n} steps).")
+        head = (f"我搵到答案，但證明唔到，請自己核對（{steps_n} 步）。" if zh else
+                f"I have an answer, but I could not prove it from the pages, so check it yourself ({steps_n} steps).")
         seen = (("未核實讀數：" if zh else "Unverified reading: ") + note) if note else ""
         return "\n".join(x for x in (head, seen, found) if x)
     if res.status == "needs_approval":
@@ -1212,9 +1211,9 @@ def _portal_help_line(reason: str, *, zh: bool) -> str:
                 if zh else
                 "The screen-reading helper (vision model) is off, so I could only use the page's text. Start it in "
                 "Settings → Model → Screen-reading helper, then ask again.")
-    if "vision_fallback_error" in r:
-        return ("睇畫面嘅助手冇回應。喺 Settings → Model 睇吓佢係咪 Running。" if zh else
-                "The screen-reading helper did not answer. Check that it shows Running in Settings → Model.")
+    if "injection" in r:
+        return ("嗰頁有啲字扮指令叫 AI 做嘢，所以我停咗，冇跟佢做。" if zh else
+                "A page there held text that tries to give orders to an AI, so I stopped and did not follow it.")
     return ""
 
 
@@ -1222,7 +1221,7 @@ def _portal_model_note(answer: str, suspicious: int) -> str:
     """The model's own summary, only when nothing about it looked odd, with links removed."""
     if suspicious or not answer:
         return ""
-    return _NOTE_URL_RE.sub("", answer).strip()[:300]
+    return _NOTE_URL_RE.sub("", answer).strip()[:600]
 
 
 _IN_N_RE = re.compile(r"\bin\s+(\d{1,3}|a|an|one|two|three)\s+(day|week|month)s?\b", re.I)
@@ -1562,7 +1561,7 @@ class UnifiedChatService:
         self._waiting_user_task_id = None
 
     def _loop_portal_actor(self, site: dict[str, Any], goal: str, url: str | None) -> str:
-        """An approved browse step that changes something: the hybrid browser agent runs it. It still pauses on
+        """An approved browse step that changes something: the agent loop runs it. It still pauses on
         its own exact-step card for each control that changes something, and T3 stays blocked."""
         if not self.allow_network:
             return "Nothing was changed: live browser actions are off here."
@@ -2428,18 +2427,25 @@ class UnifiedChatService:
         except Exception:  # noqa: BLE001
             return False
 
-    def _drive_portal(self, page, surface, goal: str, allowed_hosts: tuple[str, ...], *, max_steps: int = 12):  # noqa: ANN001
-        vision_url = getattr(self.settings, "vision_base_url", "http://127.0.0.1:8092/v1")
+    def _drive_portal(self, page, surface, goal: str, allowed_hosts: tuple[str, ...], *, max_steps: int = 20,  # noqa: ANN001
+                      approved: tuple[Any, ...] = ()):
+        """Run the agent loop on this open tab (`agent_loop/site_goal.py`), then add what code can read from the page."""
+        from secretary.agent_loop.browser_steps import ComputerUseSession
+        from secretary.agent_loop.gate import find_site, site_to_dict
+        from secretary.agent_loop.site_goal import run_site_goal
+
         vision_on = self._vision_ready()
-        res = run_hybrid_goal(
-            goal,
-            surface=surface,
-            allowed_hosts=allowed_hosts,
-            llm=self.llm,
-            max_steps=max_steps,
-            screenshot_fn=lambda: page.screenshot(type="png"),
-            vision_fn=(lambda g, png, u: ask_fara_vision(g, png, page_url=u, base_url=vision_url)) if vision_on else None,
-        )
+        ctx = self._build_loop_context(goal, session=ComputerUseSession(), browser_steps=surface)
+        if not vision_on:
+            ctx.point_fn = None
+        conn = connect(self.db_path)
+        try:
+            ctx.session.current_site = find_site([site_to_dict(x) for x in repo.list_sites(conn)], "",
+                                                 str(getattr(page, "url", "") or ""))
+        finally:
+            conn.close()
+        res = run_site_goal(goal, surface=surface, allowed_hosts=allowed_hosts, ctx=ctx, max_steps=max_steps,
+                            approved=approved)
         resumed = int(getattr(surface, "sso_resumed", 0) or 0)
         if resumed:
             # the agent pressed PolyU's password-less Login itself (Settings switch on): kept in the activity log
@@ -2457,7 +2463,7 @@ class UnifiedChatService:
             res.status = "signed_out"
         if res.status in ("stuck", "max_steps", "error") and not vision_on:
             res.reason = (res.reason + "; " if res.reason else "") + "vision_off"
-        if res.status in ("done", "stuck", "max_steps", "error") and not res.extracted:
+        if res.status in ("done", "stuck", "max_steps", "error") and not res.extracted and not res.answer:
             # Nothing was read into a table: look once more at the page it ended on, so the answer can name that
             # page and the subjects listed there (read by code, never pressed).
             try:
@@ -2474,7 +2480,7 @@ class UnifiedChatService:
 
     def _run_portal_goal_full(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent, now: datetime
                               ) -> tuple[str, dict[str, Any] | None, PendingSignIn | None]:
-        """Run the hybrid browser agent (DOM + local Fara1.5-4B vision fallback) for a pasted URL
+        """Run the agent loop in a new Agent Chrome tab for a pasted URL
         inside configured `allowed_hosts`. T0 auto, T2 pauses with a signed approval card, T3 stays blocked.
         Returns the reply and, when a step waits for the owner, the card offer for that exact step."""
         zh = intent.reply_language == "zh-HK"
@@ -2703,7 +2709,7 @@ class UnifiedChatService:
     # -- browser steps that wait for the owner (signed T2 card, then carried on in the same tab) --
 
     def _remember_browser_step(self, res, goal: str, allowed_hosts: tuple[str, ...], *, zh: bool,  # noqa: ANN001
-                               now: datetime) -> dict[str, Any] | None:
+                               now: datetime, approved: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         if res.status != "needs_approval" or res.approval_request is None:
             return None
         steps = self._browser_steps
@@ -2711,7 +2717,7 @@ class UnifiedChatService:
         for k in [k for k, v in steps.items() if (now - v.created).total_seconds() > BROWSER_STEP_TTL_S]:
             steps.pop(k, None)
         step = PendingBrowserStep(id=secrets.token_hex(6), approval=res.approval_request, goal=goal,
-                                  allowed_hosts=allowed_hosts, zh=zh, created=now)
+                                  allowed_hosts=allowed_hosts, zh=zh, created=now, approved=approved)
         steps[step.id] = step
         return browser_step_offer(step)
 
@@ -2754,7 +2760,8 @@ class UnifiedChatService:
                            "blocked": f"I stopped at that step ({outcome.message or 'it is blocked'})."}.get(
                         outcome.status, f"The step did not run ({outcome.message}).")
                     return {"ok": False, "message": msg}
-                res = self._drive_portal(page, surface, step.goal, step.allowed_hosts, max_steps=8)
+                res = self._drive_portal(page, surface, step.goal, step.allowed_hosts, max_steps=12,
+                                         approved=(*step.approved, step.approval))
                 if res.status not in ("signed_out", "needs_approval"):
                     try:
                         page.close()
@@ -2762,7 +2769,8 @@ class UnifiedChatService:
                         pass
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"Could not reach Agent Chrome ({type(exc).__name__})."}
-        offer = self._remember_browser_step(res, step.goal, step.allowed_hosts, zh=zh, now=self._now())
+        offer = self._remember_browser_step(res, step.goal, step.allowed_hosts, zh=zh, now=self._now(),
+                                            approved=(*step.approved, step.approval))
         text = _portal_reply(res, zh=zh, card=False)
         if offer is not None:
             text += ("\n講「繼續瀏覽器步驟」攞下一張批准卡。" if zh else
@@ -4098,7 +4106,7 @@ class UnifiedChatService:
                 surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                 surface.goto(w.start_url)
-                res = self._drive_portal(page, surface, w.goal, allowed_hosts, max_steps=8)
+                res = self._drive_portal(page, surface, w.goal, allowed_hosts, max_steps=12)
             finally:
                 try:
                     page.close()

@@ -49,6 +49,7 @@ from secretary.agent_loop.schemas import (
 )
 from secretary.agent_loop.owner_only import owner_only_request
 from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _read_vault_values, execute_tool
+from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.desktop.policy import DesktopRefusedError
 from secretary.llm.client import LLMOutputError, server_failure
 from secretary.safety.untrusted import wrap_untrusted
@@ -695,11 +696,14 @@ def _run_loop(
 
                 try:
                     tool_name, valid_args = validate_planner_call(raw_call)
+                    if ctx.allowed_tools is not None and tool_name not in ctx.allowed_tools:
+                        raise UnknownToolError(f"tool not offered for this task: {tool_name!r}")
                     break
                 except UnknownToolError:
                     state.invalid_calls += 1
                     if _repair("That tool does not exist. Use one of: "
-                               + ", ".join(TOOL_SCHEMAS if state.computer_use else BASE_TOOL_SCHEMAS) + "."):
+                               + ", ".join(sorted(ctx.allowed_tools) if ctx.allowed_tools is not None
+                                           else TOOL_SCHEMAS if state.computer_use else BASE_TOOL_SCHEMAS) + "."):
                         continue
                     state.status = "stopped_unknown_tool"
                     msg = _partial_summary(state.ledger, f"Stopped because the planner asked for unknown tool '{raw_call.tool}'.")
@@ -918,7 +922,7 @@ def _run_loop(
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
                 and not state.asked_if_step_needed and _is_question(state.owner_request)
-                and not _shares_a_word(verdict.target, state.owner_request)):
+                and not _shares_a_word(verdict.target, state.owner_request) and verdict.reason != SSO_REASON):
             # A question seldom needs a step that changes something: one reminder before the owner gets a card.
             state.asked_if_step_needed = True
             state.last_call_sig = None
@@ -1150,9 +1154,13 @@ def run_agent_loop(
     computer_use: bool = False,
     mode: str = "live",
     require_evidence: bool | None = None,
+    first_look: bool = False,
+    note: str = "",
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentRunResult:
-    """Start a new agent-loop task from the owner's plain prompt."""
+    """Start a new agent-loop task from the owner's plain prompt.
+
+    `first_look` reads the page that is already open before the planner is asked; `note` is a line written by code."""
     cu = bool(computer_use or ctx.computer_use)
     active_mode = mode if mode in ("live", "dry_run", "guide") else "live"
     eff_max_steps = max_steps if max_steps is not None else (COMPUTER_USE_MAX_STEPS if cu else MAX_STEPS)
@@ -1176,6 +1184,10 @@ def run_agent_loop(
     ws_ctx = _workspace_context(ctx, computer_use=cu)
     if ws_ctx:
         user_content += f"\n\nWorkspace context:\n{ws_ctx}"
+    if ctx.allowed_tools is not None:
+        user_content += f"\n\nTools for this task (no others): {', '.join(sorted(ctx.allowed_tools))}."
+    if note:
+        user_content += f"\n\n{note}"
     state = AgentTaskState(
         task_id=task_id or f"task_{secrets.token_hex(6)}",
         owner_request=owner_request.strip()[:2000],
@@ -1189,6 +1201,7 @@ def run_agent_loop(
         mode=active_mode,
         computer_use=cu,
         require_evidence=eff_req_ev,
+        next_look={"target": "browser"} if first_look else None,
     )
     # A request only the owner may carry out gets one clear answer in fixed words, without asking the planner.
     # (Tests that script a planner still go through the gate, which blocks the same steps on its own.)

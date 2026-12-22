@@ -14,15 +14,22 @@ holds the current state and the open work only. For what exists and how it works
 ## Current state
 
 Everything in `README.md` is built and on `main`, plus the 22 and 23 Dec work below (branch `feat/reliable-computer-use-background`). The full
-offline suite passes (2330 passed, 23 Dec). The only model: Nanbeige4.3-3B
+offline suite passes (2327 passed, 23 Dec). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
 **23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
 lists what is not checked: no real download has been run yet).
 
 **23 Dec, installers:** `scripts/build_installer.py` builds the Windows setup (139 MB, built here). The built app was opened
-from the build folder: first start, guide, privacy self-test, browser link, one window only, clean quit. Same code is ready
-for Macs with an Apple chip (AI download, login item), but nothing has run on a Mac yet.
+from the build folder: first start, guide, privacy self-test, browser link, one window only, clean quit. The
+*Build Desktop Installers* workflow on GitHub passes the tests on Windows and Linux and builds both the Windows .exe and
+the Mac .dmg (Apple chip). Nobody has opened the .dmg on a real Mac yet.
+
+**23 Dec, one browsing engine:** school-site requests, site watches and the work after an approved step now run on the
+agent loop (`agent_loop/site_goal.py`). The older loop (`collectors/portal/agent_loop.py`, `run_hybrid_goal`) is deleted.
+On the same six made-up tasks with the real model the old one passed 3 and the new one 6, one run each (`eval/cu_school_site.py`,
+`[Simulated]`). Found on the way and fixed: "back" waited 15 s and reported an error in a normal Chrome; a filled box was
+reported as "no change"; after an approved step the agent could ask for the same step again.
 
 **23 Dec, what still needs training:** measured again after the computer-use fixes (`docs/TRAINING_EXPERTS.md`). Computer
 use does not need training. The trained triage add-on is worse than plain Nanbeige on real mail (8 against 11 of 13
@@ -101,17 +108,15 @@ measured before the switch and stay as records until they are run again.
 
 ### 4. Product gaps
 - First start: run the setup .exe and one real download on a clean PC, try the Vulkan build.
-- Mac: push the branch, run the *Build Desktop Installers* workflow, open the .dmg on a real Mac.
+- Mac: the .dmg is built by the *Build Desktop Installers* workflow; open it on a real Mac.
 - The installer ships PyMuPDF (AGPL-3.0): the source must be available to whoever gets the installer.
-- Older browsing loop (`collectors/portal/agent_loop.py`, `vision_cua.run_hybrid_goal`): still used for recognised school
-  requests and for approved website steps. Remove it only after the agent loop does both and passes the same tests.
 - Portal reader: Blackboard Ultra API unknown until the live check; `brightspace` is a stub; grades are not in the
   weekly review; Blackboard opens one page per run.
 - Study plan: import an exported plan into Google Calendar and Outlook, re-plan and re-import (events should move,
   not duplicate).
 - Triage labels are not read by `eval/` yet; desktop notifications, sending from Discord and a hosted sandbox
   deploy (`render.yaml`) are not built or done.
-- Desktop app: the CI workflow has never run, macOS not built, unsigned, no auto-update.
+- Desktop app: unsigned, no auto-update.
 - Known limits: look-alike sender alone is a medium warning; Chinese values are left blank in form fill; PDF
   statements are cut at 12,000 characters.
 

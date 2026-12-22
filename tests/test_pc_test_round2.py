@@ -19,7 +19,7 @@ from secretary.chat.intents import (AddSiteIntent, GeneralHelpIntent, RunPortalG
 from secretary.chat.service import UnifiedChatService, _finish_read, _portal_reply
 from secretary.collectors import sites as site_profiles
 from secretary.collectors.portal.agent_actions import ApprovalRequest, compute_stable_signature, observe_html
-from secretary.collectors.portal.agent_loop import GoalRunResult
+from secretary.agent_loop.site_goal import GoalRunResult
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface, execute_approved_action
 from secretary.config import Settings
 from secretary.store import repo
@@ -127,8 +127,8 @@ def test_vision_off_is_a_plain_message_and_a_read_finishes():
     assert _finish_read(write, "add COMP1001 to my cart").status == "stuck"  # a change is never "done" this way
     text = _portal_reply(write, zh=False, card=False)
     assert "screen-reading helper (vision model) is off" in text and "Settings → Model" in text
-    err = GoalRunResult(status="stuck", goal="add x to cart", reason="dom=stuck; vision_fallback_error=URLError")
-    assert "did not answer" in _portal_reply(err, zh=False, card=False)
+    odd = GoalRunResult(status="stuck", goal="read it", reason="injection", suspicious=1)
+    assert "give orders to an AI" in _portal_reply(odd, zh=False, card=False)
 
 
 def test_vision_helper_start_and_status(tmp_path):
@@ -153,19 +153,17 @@ def test_vision_helper_start_and_status(tmp_path):
 
 
 def test_portal_run_skips_vision_when_the_helper_is_off(tmp_path, monkeypatch):
-    from secretary.chat import service as service_mod
-
     svc = _svc(tmp_path)
     monkeypatch.setattr(svc, "_vision_ready", lambda: False)
     seen = {}
 
     def hybrid(goal, **kw):
-        seen["vision_fn"] = kw.get("vision_fn")
+        seen["point_fn"] = kw["ctx"].point_fn
         return GoalRunResult(status="stuck", goal=goal, steps=[{"n": 1}])
-    monkeypatch.setattr(service_mod, "run_hybrid_goal", hybrid)
+    monkeypatch.setattr("secretary.agent_loop.site_goal.run_site_goal", hybrid)
     surface = SimpleNamespace(signin_seen=False)
     res = svc._drive_portal(SimpleNamespace(screenshot=lambda **k: b""), surface, "add x to my cart", (BB,))
-    assert seen["vision_fn"] is None and "vision_off" in res.reason
+    assert seen["point_fn"] is None and "vision_off" in res.reason
 
 
 # ---------------------------------------------------------------- 3. "how do I ..." opens the Settings section

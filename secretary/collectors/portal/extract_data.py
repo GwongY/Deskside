@@ -192,3 +192,18 @@ def extract_course_sections(tables: list[list[list[str]]]) -> list[CourseSection
             venue=_row_value(rec, "venue", "room", "location", "地點")[:40],
         ))
     return sections
+
+
+def collect_extracted(obs: Any) -> dict[str, Any]:
+    """Everything the readers above find on one observed page: table rows, GPA and credits, class sections."""
+    out: dict[str, Any] = {}
+    records = parse_tables_as_records(obs.tables)
+    if records:
+        out["table_rows"] = records
+    gpa = extract_gpa_and_credits(obs.text, obs.tables)
+    if gpa["cgpa"] is not None or gpa["gpa"] is not None or gpa["credits_earned"] is not None or gpa["grades"]:
+        out["gpa_credits"] = gpa
+    secs = extract_course_sections(obs.tables)
+    if secs:
+        out["course_sections"] = [s.__dict__ for s in secs]
+    return out

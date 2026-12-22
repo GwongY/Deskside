@@ -1,5 +1,4 @@
-"""Bosco's sixth PC test (Dec 21, after PR #23): approving the PolyU Login card failed when the model asked with
-"ask_approval", "show my timetable" went to the activity log, the Settings jump bar covered sections while
+"""Bosco's sixth PC test (Dec 21, after PR #23): approving the PolyU Login card failed, "show my timetable" went to the activity log, the Settings jump bar covered sections while
 scrolling, and a log-offset test failed on Windows (CRLF)."""
 from __future__ import annotations
 
@@ -9,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from secretary.collectors.portal.agent_actions import AgentAction, allow_sso_resume, observe_html
-from secretary.collectors.portal.agent_loop import execute_action
+from secretary.collectors.portal.agent_actions import (ApprovalRequest, allow_sso_resume, compute_stable_signature,
+                                                       observe_html)
 from secretary.collectors.portal.browser_surface import execute_approved_action
 from secretary.config import Settings
 from secretary.store.db import connect
@@ -32,49 +31,6 @@ class _Surface:
 
     def click(self, ctrl, approved=False):
         self.clicked.append((ctrl.label, approved))
-
-
-# ---------------------------------------------------------------- 1. the PolyU Login card, both ways the model asks
-
-@pytest.mark.parametrize("kind", ["ask_approval", "click"])
-def test_login_card_is_a_click_whichever_way_it_was_asked(kind):
-    obs = _login_page()
-    login = next(c for c in obs.controls if c.label == "Login")
-    out = execute_action(_Surface(obs), obs, AgentAction(kind=kind, target=login.n), expected_hash=obs.snapshot_hash)
-    assert out.status == "needs_approval" and out.approval_request.action_kind == "click"
-    surf = _Surface(obs)
-    done = execute_approved_action(surf, out.approval_request)
-    assert done.status == "ok" and surf.clicked == [("Login", True)]
-
-
-def test_a_card_staged_as_ask_approval_before_this_fix_still_runs_once_checked():
-    obs = _login_page()
-    login = next(c for c in obs.controls if c.label == "Login")
-    out = execute_action(_Surface(obs), obs, AgentAction(kind="click", target=login.n), expected_hash=obs.snapshot_hash)
-    old = __import__("dataclasses").replace(out.approval_request, action_kind="ask_approval")
-    surf = _Surface(obs)
-    assert execute_approved_action(surf, old).status == "ok" and surf.clicked == [("Login", True)]
-
-
-def test_approved_login_is_refused_when_the_page_now_asks_for_a_password():
-    obs = _login_page()
-    login = next(c for c in obs.controls if c.label == "Login")
-    req = execute_action(_Surface(obs), obs, AgentAction(kind="ask_approval", target=login.n),
-                         expected_hash=obs.snapshot_hash).approval_request
-    pw = allow_sso_resume(observe_html(ESTUDENT, '<form><input name="u"><input type="password" name="p">'
-                                                 "<button>Login</button></form>"))
-    surf = _Surface(pw)
-    out = execute_approved_action(surf, req)
-    assert out.status in ("stale", "blocked") and surf.clicked == []
-
-
-def test_ask_approval_on_a_dropdown_needs_the_choice():
-    obs = observe_html("https://www38.polyu.edu.hk/eStudent/x",
-                       '<select name="t"><option>Sem 1</option><option>Sem 2</option></select>')
-    sel = next(c for c in obs.controls if c.kind == "select")
-    out = execute_action(_Surface(obs), obs, AgentAction(kind="ask_approval", target=sel.n),
-                         expected_hash=obs.snapshot_hash)
-    assert out.status == "error" and out.approval_request is None
 
 
 # ---------------------------------------------------------------- 2. "show my timetable"
@@ -211,9 +167,10 @@ def _stage_and_approve(page):
     staged = PlaywrightBrowserSurface(page, allowed_hosts=(host,))
     obs = staged.observe()
     login = next(c for c in obs.controls if c.label == "Login")
-    req = execute_action(staged, obs, AgentAction(kind="ask_approval", target=login.n),
-                         expected_hash=obs.snapshot_hash).approval_request
-    assert req is not None and req.action_kind == "click"
+    assert login.tier == "T2"  # a card, made by the agent loop (tests/test_site_goal.py)
+    req = ApprovalRequest(url=obs.url, snapshot_hash=obs.snapshot_hash, action_kind="click", control_n=login.n,
+                          control_kind=login.kind, control_label=login.label,
+                          stable_sig=compute_stable_signature(obs.url, obs.controls))
     live = PlaywrightBrowserSurface(page, allowed_hosts=(host,))  # a new surface, as after the card is approved
     return live, execute_approved_action(live, req)
 
@@ -262,8 +219,8 @@ def test_auto_resume_presses_login_itself_during_a_read():
     obs = surf.observe()
     login = next(c for c in obs.controls if c.label == "Login")
     assert login.tier == "T0"
-    out = execute_action(surf, obs, AgentAction(kind="click", target=login.n), expected_hash=obs.snapshot_hash)
-    assert out.status == "ok" and out.approval_request is None and surf.sso_resumed == 1
+    surf.click(login)
+    assert surf.sso_resumed == 1
     assert [a for a, _ in page.log] == ["continue"] * 3
 
 
@@ -288,14 +245,16 @@ def test_auto_resume_never_touches_a_password_page_or_other_sites():
 
 
 def test_switch_off_brings_the_card_back():
-    from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+    from secretary.collectors.portal.browser_surface import ActionRefused, PlaywrightBrowserSurface
 
     page = _SsoPage([], end=ESTUDENT)
     surf = PlaywrightBrowserSurface(page, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=False)
     obs = surf.observe()
     login = next(c for c in obs.controls if c.label == "Login")
-    out = execute_action(surf, obs, AgentAction(kind="click", target=login.n), expected_hash=obs.snapshot_hash)
-    assert out.status == "needs_approval" and page.clicks == 0
+    assert login.tier == "T2"
+    with pytest.raises(ActionRefused):
+        surf.click(login)
+    assert page.clicks == 0
 
 
 def test_setting_and_activity_log(tmp_path):

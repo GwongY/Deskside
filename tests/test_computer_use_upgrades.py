@@ -4,17 +4,13 @@ own test files)."""
 from __future__ import annotations
 
 from secretary.collectors.portal.agent_actions import (
-    AgentAction,
-    WriteNeedsApproval,
     aria_controls,
     control_from_point,
     observe_html,
     observe_parts,
     parse_aria_snapshot,
 )
-from secretary.collectors.portal.agent_loop import render_history, run_goal
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface, execute_approved_action
-from secretary.collectors.portal.vision_cua import VisionAction, run_hybrid_goal
 
 HOST = "estudent.polyu.edu.hk"
 
@@ -93,101 +89,6 @@ def test_second_view_button_is_the_one_clicked():
 
 # ---- 1 + 2. vision steps, judged by the real element under the point
 
-class _VisionSurface:
-    """A page that needs one click on an unlabelled icon to show the GPA (the DOM agent cannot find it)."""
-
-    url = f"https://{HOST}/home"
-
-    def __init__(self, under_point: dict):
-        self.html = "<div><span></span></div>"
-        self.under_point = under_point
-        self.pressed = []
-
-    def observe(self):
-        return observe_html(self.url, self.html)
-
-    def element_at(self, x, y):
-        return control_from_point(self.under_point)
-
-    def click_at(self, x, y, approved=False):
-        self.pressed.append((x, y, approved))
-        self.html = "<p>Cumulative GPA: 3.68</p><p>Credits Earned: 90</p>"
-
-    def type_at(self, x, y, text, approved=False):
-        self.pressed.append(("type", text))
-
-    def click(self, c): ...
-    def select(self, c, v): ...
-    def search(self, c, q): ...
-    def scroll(self, d): ...
-    def back(self): ...
-
-
-def _vision(script):
-    it = iter(script)
-    return lambda goal, png, url: next(it)
-
-
-def test_vision_clicks_a_safe_element_then_reads_the_page():
-    surf = _VisionSurface({"tag": "a", "label": "My Academic Record", "href": f"https://{HOST}/record"})
-    res = run_hybrid_goal("check my gpa", surface=surf, allowed_hosts=(HOST,), max_steps=1,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=_vision([VisionAction(kind="click", x=500, y=300, label="icon"),
-                                             VisionAction(kind="done", answer="GPA 3.68")]))
-    assert surf.pressed == [(500, 300, False)]
-    assert res.status == "done" and res.extracted["gpa_credits"]["cgpa"] == 3.68
-
-
-def test_model_label_cannot_hide_a_submit_button():
-    # the model calls it "next page", but the element under the point is a Submit button
-    surf = _VisionSurface({"tag": "button", "label": "Submit application", "type": "submit"})
-    res = run_hybrid_goal("next page", surface=surf, allowed_hosts=(HOST,), max_steps=1,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=_vision([VisionAction(kind="click", x=10, y=10, label="Next page")]))
-    assert surf.pressed == []
-    assert res.status == "blocked" or res.status == "needs_approval"
-    if res.status == "needs_approval":
-        assert res.approval_request.point == (10, 10)
-
-
-def test_vision_point_on_a_t3_element_is_blocked():
-    surf = _VisionSurface({"tag": "button", "label": "Pay tuition now"})
-    res = run_hybrid_goal("open it", surface=surf, allowed_hosts=(HOST,), max_steps=1,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=_vision([VisionAction(kind="click", x=10, y=10, label="Open")]))
-    assert res.status == "blocked" and surf.pressed == []
-
-
-def test_vision_t2_element_pauses_with_the_point_in_the_approval():
-    surf = _VisionSurface({"tag": "button", "label": "Add COMP2021"})
-    res = run_hybrid_goal("add the course", surface=surf, allowed_hosts=(HOST,), max_steps=1,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=_vision([VisionAction(kind="click", x=420, y=610, label="Add")]))
-    assert res.status == "needs_approval" and surf.pressed == []
-    assert res.approval_request.point == (420, 610) and res.approval_request.control_label == "Add COMP2021"
-
-
-def test_vision_stops_when_it_repeats_itself():
-    surf = _VisionSurface({"tag": "a", "label": "Course list", "href": f"https://{HOST}/c"})
-    surf.click_at = lambda x, y, approved=False: surf.pressed.append((x, y))  # nothing changes on the page
-    res = run_hybrid_goal("find it", surface=surf, allowed_hosts=(HOST,), max_steps=1,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=lambda g, p, u: VisionAction(kind="click", x=5, y=5, label="Course list"))
-    assert res.status == "stuck" and len(surf.pressed) == 1
-
-
-def test_vision_form_post_turns_into_an_approval():
-    surf = _VisionSurface({"tag": "a", "label": "Search courses", "href": f"https://{HOST}/s"})
-
-    def posting(x, y, approved=False):
-        raise WriteNeedsApproval("the page tried to send a form")
-
-    surf.click_at = posting
-    res = run_hybrid_goal("search", surface=surf, allowed_hosts=(HOST,), max_steps=1,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=_vision([VisionAction(kind="click", x=1, y=2, label="Search")]))
-    assert res.status == "needs_approval" and res.approval_request.point == (1, 2)
-
 
 def test_approved_vision_step_checks_the_element_again():
     class _S:
@@ -213,26 +114,3 @@ def test_approved_vision_step_checks_the_element_again():
     assert execute_approved_action(moved, req).status == "stale" and moved.done == []
 
 
-# ---- 6. step memory and loop stop
-
-def test_model_sees_its_last_steps_inside_the_untrusted_block():
-    seen = []
-
-    class _LLM:
-        def complete_json(self, *, system, user, schema, step, **kw):
-            seen.append(user)
-            return AgentAction(kind="scroll", direction="down")
-
-    class _S:
-        url = f"https://{HOST}/p"
-
-        def observe(self):
-            return observe_html(self.url, "<p>Nothing here yet</p>")
-
-        def scroll(self, d): ...
-
-    res = run_goal("find my timetable", surface=_S(), allowed_hosts=(HOST,), llm=_LLM(), max_steps=6)
-    assert res.status == "stuck"  # same page three times: it stops instead of using all 6 steps
-    assert "Steps so far" in seen[-1] and "step 1: scroll" in seen[-1]
-    assert render_history([{"step": 1, "action": "click", "target": 2, "label": "Next", "status": "ok"}]) \
-        == "step 1: click [2] Next -> ok"

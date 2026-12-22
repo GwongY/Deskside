@@ -170,6 +170,12 @@ class BrowserStepController:
             return f"Page updated: {after.title or after.url}"
         return "No visible change on the page."
 
+    def _box_text(self, before: PageObservation, after: PageObservation) -> str:
+        """After a box was filled: what a box holds is not in the page text, so "no change" would read as a failure."""
+        change = self._change_text(before, after)
+        return ("That worked: the box holds it now, and it is not listed in the page text. Go on with the next step."
+                if change.startswith("No visible change") else change)
+
     def click(
         self,
         ctrl: InteractiveControl,
@@ -224,7 +230,7 @@ class BrowserStepController:
             if _is_uncertain_exception(exc):
                 raise UncertainActionError(f"Typing into [{ctrl.n}] '{ctrl.label}' had an unclear result; call look to check.") from exc
             raise
-        return after, self._change_text(before, after)
+        return after, self._box_text(before, after)
 
     def choose(
         self,
@@ -255,7 +261,7 @@ class BrowserStepController:
             if _is_uncertain_exception(exc):
                 raise UncertainActionError(f"Selecting '{option}' had an unclear result; call look to check.") from exc
             raise
-        return after, self._change_text(before, after)
+        return after, self._box_text(before, after)
 
     def press_key(
         self,

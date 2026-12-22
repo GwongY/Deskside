@@ -30,14 +30,13 @@ from html.parser import HTMLParser
 from typing import Any, Iterable, Literal
 from urllib.parse import urldefrag, urljoin
 
-from pydantic import BaseModel, ConfigDict
 
 from secretary.collectors.portal.capture import capture_html
 from secretary.collectors.portal.links import danger_hit
 from secretary.safety.untrusted import detect_injection, strip_hidden_content
 
 ControlKind = Literal["link", "tab", "menuitem", "treeitem", "button", "select", "input", "checkbox", "radio"]
-ActionKind = Literal["click", "select", "search", "scroll", "extract_table", "back", "ask_approval", "done", "blocked"]
+ActionKind = Literal["click", "select", "search"]
 Tier = Literal["T0", "T2", "T3"]
 
 MAX_CONTROLS = 100
@@ -590,20 +589,6 @@ def render_controls(controls: Iterable[InteractiveControl]) -> str:
     return "\n".join(lines)
 
 
-class AgentAction(BaseModel):
-    """Strict schema for a single browser action proposed by the local model or fallback planner."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: ActionKind
-    target: int | None = None
-    value: str = ""
-    direction: Literal["up", "down", ""] = ""
-    table_index: int | None = None
-    answer: str = ""
-    reason: str = ""
-
-
 class WriteNeedsApproval(RuntimeError):
     """A T0 action tried to send a non-GET request (a form post). The browser guard aborted it, so the
     step has to come back to the owner as an exact-call approval instead of running on its own."""
@@ -631,10 +616,9 @@ class ApprovalRequest:
 
 @dataclass(frozen=True)
 class ActionOutcome:
-    status: Literal["ok", "needs_approval", "blocked", "stale", "error"]
+    status: Literal["ok", "blocked", "stale", "error"]
     tier: Tier = "T0"
     message: str = ""
-    approval_request: ApprovalRequest | None = None
 
 
 # ---------------------------------------------------------------- resuming a PolyU sign-in that needs no password
@@ -721,4 +705,3 @@ def allow_sso_resume(obs: PageObservation, *, auto: bool = False) -> PageObserva
         return obs
     return PageObservation(url=obs.url, title=obs.title, text=obs.text, tables=obs.tables, controls=out,
                            has_password=obs.has_password, hidden_attack=obs.hidden_attack)
-

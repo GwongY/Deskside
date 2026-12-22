@@ -152,7 +152,7 @@ def load_capture(page_dir: Path) -> dict[str, Any]:
 def check_capture(page_dir: Path) -> dict[str, Any]:
     """What the agent would see on a saved page, plus problems a test should catch."""
     from secretary.collectors.portal.agent_actions import _T2_FORCE_RE, observe_parts
-    from secretary.collectors.portal.agent_loop import _collect_extracted
+    from secretary.collectors.portal.extract_data import collect_extracted
 
     cap = load_capture(page_dir)
     obs = observe_parts(cap["meta"]["url"], cap["html"], frames=cap["frames"], aria=cap["aria"])
@@ -167,7 +167,7 @@ def check_capture(page_dir: Path) -> dict[str, Any]:
         "name": page_dir.name,
         "url": cap["meta"]["url"],
         "controls": [(c.n, c.kind, c.tier, c.label, c.occurrence, c.frame_url, c.source) for c in obs.controls],
-        "extracted": _collect_extracted("gpa credits timetable", obs),
+        "extracted": collect_extracted(obs),
         "text_chars": len(obs.text),
         "has_password": obs.has_password,
         "problems": problems,

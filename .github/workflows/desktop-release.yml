@@ -66,6 +66,17 @@ jobs:
       - name: Build the installer (same script as on a PC)
         run: python scripts/build_installer.py
 
+      - name: Start the built backend once and read its page
+        shell: bash
+        run: |
+          mkdir -p smoke && cd smoke
+          app=$(ls ../desktop/src-tauri/binaries/secretary-backend-* | head -1)
+          "$app" dashboard --host 127.0.0.1 --port 8799 > out.txt 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:8799/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8799/api/first-start || { cat out.txt; exit 1; }
+          curl -sf http://127.0.0.1:8799/ | grep -q "<html" || { cat out.txt; exit 1; }
+          "$app" privacy-report --selftest
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:

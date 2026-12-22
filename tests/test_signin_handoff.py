@@ -15,7 +15,7 @@ from secretary.chat import service as service_mod
 from secretary.chat.intents import (RunPortalGoalIntent, SignInHandbackIntent, detect_explicit_t3_request,
                                     detect_signin_handback, tier_for_intent)
 from secretary.chat.service import SIGNIN_TTL_S, UnifiedChatService
-from secretary.collectors.portal.agent_loop import GoalRunResult
+from secretary.agent_loop.site_goal import GoalRunResult
 from secretary.config import Settings
 from secretary.store import repo
 from secretary.store.db import connect

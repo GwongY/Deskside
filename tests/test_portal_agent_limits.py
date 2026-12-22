@@ -9,18 +9,14 @@ import pytest
 from secretary.chat.intents import detect_portal_goal
 from secretary.chat.service import _portal_findings, _portal_model_note
 from secretary.collectors.portal.agent_actions import (
-    AgentAction,
-    InteractiveControl,
     PageObservation,
     WriteNeedsApproval,
     classify_control,
     observe_html,
 )
-from secretary.collectors.portal.agent_loop import execute_action, run_goal
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
 from secretary.collectors.portal.extract_data import CourseSection
 from secretary.collectors.portal.teach import has_valid_evidence, record_observation
-from secretary.collectors.portal.vision_cua import VisionAction, classify_vision_action, run_hybrid_goal
 from secretary.pipeline.course_plan import stage_registration_plan
 from secretary.pipeline.send_mail import com_time_to_utc
 
@@ -162,20 +158,6 @@ def test_guard_aborts_off_site_navigation_and_remembers_sign_in():
     assert "outside_host" in surf.blocked and surf.signin_seen
 
 
-def test_blocked_form_post_comes_back_as_an_approval_card():
-    obs = observe_html(f"https://{HOST}/reg", HTML)
-    box = next(c for c in obs.controls if c.kind == "input")
-
-    class _S:
-        def search(self, ctrl, q):
-            raise WriteNeedsApproval("the page tried to send a form")
-
-    out = execute_action(_S(), obs, AgentAction(kind="search", target=box.n, value="COMP2021"),
-                         expected_hash=obs.snapshot_hash)
-    assert out.status == "needs_approval" and out.approval_request is not None
-    assert out.approval_request.value == "COMP2021"
-
-
 # ---- 3. course staging searches and reads by itself, pauses before anything that picks a course
 
 class _StageSurface:
@@ -219,62 +201,12 @@ def test_staging_never_types_into_a_random_box():
 
 # ---- 4. vision "done" needs page proof, or it is marked unverified
 
-class _GpaSurface:
-    url = f"https://{HOST}/gpa"
-
-    def observe(self):
-        return observe_html(self.url, "<p>Cumulative GPA: 3.68</p><p>Credits Earned: 90</p>")
-
-    def click(self, c): ...
-    def select(self, c, v): ...
-    def search(self, c, q): ...
-    def scroll(self, d): ...
-    def back(self): ...
-
-
-def test_vision_done_with_page_data_is_done():
-    res = run_hybrid_goal("open the chart", surface=_GpaSurface(), allowed_hosts=(HOST,), max_steps=0,
-                          screenshot_fn=lambda: b"png",
-                          vision_fn=lambda g, p, u: VisionAction(kind="done", answer="ok", label="chart"))
-    assert res.status == "done"  # the vision loop reads the page itself: the GPA on it is the proof
-    res2 = run_hybrid_goal("check my gpa", surface=_GpaSurface(), allowed_hosts=(HOST,), max_steps=1,
-                           screenshot_fn=lambda: b"png",
-                           vision_fn=lambda g, p, u: VisionAction(kind="done", answer="ok", label="chart"))
-    assert res2.status == "done"  # the page agent itself finished with the GPA it read
-
-
-def test_vision_pixel_submit_needs_approval():
-    d = classify_vision_action(VisionAction(kind="click", x=10, y=10, label="Next and submit"))
-    assert d.status == "needs_approval"
-
 
 # ---- 5. smaller fixes
 
 def test_empty_page_is_not_evidence():
     assert not has_valid_evidence(record_observation("https://x", "", extracted_count=0))
     assert has_valid_evidence(record_observation("https://x", "GPA 3.6", extracted_count=0))
-
-
-def test_fallback_does_not_repeat_the_same_search():
-    html = '<input type="search" name="q" placeholder="Search course"><a href="/z">Unrelated</a>'
-
-    class _S:
-        url = f"https://{HOST}/s"
-        searches = 0
-
-        def observe(self):
-            return observe_html(self.url, html)
-
-        def search(self, c, q):
-            _S.searches += 1
-
-        def click(self, c): ...
-        def select(self, c, v): ...
-        def scroll(self, d): ...
-        def back(self): ...
-
-    run_goal("find COMP2021", surface=_S(), allowed_hosts=(HOST,), max_steps=6)
-    assert _S.searches == 1
 
 
 def test_findings_are_written_by_code_and_model_note_drops_links():
