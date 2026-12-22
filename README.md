@@ -2,7 +2,7 @@
 
 A local-first agent that reads campus mail and course pages (your school Outlook, Canvas, Blackboard, Moodle or any school portal, for
 any Hong Kong university), extracts
-deadlines and events with a local LLM (Strata), stores them in SQLite and sends you a Discord
+deadlines and events with a small local LLM (Nanbeige 4.3 3B), stores them in SQLite and sends you a Discord
 daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
 quote from the source text, and untrusted page text is treated as data, never as instructions.
 
@@ -29,9 +29,9 @@ Keys in `.env` (see `.env.example` for defaults):
 
 | Key | Meaning |
 | --- | --- |
-| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | Strata OpenAI-compatible endpoint and exact model id (`curl http://127.0.0.1:8080/v1/models`) |
-| `LLM_CONTEXT_TOKENS` | the context the model is loaded with (32768 in Strata); long mail is split into chunks that fit |
-| `LLM_REASONING_EFFORT` | `none` turns off hidden thinking on reasoning models (recommended for `qwen4-35b-a3b-compact`) |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_S` | llama-server's OpenAI-compatible endpoint and exact model id (`curl http://127.0.0.1:8080/v1/models`) |
+| `LLM_CONTEXT_TOKENS` | the context the model is loaded with (16384); long mail is split into chunks that fit |
+| `LLM_REASONING_EFFORT` | `none` turns off hidden thinking on reasoning models |
 | `LLM_TRIAGE`, `LLM_DIGEST_SUMMARY` | model triage of mail the rules kept, and the digest's opening line (both on) |
 | `DB_PATH`, `DATA_LABEL` | SQLite file and its label (`real` or `simulated`) |
 | `TIMEZONE`, `DIGEST_TIME` (07:30), `DIGEST_WEEKDAYS_ONLY` (true), `COLLECT_INTERVAL_MIN` | schedule: the digest goes out on weekday mornings and lists the next 14 days; `/week` shows 7 |
@@ -86,7 +86,7 @@ straight from Google to this PC (then only to the local model).
 2. Open https://myaccount.google.com/apppasswords, create one named "Campus Secretary", and copy
    the 16 letters into `.env` as `GMAIL_APP_PASSWORD` yourself. Set `GMAIL_ADDRESS` too.
 3. Run `.venv/Scripts/python -m secretary collect`. Local attachments (`.pdf`, `.docx`, `.ics`) are
-   parsed locally, and long mails are split by `LLM_CONTEXT_TOKENS=32768` so nothing is truncated
+   parsed locally, and long mails are split by `LLM_CONTEXT_TOKENS=16384` so nothing is truncated
    at legacy 4,096-token limits.
 
 An app password can read all of that Gmail account, so keep `.env` private. To revoke it, delete it
@@ -95,51 +95,51 @@ on the same Google page.
 ## Tests
 
 ```bash
-.venv/Scripts/python -m pytest          # offline; never touches Discord or Strata
-.venv/Scripts/python -m pytest -m live  # needs Strata running at LLM_BASE_URL
+.venv/Scripts/python -m pytest          # offline; never touches Discord or the model
+.venv/Scripts/python -m pytest -m live  # needs the model running at LLM_BASE_URL
 ```
 
 ## Running
+
+**Installer:** `scripts/build_installer.py` builds a Windows setup .exe or a Mac .dmg (`desktop/README.md`).
 
 **One click (Windows):** `.venv\Scripts\python scripts\open_app.py --shortcut` puts **Campus Secretary** on the desktop. It starts the model, opens the app window (built once, see `desktop/README.md`) and stops the model again when you quit from the tray.
 
 **In the background:** Settings, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
 
-By hand: start Strata (`qwen4-35b-a3b-compact`) first so the model stays resident on the GPU (`run-qwen4-35b-a3b-compact.bat` in `%LOCALAPPDATA%\Strata\install`). A 32,768-token context is configured by default.
+**First time:** the app opens a setup guide: one button downloads the AI (about 3.5 GB with an NVIDIA card, 2.8 GB otherwise; checked, resumable), then you choose your university and sign in yourself. Open it again from Settings, **Open the setup guide** (`docs/FIRST_START_SPEC.md`).
 
-```powershell
-& "$env:LOCALAPPDATA\Strata\install\run-qwen4-35b-a3b-compact.bat"
-```
+By hand: start the model first (see **The model** below), then use the commands.
 
 ```bash
 .venv/Scripts/python -m secretary collect                          # fetch pages, extract, store
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
-.venv/Scripts/python -m secretary doctor                           # verify Strata, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
+.venv/Scripts/python -m secretary doctor                           # verify the model, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
 .venv/Scripts/python -m secretary dashboard                        # localhost-only workspace (dashboard + chat API) at http://127.0.0.1:8765/
 .venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)
 .venv/Scripts/python -m secretary privacy-report --selftest        # network ledger, outbound paths, offline self-test -> data/privacy-report-<date>.md
 .venv/Scripts/python -m secretary restore FILE                     # restore a My data export into a fresh start (type RESTORE)
 .venv/Scripts/python -m eval.label_real_ui                         # 100% local web UI to label real mail -> eval/real_gold.jsonl
-.venv/Scripts/python eval/compare_multi.py --only "Qwen4-35B-A3B Compact" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
+.venv/Scripts/python eval/compare_multi.py --only "Nanbeige4.3-3B Q4_K_M (Stock)" --no-prompt  # [Real] + [Simulated] -> eval/model_comparison_multi.md
 .venv/Scripts/python eval/redteam_300.py                           # 360-case bilingual red-team suite [Simulated]
 .venv/Scripts/python scripts/seed_sim_workstation.py               # fake demo DB + fake bank CSVs (data/sim_workstation.db)
 .venv/Scripts/python -m uvicorn sandbox.hosted:app --port 8000     # public judge sandbox, simulated data only (see below)
 ```
 
-### Low-VRAM mode (Nanbeige4.3-3B)
+### The model (Nanbeige4.3-3B)
 
-For 8 GB GPUs, or while gaming on a bigger one, run `Nanbeige4.3-3B-Q4_K_M.gguf` with llama.cpp instead
-of Strata (about 4.1 GB of VRAM with an 8-bit KV cache, ~100 tok/s). It is only injection-safe
-behind the AgentGraph (stock red-team ASR 42%, defended 0% [Simulated]):
+One small model does everything: `Nanbeige4.3-3B-Q4_K_M.gguf` on llama.cpp (about 4.1 GB of VRAM with an 8-bit KV
+cache, ~100 tok/s), so an 8 GB graphics card is enough. It is only injection-safe behind the AgentGraph (stock
+red-team ASR 42%, defended 0% [Simulated]). The setup guide downloads and sets it up. To use your own files, in Settings → **Model** set **Model server program** and **Model file** and press
+**Start (base model)** or **Start with campus experts** (adds `--lora` for each expert file and
+`--lora-init-without-apply`). The shortcut and the background reading start it the same way. By hand:
 
 ```powershell
-C:\AI\llama.cpp\b13098\llama-server.exe -m C:\AI\models\Nanbeige4.3-3B-Q4_K_M.gguf --alias nanbeige4.3-3b-q4_k_m --host 127.0.0.1 --port 8080 --ctx-size 16384 --reasoning off -ngl 99 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa on
+C:\AI\llama.cpp\b13435\llama-server.exe -m C:\AI\models\Nanbeige4.3-3B-Q4_K_M.gguf --alias nanbeige4.3-3b-q4_k_m --host 127.0.0.1 --port 8080 --ctx-size 16384 --reasoning off -ngl 99 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa on
 ```
 
-Then set `LLM_MODEL=nanbeige4.3-3b-q4_k_m` in `.env`. Or, without a command line: Settings → **Model**, set
-**Model server program** and **Model file**, and press **Start (base model)** or **Start with campus experts**
-(the same flags, plus `--lora` for each expert file and `--lora-init-without-apply`). Benchmarks: `eval/model_comparison_multi.md`.
+Benchmarks: `eval/model_comparison_multi.md`.
 
 ## Discord setup
 
@@ -291,7 +291,7 @@ The same words work in the desktop chat and in a Discord DM (owner only). "what 
 - **Settings, read:** "show my settings", "what model am I using", "is egress blocking on", "what's the
   digest time". Passwords, tokens and keys are only ever shown as "set" or "not set".
 - **Settings, change:** "set digest time to 07:30", "set the alert window to 10 days", "turn discord
-  minimal on", "set the model to qwen4-35b-a3b-compact", "set study max hours to 3". Every change shows
+  minimal on", "set the model to nanbeige4.3-3b-q4_k_m", "set study max hours to 3". Every change shows
   a card with the old and new value and waits for Approve. Safety settings (egress blocking, the model
   address, retention, email sending, notes in Discord) say "Safety setting" on the card. Secrets,
   built-in protections (outbound guard, quarantine, approval rules, allowlists) and anything that would
@@ -503,7 +503,7 @@ them the page polls every few seconds.
 
 The chat box at the top of the page answers in English, Traditional Chinese and Cantonese
 ("what's due this week?", 下星期有咩要交？, "mark 12 done", "add the ABCT2326 lab report to my
-calendar"). The local model picks the intent; if Strata is down, a keyword router is used instead.
+calendar"). The local model picks the intent; if it is down, a keyword router is used instead.
 Requests to pay, transfer, submit or log in are refused before the model sees them, with a safe
 alternative (for example a calendar reminder). Requests to email someone become a send card (below).
 
@@ -594,7 +594,7 @@ To get honest **[Real]** numbers, review real mail in your own terminal:
 the agent found right or wrong and say how many it missed (or whether a skip was right). Only
 counts go into the git-ignored `eval/real_review.csv`; `python -m secretary eval` then adds item
 precision, recall and wrongly skipped mail to `eval/report.md`. Use `--since` so you only score
-mail read by the current model (`qwen4-35b-a3b-compact` since 8 Dec).
+mail read by the current model (`nanbeige4.3-3b-q4_k_m` since 22 Dec).
 
 ## Safety rules
 

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from secretary.procutil import NO_WINDOW
+from secretary.procutil import NO_WINDOW, frozen
 from secretary.bot.discord_bot import run_bot
 from secretary.bot.commands import cmd_digest
 from secretary.config import Settings
@@ -141,12 +141,12 @@ def run_doctor(
     gitignore_path: Path = Path(".gitignore"),
     site_probe: Any = None,
 ) -> dict[str, Any]:
-    """Run offline-safe local diagnostics across Strata, VRAM, Chrome CDP, .env, and SQLite."""
+    """Run offline-safe local diagnostics across the local model, VRAM, Chrome CDP, .env, and SQLite."""
     llm_host, llm_port = _parse_host_port(settings.llm_base_url, 8080)
     cdp_host, cdp_port = _parse_host_port(settings.chrome_cdp_url, 9333)
 
-    strata_local = is_local(settings.llm_base_url)
-    strata_up = tcp_probe(llm_host, llm_port) if strata_local else False
+    model_local = is_local(settings.llm_base_url)
+    model_up = tcp_probe(llm_host, llm_port) if model_local else False
     cdp_up = tcp_probe(cdp_host, cdp_port)
     gpu = gpu_probe()
 
@@ -169,9 +169,9 @@ def run_doctor(
         conn.close()
 
     return {
-        "strata": {
-            "local_only": strata_local,
-            "reachable": strata_up,
+        "model_server": {
+            "local_only": model_local,
+            "reachable": model_up,
             "endpoint": settings.llm_base_url,
             "model": settings.llm_model,
         },
@@ -192,7 +192,7 @@ def run_doctor(
 
 
 def format_doctor_report(rep: dict[str, Any]) -> str:
-    st = rep["strata"]
+    st = rep["model_server"]
     gpu = rep["gpu"]
     cdp = rep["chrome_cdp"]
     env = rep["env_safety"]
@@ -206,7 +206,7 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
     lines = [
         "=== Campus Secretary Doctor ===",
         f"[{'OK' if st['local_only'] else 'FAIL'}] Local-Only LLM Guard: {st['endpoint']} (model={st['model']})",
-        f"[{'UP' if st['reachable'] else 'WARN'}] Strata Reachability: {'reachable' if st['reachable'] else 'offline'}",
+        f"[{'UP' if st['reachable'] else 'WARN'}] Local model: {'reachable' if st['reachable'] else 'offline'}",
         f"[{'OK' if gpu.get('available') else 'INFO'}] GPU VRAM: {gpu_str}",
         f"[{'UP' if cdp['reachable'] else 'INFO'}] Chrome CDP (9333): {'reachable' if cdp['reachable'] else 'closed'} ({cdp['endpoint']})",
         f"[{'OK' if env['env_gitignored'] else 'FAIL'}] .env Gitignore Guard: gitignored={env['env_gitignored']} exists={env['env_exists']}",
@@ -546,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         rep = run_doctor(settings)
         print(format_doctor_report(rep))
-        ok = rep["strata"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
+        ok = rep["model_server"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
         return 0 if ok else 1
     if args.command in ("collect", "bot", "dashboard", "eval", "privacy-report"):
         # Count every socket this process opens (and block unexpected destinations). Never installed on import.
@@ -585,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dashboard":
         from secretary.dashboard.app import serve_dashboard
 
-        # chat routing uses the local model; if Strata is down it falls back to the keyword router
+        # chat routing uses the local model; if it is down it falls back to the keyword router
         serve_dashboard(settings.db_path, host=args.host, port=args.port, settings=settings,
                         llm=make_llm(settings))
         return 0
@@ -599,6 +599,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             conn.close()
     elif args.command == "eval":
+        if frozen():
+            print("The evaluation runs from the source code only, not from the installed app.", file=sys.stderr)
+            return 2
         from eval.runner import run_eval_suite  # eval/ lives at the repo root, next to secretary/
 
         out = run_eval_suite(None if args.offline else make_llm(settings, record=False), settings, runs=args.runs,

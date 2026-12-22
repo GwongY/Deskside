@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from secretary.__main__ import _parse_host_port, _tcp_open
 from secretary.config import Settings
+from secretary.llm import on_demand
 from secretary.llm.client import is_local
 from secretary.store import repo
 
@@ -16,14 +17,33 @@ MIN_TRIAGE_LABELS = 40
 SANDBOX_DETAIL = "Not checked in the public sandbox"
 
 
-def _check(id_: str, label: str, state: str, detail: str, fix: str = "") -> dict[str, str]:
-    return {"id": id_, "label": label, "state": state, "detail": detail, "fix": fix}
+# What the app needs to be useful at all; everything else on the list is an extra.
+ESSENTIAL = ("model", "gmail", "school")
+FIRST_START_KEY = "first_start_done"
+
+
+def _check(id_: str, label: str, state: str, detail: str, fix: str = "") -> dict[str, Any]:
+    return {"id": id_, "label": label, "state": state, "detail": detail, "fix": fix, "essential": id_ in ESSENTIAL}
+
+
+def connected(settings: Settings, conn: sqlite3.Connection) -> bool:
+    """Is there anything to read deadlines from? Mail, a school site, or messages already stored."""
+    if settings.gmail_configured or any(x.enabled for x in repo.list_sites(conn)):
+        return True
+    return conn.execute("SELECT 1 FROM raw_item r JOIN source s ON s.id = r.source_id WHERE s.kind <> 'decoy' "
+                        "LIMIT 1").fetchone() is not None
+
+
+def first_start(settings: Settings, conn: sqlite3.Connection) -> dict[str, bool]:
+    """Should the page open the setup guide by itself? Once, for someone with nothing connected."""
+    on = connected(settings, conn)
+    return {"show": not on and not repo.get_setting(conn, FIRST_START_KEY), "connected": on}
 
 
 def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                  tcp_probe: Callable[[str, int], bool] = _tcp_open,
                  sandbox_public: bool = False) -> dict[str, Any]:
-    checks: list[dict[str, str]] = []
+    checks: list[dict[str, Any]] = []
 
     # model
     if sandbox_public:
@@ -34,9 +54,12 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
     else:
         host, port = _parse_host_port(settings.llm_base_url, 8080)
         up = tcp_probe(host, port)
-        checks.append(_check("model", "Local model", "ok" if up else "warn",
-                             "Strata is running" if up else "Strata is not reachable",
-                             "" if up else "Start Strata and load the model"))
+        if not up and on_demand.available(settings):
+            checks.append(_check("model", "Local model", "ok", "Resting. It loads when you chat or when mail waits"))
+        else:
+            checks.append(_check("model", "Local model", "ok" if up else "warn",
+                                 "The model is running" if up else "The model is not running",
+                                 "" if up else "Open the setup guide: one button downloads and starts it"))
 
     # gmail
     gmail_ok = bool(settings.gmail_address.strip() and settings.gmail_app_password.strip())
@@ -49,6 +72,15 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                          ("Outlook is read in Agent Chrome" if outlook_ok else "Address and app password are set")
                          if mail_ok else "Not set up",
                          "" if mail_ok else "Settings -> Mail account: press Use Outlook"))
+
+    # school: a course site to read
+    try:
+        course = [x.name for x in repo.list_sites(conn) if x.enabled and x.kind != "outlook"]
+    except sqlite3.Error:
+        course = []
+    checks.append(_check("school", "Course site", "ok" if course else "warn",
+                         f"{len(course)} added" if course else "No course site yet",
+                         "" if course else "Open the setup guide and choose your university"))
 
     # lms
     if sandbox_public:

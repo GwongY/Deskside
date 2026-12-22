@@ -1,6 +1,6 @@
 # Handoff — Campus Secretary Agent
 
-**Current state as of 2026-12-22 (HKT).** This file is rewritten after each batch of work, not appended to: it
+**Current state as of 2026-12-23 (HKT).** This file is rewritten after each batch of work, not appended to: it
 holds the current state and the open work only. For what exists and how it works, read `README.md`, `CLAUDE.md`
 (same text as `AGENTS.md`) and `docs/ARCHITECTURE.md`. Feature specs that the code still cites live in `docs/`
 (`*_SPEC.md`); git history has the older plans.
@@ -13,24 +13,35 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-Everything in `README.md` is built and on `main`, plus the 22 Dec work below (branch `feat/reliable-computer-use-background`). The full
-offline suite passes (2311 passed, 22 Dec, final code). Default model: `qwen4-35b-a3b-compact` in Strata; low-VRAM benchmark option:
-Nanbeige4.3-3B Q4_K_M on llama.cpp b13098 (`eval/models.json`). Hardware: RTX 4070 Ti SUPER 16 GB.
+Everything in `README.md` is built and on `main`, plus the 22 and 23 Dec work below (branch `feat/reliable-computer-use-background`). The full
+offline suite passes (2330 passed, 23 Dec). The only model: Nanbeige4.3-3B
+Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
-**22 Dec, computer use made reliable on small tasks:** goal is a capable 3-4B model with Qwen4 as
-fallback. Scores, misses and limits: `eval/cu_repeat_runs.md` `[Simulated]`. Bugs that hit real users and are fixed:
+**23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
+lists what is not checked: no real download has been run yet).
+
+**23 Dec, installers:** `scripts/build_installer.py` builds the Windows setup (139 MB, built here). The built app was opened
+from the build folder: first start, guide, privacy self-test, browser link, one window only, clean quit. Same code is ready
+for Macs with an Apple chip (AI download, login item), but nothing has run on a Mac yet.
+
+**23 Dec, what still needs training:** measured again after the computer-use fixes (`docs/TRAINING_EXPERTS.md`). Computer
+use does not need training. The trained triage add-on is worse than plain Nanbeige on real mail (8 against 11 of 13
+deadlines found `[Real]`). Bosco keeps it switched on for now (23 Dec).
+
+**22 Dec, computer use made reliable on small tasks:** the goal is a capable 3-4B model. Scores, misses and limits: `eval/cu_repeat_runs.md` `[Simulated]`. Bugs that hit real users and are fixed:
 downloads and form fills failed once a page was open, approve-then-continue could fail, a clock on the page blocked
 clicks, one slow page ended the task, sign-in messages were hidden, a closed Chrome sent the agent in circles.
 How it works now: `CLAUDE.md` ("Agent loop on a small model"), `docs/AGENT_LOOP_DESIGN.md`.
 
 **22 Dec, one-click shortcut and background work:** `scripts/open_app.py --shortcut` and Settings,
 **Work in the background**. The AI loads only to read waiting messages or to chat and unloads by itself; how, when and
-known limits: `docs/BACKGROUND_SPEC.md`. Checked with the real model on simulated mail (load, read, unload). Not checked
+known limits: `docs/BACKGROUND_SPEC.md`. Checked with Nanbeige on simulated mail (load, read, unload in 24 s). Not checked
 yet: the switch turned on for real (the Startup file after a Windows sign-in, a whole day with real mail and Discord).
 
-**22 Dec, Strata updated:** Control and the Qwen4 engine are 0.1.89 (from 0.1.84; `strata components rollback` goes back).
-The start files in `%LOCALAPPDATA%\Strata\install` name the Control version, so they need editing after each update
-(done; old copies end in `.bak-20261222`).
+**22 Dec, one small model for everything (Bosco):** Qwen4 and Strata support are gone from the app, its defaults and
+`eval/models.json`. The app, the shortcut and the background reading start llama-server with Nanbeige and, when set up, the
+campus experts (`secretary/llm/on_demand.py`, `server.py`). Results in `eval/` that name Qwen4, `eval/report.md` included, were
+measured before the switch and stay as records until they are run again.
 
 **21 Dec batch:**
 - **Simpler dashboard:** readable chat replies (`rich()`, DOM-built markdown, tap-to-ask examples), Settings shows
@@ -76,8 +87,8 @@ The start files in `%LOCALAPPDATA%\Strata\install` name the Control version, so 
 ### 2. Make the numbers defensible (before the deck)
 - Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50 gold deadlines
   (13 today, so one item moves F1 by 4–8 points).
-- Re-run `eval\compare_multi.py --no-prompt` for Qwen4 and Nanbeige (predates the 9 Dec fixes).
-- `pytest -m live` (22 Dec, Strata 0.1.89): 5 pass. Optional mail such as career talks is skipped by default; each student
+- Re-run `secretary eval` and `eval\compare_multi.py --no-prompt` with Nanbeige: the current reports predate the switch.
+- Run `pytest -m live` with Nanbeige (the last pass was with Qwen4). Optional mail such as career talks is skipped by default; each student
   chooses topics to keep or skip in Settings (advanced, Memory), in chat or with `/interests`.
 
 ### 3. Submission pack (hard deadline 3 Jan 2027)
@@ -89,26 +100,31 @@ The start files in `%LOCALAPPDATA%\Strata\install` name the Control version, so 
 - **Email:** Bosco sends it himself.
 
 ### 4. Product gaps
+- First start: run the setup .exe and one real download on a clean PC, try the Vulkan build.
+- Mac: push the branch, run the *Build Desktop Installers* workflow, open the .dmg on a real Mac.
+- The installer ships PyMuPDF (AGPL-3.0): the source must be available to whoever gets the installer.
+- Older browsing loop (`collectors/portal/agent_loop.py`, `vision_cua.run_hybrid_goal`): still used for recognised school
+  requests and for approved website steps. Remove it only after the agent loop does both and passes the same tests.
 - Portal reader: Blackboard Ultra API unknown until the live check; `brightspace` is a stub; grades are not in the
   weekly review; Blackboard opens one page per run.
 - Study plan: import an exported plan into Google Calendar and Outlook, re-plan and re-import (events should move,
   not duplicate).
 - Triage labels are not read by `eval/` yet; desktop notifications, sending from Discord and a hosted sandbox
   deploy (`render.yaml`) are not built or done.
-- Desktop app: no single-instance guard in the window, the CI workflow has never run, macOS not built, unsigned.
+- Desktop app: the CI workflow has never run, macOS not built, unsigned, no auto-update.
 - Known limits: look-alike sender alone is a medium warning; Chinese values are left blank in form fill; PDF
-  statements are cut at 12,000 characters; low-VRAM mode is benchmark-only (no launcher).
+  statements are cut at 12,000 characters.
 
 ### 5. Campus experts on Nanbeige 4.3 3B
-- Spec `docs/LOYAL_UPGRADES_SPEC.md` (sections 7 and 8), commands `docs/TRAINING_EXPERTS.md`, kit on branch
-  `claude/loyal-upgrades-experts`. Phase 0 (llama.cpp conversion and adapter switching) not run. SCNet cap US$60;
-  check the price per card-hour first. The old 9B fine-tune plan is shelved (configs kept, do not run).
+- What to train, in which order and why: `docs/TRAINING_EXPERTS.md`, last section. First the real labels (section 2
+  above), then a class-or-deadline rule in code, then triage version 2.
+- SCNet cap US$60; check the price per card-hour first. No expert ships on made-up scores alone.
 
 ### 5b. Computer use
-- Finish the Qwen4 round that was cut short (`eval/cu_repeat_runs.md` says which sets are missing).
 - Links named "Book ..." or "Register ..." keep asking for approval (Bosco, 22 Dec).
+- A harmless "Show ..." button also asks for approval (the one miss on 13 new tasks). Rule left as it is.
 - **Try it on real school sites** in Agent Chrome, signed in: a mark, a due date, one file download. Only made-up pages so far.
-- Write new tasks the fixes have never seen before quoting a score in the deck.
+- New unseen set: `eval/cu_messy_site.py`, 13 tasks. Its first run may be quoted; later runs may not.
 - Fara's pointing is not measured (the benchmark uses a stand-in). Decide on the step LoRA after that.
 
 ### 6. Housekeeping
@@ -133,7 +149,7 @@ The start files in `%LOCALAPPDATA%\Strata\install` name the Control version, so 
 
 ```powershell
 .venv\Scripts\python -m pytest                 # offline
-.venv\Scripts\python -m pytest -m live         # needs Strata
+.venv\Scripts\python -m pytest -m live         # needs the model
 .venv\Scripts\python -m secretary doctor
 .venv\Scripts\python -m secretary chrome       # Agent Chrome on port 9333
 .venv\Scripts\python -m secretary collect

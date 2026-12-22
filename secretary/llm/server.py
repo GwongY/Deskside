@@ -4,7 +4,7 @@ Settings -> Model shows whether a model server answers on LLM_BASE_URL, which mo
 has, and offers Start (base model only, or with the campus experts) and Stop. It only ever runs the program named
 in LLAMA_SERVER_BIN (it must be llama-server), on 127.0.0.1, with the files the owner set. Stop only closes a
 server this dashboard started (its process id is kept in data/model-server.json); a server started elsewhere
-(Strata, LM Studio, a script) is left alone and the page says so.
+(LM Studio, a script) is left alone and the page says so.
 """
 from __future__ import annotations
 
@@ -46,6 +46,11 @@ def _read_state(settings: Any, role: str = "chat") -> dict[str, Any]:
         return json.loads(_state_path(settings, role).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def started_pid(settings: Any) -> int:
+    """Process id of the model server this app started (0 = none noted)."""
+    return int(_read_state(settings).get("pid") or 0)
 
 
 def _alive(pid: int) -> bool:
@@ -91,7 +96,7 @@ def missing(settings: Any, *, experts: bool) -> list[str]:
     out = []
     exe = str(getattr(settings, "llama_server_bin", "") or "")
     if not exe or not Path(exe).is_file():
-        out.append("the model server program (llama-server.exe)")
+        out.append("the model server program (llama-server)")
     model = str(getattr(settings, "llm_model_file", "") or "")
     if not model or not Path(model).is_file():
         out.append("the model file (.gguf)")
@@ -224,7 +229,7 @@ def stop(settings: Any, *, alive: Callable[[int], bool] = _alive,
     if not pid or not alive(pid):
         _state_path(settings).unlink(missing_ok=True)
         if probe(settings.llm_base_url).get("up"):
-            return 1, ("This model server was not started from the dashboard (for example Strata or LM Studio). "
+            return 1, ("This model server was not started from the dashboard (for example LM Studio). "
                        "Close it where you started it.")
         return 0, "The model server is not running."
     try:
@@ -235,7 +240,7 @@ def stop(settings: Any, *, alive: Callable[[int], bool] = _alive,
         else:
             os.kill(pid, 15)
     except (OSError, subprocess.SubprocessError):
-        return 1, "Could not stop the model server. Close llama-server in Task Manager."
+        return 1, "Could not stop the model server. Close llama-server in Task Manager (Activity Monitor on a Mac)."
     waited = 0.0
     while alive(pid) and waited < wait_s:
         sleep(0.5)
@@ -274,7 +279,7 @@ def vision_missing(settings: Any) -> list[str]:
     out = []
     exe = str(getattr(settings, "llama_server_bin", "") or "")
     if not exe or not Path(exe).is_file():
-        out.append("the model server program (llama-server.exe)")
+        out.append("the model server program (llama-server)")
     for key, label in (("vision_model_file", "the vision model file (.gguf)"),
                        ("vision_mmproj_file", "the vision projector file (mmproj .gguf)")):
         f = str(getattr(settings, key, "") or "")
@@ -349,7 +354,7 @@ def stop_vision(settings: Any, *, alive: Callable[[int], bool] = _alive,
         else:
             os.kill(pid, 15)
     except (OSError, subprocess.SubprocessError):
-        return 1, "Could not stop the helper. Close llama-server in Task Manager."
+        return 1, "Could not stop the helper. Close llama-server in Task Manager (Activity Monitor on a Mac)."
     waited = 0.0
     while alive(pid) and waited < wait_s:
         sleep(0.5)
@@ -367,6 +372,8 @@ def resume_after_restart(settings: Any, *, alive: Callable[[int], bool] = _alive
     done: list[str] = []
     state = _read_state(settings)
     pid = int(state.get("pid") or 0)
+    if getattr(settings, "ai_on_demand", True) and not missing(settings, experts=False):
+        state = {}  # the next chat loads it (secretary/llm/on_demand.py), and it can then unload when idle
     if state and not (pid and alive(pid)) and not probe(settings.llm_base_url).get("up"):
         code, _msg = start(settings, experts=bool(state.get("experts")), popen=popen, probe=probe)
         if code == 0:

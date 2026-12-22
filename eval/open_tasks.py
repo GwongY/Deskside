@@ -423,7 +423,7 @@ def main() -> None:
     ap.add_argument("--suite", choices=("base", "computer-use", "all"), default="base")
     ap.add_argument("--mode", choices=("fast-paths", "smoke", "loop"), default="fast-paths")
     ap.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
-    ap.add_argument("--model", default="qwen4-35b-a3b-compact")
+    ap.add_argument("--model", default="nanbeige4.3-3b-q4_k_m")
     ap.add_argument("--thinking", action="store_true", default=True)
     ap.add_argument("--no-thinking", dest="thinking", action="store_false")
     ap.add_argument("--out", type=Path, default=DEFAULT_REPORT)

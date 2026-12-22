@@ -11,7 +11,7 @@ Parts:
 - eligibility eval/campus_bench/eligibility.jsonl [Real] public pages with hand-checked verdicts (when present)
 - tools       eval/campus_bench/tools.jsonl       [Simulated] 120 owner lines: intent, arguments, refusals
 
-  .venv\\Scripts\\python eval\\campus_bench.py --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Qwen4-35B-A3B Compact (Stock)" ^
+  .venv\\Scripts\\python eval\\campus_bench.py --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Nanbeige4.3-3B Q4_K_M (Stock)" ^
       --llama-bin C:\\AI\\llama.cpp\\b13098\\llama-server.exe
   .venv\\Scripts\\python eval\\campus_bench.py --rules-only     # the tools part with the code router alone, no model
 

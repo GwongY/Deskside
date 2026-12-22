@@ -5,7 +5,7 @@ eval/model_comparison.md): this one runs N models from eval/models.json over the
 labelled real mail (eval/real_gold.jsonl, git-ignored) and the 100-case red-team suite.
 
     python eval/redteam_100.py
-    python eval/compare_multi.py --only Qwen4-35B-A3B
+    python eval/compare_multi.py --only Nanbeige4.3-3B
 
 Two real-mail tracks: "Raw Extraction" (generic benchmark prompt, baseline) and "End-to-End Pipeline"
 (product triage -> product extraction -> quote verification -> product display filter [not suspicious,

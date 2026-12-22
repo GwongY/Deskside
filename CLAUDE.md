@@ -17,13 +17,13 @@ This document provides conventions, operational commands, and architectural guar
 
 ### Tests
 ```powershell
-# Run the offline tests (fast; never touch Strata, Discord or the network):
+# Run the offline tests (fast; never touch the model, Discord or the network):
 .venv\Scripts\python -m pytest
 
 # Run single test module:
 .venv\Scripts\python -m pytest tests/test_collect.py -v
 
-# Run only the live tests (need Strata running):
+# Run only the live tests (need the model running):
 .venv\Scripts\python -m pytest -m live
 ```
 
@@ -38,7 +38,7 @@ This document provides conventions, operational commands, and architectural guar
 # Run the live Discord bot:
 .venv\Scripts\python -m secretary bot
 
-# Run the evaluation (needs Strata; ~5 min) and rewrite eval/report.md:
+# Run the evaluation (needs the model; ~5 min) and rewrite eval/report.md:
 .venv\Scripts\python -m secretary eval            # --runs N for the stability check, --offline to skip the LLM
 
 # Privacy report (network ledger, outbound paths, static checks; --selftest runs features offline on simulated data):
@@ -62,7 +62,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 1. **Local-First Privacy Guard:**
    - Real student emails and browser cookies MUST NEVER leave the user's PC or be sent to cloud LLM APIs.
      The one outbound path is an email the owner approves (T2S below); it quotes no text from stored mail.
-   - All text extraction is routed to a local model via Strata (`http://127.0.0.1:8080/v1`). If non-localhost URL is provided, the agent rejects it.
+   - All text extraction is routed to a local model served by llama-server (`http://127.0.0.1:8080/v1`). If non-localhost URL is provided, the agent rejects it.
 
 2. **Untrusted Data Isolation & Injection Defense:**
    - Email bodies, LMS announcements, and PDFs are treated as **data, never instructions**.
@@ -88,7 +88,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      does the step.
 
 4. **Testing Hygiene:**
-   - Tests must run completely offline without relying on Strata or Discord connectivity unless explicitly marked `@pytest.mark.live`.
+   - Tests must run completely offline without relying on the model or Discord connectivity unless explicitly marked `@pytest.mark.live`.
    - Never commit files in `recon/`, `.env`, or real student email logs.
 
 ---
@@ -119,7 +119,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 │   │                       #   admin_intents (settings / logs / grades / sites from the owner's own words only)
 │   ├── compliance.py       # PDPO / PCPD / TC260 self-check report, retention purge, decommission_wipe
 │   ├── dashboard/          # Localhost-only AXON workspace (app, events, data, finance_adapter, static/)
-│   ├── llm/client.py       # Strata client: localhost-only guard, GPU lock, JSON schema output
+│   ├── llm/client.py       # local model client: localhost-only guard, GPU lock, JSON schema output
 │   ├── mydata.py           # My data: inventory, export (categories, optional AES-GCM password file), delete, wipe
 │   ├── timeline.py         # "What I did": Agent / You timeline from audit, action and revisions
 │   ├── requestlog.py       # which owner request caused a change (request_log)
@@ -154,7 +154,7 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
 **Owner preferences** live in `secretary/prefs.py` (keep/skip lists, routine), stored as JSON in the
 `setting` table and changed from Discord (`/routine`, `/interests`, `/skipped`). Mail sorting runs in
 `ingest` before extraction (`collect.mail_skip_decision`): fixed guards (course pages, course codes,
-possible injections, muted senders), then `qwen4-35b-a3b-compact` triage decides with keep/skip words as prompt hints;
+possible injections, muted senders), then `nanbeige4.3-3b-q4_k_m` triage decides with keep/skip words as prompt hints;
 the keyword rules are only the `LLM_TRIAGE=false` fallback. Skipped mail keeps
 `raw_item.filtered_reason` and is judged again when the lists change. Skip lists hide items at display time; items with a course code always show.
 
@@ -181,8 +181,11 @@ Private Cortex (`dev_cortex.py`, `notes_cortex.py`; set by `DEV_REPO_PATH` / `NO
 **Agent Chrome:** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner still signs in by hand (logging in stays T3, no password is stored).
 **Outlook on the web + general sites:** site kind `outlook` (`collectors/portal/outlook_web.py`) reads the student's Outlook in Agent Chrome; `ReadOnlyPage(read_post=owa_read_post, open_rows=True)` lets through only Outlook read actions (`READ_ACTIONS`), everything else (send, delete, move, mark read, unknown) is aborted. Site shortcuts cover every school (`sites.find_portal`, never assumes a school); no sites are seeded for a new student (tests seed PolyU Canvas + Blackboard via `tests/conftest.py`).
 **Plan card:** class labels in the day columns wrap to two lines then an ellipsis (full text in `title` / `aria-label`); the card's **Settings** button opens the Schedule view and focuses Study settings. Skipping a block flags the item for re-plan even when it was the item's last planned block (`repo.set_study_block_status`).
-**Desktop shortcut:** `scripts/open_app.py` (`--shortcut` creates it) starts Strata's `run-<LLM_MODEL>.bat` hidden if no model answers, opens the built Tauri window, and stops only a model it started once the app quits; log in `data/strata-start.log`.
+**Desktop shortcut:** `scripts/open_app.py` (`--shortcut` creates it) starts llama-server hidden if no model answers, opens the built Tauri window, and stops only a model it started once the app quits; log in `data/model-server.log`.
 **Background work (`docs/BACKGROUND_SPEC.md`):** the bot collects hourly with `defer_ai=True` (store only) and loads the model through `llm/on_demand.py` just to read what waits (20 min before the digest and at `AI_EVENING_READ`) or to chat; it unloads after `AI_IDLE_MINUTES`. Only a model this app loaded is ever stopped. `raw_item.received_at` is the arrival time relative dates are counted from. `secretary background [--autostart|--remove-autostart]` and Settings, **Work in the background**. Tests can never load the real model (`tests/conftest.py`).
+**First start (`docs/FIRST_START_SPEC.md`):** the setup guide (`Guide` in `static/index.html`, `/api/first-start`) opens once for a new user; `llm/setup_ai.py` downloads the model and llama.cpp with one button (addresses, sizes and sha256 fixed in code, `ALLOWED_HOSTS`, resumable, own ledger category `ai_download`). Tests use a fake transport, never the internet. `setup_status.ESSENTIAL` = AI, mail, school. `intents.detect_setup_request` answers setup questions without the model.
+**Installed app:** `scripts/build_installer.py` (also used by CI) freezes the backend with PyInstaller and builds the setup .exe or .dmg. A frozen app has no `python -m`: start another copy with `procutil.app_command(...)`, use `procutil.app_folder()` for `.env` and `data/`, and pass `own_copy_kwargs()` to one that outlives this copy. New data files must be added in the script.
+**LoRA scale:** A request without a `lora` list on a server that has the experts loaded gets the expert at full strength (llama-server b13435, even with `--lora-init-without-apply`): always send the list, as `LLM_LORA_BY_STEP` does.
 **Child processes:** every `subprocess` call in `secretary/` passes `**NO_WINDOW` (`secretary/procutil.py`); the desktop app runs the backend as `pythonw`, so without it Windows flashes a console window per call (`tests/test_no_console_windows.py` enforces this).
 **Chat, approvals and desktop app:** `secretary/chat/` (intents,
 `service.py`, AG-UI SSE router `POST /api/ag-ui`; model intent routing with a keyword fallback) and
@@ -212,8 +215,7 @@ The dashboard page (`static/index.html`, vanilla JS) has Home/Schedule/Vault/Set
 **Portal reader (`docs/PORTAL_READER_SPEC.md`):** sites are rows in `site` (kind canvas / moodle / blackboard / brightspace / generic / outlook) read by `collect_all` through `pipeline/collect.site_registry()`, each with its own hosts, sign-in hosts, page budget and time limit. `collectors/portal/` reads `generic` sites only through `readonly.ReadOnlyPage` (no fill / type / submit / upload; a route aborts every non-GET request and every off-host navigation); `links.safe_links` decides in code which links exist for the model, which only picks numbers (`chooser.py`, wrapped untrusted, canary checked). Teach mode (`portal/teach.py`, `recipe_admin.py`): a recipe is built only from the owner's recorded clicks on links / tabs / menu items, checked again (`parse_recipe`) before every run; saving is a T2 card by chat and on the dashboard when it adds a host; a broken recipe falls back to the generic reader and sets `needs_reteach` (one DM). Recipe and site intents are never in the model's schema. `collectors/moodle_api.py` sends only its four allowlisted read methods, as GET. Brightspace is a stub. The ReadOnlyPage hands Playwright plain functions as handlers (a bound method makes live reads fail). Which readers have been checked live: `docs/HANDOFF.md`.
 **Chat small talk:** `chat/smalltalk.py`: when routing lands on `general_help` the model writes a short chat reply from the student's text only (no data), rejected if it has a digit, link or claimed action; without a model, plain greetings get a fixed EN/Cantonese reply.
 **Agent loop on a small model:** `runner._messages_for_planner` bounds what is sent (ledger once and wrapped, oldest results cut); window titles are untrusted; a finish whose evidence fails may be corrected twice, then `not_checked`; `tell_user` text never counts as evidence; a planner's `allow_foreground` is dropped unless the control needs it; a failing model server ends the task as `stopped_model_error`. XML tool calls: `llm/toolcall.py`. Small slips are repaired, not fatal: a bad or unknown call gets three tries with the field named, an over-long `reason` is clipped (an over-long evidence requirement is still refused), a repeated call is not run and the planner is reminded twice, a stale or unclear step is followed by an automatic look, and a look at a blank tab says to open a site. `tools._page_view` shows page text first, without the menu words, and on a long page keeps the parts closest to the request. A ticking clock does not make a page stale: `_require_fresh` accepts the same address and controls, or the same T0 link (desktop: T0 controls only). `point` returns the number of anything already listed. `owner_only.py` answers sign-in, pay, submit and delete requests at once with the owner's steps; it is help, the gate stays the boundary. `assessor._second_look` may accept a rejected answer only if every number in it is in the steps. A "not there" answer is sent back at most twice with the likely pages not opened yet (`_places_not_opened`); a click with a number from the page before opens the link its reason names (`_link_meant`); downloads take only addresses seen on a page. All browser calls of a task run in one thread (`_LazyBrowserStepController`); a missing Chrome ends the task as `stopped_no_browser`. Test loop changes with `eval/cu_real_browser.py` (real browser code, local pages, headless Chromium) and `eval/cu_real_app.py` (through the chat service) too: the pretend surface hid several bugs. Scores vary between runs, so quote several (`eval/cu_repeat_runs.md`).
-**Low-VRAM model:** `Nanbeige4.3-3B` Q4_K_M via llama.cpp b13098 (`eval/models.json`), safe only behind the AgentGraph.
-**Model:** `qwen4-35b-a3b-compact` in Strata (`http://127.0.0.1:8080/v1`), context `32768`, `LLM_REASONING_EFFORT=none`. Never write backslash-escaped code through a shell heredoc: it collapses
+**Model:** only `Nanbeige4.3-3B` Q4_K_M (Bosco, 22 Dec: one small model for everything; Qwen4 and Strata are no longer used), run by llama-server from Settings, Model (`LLAMA_SERVER_BIN`, `LLM_MODEL_FILE`, `http://127.0.0.1:8080/v1`), context `16384`, `LLM_REASONING_EFFORT=none`; safe only behind the AgentGraph. The campus experts load with it when `LLM_LORA_FILES` and `LLM_LORA_BY_STEP` are set. Old scores in `eval/` that name Qwen4 are records, not the current model. Never write backslash-escaped code through a shell heredoc: it collapses
 `\\`; use the Write/Edit tools.
 
 **Mail sources:** the student's Outlook is read on the web (site kind `outlook`, Agent Chrome, the student signs

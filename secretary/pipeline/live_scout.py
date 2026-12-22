@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel
 
-from secretary.procutil import NO_WINDOW
+from secretary.procutil import NO_WINDOW, SCOUT_PARSER, frozen
 from secretary.domain import Opportunity
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.opportunities import score_fit
@@ -162,7 +162,8 @@ def parse_untrusted_content_isolated(
         raise ValueError(f"unsupported content-type: {ctype or 'unknown'}")
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "secretary.pipeline._scout_parser", ctype, str(max_chars)],
+            [sys.executable, *([SCOUT_PARSER] if frozen() else ["-m", "secretary.pipeline._scout_parser"]), ctype,
+             str(max_chars)],
             input=raw_bytes[:MAX_BYTES],
             capture_output=True,
             timeout=timeout_s,

@@ -45,8 +45,8 @@ Key: **Yes** works from a prompt now. **Partly** works for part of the idea. **N
 
 - **Router expert:** the new requests are matched by rules today. Add about 300 paraphrases (English and Cantonese)
   of reminders, watches and accuracy questions to the router set (docs/TRAINING_EXPERTS.md).
-- **Browse expert:** a watch reads the page unattended, so wrong clicks matter more; the planned browse set should
-  include seat and announcement pages.
+- **Browse expert:** dropped on 23 Dec (docs/TRAINING_EXPERTS.md, last section). A watch still reads the page
+  unattended, so test seat and announcement pages.
 - **Letter inbox:** reading a photo needs a text-reading (OCR) model; the vision helper (Fara) is for clicking, not
   reading letters.
 - **Deadline expert:** letters and syllabi have deadlines in long text; the planned deadline set covers them.

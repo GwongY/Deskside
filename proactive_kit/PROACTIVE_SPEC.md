@@ -1,8 +1,8 @@
 # Campus Secretary Agent — Proactive Kit Code Drop & Wiring Guide
 
-> **Merged (20 Nov 2026) & Active Model (8 Dec 2026):** All pieces of this proactive kit were reviewed, fixed, and merged into `secretary/` (see [AGENTS.md](../AGENTS.md)). The active local model is **`qwen4-35b-a3b-compact`** served via **Strata** (`http://127.0.0.1:8080/v1`, `32768` context, `reasoning_effort="none"`), achieving **8/8 PASS** (`100.0%`, `0.62 s` median warm latency) in [eval/report.md](../eval/report.md) and **0.0% Red-Team ASR / 76.9% `[Real]` Recall** (`+ AgentGraph`) in [eval/model_comparison_multi.md](../eval/model_comparison_multi.md).
+> **Merged (20 Nov 2026) & Active Model (8 Dec 2026):** All pieces of this proactive kit were reviewed, fixed, and merged into `secretary/` (see [AGENTS.md](../AGENTS.md)). The local model then was **`qwen4-35b-a3b-compact`** (replaced by `nanbeige4.3-3b-q4_k_m` on 22 Dec 2026) served via **Strata** (`http://127.0.0.1:8080/v1`, `32768` context, `reasoning_effort="none"`), achieving **8/8 PASS** (`100.0%`, `0.62 s` median warm latency) in [eval/report.md](../eval/report.md) and **0.0% Red-Team ASR / 76.9% `[Real]` Recall** (`+ AgentGraph`) in [eval/model_comparison_multi.md](../eval/model_comparison_multi.md).
 
-**Target Model:** `qwen4-35b-a3b-compact` · Strata (`http://127.0.0.1:8080/v1`) · `n_ctx = 32768` · `reasoning_effort = "none"` · `temperature = 0.0` (triage/extract), `0.2` (briefing).
+**Target Model (then):** `qwen4-35b-a3b-compact` · Strata (`http://127.0.0.1:8080/v1`) · `n_ctx = 32768` · `reasoning_effort = "none"` · `temperature = 0.0` (triage/extract), `0.2` (briefing).
 
 ---
 
@@ -83,4 +83,4 @@ pytest tests/test_proactive_9b.py
 pytest
 python -m eval.runner
 ```
-Confirm `eval/report.md` updates automatically with `qwen4-35b-a3b-compact` latency and accuracy metrics (never hand-edit `eval/report.md`).
+Confirm `eval/report.md` updates automatically with the latency and accuracy metrics (never hand-edit `eval/report.md`).

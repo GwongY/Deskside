@@ -1,4 +1,4 @@
-"""OpenAI-compatible client for the local LLM (Strata).
+"""OpenAI-compatible client for the local LLM (llama-server).
 
 - One process-wide lock: only one large model fits on the GPU, so calls queue.
 - private=True (the default) refuses any non-local base URL: mail and marks never leave this PC.

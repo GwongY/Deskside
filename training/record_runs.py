@@ -1,6 +1,6 @@
 """Record the agent's own runs on simulated data, judge them, and export training examples.
 
-    .venv\\Scripts\\python training\\record_runs.py --out data\\training_runs            # needs Strata
+    .venv\\Scripts\\python training\\record_runs.py --out data\\training_runs            # needs the model
     .venv\\Scripts\\python training\\record_runs.py --out data\\training_runs --export-only
 
 What runs:

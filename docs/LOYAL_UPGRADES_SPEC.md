@@ -40,7 +40,7 @@ Checked against `main` at commit `408da16` (17 Dec) and draft PR #12. Ten of the
 | 6 | Ready for approval | Signed T2 cards, T2S email with Drafts fallback, PDF form fill, study-plan export | A bundle card that prepares every next step for one deadline or opportunity |
 | 7 | Per-account vault | SQLCipher finance vault with DPAPI key (`store/finance_db.py`), encrypted export | One encrypted store per mail or portal account |
 | 8 | Outside checks | 340-case red-team `[Simulated]` (`eval/redteam_300.py`), 12 portal injection runs, hosted judge sandbox | Deck slide and a rerun by a second person |
-| 9 | Model tiers | `eval/compare_multi.py`, `eval/models.json` (Qwen4 35B-A3B, Nanbeige) | Pack of Pups and Loyal 6GB entries, strict-format test |
+| 9 | Model tiers | `eval/compare_multi.py`, `eval/models.json` (Nanbeige) | Pack of Pups and Loyal 6GB entries, strict-format test |
 | 10 | Lecture audio | Notes passage index with citations (`pipeline/notes_answer.py`) | Audio transcription into the notes index |
 | 11 | Dexter-1 mouse mode | Spec only: `docs/PORTAL_READER_SPEC.md` 5.5, phase 6 not started | Build per that spec; no fine-tune (section 5) |
 | 12 | Campus test set | `eval/real_gold.jsonl` (30 real mails, 13 deadlines, git-ignored), `eval/label_real_ui.py` | Grow to 40 to 50, public simulated twin, tool-call tests |
@@ -142,7 +142,7 @@ Three tiers, each measured with the same `eval/compare_multi.py` run before the 
 
 | Tier | Model | Status | Notes |
 | --- | --- | --- | --- |
-| Standard, 16 GB GPU | Qwen4 35B-A3B compact (current default) | In use | Peak 15.6 GB of 16.4 GB `[Real]` |
+| Standard | Nanbeige 4.3 3B Q4_K_M | In use for everything since 22 Dec (Qwen4 35B-A3B dropped) | About 4.1 GB of VRAM |
 | Standard, alternative | [Pack of Pups](https://loyal.ai/packofpups) (35B ternary MoE on Qwen4 35B-A3B, 16.05 GB) | To test, untuned | Loyal reports IFBench 41.0 (77% of base) and BFCL v4 67.2 (96% of base) |
 | Light, 8 GB GPU | Nanbeige 4.3 3B + campus experts (section 7) | To train | Base runs at about 7.1 GB `[Real]` |
 | Light, alternative | [Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb) (27B ternary on Qwen3.8-27B, 6.16 GB GGUF) | Optional test | Needs Loyal’s patched llama.cpp build |

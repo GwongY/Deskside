@@ -17,7 +17,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, Url, WindowEvent};
 
 const DEFAULT_PORT: u16 = 8765;
-const STARTUP_TIMEOUT_S: u64 = 45; // a one-file frozen backend unpacks itself on first start
+const STARTUP_TIMEOUT_S: u64 = 120; // a one-file frozen backend unpacks itself on first start
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -392,7 +392,11 @@ fn main() {
         stderr_tail: Arc::new(Mutex::new(String::new())),
     });
 
-    let builder = tauri::Builder::default().manage(Arc::clone(&backend_state));
+    // First plugin: opening the app again (it may be hidden in the tray) shows the window that is already running,
+    // so there is never a second backend on the same database.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main_window(app)))
+        .manage(Arc::clone(&backend_state));
     #[cfg(target_os = "macos")]
     let builder = builder.menu(|handle| macos_app_menu(handle));
 

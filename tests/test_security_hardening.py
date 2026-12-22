@@ -145,7 +145,7 @@ def test_canary_injection_and_leak_quarantines_items():
 
 
 def test_hash_chained_audit_log_verifies_and_detects_tampering(conn):
-    audit_port = SqliteAuditPort(conn=conn, now=NOW, model_id="qwen4-35b-a3b-compact")
+    audit_port = SqliteAuditPort(conn=conn, now=NOW, model_id="nanbeige4.3-3b-q4_k_m")
 
     class _Pers:
         def score_relevance(self, text: str, sender: str):

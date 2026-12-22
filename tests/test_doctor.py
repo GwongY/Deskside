@@ -33,8 +33,8 @@ def test_doctor_checks_and_cli(tmp_path, monkeypatch, capsys):
         env_path=tmp_path / ".env",
         gitignore_path=gi,
     )
-    assert rep["strata"]["local_only"] is True
-    assert rep["strata"]["reachable"] is True
+    assert rep["model_server"]["local_only"] is True
+    assert rep["model_server"]["reachable"] is True
     assert rep["chrome_cdp"]["reachable"] is False
     assert rep["sqlite"]["fts5_ok"] is True
     assert rep["sqlite"]["audit_chain_ok"] is True

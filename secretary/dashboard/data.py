@@ -43,7 +43,7 @@ def _systems(rep: dict[str, Any]) -> dict[str, Any]:
     """Map the `secretary doctor` report onto linked/total (same checks, no duplicated probing)."""
     sq = rep.get("sqlite", {})
     checks = {
-        "strata": bool(rep.get("strata", {}).get("local_only") and rep.get("strata", {}).get("reachable")),
+        "model_server": bool(rep.get("model_server", {}).get("local_only") and rep.get("model_server", {}).get("reachable")),
         "gpu": bool(rep.get("gpu", {}).get("available")),
         "chrome_cdp": bool(rep.get("chrome_cdp", {}).get("reachable")),
         "env_guard": bool(rep.get("env_safety", {}).get("env_gitignored")),

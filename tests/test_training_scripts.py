@@ -97,7 +97,7 @@ def test_spec_grpo_reward_weights_and_campus_slm_manifest() -> None:
     models = json.loads((ROOT / "eval" / "models.json").read_text(encoding="utf-8"))
     names = [m["name"] for m in models]
     assert any("Campus-SLM-9B" in n for n in names)
-    assert any("Qwen4-35B-A3B" in n for n in names)
+    assert any("Nanbeige4.3-3B" in n for n in names)
 
     sft_cfg = (ROOT / "training" / "configs" / "sft_campus_slm_9b.yaml").read_text(encoding="utf-8")
     assert "Qwen/Qwen3.5-9B" in sft_cfg

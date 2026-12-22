@@ -367,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gap", type=float, default=10.0, help="points base Nanbeige must trail by to recommend training")
     p.add_argument("--llama-bin", default="llama-server")
     p.add_argument("--no-prompt", action="store_true",
-                   help="don't pause before a model with no gguf_path (Strata, LM Studio, Loyal's runtime)")
+                   help="don't pause before a model with no gguf_path (LM Studio, Loyal's runtime)")
     p.add_argument("--data-dir", default=str(DATA_DIR))
     p.add_argument("--out-md", default=str(ROOT / "eval" / "expert_baseline.md"))
     p.add_argument("--out-json", default=str(ROOT / "data" / "expert_baseline.json"))
@@ -393,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         _loopback(cfg["base_url"])
         if not cfg.get("gguf_path") and not a.no_prompt:
             input(f"[baseline] Start '{cfg['name']}' ({cfg['model_id']}) at {cfg['base_url']} yourself "
-                  "(Strata, LM Studio or its own runtime), close any other server on that port, then press Enter. ")
+                  "(LM Studio or its own runtime), close any other server on that port, then press Enter. ")
         proc = start_llama_server(cfg, a.llama_bin)
         try:
             results[cfg["name"]] = {

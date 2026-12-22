@@ -288,5 +288,5 @@ Uncertainty for finance and eligibility claims; desktop notifications; the Tauri
   - send no network calls in tests;
   - use the Write/Edit tools, not shell heredocs, for code with backslashes;
   - update `README.md`, `AGENTS.md`, `CLAUDE.md` (one short paragraph) and `docs/HANDOFF.md`.
-- **Not tested on Windows, live Discord, live Strata or real mail:** list each of these under "Test on
+- **Not tested on Windows, live Discord, the live model or real mail:** list each of these under "Test on
   Windows first" in `docs/HANDOFF.md`.

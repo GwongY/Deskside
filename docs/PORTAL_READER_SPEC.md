@@ -135,7 +135,7 @@ For portals where the useful menu isn't in the page's HTML (drawn on a canvas, o
 What it is, from its model card: a 0.8B vision-language-action model built on Qwen 3.5 0.8B. It takes one short instruction ("Click the Exam Timetable link"), watches the screen and moves the mouse itself (move, click, double click, right click, scroll; no typing). It is meant to be driven by a separate planner model. Its published 92.1% HardBench score used a large cloud model as the planner, so results with a local planner are unknown and must be measured.
 
 How it fits here:
-- **Planner stays local.** The local LLM (Qwen4-35B-A3B, or the 3B–4B model on low-VRAM PCs) writes each instruction. Nothing leaves the PC.
+- **Planner stays local.** The local LLM (Nanbeige 4.3 3B) writes each instruction. Nothing leaves the PC.
 - **Instructions only come from the safe list.** The planner may only say "Click the link '<text of safe candidate n>'" or "Scroll down". Code builds the instruction string from the candidate, not the model's free text.
 - **It only clicks inside the agent Chrome window.** Run it against that window (or a separate virtual display) so it never moves the student's own cursor in other apps. Check how the Dexter client captures the screen and controls the cursor before building this.
 - **Code checks every step.** Abort any main-frame navigation that is not a GET (Playwright `page.route` on document requests), close any new tab whose host is not allowed, and after each step confirm the URL host is still allowed. Three failed checks end the site's run.

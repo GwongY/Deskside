@@ -128,7 +128,7 @@ def _sqlite_copy(src: Path, dst: Path) -> None:
 
 def _sandbox_doctor(_settings: Settings) -> dict[str, Any]:
     return {
-        "strata": {"local_only": True, "reachable": False, "endpoint": "none in the hosted sandbox"},
+        "model_server": {"local_only": True, "reachable": False, "endpoint": "none in the hosted sandbox"},
         "gpu": {"available": False, "detail": "hosted sandbox: keyword router, no model"},
         "chrome_cdp": {"reachable": False, "endpoint": "disabled in the hosted sandbox"},
         "env_safety": {"env_exists": False, "env_gitignored": True},

@@ -1,4 +1,4 @@
-"""Phase 9: AXON-style local workstation dashboard (offline: FastAPI TestClient, no Strata, no network)."""
+"""Phase 9: AXON-style local workstation dashboard (offline: FastAPI TestClient, no model, no network)."""
 from __future__ import annotations
 
 import importlib.util
@@ -38,7 +38,7 @@ def _load_seed():
 
 def fake_doctor(_settings):
     return {
-        "strata": {"local_only": True, "reachable": True, "endpoint": "x", "model": "m"},
+        "model_server": {"local_only": True, "reachable": True, "endpoint": "x", "model": "m"},
         "gpu": {"available": False},
         "chrome_cdp": {"reachable": False, "endpoint": "x"},
         "env_safety": {"env_exists": True, "env_gitignored": True},
@@ -171,7 +171,7 @@ def _assert_telemetry(t):
         assert key in t, key
     assert t["status"]["state"] in ("STANDING BY", "ACTIVE")
     assert t["systems"] == {"linked": 3, "total": 5, "checks": {
-        "strata": True, "gpu": False, "chrome_cdp": False, "env_guard": True, "sqlite": True}}
+        "model_server": True, "gpu": False, "chrome_cdp": False, "env_guard": True, "sqlite": True}}
     assert t["gpu"] == {"name": "Fake GPU", "used_mb": 1024, "total_mb": 8192}
     assert re.fullmatch(r"[0-9a-f]{64}", t["audit"]["head"]) and t["audit"]["chain_valid"] is True
     assert t["audit"]["head_short"] == t["audit"]["head"][:12]

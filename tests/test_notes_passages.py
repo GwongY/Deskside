@@ -1,6 +1,6 @@
 """U4 (docs/TRUST_UPGRADES_SPEC.md): search the owner's notes and PDFs, answers tied to exact passages.
 
-Offline and synthetic: a fake model, a notes folder in tmp_path, no Strata, no Discord.
+Offline and synthetic: a fake model, a notes folder in tmp_path, no real model, no Discord.
 """
 from __future__ import annotations
 

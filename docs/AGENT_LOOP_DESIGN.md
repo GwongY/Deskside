@@ -115,7 +115,7 @@ So the order is:
 
 1. **Base Nanbeige plans** (thinking on, its native tool format) on the 64 open tasks. If it passes, nothing else
    is needed and the whole loop runs on the laptop model.
-2. **A bigger local planner** (Bosco's Qwen4-35B-A3B) only if the base model falls short on planning, with
+2. **A bigger local planner** (not used now: one small model for everything, 22 Dec) only if the base model falls short on planning, with
    Nanbeige still doing the one-step jobs inside tools.
 3. **A tool-calling expert** (LoRA on Nanbeige, about 2,000 verified traces, about US$22 and 1.5 GPU hours on
    SCNet) only for the task types where the base model still fails. The traces come from steps 1 and 2.
@@ -136,8 +136,8 @@ Thinking makes each planning step slower; the step time is measured with the sco
     blocked. This was a code gap, not a training one, and it is fixed in 1466fd8 (22 Dec).
 - **Training:** not now (revisited in §9: closer computer use makes it more likely). Train it only if the open
   task set shows tasks that fail because page text was not enough.
-  A vision LoRA needs screenshots with the right click marked, which costs more than the text experts. The text-side
-  browse expert in docs/TRAINING_EXPERTS.md is the better spend.
+  A vision LoRA needs screenshots with the right click marked, which costs more than the text experts. A text-side
+  browse expert was dropped on 23 Dec: the failures were in the code (docs/TRAINING_EXPERTS.md, last section).
 - **Letter photos need a different model.** Fara is trained to click, not to read a whole page of text. The `read`
   tool needs a text-reading (OCR) model that runs on the PC, with its licence checked first. Fara stays for clicking.
 

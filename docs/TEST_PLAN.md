@@ -14,7 +14,7 @@ Before you start (once):
 - [ ] Settings → **Model**: it says "The model server is running" (tag **Running**). If it says **Offline**, set
   **Model server program** (your `llama-server.exe`) and **Model file** (the `.gguf`), press **Save** on each and
   approve the card in Ask, then press **Start (base model)**. **Pass:** the tag goes Starting → Running within a
-  minute. **Stop** closes only a server started here; Strata or LM Studio are left alone and the page says so.
+  minute. **Stop** closes only a server started here; one from LM Studio or a script is left alone and the page says so.
 - [ ] Settings → **Agent Chrome**: press **Start Agent Chrome**. **Pass:** tag **Connected**. If it says an
   Agent Chrome window is already open without the agent connection, press **Close and restart**, then
   **Close and restart** in the box (your everyday Chrome is not touched).
@@ -246,7 +246,7 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] Settings → **Email sending and notes folder**: press **Save drafts**, approve the safety card in Ask.
   **Pass:** the line says "Email sending: drafts". Type your notes folder's full path, press **Save**, approve
   the card, restart the app. **Pass:** the box keeps the path.
-- [ ] Stop the model server (Settings → **Model** → **Stop**, or close Strata), then ask anything. **Pass:** the
+- [ ] Stop the model server (Settings → **Model** → **Stop**), then ask anything. **Pass:** the
   answer comes within about 3 seconds, with one line "The local model is offline, so I understand you by
   keywords only" and a **Start it in Settings** button.
 - [ ] Trust → privacy report: "The privacy decoys are planted" is **PASS** (or not shown as a failure) right after
@@ -343,7 +343,7 @@ python eval/campus_bench.py --rules-only
 
 ## Known gaps
 
-- The **Model** buttons start llama-server only. A model you run in Strata or LM Studio is started and stopped
+- The **Model** buttons start llama-server only. A model you run in LM Studio is started and stopped
   there; the page still shows whether it answers.
 - **Signed in** is judged from each open Agent Chrome tab's page (a Sign out control, or Canvas's Account link);
   a page with neither shows **Can't tell yet**.

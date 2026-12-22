@@ -95,7 +95,7 @@ Tests: "my GPA is 3.6" → saved; model returns gpa 4.0 for "my GPA is good" →
 6. Update the bot's help / `/status` text and `README.md` with one line: "You can just DM me in
    plain words, e.g. 'what's due this week', 'snooze the lab report till Friday', '每日摘要改做平日'".
 
-## Part C — tests (offline, no Discord / Strata)
+## Part C — tests (offline, no Discord / model)
 
 New `tests/test_chat_settings_intents.py` and `tests/test_discord_nl.py`:
 - keyword fallback routes: "send my digest on weekdays only" → days mon-fri; "look ahead 10 days"

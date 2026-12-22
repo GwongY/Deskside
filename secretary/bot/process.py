@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import time
@@ -15,12 +16,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from secretary.procutil import NO_WINDOW, detached_kwargs
+from secretary.procutil import NO_WINDOW, app_command, app_folder, detached_kwargs, own_copy_kwargs
 
 STATE_NAME = "discord-bot.json"
 LOG_NAME = "discord-bot.log"
 AUTOSTART_NAME = "Campus Secretary background.cmd"
-ROOT = Path(__file__).resolve().parents[2]  # the app folder, where .env lives
+MAC_AGENT = "app.campus-secretary.background"  # the macOS login item
 
 
 def _state_path(settings: Any) -> Path:
@@ -89,30 +90,54 @@ def _quiet_python(python: str | None = None) -> str:
     return exe
 
 
+def _mac_agent() -> Path | None:
+    """The login item file on a Mac; None elsewhere."""
+    return Path.home() / "Library" / "LaunchAgents" / f"{MAC_AGENT}.plist" if sys.platform == "darwin" else None
+
+
+def _set_mac_agent(target: Path, enable: bool, python: str | None) -> tuple[int, str]:
+    if not enable:
+        target.unlink(missing_ok=True)
+        return 0, "It no longer starts when you sign in to your Mac."
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(plistlib.dumps({
+        "Label": MAC_AGENT, "ProgramArguments": app_command("background", python=python),
+        "WorkingDirectory": str(app_folder()), "RunAtLoad": True,
+        "AbandonProcessGroup": True}))  # `background` starts the bot and ends; the bot must stay
+    return 0, "It now starts when you sign in to your Mac."
+
+
 def autostart_on(*, env: dict[str, str] | None = None) -> bool | None:
     """Does the background part start at Windows sign-in? None where that is not possible."""
     from secretary.chrome_launcher import startup_folder
 
+    agent = _mac_agent()
+    if agent is not None:
+        return agent.exists()
     folder = startup_folder(env)
     return None if folder is None else (folder / AUTOSTART_NAME).exists()
 
 
 def set_autostart(enable: bool, *, env: dict[str, str] | None = None, python: str | None = None) -> tuple[int, str]:
-    """One small file in the Windows Startup folder that runs `secretary background`. Remove it to undo."""
+    """One small file in the Windows Startup folder (a login item on a Mac) that runs `secretary background`. Remove it to undo."""
     from secretary.chrome_launcher import startup_folder
 
+    agent = _mac_agent()
+    if agent is not None:
+        return _set_mac_agent(agent, enable, python)
     folder = startup_folder(env)
     if folder is None:
-        return 1, "Start at sign-in is only available on Windows."
+        return 1, "Start at sign-in is only available on Windows and Mac."
     target = folder / AUTOSTART_NAME
     if not enable:
         target.unlink(missing_ok=True)
         return 0, "It no longer starts when you sign in to Windows."
     folder.mkdir(parents=True, exist_ok=True)
+    command = app_command("background", python=_quiet_python(python))
     target.write_text("@echo off\r\nchcp 65001 >nul\r\n"
                       "rem Campus Secretary: mail checks and reminders in the background, without the AI loaded.\r\n"
                       "rem Turn off in Settings, or delete this file.\r\n"
-                      f'start "" /D "{ROOT}" "{_quiet_python(python)}" -m secretary background\r\n',
+                      f'start "" /D "{app_folder()}" "{command[0]}" {" ".join(command[1:])}\r\n',
                       encoding="utf-8", newline="")
     return 0, "It now starts when you sign in to Windows."
 
@@ -124,19 +149,18 @@ def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive:
         return 1, "The Discord bot is already running."
     if st["missing"]:
         return 1, "Add " + ", ".join(st["missing"]) + " first."
-    exe = _quiet_python(python)
     path = _state_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
-    args = [exe, "-m", "secretary", "bot"]
-    root = str(ROOT)
+    args = app_command("bot", python=_quiet_python(python))
+    root = str(app_folder())
     log = open(path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
     try:
         try:  # its own process: closing the dashboard leaves the bot running (Stop closes it)
             proc = popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=root,
-                         close_fds=True, **detached_kwargs())
+                         close_fds=True, **own_copy_kwargs(), **detached_kwargs())
         except OSError:
             proc = popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=root,
-                         close_fds=True, **detached_kwargs(breakaway=False))
+                         close_fds=True, **own_copy_kwargs(), **detached_kwargs(breakaway=False))
     finally:
         log.close()
     path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0),

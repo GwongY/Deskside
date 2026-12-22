@@ -14,7 +14,7 @@ Only sorting and reading messages and chatting need the model, so the model is l
 | Any time it is loaded | Waiting messages are read too | Already loaded |
 
 A reading time missed while the PC was off is caught up, at the earliest 10 minutes after the bot starts. If the
-graphics card has less than 6 GB free or is working at 40% or more, reading waits and looks again every 15 minutes.
+graphics card has less than 6 GB free or is working at 40% or more (three looks in a row), reading waits and looks again every 15 minutes.
 Known limit: a message that arrives after a reading time waits for the next one, so a same-day deadline sent at noon is
 noticed in the evening unless the app is opened.
 
@@ -22,7 +22,7 @@ noticed in the evening unless the app is opened.
 
 - `secretary/llm/on_demand.py`: `start`, `stop`, `wait_ready`, `tick` (idle unload), `wake_for_chat`. State in
   `data/ai-on-demand.json` (process id, reason `read` or `chat`), shared by the bot, the dashboard and
-  `scripts/open_app.py`. Uses Strata's `run-<LLM_MODEL>.bat`, else llama-server. A model started by hand is used and
+  `scripts/open_app.py`. Starts llama-server with the files set in Settings, Model, and the campus experts when they are set up. A model started by hand is used and
   never stopped; a reused process id is recognised. `data/ai-turned-off`: the owner pressed Turn off, so chat does not
   load it again (reading times still do).
 - `pipeline/collect.py`: `defer_ai=True` stores pages only; `read_waiting` reads them later. `raw_item.received_at`

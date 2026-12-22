@@ -26,8 +26,8 @@ def test_defaults_point_at_local_llm(tmp_path, monkeypatch):
     monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
     s = Settings()
     assert s.llm_base_url == "http://127.0.0.1:8080/v1"
-    assert s.llm_model == "qwen4-35b-a3b-compact"
-    assert s.llm_context_tokens == 32768
+    assert s.llm_model == "nanbeige4.3-3b-q4_k_m"
+    assert s.llm_context_tokens == 16384
     assert s.llm_reasoning_effort == "none"
     assert s.data_label == "real"
     assert s.chrome_cdp_url == "http://127.0.0.1:9333"

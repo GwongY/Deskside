@@ -381,7 +381,7 @@ def test_complete_planner_turn_recovers_from_structured_output_failed_502():
 
     client = LLMClient(
         "http://127.0.0.1:8080/v1",
-        "qwen4-35b-a3b-compact",
+        "nanbeige4.3-3b-q4_k_m",
         reasoning_effort="none",
         transport=httpx.MockTransport(handler),
     )

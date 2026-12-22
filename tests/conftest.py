@@ -70,11 +70,12 @@ def _light_export_kdf(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_load_the_real_ai(monkeypatch):
-    """No test may load or stop the model on this PC: Strata's real start file is found through LOCALAPPDATA.
-    A test about on-demand loading patches `start_file` itself."""
+    """No test may load the model on this PC: its program and files could come from the owner's .env.
+    A test about on-demand loading sets its own (fake) files."""
     from secretary.llm import on_demand
 
-    monkeypatch.setattr(on_demand, "start_file", lambda settings: None)
+    monkeypatch.setenv("LLAMA_SERVER_BIN", "")
+    monkeypatch.setenv("LLM_MODEL_FILE", "")
     monkeypatch.setattr(on_demand, "gpu", lambda *a, **k: None)
     yield
 

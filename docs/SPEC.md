@@ -28,7 +28,7 @@ Target user: university students. Primary real user for now: Bosco (all real-use
 - Runs on a **Windows PC** (RTX 4070 Ti SUPER 16 GB, 31 GB RAM). No Mac and no native mobile app.
 - Phone side is a **Telegram bot** only.
 - No official university APIs. Use calendar (ICS) feeds first, and the browser only where no feed exists.
-- Private data (mail, marks) is processed by the **local LLM** by default: Strata, OpenAI-compatible API at `http://127.0.0.1:8080/v1`, model `qwen4-35b-a3b-compact`. A cloud model can be switched on only for **public** web content (opportunity scouting).
+- Private data (mail, marks) is processed by the **local LLM** by default: llama-server, OpenAI-compatible API at `http://127.0.0.1:8080/v1`, model `nanbeige4.3-3b-q4_k_m`. A cloud model can be switched on only for **public** web content (opportunity scouting).
 - Only one large model fits on the GPU, so LLM calls are queued and run one at a time.
 
 ## 4. Architecture
@@ -127,7 +127,7 @@ Use this competition as the case study:
 
 | Phase | Build | Done when |
 |---|---|---|
-| P0 | Repo, `.env.example`, SQLite schema, Strata client with queue, run_log | `pytest` passes; a test LLM call returns schema-valid JSON |
+| P0 | Repo, `.env.example`, SQLite schema, model client with queue, run_log | `pytest` passes; a test LLM call returns schema-valid JSON |
 | P1 | ICS collectors + extract → `item` table | Fixture ICS gives correct deadlines |
 | P2 | Telegram bot: digest, `/today`, `/week`, owner-only, `/pause` | Digest arrives on phone from fixture data |
 | P3 | Chrome CDP collector for Outlook (fixture pages first, then live) + promo filter | ≥90% promo filter accuracy on fixtures (simulated) |

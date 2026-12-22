@@ -28,7 +28,7 @@ class _OutSchema(BaseModel):
     ok: bool
 
 
-def test_strata_timeout_raises_after_retry_and_dead_letters_safely(conn, tmp_path):
+def test_model_timeout_raises_after_retry_and_dead_letters_safely(conn, tmp_path):
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -38,7 +38,7 @@ def test_strata_timeout_raises_after_retry_and_dead_letters_safely(conn, tmp_pat
 
     client = LLMClient(
         "http://127.0.0.1:8080/v1",
-        "qwen4-35b-a3b-compact",
+        "nanbeige4.3-3b-q4_k_m",
         transport=httpx.MockTransport(handler),
         retry_wait_s=0.0,
     )
@@ -62,13 +62,13 @@ def test_strata_timeout_raises_after_retry_and_dead_letters_safely(conn, tmp_pat
     assert "SECRET_STUDENT_TEXT" not in dl["detail"]
 
 
-def test_truncated_malformed_json_from_strata_raises_llm_output_error_without_leak(conn, tmp_path):
+def test_truncated_malformed_json_from_the_model_raises_llm_output_error_without_leak(conn, tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b'{"choices":[{"message":{"content":"{truncated')
 
     client = LLMClient(
         "http://127.0.0.1:8080/v1",
-        "qwen4-35b-a3b-compact",
+        "nanbeige4.3-3b-q4_k_m",
         transport=httpx.MockTransport(handler),
         retry_wait_s=0.0,
     )

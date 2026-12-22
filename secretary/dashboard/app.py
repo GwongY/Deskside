@@ -35,7 +35,7 @@ from secretary.dashboard import events as ev
 from secretary.dashboard.data import NODE_DEFS, Collector
 from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.dashboard.home import build_home
-from secretary.dashboard.setup_status import setup_status
+from secretary.dashboard.setup_status import FIRST_START_KEY, first_start, setup_status
 from secretary.dashboard.test_attack import quarantine_count, run_test_attack
 from secretary import (explain, lessons, mydata, privacy_report, recipe_admin, requestlog, settings_edit, site_admin,
                        timeline, undo)
@@ -187,6 +187,11 @@ class MailAccountPayload(BaseModel):
     app_password: str | None = Field(default=None, max_length=100)
     confirm: bool = False
     remove: bool = False
+
+
+class AiSetupPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    what: Literal["main", "vision"] = "main"
 
 
 class ModelStartPayload(BaseModel):
@@ -1119,8 +1124,8 @@ def create_dashboard_app(
             if not st["started_here"] and on_demand.running_here(settings):
                 st["started_here"] = True
                 if not st["up"]:
-                    st.update(loading=True, message="The model server is starting and loading the model. The first "
-                                                    "time after a restart this can take about 4 minutes.")
+                    st.update(loading=True, message="The model server is starting and loading the model. This can "
+                                                    "take a minute.")
         return st
 
     @app.post("/api/model-server/start", dependencies=[Depends(guard_mutation)])
@@ -1131,15 +1136,64 @@ def create_dashboard_app(
         from secretary.llm import on_demand
 
         on_demand.set_owner_off(settings, False)
-        if not body.experts and on_demand.start_file(settings) is not None and settings.ai_on_demand:
-            # the same model the desktop shortcut and the background reading use
-            if await asyncio.to_thread(on_demand.start, settings):
-                return {"ok": True, "message": "Turning on. The first time after a restart this can take about 4 minutes."}
+        if on_demand.available(settings) and not model_server.missing(settings, experts=body.experts):
+            # noted like a load by the desktop shortcut or a background read, so it unloads when idle
+            if await asyncio.to_thread(on_demand.start, settings, experts=body.experts):
+                return {"ok": True, "message": "Turning on. This can take a minute."}
             raise HTTPException(status_code=409, detail="The AI could not be started. Restart the PC and try again.")
         code, msg = await asyncio.to_thread(model_server.start, settings, experts=body.experts)
         if code:
             raise HTTPException(status_code=409, detail=msg)
         return {"ok": True, "message": msg}
+
+    from secretary.llm import setup_ai
+
+    ai_setup = setup_ai.AiSetup(settings, save=setup_ai.save_paths(db_path, settings))
+    app.state.ai_setup = ai_setup
+
+    @app.get("/api/ai-setup")
+    def api_ai_setup(what: Literal["main", "vision"] = "main") -> dict[str, Any]:
+        """What the one-button AI setup would download, or how far it is. No file paths."""
+        _no_my_data_in_sandbox()
+        return ai_setup.status(what)
+
+    @app.post("/api/ai-setup/start", dependencies=[Depends(guard_mutation)])
+    def api_ai_setup_start(body: AiSetupPayload) -> dict[str, Any]:
+        """The owner pressed the button: download the pinned files, check them, save the settings, start the AI."""
+        _no_my_data_in_sandbox()
+        try:
+            ai_setup.start(body.what)
+        except setup_ai.SetupError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {"ok": True, **ai_setup.status(body.what)}
+
+    @app.post("/api/ai-setup/pause", dependencies=[Depends(guard_mutation)])
+    def api_ai_setup_pause() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        ai_setup.pause()
+        return {"ok": True, "message": "Paused. What is downloaded is kept."}
+
+    @app.get("/api/first-start")
+    def api_first_start() -> dict[str, Any]:
+        if sandbox_public:
+            return {"show": False, "connected": True}
+        conn = connect(db_path)
+        try:
+            return first_start(settings, conn)
+        finally:
+            conn.close()
+
+    @app.post("/api/first-start/done", dependencies=[Depends(guard_mutation)])
+    def api_first_start_done() -> dict[str, Any]:
+        """The guide was closed or finished: it does not open by itself again."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            repo.set_setting(conn, FIRST_START_KEY, "1")
+            conn.commit()
+        finally:
+            conn.close()
+        return {"ok": True}
 
     @app.get("/api/discord-bot")
     def api_discord_bot() -> dict[str, Any]:

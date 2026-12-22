@@ -13,7 +13,7 @@ from secretary.bot import discord_bot, process
 from secretary.bot.discord_bot import SecretaryBot
 from secretary.collectors.base import FetchedPage
 from secretary.config import Settings
-from secretary.llm import on_demand
+from secretary.llm import on_demand, server
 from secretary.pipeline import collect
 from secretary.store import repo
 from secretary.store.db import connect
@@ -72,15 +72,21 @@ class Clock:
         return self.t
 
 
+def _files(settings, tmp_path):
+    for name in ("llama-server.exe", "model.gguf", "triage.gguf"):
+        (tmp_path / name).write_bytes(b"")
+    settings.llama_server_bin, settings.llm_model_file = str(tmp_path / "llama-server.exe"), str(tmp_path / "model.gguf")
+
+
 def _load(settings, monkeypatch, tmp_path, reason=on_demand.CHAT, clock=None):
-    monkeypatch.setattr(on_demand, "start_file", lambda s: tmp_path / "run.bat")
+    _files(settings, tmp_path)
     calls = []
 
     def popen(args, **kw):
         calls.append((args, kw))
         return SimpleNamespace(pid=4242)
 
-    monkeypatch.setattr(on_demand, "_process_name", lambda pid: "cmd.exe" if pid == 4242 else "")
+    monkeypatch.setattr(on_demand, "_process_name", lambda pid: "llama-server.exe" if pid == 4242 else "")
     ok = on_demand.start(settings, reason=reason, popen=popen, probe=lambda u: {"up": False, "error": "offline"},
                          clock=clock or Clock())
     assert ok
@@ -89,29 +95,34 @@ def _load(settings, monkeypatch, tmp_path, reason=on_demand.CHAT, clock=None):
 
 def test_start_once_only_even_when_asked_twice(settings, monkeypatch, tmp_path):
     calls = _load(settings, monkeypatch, tmp_path)
-    assert calls[0][0][:3] == ["cmd.exe", "/d", "/c"]
+    assert calls[0][0][0].endswith("llama-server.exe") and "--lora" not in calls[0][0]
     assert on_demand.start(settings, popen=lambda *a, **k: pytest.fail("second copy"),
                            probe=lambda u: {"up": False, "error": "offline"})
+
+
+def test_the_campus_experts_load_with_it_when_they_are_set_up(settings, monkeypatch, tmp_path):
+    settings.llm_lora_files, settings.llm_lora_by_step = str(tmp_path / "triage.gguf"), "triage:0"
+    assert "--lora" in _load(settings, monkeypatch, tmp_path)[0][0]
 
 
 def test_a_model_started_by_hand_is_used_and_never_stopped(settings):
     assert on_demand.start(settings, popen=lambda *a, **k: pytest.fail("started"), probe=lambda u: {"up": True})
     assert on_demand.read_state(settings) == {}
-    assert on_demand.stop(settings, run=lambda *a, **k: pytest.fail("killed")) is False
+    assert on_demand.stop(settings, stop_server=lambda s: pytest.fail("killed")) is False
 
 
 def test_stop_ignores_a_reused_process_id(settings, monkeypatch, tmp_path):
     _load(settings, monkeypatch, tmp_path)
     monkeypatch.setattr(on_demand, "_process_name", lambda pid: "game.exe")
-    assert on_demand.stop(settings, run=lambda *a, **k: pytest.fail("killed")) is False
+    assert on_demand.stop(settings, stop_server=lambda s: pytest.fail("killed")) is False
     assert on_demand.read_state(settings) == {}
 
 
 def test_idle_model_is_unloaded_and_a_used_one_is_not(settings, monkeypatch, tmp_path):
     clock, stopped = Clock(), []
     _load(settings, monkeypatch, tmp_path, clock=clock)
-    log = settings.db_path.parent / on_demand.LOG_NAME
-    os.utime(log, (clock.t, clock.t))
+    used = [0.0]
+    monkeypatch.setattr(on_demand, "last_used", lambda s, state: max(used[0], state["ready"]))
     up = lambda u: {"up": True}  # noqa: E731
     kw = dict(clock=clock, stop_fn=lambda s: stopped.append(1))
     assert on_demand.tick(settings, probe=lambda u: {"up": False}, **kw) == "loading"
@@ -119,7 +130,7 @@ def test_idle_model_is_unloaded_and_a_used_one_is_not(settings, monkeypatch, tmp
     assert on_demand.tick(settings, probe=up, **kw) == "ready"
     clock.t += 14 * 60
     assert on_demand.tick(settings, probe=up, **kw) == "in use"  # counted from ready, not from start
-    os.utime(log, (clock.t, clock.t))  # another request
+    used[0] = clock.t  # another request
     clock.t += 14 * 60
     assert on_demand.tick(settings, probe=up, **kw) == "in use" and not stopped
     clock.t += 2 * 60
@@ -131,8 +142,6 @@ def test_a_finished_call_in_any_process_counts_as_use(settings, monkeypatch, tmp
     from secretary.domain import RunLogEntry
 
     _load(settings, monkeypatch, tmp_path)
-    log = settings.db_path.parent / on_demand.LOG_NAME
-    os.utime(log, (1, 1))
     done = NOON.astimezone(dt.timezone.utc)
     conn = connect(settings.db_path)
     repo.log_run(conn, RunLogEntry(started=done, finished=done, step="triage", model="m", ms=1, tokens_in=1,
@@ -142,7 +151,7 @@ def test_a_finished_call_in_any_process_counts_as_use(settings, monkeypatch, tmp
 
 def test_chat_wakes_it_but_not_after_turn_off_or_during_a_game(settings, monkeypatch, tmp_path):
     started = []
-    monkeypatch.setattr(on_demand, "start_file", lambda s: tmp_path / "run.bat")
+    _files(settings, tmp_path)
     monkeypatch.setattr(on_demand, "server_status", lambda u: {"up": False, "error": "offline"})
     monkeypatch.setattr(on_demand, "start", lambda s, reason: started.append(reason) or True)
     on_demand.set_owner_off(settings, True)
@@ -157,7 +166,12 @@ def test_chat_wakes_it_but_not_after_turn_off_or_during_a_game(settings, monkeyp
 @pytest.mark.parametrize("got,quiet,used", [((3000, 0), False, True), ((14000, 90), False, False),
                                             ((14000, 90), True, True), ((14000, 5), True, False), (None, True, False)])
 def test_gpu_in_use(got, quiet, used):
-    assert on_demand.gpu_in_use(quiet=quiet, probe=lambda: got) is used
+    assert on_demand.gpu_in_use(quiet=quiet, probe=lambda: got, sleep=lambda s: None) is used
+
+
+def test_one_busy_moment_does_not_put_off_a_background_read():
+    looks = iter([(14000, 100), (14000, 5)])
+    assert on_demand.gpu_in_use(quiet=True, probe=lambda: next(looks), sleep=lambda s: None) is False
 
 
 # ---------------------------------------------------------------- the bot's day
@@ -189,7 +203,7 @@ def day(settings, monkeypatch):
     def start(s, *, reason):
         d.log.append("load")
         d.up = True
-        on_demand._write_state(s, {"kind": "strata", "pid": 1, "reason": reason, "started": 0, "ready": 0})
+        on_demand._write_state(s, {"reason": reason, "started": 0, "ready": 0})
         return True
 
     def stop(s):
@@ -331,8 +345,9 @@ def test_background_switch_starts_now_and_at_sign_in_and_off_stops_it(web):
 
 
 def test_turn_on_and_off_in_settings_use_the_same_model_as_the_shortcut(web, settings, monkeypatch, tmp_path):
-    monkeypatch.setattr(on_demand, "start_file", lambda s: tmp_path / "run.bat")
-    monkeypatch.setattr(on_demand, "start", lambda s: web.calls.append("load") or True)
+    monkeypatch.setattr(on_demand, "available", lambda s: True)
+    monkeypatch.setattr(server, "missing", lambda s, experts: [])
+    monkeypatch.setattr(on_demand, "start", lambda s, experts: web.calls.append("load") or True)
     monkeypatch.setattr(on_demand, "stop", lambda s: web.calls.append("unload") or True)
     assert web.client.post("/api/model-server/start", json={"experts": False}).status_code == 200
     assert not on_demand._off_path(settings).exists()

@@ -52,7 +52,7 @@ Design:
    by recording `(host, port)` at the `getaddrinfo` event and match the connect's port and thread. When no name
    is known, the IP string is the host.
 4. **Classify** each attempt:
-   - `loopback`: 127.0.0.0/8, ::1, `localhost`. This covers Strata, Chrome CDP on 9333, the dashboard and the
+   - `loopback`: 127.0.0.0/8, ::1, `localhost`. This covers the model server, Chrome CDP on 9333, the dashboard and the
      Tauri backend.
    - `discord`: `discord.com`, `discord.gg`, `gateway.discord.gg`, `*.discord.gg`, `discordapp.com`,
      `*.discordapp.com`, `cdn.discordapp.com`, `*.discord.media`.
@@ -186,7 +186,7 @@ Discord is a cloud service: what the bot sends is stored on Discord's servers.
    - my-data inventory and export
    - form analysis on a fixture PDF
    - deadline conflicts
-   - one extract call **only if** Strata answers on loopback (otherwise "model not running: skipped")
+   - one extract call **only if** the model answers on loopback (otherwise "model not running: skipped")
    - the injection test (`dashboard/test_attack.py`) on the temporary data
    Each probe reports `passed`, `connections attempted` (from a scoped ledger) and `blocked`. Headline: "9 of 9
    features worked with the network blocked; 0 connections attempted."

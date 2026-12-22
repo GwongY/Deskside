@@ -31,7 +31,7 @@ def _load_seed():
 
 
 def _doctor(_settings):
-    return {"strata": {"local_only": True, "reachable": True}, "gpu": {"available": False},
+    return {"model_server": {"local_only": True, "reachable": True}, "gpu": {"available": False},
             "chrome_cdp": {"reachable": False}, "env_safety": {"env_gitignored": True},
             "sqlite": {"schema_ok": True, "fts5_ok": True, "audit_chain_ok": True}}
 
@@ -79,7 +79,7 @@ def test_opportunities_are_read_only_rows(seeded, bus):
 def test_home_shape_and_ordering(seeded, bus):
     body = _client(seeded, bus).get("/api/home").json()
     assert set(body) == {"now", "data_label", "briefing", "next_deadline", "week", "quarantine_count",
-                         "email_send_mode", "offline_mode", "cleaned_week"}
+                         "email_send_mode", "offline_mode", "cleaned_week", "connected"}
     assert body["email_send_mode"] in ("off", "drafts", "send")
     assert body["offline_mode"] is False
     assert set(body["cleaned_week"]) >= {"mails", "trackers", "scripts", "hidden_instructions"}

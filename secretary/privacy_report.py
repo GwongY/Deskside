@@ -40,6 +40,7 @@ CATEGORY_TITLES = {
     egress.DISCORD: "Discord",
     egress.GMAIL_IMAP: "Gmail (read-only mail fetch)",
     egress.SCOUT: "A link you approved",
+    egress.AI_DOWNLOAD: "The AI files you asked to download",
     egress.UNEXPECTED: "Unexpected destinations",
 }
 
@@ -128,6 +129,9 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    "Recipients come only from you.")},
         {"key": "scout", "title": "Link check (scout)", "on": True, "state": "only for links you approve",
          "sends": "This PC fetches the page you approved. That site sees your IP address and the URL, nothing else."},
+        {"key": "ai_download", "title": "Setting up the AI", "on": True, "state": "only when you press the button",
+         "sends": ("The AI engine comes from GitHub and the AI model from Hugging Face. Those sites see your IP address "
+                   "and which public file was asked for, nothing else.")},
         {"key": "chrome", "title": "Chrome collectors", "on": bool(settings.chrome_cdp_url),
          "state": "on" if settings.chrome_cdp_url else "off",
          "sends": ("The agent's own Chrome profile talks to your school's sites (such as Blackboard and Canvas) itself. "
@@ -233,6 +237,7 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("discord", "Discord bot and alerts", "internet", None, ""),
     ("email_send", "Approved email send (Outlook)", "internet", None, ""),
     ("link_check", "Link check (scout)", "internet", None, ""),
+    ("ai_setup", "Set up the AI (one download)", "internet", None, "After it, the AI works without the internet."),
     ("read_deadline", "Read a deadline from text", "local_model", "model", ""),
     ("chat", "Ask in plain words (chat)", "local_model", None,
      "Without the model it falls back to keywords."),

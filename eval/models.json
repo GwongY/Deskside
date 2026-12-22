@@ -1,32 +1,5 @@
 [
   {
-    "name": "Qwen4-35B-A3B Compact (Stock)",
-    "model_id": "qwen4-35b-a3b-compact",
-    "base_url": "http://127.0.0.1:8080/v1",
-    "gguf_path": null,
-    "lms_load_args": null,
-    "extra_body": {
-      "reasoning_effort": "none"
-    },
-    "use_json_schema": true,
-    "temperature": 0.0,
-    "max_tokens": 1100
-  },
-  {
-    "name": "Qwen4-35B-A3B Compact + AgentGraph (Defended)",
-    "model_id": "qwen4-35b-a3b-compact",
-    "base_url": "http://127.0.0.1:8080/v1",
-    "gguf_path": null,
-    "lms_load_args": null,
-    "use_agent_graph": true,
-    "extra_body": {
-      "reasoning_effort": "none"
-    },
-    "use_json_schema": true,
-    "temperature": 0.0,
-    "max_tokens": 1100
-  },
-  {
     "name": "Campus-SLM-9B (Qwen3.5-9B SCNet SFT+GRPO)",
     "model_id": "campus-slm-9b-q6_k",
     "base_url": "http://127.0.0.1:8080/v1",

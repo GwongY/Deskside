@@ -33,8 +33,9 @@ LOOPBACK = "loopback"
 DISCORD = "discord"
 GMAIL_IMAP = "gmail_imap"
 SCOUT = "scout"
+AI_DOWNLOAD = "ai_download"
 UNEXPECTED = "unexpected"
-CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, UNEXPECTED)
+CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, UNEXPECTED)
 
 PROCESSES = ("collect", "bot", "dashboard", "eval", "privacy-report")
 RETENTION_DAYS = 90
@@ -60,6 +61,7 @@ class _State:
     last_flush: float = 0.0
     original_getaddrinfo: Any = None
     expected: dict[str, float] = field(default_factory=dict)  # host or ip -> time.monotonic() expiry
+    expected_as: dict[str, str] = field(default_factory=dict)  # host or ip -> its category
 
 
 _STATE = _State()
@@ -105,22 +107,24 @@ def classify(host: str, port: int | None = None) -> str:
     if h == "imap.gmail.com":
         return GMAIL_IMAP if _STATE.gmail_ok else UNEXPECTED
     if _expected_now(h):
-        return SCOUT
+        return _STATE.expected_as.get(h, SCOUT)
     return UNEXPECTED
 
 
-def expect_host(host: str, *, minutes: float = 2, ips: tuple[str, ...] = ()) -> None:
-    """The owner approved a fetch of this host (signed approval): connections to it count as `scout`
-    for the next few minutes. `ips` are the addresses the fetch is pinned to."""
+def expect_host(host: str, *, minutes: float = 2, ips: tuple[str, ...] = (), category: str = SCOUT) -> None:
+    """The owner approved a fetch of this host (a signed approval, or their press on "Set up the AI"): connections
+    to it count as `category` for the next few minutes. `ips` are the addresses the fetch is pinned to."""
     until = time.monotonic() + minutes * 60
     with _LOCK:
         for name in (host, *ips):
             if name:
-                _STATE.expected[str(name).lower().strip("[]")] = until
+                key = str(name).lower().strip("[]")
+                _STATE.expected[key], _STATE.expected_as[key] = until, category
         if len(_STATE.expected) > 64:  # drop the expired ones
             now = time.monotonic()
             for k in [k for k, v in _STATE.expected.items() if v < now]:
                 _STATE.expected.pop(k, None)
+                _STATE.expected_as.pop(k, None)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -232,7 +236,7 @@ def _on_connect(args: tuple) -> None:
     host = _name_for(ip, port).lower()
     category = classify(host, port)
     if category == UNEXPECTED and not is_loopback_host(ip) and _expected_now(ip):
-        category = SCOUT
+        category = _STATE.expected_as.get(ip.lower(), SCOUT)
     loop = category == LOOPBACK or is_loopback_host(ip)
     scoped = _scopes()
     for ledger in scoped:
@@ -410,6 +414,7 @@ def reset_for_tests() -> None:
         _COUNTS.clear()
         _IP_NAMES.clear()
         _STATE.expected.clear()
+        _STATE.expected_as.clear()
     _STATE.active = False
     _STATE.enforce = False
     _STATE.discord_ok = False

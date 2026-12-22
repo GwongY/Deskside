@@ -268,7 +268,7 @@ SPECS: tuple[Spec, ...] = (
     Spec("llm_model", "model name", "model", "override", ("model", "model name", "llm model", "llm", "模型"),
          restart=True),
     Spec("llm_base_url", "model address", "local_url", "override",
-         ("model address", "model url", "base url", "llm base url", "llm url", "model base url", "strata url"),
+         ("model address", "model url", "base url", "llm base url", "llm url", "model base url"),
          safety=True, restart=True, loosens=lambda o, n: o != n,
          warn="Everything the assistant reads is sent to this address. It must stay on this PC."),
     Spec("llm_timeout_s", "model timeout", "float", "override", ("model timeout", "llm timeout", "timeout"),
@@ -830,6 +830,23 @@ def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, A
     if spec.restart:
         text += " It takes effect the next time the app starts."
     return text + " Say \"undo that\" within 10 minutes, or use What I did, to put it back."
+
+
+INSTALLED_FILE_KEYS = ("llama_server_bin", "llm_model_file", "vision_model_file", "vision_mmproj_file")
+
+
+def save_installed_files(conn: sqlite3.Connection, settings: Any, values: dict[str, str], *, now: datetime) -> None:
+    """The one-button AI setup (llm/setup_ai.py) finished files it checked itself: point the app at them. The owner's
+    press on the button is the approval; no other setting can be written this way."""
+    for key, value in values.items():
+        if key not in INSTALLED_FILE_KEYS:
+            raise SettingEditError("That setting cannot be changed by the setup.")
+        spec = _BY_KEY[key]
+        _write(conn, settings, spec, spec.parse(value))
+    repo.audit(conn, "owner", "ai_setup", {"keys": sorted(values)}, now=now)
+    conn.commit()
+    apply_overrides(settings, conn)
+    refresh_live(conn)
 
 
 def label_of(key: str) -> str:

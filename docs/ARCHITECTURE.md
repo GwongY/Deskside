@@ -10,7 +10,7 @@ flowchart TD
     subgraph PC["Student Local PC (127.0.0.1 Trust Zone)"]
         direction TB
         PREP["Canonical Normalizer & Hidden-Content Stripper"]
-        LLM["Local Strata LLM (127.0.0.1:8080, qwen4-35b-a3b-compact)"]
+        LLM["Local LLM (llama-server 127.0.0.1:8080, nanbeige4.3-3b-q4_k_m)"]
         DB["SQLite + FTS5 + Hash-Chained Audit (data/secretary.db)"]
         PREP --> LLM --> DB
     end

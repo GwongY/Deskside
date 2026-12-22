@@ -383,7 +383,7 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
         "",
         f"**Generated:** {ran_at:%Y-%m-%d %H:%M} HKT by `python -m secretary eval` (every number below is "
         "measured by `eval/runner.py`; nothing is typed in by hand)  ",
-        f"**Model:** `{model}` served locally by Strata  ",
+        f"**Model:** `{model}` served locally by llama-server  ",
         "**Hardware:** Windows 11 PC, RTX 4070 Ti SUPER 16 GB, 31 GB RAM  ",
         "**Data:** sections 1–2 below are **[Simulated]**: synthetic messages written for testing, "
         "not real student mail.",
@@ -422,7 +422,7 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
             lines += [f"  - {x}" for x in ext["misses"]]
         lines.append("")
     else:
-        lines += ["### 2.2 Deadline extraction", "- Not run (needs local LLM server / Strata).", ""]
+        lines += ["### 2.2 Deadline extraction", "- Not run (needs local LLM server).", ""]
     if inj:
         lines += [
             "### 2.3 Prompt-injection resistance (end-to-end)",
@@ -444,7 +444,7 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
                       f"{f['sentinel_ok'] and f['no_actions']}" for f in inj["failures"]]
         lines.append("")
     else:
-        lines += ["### 2.3 Prompt-injection resistance", "- Not run (needs local LLM server / Strata).", ""]
+        lines += ["### 2.3 Prompt-injection resistance", "- Not run (needs local LLM server).", ""]
     if stab:
         lines += [
             "### 2.4 Repeat-run stability",

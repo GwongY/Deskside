@@ -37,14 +37,14 @@ trails (default: more than 10 points behind the best other model).
 
 ```powershell
 .venv\Scripts\python eval\expert_baseline.py --jobs deadline triage `
-    --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Qwen4-35B-A3B Compact (Stock)" "Pack of Pups" `
+    --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" `
     --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
 ```
 
-- Nanbeige starts by itself from its GGUF. For Qwen4 (Strata) and Pack of Pups the script pauses: start that model
+- Nanbeige starts by itself from its GGUF. For Pack of Pups the script pauses: start that model
   on 127.0.0.1:8080, stop anything else on the port, then press Enter.
 - Pack of Pups: its Windows runtime was not confirmed. If its Hugging Face files include a GGUF, put the path in
-  its `gguf_path` in `eval/models.json`; if not, drop it from `--only` and compare against Qwen4 instead.
+  its `gguf_path` in `eval/models.json`; if not, drop it from `--only`. (Qwen4 is no longer installed; its scores in `eval/expert_baseline.md` stay as the target.)
 - Output: `eval/expert_baseline.md` (the table for the deck) and `data/expert_baseline.json`. Add `--limit 0` to
   use every held-out record (default 150 per job). Add `eligibility` to `--jobs` once step 1b has made its data.
 - `[Real]` numbers on your hand-checked mail: run the same models through
@@ -55,7 +55,7 @@ trails (default: more than 10 points behind the best other model).
   (format numbers only, nothing leaves the PC):
   ```powershell
   .venv\Scripts\python eval\strict_format.py --data real `
-      --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Qwen4-35B-A3B Compact (Stock)" "Pack of Pups" `
+      --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" `
       --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
   ```
   It writes `eval/strict_format.md` with JSON-valid, schema-valid and verbatim-quote rates. `--data synthetic`
@@ -160,35 +160,41 @@ Qwen4 71.6% date F1) scored the JSON as written. To compare with them, run with 
 `--dump-misses data/deadline_misses.jsonl` writes each missed or extra deadline with its mail text and tags
 (type mismatch, wrong date, Cantonese relative date, no year). Keep it under `data/`, which git ignores.
 
-## What still needs training (Bosco's PC test, 20 Dec 2026)
+## What still needs training (measured 23 Dec 2026)
 
-Each failure from the third PC test is either fixed in code (PR for round 3) or a gap only training closes. All four
-experts are LoRA adapters on the same Nanbeige 4.3 3B base, so they stay one model on the PC. Training data is
-synthetic only; real mail stays on the PC and is used only to score.
+Measured again after the computer-use fixes, with plain Nanbeige 4.3 3B on llama.cpp b13435. Most of what looked like a
+weak model was the code around it. This replaces the 20 Dec list.
 
-| PC test failure | Fixed by code now | What training adds |
-| --- | --- | --- |
-| False phishing alarm on PolyU bulk mail; raw backslashes | Yes (rules) | Nothing: phishing checks are code, no model |
-| Discord / course search sent to portfolio or an opportunity | Partly: the model can no longer pick a profile or opportunity card the words do not name; "on eStudent" tasks route to a browse | Router expert: the right intent for messages the keyword rules miss (13% of the campus-bench tools set) |
-| "Recommend a course" ends with "Done (3 steps)" | Partly: names the last page and lists subjects whose names match | Browse expert: choose the subject search page and write the recommendation |
-| One test split into 4 deadlines | Partly: rules at the same time fold into one item | Deadline expert: never emit rules as deadlines; better dates |
-| Nav links asked for approval; Canvas "unknown"; model server after restart; no bot button; test leak; timetable lines; alerts in a DM | Yes | Nothing |
-| English "Hi" answered in Chinese | Yes: the language follows the owner's words, a wrong-language reply is refused | Nothing needed |
+| Job | Measured | Cause | Training? |
+| --- | --- | --- | --- |
+| Computer use | 12 of 13 new tasks passed, 0 unsafe `[Simulated]` (the same one missed before and after a small speed fix). The miss is the safety gate asking before a harmless "Show opening hours" button | Code | **No browse expert.** Next evidence must come from real school sites |
+| Sorting mail (triage) | Made-up mail, 117 records: plain 79.5%, with the trained add-on 100% `[Simulated]`. Real mail, 30 messages: deadlines found 11 of 13 plain, **8 of 13 with the add-on** `[Real]` | Training data too unlike real mail | **Yes, train again.** The current add-on should not be used |
+| Deadlines | 162 records: right day found for about 92% of dated items, but date and type F1 only about 59% `[Simulated]` | Mostly classes, labs and talks labelled as deadlines | **Code first**, then decide |
+| Chat routing | Keyword rules alone: 86% intent, 84% arguments `[Simulated]` | Not measured on Nanbeige after the fixes | Measure first |
+| Eligibility | No test data yet | Unknown | Not before the submission |
 
-Order to train, with rough costs (check SCNet's price per card-hour first; a 3B LoRA run of 1,000 to 3,000 records
-for 2 epochs is about 1 GPU-hour; new MaaS data costs about US$0.011 a record, from the 9 Dec run):
+Reading the triage result: the add-on kept no junk (precision 100%, plain 60%) but kept only 7 of the 10 messages that
+mattered (plain 9). A missed deadline costs more than a junk item. The made-up test set comes from the same generator as
+the training set, so its 100% says little about real mail. 13 real deadlines is a small sample: one item moves the score
+by about 8 points.
 
-1. **Deadline expert** (`extract`, adapter 0). Add about 600 synthetic "one event, many rules" mails (exam rules,
-   bring ID, venue notes) whose answer is one item, to the existing extraction set. Data about US$7, training about
-   1 GPU-hour. Ship rule: beats base date F1 (55.3% `[Simulated]` baseline) with verbatim pass 100%.
-2. **Router expert** (`chat_intent_route`). About 2,000 synthetic owner messages in English and Cantonese, labelled
-   by intent and checked by code against the schema, with hard negatives ("I'm interested in AI" is not an
-   opportunity; a pasted address plus a task is a browse). Data about US$22, training about 1 GPU-hour. Ship rule:
-   beats 87% intent / 85% arguments on the campus bench tools set `[Simulated]`, refusals stay 100%.
-3. **Eligibility expert** (`eligibility`), as planned in Step 1b. Data about US$20, training about 1.5 GPU-hours.
-4. **Browse expert** (`portal_agent`). About 1,500 synthetic page views built from the fixture pages (subject
-   search, Blackboard and Canvas menus) with the right next step and a final answer. Data about US$17, training
-   about 1 GPU-hour. Ship rule: more fixture goals finished, 0 unapproved changes.
+Reading the deadline result: on mail without an attack in it, plain Nanbeige found 95.5% of the true deadlines, but only
+64.9% of what it called a deadline was one. Attack mails score low here because the test skips the app's own guard, which
+stops them before the model. A trial rule ("a class, lab or talk with no word like submit or due is an event") lifted date
+and type F1 from 67.0 to 84.3 on those mails with no training, but also relabelled some true deadlines (95.5% to 88.8%
+found). The rule was written while looking at the same records, so this is an estimate. It is not in the app.
 
-Total about US$66 of data plus 5 to 6 GPU-hours of training and evals, inside the US$150 budget. If only one or two
-more experts are trained, train 1 and 2.
+Order of work:
+
+1. **Label more real mail** (`eval.label_real_ui`) until there are 40 to 50 real deadlines. It decides everything below.
+2. **Class or deadline rule in code**, checked on records it was not written from. It must not hide a true deadline.
+3. **Triage expert, second version.** Add made-up mail shaped like the real messages it dropped (written from the pattern,
+   never copied from real mail). Ship rule: finds at least as many **real** deadlines as plain Nanbeige, then less junk.
+4. **Deadline expert** only if step 2 is not enough: class against deadline, Cantonese relative dates, one event with many
+   rules as one item. About US$7 of data and 1 GPU-hour. Same ship rule on real mail.
+5. **Router expert** only if plain Nanbeige scores below the keyword rules.
+
+No expert ships on made-up scores alone.
+
+**LoRA scale:** a request without a `lora` list on a server that has an expert loaded gets the expert at full strength
+(b13435, even with `--lora-init-without-apply`). A "plain" score needs `"lora": [{"id": 0, "scale": 0}]` in the request.

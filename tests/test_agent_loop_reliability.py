@@ -391,3 +391,15 @@ def test_a_question_gets_one_reminder_before_a_card(tmp_path):
         assert r.status == "waiting_approval"
         seen.append(len(calls))
     assert seen == [3, 2]
+
+
+def test_links_with_the_same_words_say_which_story_or_row_they_belong_to():
+    from secretary.collectors.portal.agent_actions import observe_html, render_controls
+
+    page = ("<h3>Career fair</h3><a href='/n/0'>Read more</a><h3>Exchange talk</h3><a href='/n/1'>Read more</a>"
+            "<table><tr><td>Lab 1</td><td><a href='/a/1'>View</a></td></tr><tr><td>Lab 2</td><td><a href='/a/2'>View</a></td></tr></table>"
+            "<a href='/help'>Help</a>")
+    out = render_controls(observe_html("https://canvas.polyu.edu.hk/", page).controls)
+    assert '[2] (link, T0) Read more (at "Exchange talk")' in out
+    assert '[4] (link, T0) View (at "Lab 2")' in out
+    assert out.endswith("Help")

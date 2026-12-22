@@ -32,8 +32,7 @@ WIPE = (
     "Close the agent's Chrome profile and delete its folder to remove the portal sessions.",
 )
 MODELS = (
-    ("Qwen4 35B-A3B (default)", "Apache 2.0"),
-    ("Nanbeige 4.3 3B (low-memory option)", "Apache 2.0"),
+    ("Nanbeige 4.3 3B", "Apache 2.0"),
 )
 
 

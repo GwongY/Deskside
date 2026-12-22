@@ -1,4 +1,4 @@
-"""One click: start the local AI model (Strata), open the desktop app, and free the graphics card when the app quits.
+"""One click: start the local AI model, open the desktop app, and free the graphics card when the app quits.
 
 Run by the "Campus Secretary" desktop shortcut with pythonw, so no console window shows. Windows only.
   pythonw scripts/open_app.py                open the app with its AI
@@ -74,7 +74,7 @@ def start_model(settings: Settings) -> None:
         on_demand.set_owner_off(settings, True)
         return
     if not on_demand.start(settings):
-        say(f"The app will open without its AI: there is no start file for {settings.llm_model}.")
+        say(f"The app will open without its AI: set the model program and file in Settings, Model.")
 
 
 def make_shortcut() -> int:

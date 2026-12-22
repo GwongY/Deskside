@@ -1,4 +1,4 @@
-"""Run with: .venv/Scripts/python -m pytest -m live -s -v  (needs Strata running at LLM_BASE_URL)."""
+"""Run with: .venv/Scripts/python -m pytest -m live -s -v  (needs the model running at LLM_BASE_URL)."""
 import time
 
 import pytest

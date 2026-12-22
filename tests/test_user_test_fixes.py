@@ -221,7 +221,7 @@ def test_model_server_start_stop_and_status(tmp_path):
     code, msg = model_server.stop(s, alive=lambda pid: pid == 4321 and not killed, kill=killed.append,
                                   sleep=lambda t: None)
     assert code == 0 and killed == [4321] and not (tmp_path / "model-server.json").exists()
-    # a server started elsewhere (Strata, LM Studio) is never closed from here
+    # a server started elsewhere (LM Studio) is never closed from here
     code, msg = model_server.stop(s, alive=lambda pid: False, probe=up)
     assert code == 1 and "not started from the dashboard" in msg
     st = model_server.status(s, probe=down, alive=lambda pid: False)

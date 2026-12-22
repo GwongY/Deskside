@@ -11,6 +11,7 @@ SECRETARY_DIR = ROOT / "secretary"
 FORBIDDEN_CLOUD_SDKS = frozenset({"openai", "anthropic", "google", "requests"})
 NETWORK_ALLOWLIST_PREFIXES = (
     "llm/client.py",
+    "llm/setup_ai.py",  # downloads the pinned AI files when the owner presses the button; sends nothing
     "collectors/",
     "bot/",
     "pipeline/live_scout.py",

@@ -1,12 +1,12 @@
 """Load the local AI only when there is work, and unload it when nobody uses it (docs/BACKGROUND_SPEC.md).
 
-The checks that run all day (mail, sites, reminders) need no model. A big model fills the graphics card for as long as
+The checks that run all day (mail, sites, reminders) need no model. The model holds graphics memory for as long as
 it is loaded, so the background program loads it to read waiting messages, and the app loads it to chat. The bot, the
 dashboard and the desktop shortcut share one note, data/ai-on-demand.json, so any of them can unload it later.
 
-- Start: Strata's own start file for LLM_MODEL when it exists, else llama-server (secretary/llm/server.py).
-- Only a model started here is ever stopped. One started by hand (Strata, LM Studio) is used and left alone.
-- Last use = the newest finished call in run_log or the newest line in the model's log, so a chat in any process counts.
+- Start: llama-server with the model file and program set in Settings (secretary/llm/server.py).
+- Only a model started here is ever stopped. One started by hand is used and left alone.
+- Last use = the newest finished call in run_log, so a chat in any process counts.
 """
 from __future__ import annotations
 
@@ -24,10 +24,9 @@ from secretary.llm.client import server_status
 from secretary.procutil import NO_WINDOW
 
 STATE_NAME = "ai-on-demand.json"
-LOG_NAME = "strata-start.log"
 MIN_FREE_GPU_MIB = 6000  # less than this: a game or another model is using the card
 QUIET_GPU_PERCENT = 40  # background work also waits while something is working the card this hard
-READY_WAIT_S = 600.0  # the first load after a restart took about four minutes on the owner's PC
+READY_WAIT_S = 600.0  # a first load from a slow disk can take minutes
 READ, CHAT = "read", "chat"  # why it was loaded: a background read unloads it at once, a chat when it is idle
 
 
@@ -51,20 +50,11 @@ def _write_state(settings: Any, state: dict[str, Any]) -> None:
     os.replace(tmp, p)
 
 
-def start_file(settings: Any) -> Path | None:
-    """Strata's start file for LLM_MODEL, if Strata installed one."""
-    base, name = os.environ.get("LOCALAPPDATA"), str(getattr(settings, "llm_model", "") or "")
-    if os.name != "nt" or not base or not name or any(c in name for c in "\\/:"):
-        return None
-    p = Path(base) / "Strata" / "install" / f"run-{name}.bat"
-    return p if p.is_file() else None
-
-
 def available(settings: Any) -> bool:
     """True when this app can load the model by itself. Otherwise everything works as it did before."""
     if not getattr(settings, "ai_on_demand", True):
         return False
-    return start_file(settings) is not None or not server.missing(settings, experts=False)
+    return not server.missing(settings, experts=False)
 
 
 def gpu(run: Callable[..., Any] = subprocess.run) -> tuple[int, int] | None:
@@ -78,10 +68,21 @@ def gpu(run: Callable[..., Any] = subprocess.run) -> tuple[int, int] | None:
         return None
 
 
-def gpu_in_use(*, quiet: bool, probe: Callable[[], tuple[int, int] | None] = gpu) -> bool:
-    """Is something else using the card? `quiet`: background work, which also waits while the card is working hard."""
-    got = probe()
-    return got is not None and (got[0] < MIN_FREE_GPU_MIB or (quiet and got[1] >= QUIET_GPU_PERCENT))
+def gpu_in_use(*, quiet: bool, probe: Callable[[], tuple[int, int] | None] | None = None,
+               sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Is something else using the card? `quiet`: background work, which also waits while the card is working hard
+    (in three looks in a row, because opening a window alone can show 100% for a moment)."""
+    for look in range(3):
+        got = (probe or gpu)()
+        if got is None:
+            return False
+        if got[0] < MIN_FREE_GPU_MIB:
+            return True
+        if not quiet or got[1] < QUIET_GPU_PERCENT:
+            return False
+        if look < 2:
+            sleep(2.0)
+    return True
 
 
 def _process_name(pid: int) -> str:
@@ -93,53 +94,28 @@ def _process_name(pid: int) -> str:
     return out.split('","')[0].strip().strip('"').casefold() if f'"{pid}"' in out else ""
 
 
-def _is_ours(state: dict[str, Any]) -> bool:
-    """The noted process is still the start file's own cmd.exe (Windows reuses process ids after a restart)."""
-    pid = int(state.get("pid") or 0)
-    return pid > 0 and _process_name(pid) == "cmd.exe"
-
-
 def running_here(settings: Any) -> bool:
-    """A model this app loaded is running or still loading."""
-    state = read_state(settings)
-    if not state:
-        return False
-    if state.get("kind") == "llama":
-        return bool(server.status(settings).get("started_here"))
-    return _is_ours(state)
+    """A model this app loaded is running or still loading (Windows reuses process ids after a restart, so the
+    program's name is checked too)."""
+    pid = server.started_pid(settings)
+    return bool(read_state(settings)) and pid > 0 and _process_name(pid) in ("llama-server.exe", "llama-server")
 
 
-def start(settings: Any, *, reason: str = CHAT, popen: Callable[..., Any] = subprocess.Popen,
-          probe: Callable[..., dict[str, Any]] = server_status, clock: Callable[[], float] = time.time) -> bool:
-    """Load the model unless one is up or loading. Returns True when it is up, loading or was just started."""
+def start(settings: Any, *, reason: str = CHAT, experts: bool | None = None,
+          popen: Callable[..., Any] = subprocess.Popen, probe: Callable[..., dict[str, Any]] = server_status,
+          clock: Callable[[], float] = time.time) -> bool:
+    """Load the model unless one is up or loading. Returns True when it is up, loading or was just started.
+    `experts`: None = with the campus experts when their files and steps are set up, else the base model."""
     st = probe(settings.llm_base_url)
     if st.get("up") or st.get("error") == "loading" or running_here(settings):
         if reason == CHAT:
             keep(settings)
         return True
-    note: dict[str, Any] = {"reason": reason, "started": clock(), "ready": None}
-    bat = start_file(settings)
-    if bat is None:
-        code, _msg = server.start(settings, experts=False, popen=popen, probe=probe)
-        if code == 0:
-            _write_state(settings, {**note, "kind": "llama"})
-        return code == 0
-    log = _path(settings).parent / LOG_NAME
-    log.parent.mkdir(parents=True, exist_ok=True)
-    # One hidden console shared by everything the start file runs, in its own group and (where Windows allows it) out
-    # of the caller's job, so closing the app or the bot does not end a load that the other one is waiting for.
-    base = NO_WINDOW.get("creationflags", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    with log.open("wb") as out:
-        for flags in (base | 0x01000000, base):  # CREATE_BREAKAWAY_FROM_JOB first
-            try:
-                proc = popen(["cmd.exe", "/d", "/c", str(bat)], stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT, creationflags=flags)
-                break
-            except OSError:
-                continue
-        else:
-            return False
-    _write_state(settings, {**note, "kind": "strata", "pid": int(proc.pid)})
+    if experts is None:
+        experts = not server.missing(settings, experts=True)
+    if server.start(settings, experts=experts, popen=popen, probe=probe)[0] != 0:
+        return False
+    _write_state(settings, {"reason": reason, "started": clock(), "ready": None})
     return True
 
 
@@ -194,32 +170,22 @@ def wait_ready(settings: Any, *, timeout_s: float = READY_WAIT_S, probe: Callabl
         sleep(3.0)
 
 
-def stop(settings: Any, *, run: Callable[..., Any] = subprocess.run) -> bool:
+def stop(settings: Any, *, stop_server: Callable[[Any], tuple[int, str]] = server.stop) -> bool:
     """Unload the model this app loaded. A model started elsewhere is never touched. True when one was stopped."""
-    state = read_state(settings)
-    if not state:
+    if not read_state(settings):
         return False
-    stopped = False
-    if state.get("kind") == "llama":
-        stopped = bool(server.status(settings).get("started_here")) and server.stop(settings)[0] == 0
-    elif _is_ours(state):
-        try:
-            run(["taskkill", "/PID", str(int(state["pid"])), "/T", "/F"], capture_output=True, timeout=30, **NO_WINDOW)
-        except (OSError, subprocess.SubprocessError):
-            return False  # the note stays, so the next check tries again
-        stopped = True
+    if not running_here(settings):
+        _path(settings).unlink(missing_ok=True)
+        return False
+    if stop_server(settings)[0] != 0:
+        return False  # the note stays, so the next check tries again
     _path(settings).unlink(missing_ok=True)
-    return stopped
+    return True
 
 
 def last_used(settings: Any, state: dict[str, Any]) -> float:
-    """When the model was last busy (seconds since 1970): ready, a finished call, or a line in its log."""
+    """When the model was last busy (seconds since 1970): ready, or a finished call."""
     newest = float(state.get("ready") or state.get("started") or 0)
-    if state.get("kind") == "strata":
-        try:
-            newest = max(newest, (_path(settings).parent / LOG_NAME).stat().st_mtime)
-        except OSError:
-            pass
     try:
         conn = sqlite3.connect(f"{Path(settings.db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         try:

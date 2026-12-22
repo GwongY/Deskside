@@ -13,7 +13,7 @@ from secretary.store import repo
 from secretary.store.db import connect
 from test_email_send import _settings
 
-IDS = ["model", "gmail", "lms", "email_send", "discord", "timetable", "study_plan", "triage_labels", "notes"]
+IDS = ["model", "gmail", "school", "lms", "email_send", "discord", "timetable", "study_plan", "triage_labels", "notes"]
 NOW = datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)
 
 
@@ -28,7 +28,7 @@ def test_every_check_in_order_with_the_expected_shape(tmp_path: Path):
     res = setup_status(_settings(db, tmp_path, email_send_mode="drafts"), conn,
                        tcp_probe=lambda h, p: calls.append((h, p)) or True)
     assert [c["id"] for c in res["checks"]] == IDS
-    assert all(set(c) == {"id", "label", "state", "detail", "fix"} for c in res["checks"])
+    assert all(set(c) == {"id", "label", "state", "detail", "fix", "essential"} for c in res["checks"])
     assert all(c["state"] in ("ok", "warn", "off") for c in res["checks"])
     by = _by_id(res)
     assert by["model"]["state"] == "ok" and by["lms"]["state"] == "ok"

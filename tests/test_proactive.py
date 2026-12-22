@@ -119,9 +119,9 @@ def test_deadline_at_the_bottom_of_a_long_mail_is_found_once():
 
 def test_settings_size_chunks_from_the_context_length():
     from secretary.config import Settings
-    assert Settings(_env_file=None).chunk_tokens == 30168
+    assert Settings(_env_file=None).chunk_tokens == 13784
+    assert Settings(_env_file=None, llm_context_tokens=32768).chunk_tokens == 30168
     assert Settings(_env_file=None, llm_context_tokens=4096).chunk_tokens == 1496
-    assert Settings(_env_file=None, llm_context_tokens=16384).chunk_tokens == 13784
     assert Settings(_env_file=None, llm_context_tokens=1000).chunk_tokens == 500
 
 

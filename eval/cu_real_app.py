@@ -1,7 +1,7 @@
 """Check the agent loop through the app's own chat service `[Simulated]`: a separate headless Chromium reached over its
 debug port, the real download, the real approval step, and a browser that is not running. Local pages only.
 
-    .venv\\Scripts\\python eval/cu_real_app.py --base-url http://127.0.0.1:8091/v1 --model qwen4-35b-a3b-compact
+    .venv\\Scripts\\python eval/cu_real_app.py --base-url http://127.0.0.1:8091/v1 --model nanbeige4.3-3b-q4_k_m
 """
 from __future__ import annotations
 

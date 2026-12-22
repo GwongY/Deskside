@@ -45,7 +45,7 @@ long inputs trimmed around the answer's own strings and the untrusted delimiters
 Guard: `RunSink` refuses any data label but `simulated`, and export skips any record not marked simulated.
 
 ```powershell
-.venv\Scripts\python training\record_runs.py --out data\training_runs        # needs Strata
+.venv\Scripts\python training\record_runs.py --out data\training_runs        # needs the model
 .venv\Scripts\python training\record_runs.py --out data\training_runs --export-only --max-tokens 4096
 ```
 

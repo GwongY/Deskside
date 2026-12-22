@@ -21,7 +21,7 @@ class IntentTier(str, Enum):
 def _require_intent_in_schema(schema: dict[str, Any], _cls: type) -> None:
     """`intent` has a default (handy in Python) but must be *required* in the JSON schema.
 
-    Pydantic leaves defaulted fields out of `required`, and llama.cpp / Strata grammars then let
+    Pydantic leaves defaulted fields out of `required`, and llama.cpp grammars then let
     the model omit them; a missing discriminator makes the whole reply fail validation.
     """
     if "intent" in schema.get("properties", {}):
@@ -1073,6 +1073,24 @@ def _ex_hint(raw: str) -> tuple[str | None, str | None]:
             break
         t = new
     return (ident.group(1) if ident else None), (t[:120] or None)
+
+
+_SETUP_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:"
+    r"(?:how\s+(?:do|can|should)\s+i|help\s+me(?:\s+to)?|can\s+you\s+help\s+me(?:\s+to)?|i\s+want\s+to)\s+"
+    r"(?:set\s*(?:this|it|the\s+app|everything|the\s+ai|you)?\s*up(?:\s+(?:this|it|the\s+app|the\s+ai))?|get\s+started|start\s+using\s+(?:this|it|the\s+app)|"
+    r"(?:connect|link|add)\s+(?:my|the)\s+(?:school\s+)?(?:outlook|e-?mails?|mail|school))|"
+    r"(?:connect|link)\s+(?:my\s+|to\s+)?(?:school\s+)?(?:outlook|e-?mails?|mail|school)|"
+    r"(?:open\s+)?(?:the\s+)?set\s*-?\s*up(?:\s+guide)?|get(?:ting)?\s+started|"
+    r"(?:點樣|点样|點|怎樣|怎样|如何|怎麼|怎么)(?:開始用|开始用|設定|设定|設置|设置|安裝|安装|連接|连接|連|连).{0,14}|"
+    r"(?:連接|连接|駁|設定|设定)(?:我嘅|我的)?(?:outlook|電郵|电邮|郵箱|邮箱|學校|学校)"
+    r")\s*(?:please)?\s*[?？!.。]*\s*$", re.IGNORECASE)
+
+
+def detect_setup_request(user_text: str) -> bool:
+    """"How do I set this up?" / "connect my Outlook": the whole message, so "set up a study plan" is not one. Read by
+    code because a new user asks it before the AI exists."""
+    return bool(_SETUP_RE.match(user_text or ""))
 
 
 def detect_explain_request(user_text: str) -> ExplainDecisionIntent | None:

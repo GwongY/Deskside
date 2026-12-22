@@ -176,8 +176,8 @@ def test_dual_track_scoring_and_privacy_safe_report(tmp_path):
     assert e2e_sum["exact_p"] == 50.0 and e2e_sum["exact_r"] == 100.0
 
     result = {
-        "name": "Qwen4-35B-A3B Compact",
-        "model_id": "qwen4-35b-a3b-compact",
+        "name": "Nanbeige4.3-3B Q4_K_M",
+        "model_id": "nanbeige4.3-3b-q4_k_m",
         "api_errors": 0,
         "real": e2e_sum,
         "tracks": [raw_sum, e2e_sum],
@@ -198,7 +198,7 @@ def test_dual_track_scoring_and_privacy_safe_report(tmp_path):
         "_real_sigs": {"1": [["COMP2011", "2026-12-12", None]]},
     }
     out_md = tmp_path / "comparison.md"
-    write_markdown_report([result], {"Qwen4-35B-A3B Compact": {"Qwen4-35B-A3B Compact": 100.0}}, out_md)
+    write_markdown_report([result], {"Nanbeige4.3-3B Q4_K_M": {"Nanbeige4.3-3B Q4_K_M": 100.0}}, out_md)
     md_text = out_md.read_text(encoding="utf-8")
     assert "Raw Extraction" in md_text
     assert "End-to-End Pipeline" in md_text

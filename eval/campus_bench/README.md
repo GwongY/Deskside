@@ -20,7 +20,7 @@ spot-check about 20 rows by hand before quoting a number.
 
 ```powershell
 .venv\Scripts\python eval\campus_bench.py --rules-only           # tool calls with the code router, no model
-.venv\Scripts\python eval\campus_bench.py --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Qwen4-35B-A3B Compact (Stock)" `
+.venv\Scripts\python eval\campus_bench.py --only "Nanbeige4.3-3B Q4_K_M (Stock)" `
     --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
 ```
 

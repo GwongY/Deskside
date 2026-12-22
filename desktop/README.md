@@ -27,9 +27,21 @@ cargo tauri dev
 
 ## Installers
 
-`.github/workflows/desktop-release.yml` builds them on a `v*` tag or by hand: it runs the offline
-tests, freezes the backend with PyInstaller into `secretary-backend`, ships it via `bundle.externalBin`
-and uploads unsigned `.exe`/`.msi` (Windows) and `.dmg` (macOS) as workflow artifacts.
+One script builds the installer for the system it runs on: `scripts/build_installer.py` freezes the backend with
+PyInstaller into `secretary-backend`, then makes a setup `.exe` (Windows) or a `.dmg` (Mac). A Mac installer can only be
+built on a Mac. Use a fresh environment, so nothing extra is shipped:
+
+```powershell
+uv venv --python 3.12 build\venv
+uv pip install --python build\venv\Scripts\python.exe ".[vault,outlook]" pyinstaller
+build\venv\Scripts\python scripts\build_installer.py
+```
+
+The result is in `desktop/src-tauri/target/release/bundle/` (about 140 MB; the AI is downloaded later by the setup guide).
+`.github/workflows/desktop-release.yml` runs the offline tests and the same script on Windows and Mac, on a `v*` tag or by
+hand, and keeps the unsigned installers as workflow artifacts.
+
+The Windows setup needs no administrator rights. An update or uninstall first closes the background bot.
 
 An installed app keeps its data in the per-user app data folder (`data/`, and `.env` if you add one):
 
@@ -44,4 +56,7 @@ SmartScreen shows "Windows protected your PC": choose *More info → Run anyway*
 blocks the first open: right-click the app → *Open*, or allow it in *System Settings → Privacy &
 Security*.
 
-Not done yet: a single-instance guard (two copies would run two backends on one database), auto-update.
+Opening the app twice shows the window that is already open. Not done yet: auto-update, code signing.
+
+**Licence:** the installer contains PyMuPDF (AGPL-3.0). Anyone who gets the installer must also be able to get the app's
+source code.

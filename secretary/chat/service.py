@@ -1,6 +1,6 @@
 """Natural-language router and service executor bridging AG-UI to secretary's local stores.
 
-- The LLM gets a flat, $defs-free `FlatIntentCall` schema (grammar-safe on Strata and llama.cpp);
+- The LLM gets a flat, $defs-free `FlatIntentCall` schema (grammar-safe on llama.cpp);
   the result is validated into the strict `IntentEnvelope` in Python.
 - With no model (zero-GPU judge sandbox, offline tests) a deterministic bilingual keyword router runs.
 - T2 targets are resolved to one exact stored id BEFORE the approval token is signed, and the
@@ -131,6 +131,7 @@ from secretary.chat.intents import (
     detect_lesson_request,
     detect_discord_detail,
     detect_explain_request,
+    detect_setup_request,
     detect_forget_request,
     detect_personal_detail_statement,
     detect_browser_step_request,
@@ -183,6 +184,15 @@ _INJECTION_REPLY = (
     "so I did not act on it. If you pasted an email, I will treat it as data: ask me a question about it."
 )
 
+_SETUP_HELP = {
+    "en": ("Open Settings and press 'Open the setup guide'. It sets up the AI with one download, opens your school's "
+           "sign-in pages (you sign in yourself), then does a first check. You can skip any step."),
+    "zh-HK": ("去 Settings 撳「Open the setup guide」。佢會一次過下載好 AI、打開你學校嘅登入頁（由你自己登入），"
+              "然後做第一次檢查。每一步都可以跳過。")}
+_NO_AI_YET = {
+    "en": ("The AI is not set up on this PC yet, so I only understand simple requests such as 'What's due this week?'. "
+           "Open Settings and press 'Open the setup guide' to add it."),
+    "zh-HK": "呢部電腦未設定 AI，所以我暫時只明簡單問題，例如「今個禮拜有咩要交？」。去 Settings 撳「Open the setup guide」就可以加返。"}
 _ID_LOOKS_LIKE = "That looks like an ID number. Say 'my HKID is …' to save it, or remove it."
 _VAULT_CLOSED = "I could not open the private vault on this PC, so nothing was saved."
 _DETAILS_CHANGED = "Your details changed since the card; upload it again."
@@ -198,7 +208,7 @@ _IntentName = Literal[
 
 
 class FlatIntentCall(BaseModel):
-    """Grammar-safe flat schema (no $defs / oneOf) for Strata and llama.cpp decoders."""
+    """Grammar-safe flat schema (no $defs / oneOf) for llama.cpp decoders."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -2003,6 +2013,9 @@ class UnifiedChatService:
                 found = detector(user_text)
                 if found is not None:
                     return IntentEnvelope(parsed=found, reply_language=found.reply_language, confidence=1.0)
+            if detect_setup_request(user_text):
+                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_SETUP_HELP[lang]),
+                                      reply_language=lang, confidence=1.0)
         check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
         if check is not None:
             return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
@@ -2182,6 +2195,18 @@ class UnifiedChatService:
                 envelope = _heuristic_route(user_text)  # the model's help text is in the other language
         return envelope
 
+    def _never_set_up(self) -> bool:
+        """No model files on this PC and none ever answered here: a new user, not a model that stopped."""
+        from secretary.llm import server as model_server
+
+        if not model_server.missing(self.settings, experts=False):
+            return False
+        conn = connect(self.db_path)
+        try:
+            return conn.execute("SELECT 1 FROM run_log WHERE error IS NULL LIMIT 1").fetchone() is None
+        finally:
+            conn.close()
+
     def _model_down_help(self, envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
         """The model did not answer and the keyword router found no task: say the model stopped (and why, when its
         log shows it) instead of the general help text, so the owner knows to restart it."""
@@ -2197,6 +2222,10 @@ class UnifiedChatService:
             reason = model_server.crash_reason(self.settings)
         except Exception:  # noqa: BLE001 - the message works without a reason
             reason = None
+        if reason is None and self._never_set_up():
+            lang0: Literal["en", "zh-HK"] = "zh-HK" if zh else "en"
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang0, clarification_prompt=_NO_AI_YET[lang0]),
+                                  reply_language=lang0, confidence=envelope.confidence)
         if zh:
             msg = ("本機模型停咗" + ("（log 有錯誤）" if reason else "") + "，暫時只靠關鍵字理解你，搵唔到對應嘅工作。"
                    "去 Settings → Model 撳 Restart；或者講網址、項目編號，或「截止日期」。")

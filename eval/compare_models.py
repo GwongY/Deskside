@@ -1,10 +1,10 @@
 """Compare two local models on the same tests. Every number comes from a run of this script.
 
     python -m eval.compare_models run --tag 27b           --model <id> --ctx 4096
-    python -m eval.compare_models run --tag qwen4-compact --model qwen4-35b-a3b-compact --ctx 32768 --reasoning none
-    python -m eval.compare_models compare --base 27b --other qwen4-compact
+    python -m eval.compare_models run --tag nanbeige --model nanbeige4.3-3b-q4_k_m --ctx 16384 --reasoning none
+    python -m eval.compare_models compare --base 27b --other nanbeige
 
-`run` (needs that model loaded in Strata / local server):
+`run` (needs that model loaded in the local server):
   1. the full simulated eval (eval/runner.py) -> eval/report_<tag>.md   [Simulated]
   2. extraction on the real mail already in data/secretary.db, read-only   [Real]
      -> data/bench_<tag>.json (git-ignored). Only counts, timings and each item's
