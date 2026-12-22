@@ -178,17 +178,31 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         for k, v in list(targs.items())[:5]:
             rows.append(_field(str(k), v))
         rows.extend(extra)
-        leaves = tool in ("browse", "draft") or (
+        leaves = tool in ("browse", "draft", "open") or (
             tool == "fill_form" and str(targs.get("kind") or "") == "web"
         ) or (
             tool == "schedule" and str(targs.get("kind") or "") == "watch"
+        ) or (
+            tool in ("click", "type", "choose", "press_key", "point")
+            and str(targs.get("target") or "browser") == "browser"
         )
+        tkind = str(targs.get("target") or "browser")
         if tool == "schedule" and str(targs.get("kind") or "") == "watch":
             dest = f"Schedules read-only checks on {target or 'the site'} in Agent Chrome."
         elif tool == "fill_form" and str(targs.get("kind") or "") == "web":
             dest = f"Fills fields on {target or 'the site'} in Agent Chrome; stops before Submit."
         elif tool == "fill_form":
             dest = "Creates a new filled PDF on this PC; nothing is uploaded."
+        elif tool == "open":
+            dest = f"Opens {targs.get('url') or target or 'the site'} in Agent Chrome."
+        elif tool in ("click", "type", "choose", "press_key", "point"):
+            if tkind == "desktop":
+                dest = (
+                    f"Stays on this PC: runs {tool} in {target or 'the allowed desktop app'} "
+                    "in the background (or brings it to the front if approved)."
+                )
+            else:
+                dest = f"Your Agent Chrome runs this one {tool} step on {target or 'the site'}."
         elif tool == "browse":
             dest = f"Runs one step on {target or 'the site'} in Agent Chrome."
         elif tool == "draft":

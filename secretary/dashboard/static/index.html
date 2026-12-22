@@ -1974,17 +1974,43 @@ var RENDER = {
   },
   render_plan_progress: function (d) {
     var steps = Array.isArray(d && d.steps) ? d.steps : [];
-    var label = 'Plan progress' + (d && d.status ? ' · ' + cap(String(d.status).replace(/_/g, ' ')) : '');
-    var c = card(label);
+    var parts = ['Plan progress'];
+    if (d && d.mode && d.mode !== 'live') parts.push(cap(String(d.mode).replace(/_/g, ' ')));
+    if (d && d.status) parts.push(cap(String(d.status).replace(/_/g, ' ')));
+    var c = card(parts.join(' · '));
     if (!steps.length) {
       c.appendChild(el('div', 'muted small', 'No tool steps ran.'));
     } else {
       list(c, steps, function (s) {
         var row = item('Step ' + (s.step || '') + ': ' + (s.tool || ''), '', s.observation || '');
-        var cls = s.status === 'ok' ? 'ok' : (s.status === 'blocked' || s.status === 'error' ? 'danger' : 'quiet');
-        row.replaceChild(el('span', 'tag ' + cls, s.status || ''), row.children[1]);
+        var st = String(s.status || '');
+        var cls = st === 'ok' ? 'ok'
+          : (st === 'blocked' || st === 'error' || st === 'stopped_uncertain') ? 'danger'
+          : (st === 'uncertain' || st === 'stale' || st === 'not_checked' || st === 'paused_user_input') ? 'notice'
+          : 'quiet';
+        row.replaceChild(el('span', 'tag ' + cls, st.replace(/_/g, ' ')), row.children[1]);
         return row;
       });
+    }
+    if (d && Array.isArray(d.evidence_checks) && d.evidence_checks.length) {
+      var evWrap = el('div', 'small');
+      evWrap.appendChild(el('div', 'muted', 'Evidence checks:'));
+      d.evidence_checks.forEach(function (ch) {
+        var tagTxt = ch.verified ? 'Verified' : 'Not checked';
+        var line = el('div', '', '');
+        line.appendChild(el('span', 'tag ' + (ch.verified ? 'ok' : 'notice'), tagTxt));
+        line.appendChild(document.createTextNode(' ' + String(ch.requirement || '') + (ch.step ? ' (step ' + ch.step + ')' : '')));
+        evWrap.appendChild(line);
+      });
+      c.appendChild(evWrap);
+    }
+    if (d && Array.isArray(d.guide_steps) && d.guide_steps.length) {
+      var gWrap = el('div', 'small');
+      gWrap.appendChild(el('div', 'muted', 'Your steps:'));
+      d.guide_steps.forEach(function (g) {
+        gWrap.appendChild(el('div', '', String(g.instruction || g.summary || '')));
+      });
+      c.appendChild(gWrap);
     }
     if (d && Array.isArray(d.sources) && d.sources.length) {
       c.appendChild(el('div', 'muted small', 'Sources: ' + d.sources.join(', ')));
@@ -2154,6 +2180,26 @@ function modelNote() {  // once per offline spell: say plainly that answers use 
     add(n);
   }).catch(function () {});
 }
+var activeRunId = null, lastEscMs = 0;
+function stopActiveRun(runId, label) {
+  if (!runId) return;
+  fetch('/api/agent-loop/stop', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({run_id: runId})
+  }).catch(function () {});
+  if (label) add(el('div', 'msg-bot notice-note seq', label));
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Escape' || !activeRunId) return;
+  var now = Date.now();
+  if (now - lastEscMs <= 600) {
+    var rid = activeRunId;
+    lastEscMs = 0;
+    stopActiveRun(rid, 'Stopped (Esc \u00d7 2).');
+  } else {
+    lastEscMs = now;
+  }
+});
 function typingEl() { var t = el('div', 'typing seq'); t.setAttribute('aria-label', 'Working'); for (var i = 0; i < 3; i++) t.appendChild(el('i')); return t; }
 function ask(text) {
   text = (text || '').trim(); if (!text) return;
@@ -2163,16 +2209,14 @@ function ask(text) {
   var thinking = add(typingEl());
   S.chatBusy = true; updateEnergy();
   var runId = 'run_' + Math.random().toString(36).slice(2, 10);
+  activeRunId = runId;
   var liveWrap = el('div', 'msg-bot seq');
   var liveSteps = el('div', '');
   var stopBtn = btn('Stop', 'small');
   stopBtn.onclick = function () {
     stopBtn.disabled = true;
     stopBtn.textContent = 'Stopping…';
-    fetch('/api/agent-loop/stop', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({run_id: runId})
-    }).catch(function () {});
+    stopActiveRun(runId, '');
   };
   liveWrap.appendChild(liveSteps);
   liveWrap.appendChild(stopBtn);
@@ -2208,7 +2252,7 @@ function ask(text) {
     return pump();
   }).catch(function (e) {
     thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
-  }).then(function () { if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
+  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
 log.addEventListener('click', function (e) { var c = e.target.closest('.chip[data-ask]'); if (c) ask(c.dataset.ask); });

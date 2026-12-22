@@ -215,6 +215,14 @@ class Spec:
             if not steps or unknown or any(i > 7 for i in steps.values()):
                 raise SettingEditError("Steps can be extract, triage and eligibility, with adapter numbers 0 to 7.")
             return ",".join(f"{k}:{v}" for k, v in steps.items())
+        if self.kind == "desktop_apps":
+            from secretary.collectors.desktop.policy import parse_allowed_apps
+
+            try:
+                apps = parse_allowed_apps(raw)
+            except ValueError as exc:
+                raise SettingEditError(str(exc)) from None
+            return ",".join(apps) if apps else "off"
         raise SettingEditError("That setting cannot be changed by chat.")
 
     def show(self, value: Any) -> str:
@@ -229,6 +237,14 @@ class Spec:
 
 def _bool_off(old: Any, new: Any) -> bool:
     return bool(old) and not bool(new)
+
+
+def _desktop_apps_loosens(old: Any, new: Any) -> bool:
+    def _to_set(val: Any) -> set[str]:
+        parts = [p.strip().lower() for p in str(val or "").split(",") if p.strip()]
+        return {p for p in parts if p not in ("off", "none")}
+
+    return bool(_to_set(new) - _to_set(old))
 
 
 def _bool_on(old: Any, new: Any) -> bool:
@@ -351,6 +367,25 @@ SPECS: tuple[Spec, ...] = (
          ("outlook account", "outlook send account", "send account", "sending account"), safety=True,
          loosens=lambda o, n: o != n, private_value=False,
          warn="Approved emails will go out from this Outlook account."),
+    # --- computer use (docs/AGENT_LOOP_DESIGN.md §9) ---
+    Spec("computer_use_enabled", "step-by-step computer use", "bool", "override",
+         ("computer use", "step tools", "computer_use_enabled"), safety=True, loosens=_bool_on,
+         warn="With this on, the planner can use look, click, type and scroll tools in Agent Chrome. "
+              "Every changing step still asks for approval and T3 stays blocked."),
+    Spec("computer_use_mode", "computer use mode", "choice", "override",
+         ("computer use mode", "cu mode", "dry run mode", "guide mode", "computer_use_mode"),
+         choices=("live", "dry_run", "guide"), safety=True,
+         loosens=lambda o, n: o != "live" and n == "live",
+         warn="Live mode performs approved steps; dry_run and guide modes never click or type."),
+    Spec("desktop_control_enabled", "desktop app control", "bool", "override",
+         ("desktop control", "desktop apps", "desktop_control_enabled"), safety=True, loosens=_bool_on,
+         warn="With this on, the assistant may read or act (in the background, through approval cards) "
+              "in the allowed Windows apps only."),
+    Spec("desktop_allowed_apps", "allowed desktop apps", "desktop_apps", "override",
+         ("allowed desktop apps", "desktop allowed apps", "desktop_allowed_apps"), safety=True,
+         loosens=_desktop_apps_loosens,
+         warn="Only explorer (notes folder), outlook (read-only), pdf and word are allowed. "
+              "Settings, terminals, registry and installers stay blocked."),
     # --- study planner ---
     Spec("study_window_start", "study window start", "clock", "study", ("study start", "study window start")),
     Spec("study_window_end", "study window end", "clock", "study", ("study end", "study window end")),
@@ -625,6 +660,8 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Discord", ("discord_detail", "notes_in_discord")),
            ("Protections", ("offline_mode", "egress_enforce", "account_vaults", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
                             "outlook_send_account")),
+           ("Computer use", ("computer_use_enabled", "computer_use_mode", "desktop_control_enabled",
+                             "desktop_allowed_apps")),
            ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
                               "study_skip_holidays")))

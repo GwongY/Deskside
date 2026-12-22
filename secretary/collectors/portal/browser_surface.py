@@ -412,6 +412,20 @@ class PlaywrightBrowserSurface:
 
         self._guarded(approved, _do)
 
+    def fill_at(self, x: int, y: int, text: str, *, approved: bool = False) -> None:
+        """Click an input at (x, y) and type text without pressing Enter. The write guard stays shut."""
+        ctrl = self.element_at(x, y)
+        if ctrl is None or ctrl.kind != "input":
+            raise LookupError("no text box at that point")
+        self._assert_allowed_tier(ctrl, approved=approved)
+        px, py = self.to_pixels(x, y)
+
+        def _do() -> None:
+            self._page.mouse.click(px, py)
+            self._page.keyboard.type(text[:500])
+
+        self._guarded(False, _do)
+
     def click(self, ctrl: InteractiveControl, *, approved: bool = False) -> None:
         self._assert_allowed_tier(ctrl, approved=approved)
         if ctrl.block_reason == SSO_REASON and (approved or (ctrl.tier == "T0" and self._sso_auto)):
@@ -483,6 +497,56 @@ class PlaywrightBrowserSurface:
             raise ValueError("option not in dropdown list")
         loc = self._locate(ctrl)
         self._guarded(False, lambda: loc.select_option(label=value, timeout=self._timeout_ms))
+
+    def press_key(self, key: str, *, approved: bool = False, in_form: bool = False) -> None:
+        """Press one keyboard key or chord after checking its safety tier (T3 blocked, T2 needs approval)."""
+        from secretary.collectors.desktop.policy import classify_shortcut
+
+        tier, reason = classify_shortcut(key, in_form=in_form)
+        if tier == "T3":
+            raise ActionRefused(reason)
+        if tier == "T2" and not approved:
+            raise ActionRefused(reason)
+        self._guarded(approved, lambda: self._page.keyboard.press(key))
+
+    def screenshot(self) -> bytes:
+        """Capture a PNG screenshot of the current allowed page (stays on this PC)."""
+        self._assert_host(str(getattr(self._page, "url", "") or ""))
+        return self._page.screenshot(type="png")
+
+    def switch_tab(self, direction: str = "next") -> PageObservation | None:
+        """Switch strictly between tabs whose URLs are on this surface's allowed hosts."""
+        ctx = getattr(self._page, "context", None)
+        pages = list(getattr(ctx, "pages", None) or []) if ctx is not None else []
+        allowed_pages = [p for p in pages if is_site_url_allowed(str(getattr(p, "url", "") or ""), self._allowed)]
+        if len(allowed_pages) <= 1:
+            return None
+        try:
+            idx = allowed_pages.index(self._page)
+        except ValueError:
+            idx = 0
+        step = -1 if direction in ("prev", "previous") else 1
+        target_page = allowed_pages[(idx + step) % len(allowed_pages)]
+        if target_page is self._page:
+            return None
+        self._page = target_page
+        if not hasattr(self, "_guarded_page_ids"):
+            self._guarded_page_ids: set[int] = set()
+        if id(target_page) not in self._guarded_page_ids:
+            route = getattr(target_page, "route", None)
+            if route is not None:
+                route("**/*", self._guard)
+            on = getattr(target_page, "on", None)
+            if on is not None:
+                on("popup", self._close_popup)
+            self._guarded_page_ids.add(id(target_page))
+        bring = getattr(target_page, "bring_to_front", None)
+        if callable(bring):
+            try:
+                bring()
+            except Exception:  # noqa: BLE001
+                pass
+        return self.observe()
 
     def scroll(self, direction: str) -> None:
         delta = -_SCROLL_PX if direction == "up" else _SCROLL_PX

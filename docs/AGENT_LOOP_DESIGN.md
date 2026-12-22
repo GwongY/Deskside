@@ -175,7 +175,9 @@ come after these and have their own order in §9.
 ## 9. Closer to true computer use (Bosco, 22 Dec)
 
 Bosco's aim: with Nanbeige's stronger tool use, the agent should work more like a person at the PC: look, click,
-type and move between apps, not only call one big tool. Design only; nothing here is built yet.
+type and move between apps, not only call one big tool. **Status (22 Dec):** Steps A–E are built and verified offline
+`[Simulated]` (`secretary/agent_loop/`, `secretary/collectors/desktop/`, `eval/computer_use.py`); live Windows UIA /
+Agent Chrome / Fara checks and Step F (optional training) remain gated on live PC runs of Steps B and C.
 
 **Where it stands (1466fd8 plus the gap fixes):** `browse` is one call. Inside it, the DOM agent and Fara pick the
 clicks, so the planner never sees the controls and can't plan the clicks itself. It works in Agent Chrome only, and

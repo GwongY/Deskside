@@ -463,6 +463,22 @@ def create_dashboard_app(
         stopped = chat_service.cancel_run(run_id)
         return {"ok": True, "stopped": stopped}
 
+    @app.post("/api/agent-loop/pause", dependencies=[Depends(guard_action)])
+    def api_agent_loop_pause(body: dict[str, Any]) -> dict[str, Any]:
+        run_id = str((body or {}).get("run_id") or "").strip()
+        if not run_id:
+            return {"ok": False, "paused": False}
+        paused = chat_service.pause_run(run_id)
+        return {"ok": True, "paused": paused}
+
+    @app.post("/api/agent-loop/resume", dependencies=[Depends(guard_action)])
+    def api_agent_loop_resume(body: dict[str, Any]) -> dict[str, Any]:
+        run_id = str((body or {}).get("run_id") or "").strip()
+        if not run_id:
+            return {"ok": False, "resumed": False}
+        resumed = chat_service.resume_run(run_id)
+        return {"ok": True, "resumed": resumed}
+
     # ---------------- pages & health ----------------
     @app.get("/health")
     def health() -> dict[str, str]:
