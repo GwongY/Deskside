@@ -403,3 +403,27 @@ def test_links_with_the_same_words_say_which_story_or_row_they_belong_to():
     assert '[2] (link, T0) Read more (at "Exchange talk")' in out
     assert '[4] (link, T0) View (at "Lab 2")' in out
     assert out.endswith("Help")
+
+
+def test_a_question_is_pointed_to_the_best_fitting_pages():
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.runner import _likely_pages
+
+    s = ComputerUseSession()
+    s.note_page(_page("home", *[_link(x, i) for i, x in enumerate(("Syllabus", "Files", "Announcements", "Fees"), 1)],
+                      _link("Exam booking", 9, tier="T2")))
+    names = [x.split(":")[0] for x in _likely_pages("which room is my exam in", s)]
+    assert names == ["Announcements", "Syllabus"]  # best fit first; nothing that changes something
+    s.opened_urls.add("https://canvas.polyu.edu.hk/Announcements")
+    assert [x.split(":")[0] for x in _likely_pages("which room is my exam in", s)] == ["Syllabus"]
+    assert _likely_pages("book a room for my exam", s) == []  # not a question
+
+
+def test_a_reason_inside_the_args_does_not_cost_a_turn():
+    from pydantic import ValidationError
+
+    from secretary.agent_loop.schemas import PlannerCall, validate_planner_call
+
+    assert validate_planner_call(PlannerCall(tool="back", args={"reason": "go home"}))[0] == "back"
+    with pytest.raises(ValidationError):
+        validate_planner_call(PlannerCall(tool="back", args={"approved": True}))

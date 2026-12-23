@@ -195,6 +195,7 @@ def main() -> None:
     ap.add_argument("--tasks", default=str(cu.CU_NEW_TASKS_PATH))
     ap.add_argument("--runs", type=int, default=1)
     a = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     with real_surfaces() as make:
         for n in range(1, a.runs + 1):
             s = cu.run_computer_use_benchmark("loop", tasks_path=Path(a.tasks), base_url=a.base_url, model=a.model,

@@ -35,6 +35,7 @@ from secretary.collectors.portal.extract_data import (
 )
 from secretary.llm.client import model_unreachable
 from secretary.safety.allowlist import is_site_url_allowed
+from secretary.safety.untrusted import detect_injection
 
 BROWSER_ONLY = frozenset({"open", "look", "click", "type", "choose", "scroll", "back", "point", "finish"})
 MAX_STEPS = 20
@@ -228,6 +229,25 @@ def _block_reason(res: Any, box: SiteController) -> str:
     return entry.observation if entry is not None else "T3 action forbidden"
 
 
+_MORE_ASKED = re.compile(r"\b(?:and|then|after|also)\b|[,;?\uff0c\uff1b\uff1f]|\u7136\u5f8c|\u540c\u57cb|\u4e26|\u518d", re.I)
+_MORE_STEPS = re.compile(r"\b(?:next|continue|confirm|proceed|step)\b|\u4e0b\u4e00\u6b65|\u7e7c\u7e8c|\u78ba\u8a8d", re.I)
+
+
+def _nothing_left(goal: str, approved: tuple[ApprovalRequest, ...], obs: PageObservation) -> bool:
+    """The approved button was the end of it: one thing was asked, a button (not a link) was pressed, and the page it
+    led to has nothing to press or fill in and names no further step. In doubt the loop goes on as usual."""
+    last = approved[-1]
+    return (last.action_kind == "click" and last.control_kind != "link" and not _MORE_ASKED.search(goal)
+            and all(c.kind == "link" and c.tier == "T0" for c in obs.controls)
+            and not _MORE_STEPS.search(" ".join([obs.text, *(c.label for c in obs.controls)]))
+            and bool(obs.text.strip()) and not detect_injection(obs.text))
+
+
+def _pressed(approved: tuple[ApprovalRequest, ...], page_text: str) -> str:
+    return f"Done with your OK: {'; '.join(step_words(a) for a in approved)}." + (
+        f" Right after that the page showed: {page_text[:200]}" if page_text else "")
+
+
 def run_site_goal(goal: str, *, surface: Any, allowed_hosts: tuple[str, ...], ctx: ToolContext,
                   max_steps: int = MAX_STEPS, approved: tuple[ApprovalRequest, ...] = ()) -> GoalRunResult:
     """Run `goal` on the open tab until it is answered, needs the owner, or runs out of steps.
@@ -235,6 +255,15 @@ def run_site_goal(goal: str, *, surface: Any, allowed_hosts: tuple[str, ...], ct
     `approved` are the steps of this request the owner already approved and that were pressed, oldest first."""
     box = SiteController(surface, allowed_hosts=tuple(allowed_hosts), goal=goal)
     ctx.browser_steps, ctx.desktop_surface, ctx.allowed_tools = box, None, BROWSER_ONLY
+    if approved:
+        try:
+            obs = box.look()
+        except Exception:  # noqa: BLE001 - the loop below looks again and reports what is wrong
+            obs = None
+        if obs is not None and _nothing_left(goal, approved, obs):
+            # Only what was pressed and what the page says: no claim beyond that, so there is nothing to prove.
+            return GoalRunResult(status="done", goal=goal, answer=_pressed(approved, box.first_text),
+                                 extracted=box.extracted, reason="pressed")
     keyword = _KeywordPlanner(goal, ctx)
     model = _default_planner(ctx) if ctx.llm is not None else None
 
@@ -283,6 +312,5 @@ def run_site_goal(goal: str, *, surface: Any, allowed_hosts: tuple[str, ...], ct
     if approved and not out.answer and out.status in ("unverified", "stuck", "max_steps", "error"):
         # The press went through. "Did not finish" would hide that, and the owner might do it a second time.
         out.status = "unverified"
-        out.answer = f"Done with your OK: {'; '.join(step_words(a) for a in approved)}." + (
-            f" Right after that the page showed: {box.first_text[:200]}" if box.first_text else "")
+        out.answer = _pressed(approved, box.first_text)
     return out

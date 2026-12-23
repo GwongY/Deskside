@@ -416,7 +416,10 @@ def validate_planner_call(call: PlannerCall) -> tuple[str, BaseModel]:
     schema = TOOL_SCHEMAS.get(tool)
     if schema is None:
         raise UnknownToolError(f"unknown tool: {tool!r}")
-    return tool, schema.model_validate(call.args)
+    args = call.args
+    if "reason" in args and "reason" not in schema.model_fields:  # it belongs beside the args, and changes nothing
+        args = {k: v for k, v in args.items() if k != "reason"}
+    return tool, schema.model_validate(args)
 
 
 def tools_prompt_block(computer_use: bool = False) -> str:

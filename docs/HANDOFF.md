@@ -14,7 +14,7 @@ holds the current state and the open work only. For what exists and how it works
 ## Current state
 
 Everything in `README.md` is built and on `main`, plus the 22 and 23 Dec work below (branch `feat/reliable-computer-use-background`). The full
-offline suite passes (2327 passed, 23 Dec). The only model: Nanbeige4.3-3B
+offline suite passes (2335 passed, 23 Dec). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
 **23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
@@ -23,13 +23,20 @@ lists what is not checked: no real download has been run yet).
 **23 Dec, installers:** `scripts/build_installer.py` builds the Windows setup (139 MB, built here). The built app was opened
 from the build folder: first start, guide, privacy self-test, browser link, one window only, clean quit. The
 *Build Desktop Installers* workflow on GitHub passes the tests on Windows and Linux and builds both the Windows .exe and
-the Mac .dmg (Apple chip). Nobody has opened the .dmg on a real Mac yet.
+the Mac .dmg (Apple chip); it also starts the frozen backend on both, reads its page and runs the privacy
+self-test. Nobody has opened the .dmg on a real Mac yet.
 
 **23 Dec, one browsing engine:** school-site requests, site watches and the work after an approved step now run on the
 agent loop (`agent_loop/site_goal.py`). The older loop (`collectors/portal/agent_loop.py`, `run_hybrid_goal`) is deleted.
 On the same six made-up tasks with the real model the old one passed 3 and the new one 6, one run each (`eval/cu_school_site.py`,
 `[Simulated]`). Found on the way and fixed: "back" waited 15 s and reported an error in a normal Chrome; a filled box was
 reported as "no change"; after an approved step the agent could ask for the same step again.
+
+**23 Dec, faster answers:** a question now names the likely pages seen so far with every page result, and an approved
+button that leaves nothing to press is answered by code. The exam-room question took 50 to 147 s and now takes 17 to 24 s
+(six runs), the room booking 114 s and now 16 and 20 s. After the first change: `cu_school_site` 6 of 6, `cu_real_app` 4 of 4,
+`cu_real_browser` 12 of 12, one run each; the booking was run again after the second. All `[Simulated]`, on Bosco's
+graphics card: a laptop will be slower.
 
 **23 Dec, what still needs training:** measured again after the computer-use fixes (`docs/TRAINING_EXPERTS.md`). Computer
 use does not need training. The trained triage add-on is worse than plain Nanbeige on real mail (8 against 11 of 13

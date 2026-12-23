@@ -578,7 +578,7 @@ docker run -p 8000:8000 campus-secretary-sandbox      # then open http://127.0.0
 `desktop/` is a Tauri v2 shell that starts the workspace on `127.0.0.1` and shows it in a window,
 with a tray / menu-bar icon (closing the window hides it; Quit stops the backend). See
 `desktop/README.md` to run it from the repo. `.github/workflows/desktop-release.yml` builds unsigned
-installers on a `v*` tag.
+installers on a `v*` tag or when started by hand.
 
 ## Simulated vs real data
 

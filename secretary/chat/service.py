@@ -1137,6 +1137,8 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
         head = f"已完成（{steps_n} 步）。" if zh else f"Done ({steps_n} steps)."
         if "read_finished" in (res.reason or ""):
             head = "讀完咗頁面資料。" if zh else "I read the page data."
+        if res.reason == "pressed":  # the answer itself says what was pressed and what the page then showed
+            head = ""
         return "\n".join(x for x in (head, found, note) if x)
     if res.status == "unverified":
         head = (f"我搵到答案，但證明唔到，請自己核對（{steps_n} 步）。" if zh else

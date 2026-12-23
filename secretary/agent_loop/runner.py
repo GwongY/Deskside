@@ -398,6 +398,9 @@ _RELATED_PLACES = (  # words in the request -> pages where such an answer usuall
 )
 
 
+_PAGE_TOOLS = ("open", "look", "click", "back")
+
+
 def _is_question(request: str) -> bool:
     """The owner asked to be told something, not to have something done."""
     return bool(_ASKS_RE.search(request or ""))
@@ -420,6 +423,21 @@ def _places_not_opened(answer: str, request: str, session: ComputerUseSession, *
     likely = [x for x in left if x not in first and any(q.search(request) and p.search(x[0]) for q, p in _RELATED_PLACES)]
     usual = [x for x in left if x not in first + likely and _USUAL_PLACES_RE.search(x[0])] if not again else []
     return [f"{label}: {url[:300]}" for label, url in (first + likely + usual)[:3]]
+
+
+def _likely_pages(request: str, session: ComputerUseSession) -> list[str]:
+    """For a question: links seen but not opened whose names fit it, best fit first, three at most."""
+    if not _is_question(request):
+        return []
+    found: list[tuple[int, str]] = []
+    for label, url in session.unopened_links():
+        name = " ".join(label.split())[:60]
+        for asks, page in _RELATED_PLACES:
+            hit = page.search(name) if asks.search(request) else None
+            if hit is not None:
+                found.append((page.pattern.find(hit.group(0).lower()), f"{name}: {url[:300]}"))
+                break
+    return [x for _, x in sorted(found, key=lambda f: f[0])[:3]]
 
 
 def _link_meant(reason: str, args: Any, session: ComputerUseSession) -> str | None:
@@ -1131,6 +1149,11 @@ def _run_loop(
                          and state.session.last_desktop_obs is None and ctx.browser_steps is not None)
                      else "use what is already on the page (visible fields and dropdown options), do the parts you can, "
                           "and ask_user only for what is still missing.")
+        elif state.computer_use and tool_name in _PAGE_TOOLS and getattr(valid_args, "target", "browser") == "browser":
+            likely = _likely_pages(state.owner_request, state.session)
+            if likely:
+                hint = ("\n\nIf the page above does not answer the owner yet, such an answer is usually on one of these "
+                        "(use open with the address):\n" + wrap_untrusted("\n".join(likely), source="page:links"))
         state.messages.append({
             "role": "user",
             "content": f"Step {step_num} result ({tool_name}, {status_lbl}):\n{cleaned.wrapped}\n\n"

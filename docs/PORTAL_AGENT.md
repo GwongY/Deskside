@@ -21,7 +21,8 @@ How the limits are enforced:
   and the element are checked again; a changed page is not pressed. Each card runs once and lasts 15 minutes.
 - **Same tab.** The tab stays open at the paused step. After you approve, the agent does that one step and
   carries on (12 more steps or 75 seconds at most). A step you approved is never offered a second time for the same
-  request, and the reply says what was pressed and what the page showed right after. Say "continue browser step" to see the next card if it pauses again.
+  request, and the reply says what was pressed and what the page showed right after; when one thing was
+  asked and nothing is left to press there, that reply comes at once, without the model. Say "continue browser step" to see the next card if it pauses again.
 - **Reading.** Main page, same-site frames and the accessibility tree (controls inside shadow DOM, chart and
   image names), after the page stops loading (3 s at most). Repeated buttons are told apart by their copy
   number, so the second "View" is the second "View".

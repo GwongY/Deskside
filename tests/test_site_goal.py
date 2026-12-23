@@ -282,6 +282,23 @@ def test_after_an_approved_step_it_is_never_offered_again(ctx):
     assert again.answer.startswith("Done with your OK: Press 'Export Transcript'. Right after that the page showed: Welcome")
 
 
+@pytest.mark.parametrize(("goal", "after", "ends"), [
+    ("export my transcript", "<p>Done. We emailed it to you.</p>", True),
+    ("export my transcript", '<p>Done.</p><a href="/home">Home</a>', True),
+    ("export my transcript and tell me my GPA", "<p>Done.</p>", False),  # more was asked
+    ("export my transcript", "<p>Pick a format</p><button>PDF</button>", False),  # something is left to press
+    ("export my transcript", '<p>Almost there</p><a href="/2">Continue</a>', False),
+    ("export my transcript", "<p>Step 1 of 2 saved</p>", False),
+])
+def test_when_nothing_is_left_after_the_approved_press_code_answers_at_once(ctx, goal, after, ends):
+    first = run(ctx, Surface({HOME: HOME_HTML}), goal, ("click", {"label": "Export Transcript"})).approval_request
+    res = run(ctx, Surface({HOME: after}), goal, DONE, approved=(first,))
+    assert (res.reason == "pressed") is ends and (ctx.llm.seen == []) is ends
+    if ends:  # it claims only the press and what the page then said
+        assert res.status == "done"
+        assert res.answer.startswith("Done with your OK: Press 'Export Transcript'. Right after that the page showed: Done.")
+
+
 def test_a_filled_box_is_not_called_unchanged(ctx):
     surf = Surface({HOME: HOME_HTML})
     res = run(ctx, surf, "pick semester 2", ("choose", {"label": "Semester", "option": "Sem 2"}), DONE)

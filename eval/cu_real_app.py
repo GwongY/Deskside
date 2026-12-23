@@ -116,6 +116,7 @@ def main() -> None:
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--model", required=True)
     a = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     from secretary.llm.client import LLMClient
 
     llm = LLMClient(base_url=a.base_url, model=a.model, reasoning_effort="none")
