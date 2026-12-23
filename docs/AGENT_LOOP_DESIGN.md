@@ -46,8 +46,8 @@ repeat up to 12 steps or 5 minutes:
 | --- | --- | --- | --- |
 | `search` | Mail, course pages, notes, opportunities | T0 | Yes (`search_memory`, `ask_notes`) |
 | `browse` | Read or act on one of the owner's sites | T0 to read; a card for any change | Yes (hybrid browser agent) |
-| `download` | Save files from a site into the notes folder, by subject and week | T1 | No |
-| `read` | Read a file or a photo and answer a question about it | T0 | Files yes; photos no (needs a text-reading model) |
+| `download` | Save files from a site into the notes folder, by subject and week | T1 | Yes since PR #26, given the file's link (offline tests only) |
+| `read` | Read a file or a photo and answer a question about it | T0 | Files yes; photos only with a local OCR server set in `.env` (no Settings row yet) |
 | `fill_form` | Fill a PDF or web form from saved details, stop before Submit | T2 | PDF yes; web no |
 | `schedule` | Add a reminder or a read-only watch | T1 / T2 | Yes on PR #25 |
 | `remember` | Save a fact or preference the owner stated | T1 | Partly (lessons, profile) |
