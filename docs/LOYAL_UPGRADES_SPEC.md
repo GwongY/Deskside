@@ -2,6 +2,8 @@
 
 19 Dec 2026 · copy of the Claude Doc at https://claude.ai/artifact/8juDLRrEmUUt8XDov8GuYp (the doc is the editable version)
 
+Unfinished work from every section of this spec, and from the later specs, is tracked in `docs/BACKLOG.md` (23 Dec).
+
 ## 1. Overview
 
 This spec adds 12 upgrades to `GwongY/campus-secretary-agent` and trains one model: Nanbeige 4.3 3B with three campus LoRA experts. Everything is ordered so the deck and the 3-minute demo, due by email on 3 Jan 2027 at 23:59 HKT, get what they need first.
@@ -42,7 +44,7 @@ Checked against `main` at commit `408da16` (17 Dec) and draft PR #12. Ten of the
 | 8 | Outside checks | 340-case red-team `[Simulated]` (`eval/redteam_300.py`), 12 portal injection runs, hosted judge sandbox | Deck slide and a rerun by a second person |
 | 9 | Model tiers | `eval/compare_multi.py`, `eval/models.json` (Qwen4 35B-A3B, Nanbeige) | Pack of Pups and Loyal 6GB entries, strict-format test |
 | 10 | Lecture audio | Notes passage index with citations (`pipeline/notes_answer.py`) | Audio transcription into the notes index |
-| 11 | Dexter-1 mouse mode | Spec only: `docs/PORTAL_READER_SPEC.md` 5.5, phase 6 not started | Build per that spec; no fine-tune (section 5) |
+| 11 | Dexter-1 mouse mode | Replaced 22 Dec by the app's own computer use with Fara to point (PR #26, #27); not built | None (see `docs/BACKLOG.md` section 7) |
 | 12 | Campus test set | `eval/real_gold.jsonl` (30 real mails, 13 deadlines, git-ignored), `eval/label_real_ui.py` | Grow to 40 to 50, public simulated twin, tool-call tests |
 | 13 | LoRA experts | 5,085 SFT, 5,352 GRPO and 267 holdout records (all simulated, on the PC), `training/verifier.py`, LLaMA-Factory configs for a 9B model, run recorder in PR #12 | Nanbeige configs, per-expert data, adapter router |
 
@@ -166,6 +168,8 @@ Bark 3.0 is out. Its page says CC-BY 4.0 but its Hugging Face card says CC-BY-NC
 - Test on a 5-minute Cantonese and English recording before saying it works for lectures. Optional item; cut if short of time.
 
 ### C3. Dexter-1 mouse mode (item 11)
+
+**Replaced 22 Dec:** not built. The app's own computer use with Fara to point does this job (docs/AGENT_LOOP_DESIGN.md §9, PR #27).
 
 Build `docs/PORTAL_READER_SPEC.md` section 5.5 as written (phase 6), after the live portal check (phase 7) works.
 
