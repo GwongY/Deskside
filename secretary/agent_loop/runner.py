@@ -23,11 +23,13 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from secretary.agent_loop.assessor import (
+    PAGES_NOT_REPORTED,
     assess_completion,
     changes_never_made,
     has_missing_summary_below,
     is_cut_off,
     only_says_it_checked,
+    with_opened_pages,
 )
 from secretary.agent_loop.browser_steps import (
     ComputerUseSession,
@@ -54,9 +56,11 @@ from secretary.agent_loop.schemas import (
     tools_prompt_block,
     validate_planner_call,
 )
+from secretary.agent_loop.facts import NOT_SEEN, WRONG_TODAY, right_today
+from secretary.agent_loop.repeats import asks_about_repeats, asks_if_they_agree, compare_repeats, with_comparison
 from secretary.agent_loop.owner_only import owner_only_request
 from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
-from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _read_vault_values, execute_tool
+from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _read_vault_values, execute_tool, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
 from secretary.collectors.desktop.policy import DesktopRefusedError
@@ -571,6 +575,7 @@ _STOP_NOW = ("No more steps can be run. Call finish now. Answer the owner from t
              "answers the owner, say so.")
 _NOT_CONFIRMED = "I could not confirm all of this. Check the page or message before you rely on it."
 _LAST_ANSWER_S = 40.0  # kept free at the end of a chat task for that answer
+_RETRY_UNTIL = 0.6  # past this part of a chat task's time, a reply is not sent back only because its evidence was judged weak
 
 
 _OFF_HOST_REASON_RE = re.compile(
@@ -634,7 +639,13 @@ def _deterministic_findings_summary(ledger: TaskLedger) -> str:
     return "\n\n".join(parts)
 
 
-def _rewrite_missing_summary(answer: str, ledger: TaskLedger) -> str:
+def _found_for(owner_request: str, ledger: TaskLedger) -> str:
+    """What code can say by itself: for "do they agree?" the items compared by date, otherwise what the steps showed."""
+    compared = compare_repeats(ledger) if asks_if_they_agree(owner_request) else ""
+    return compared or _deterministic_findings_summary(ledger)
+
+
+def _rewrite_missing_summary(answer: str, ledger: TaskLedger, owner_request: str = "") -> str:
     """Replace or fill in a reply that claims findings are summarized/shown below without including them, and take out
     a sentence that says something was added, saved or sent when no step did that."""
     for untrue in changes_never_made(answer, ledger):
@@ -643,13 +654,38 @@ def _rewrite_missing_summary(answer: str, ledger: TaskLedger) -> str:
         ends = [m.end() for m in re.finditer(r"[.!?\u3002](?=\s|\*|$)|\n", answer)]
         answer = answer[:ends[-1]].rstrip() if ends else ""
     if not answer:
-        return _deterministic_findings_summary(ledger) or "Nothing was changed."
+        return _found_for(owner_request, ledger) or "Nothing was changed."
     if not (has_missing_summary_below(answer) or only_says_it_checked(answer, ledger)):
         return answer
+    if asks_if_they_agree(owner_request) and (compared := compare_repeats(ledger)):
+        return compared  # a verdict that names no item ("two agree, two do not") is not kept: nothing shows it
     fallback = _deterministic_findings_summary(ledger)
     if fallback:
         return f"{answer.strip()}\n\n{fallback}"
     return "Checked the recorded steps; no matching items were found to summarize."
+
+
+def _facts_right(answer: str, state: AgentTaskState, ctx: ToolContext) -> str:
+    """What code knows for certain, put into the reply: the repeated items by date when the owner asked whether they
+    agree, and the right day when the reply calls another one today."""
+    if asks_about_repeats(state.owner_request) and (ctx.allowed_tools is None or "search" in ctx.allowed_tools):
+        answer = with_comparison(answer, state.ledger, _all_upcoming(ctx))
+    fix = right_today(answer, ctx.now_fn().date())
+    return f"{answer}\n\n{fix}" if fix else answer
+
+
+def _all_upcoming(ctx: ToolContext) -> str:
+    """Every saved item of the next two weeks, whichever of them the task searched for."""
+    try:
+        conn = connect(ctx.db_path)
+        try:
+            lines, _ = upcoming_lines(conn, ctx.now_fn(), limit=40)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - then only what the task found is compared
+        return ""
+    shown = (clean_observation(ln.split(" | from:")[0], source="tool:search") for ln in lines)
+    return "\n".join(s.summary for s in shown if not s.injection_detected)
 
 
 def _with_skipped_off_host(answer: str, skipped: list[str]) -> str:
@@ -692,18 +728,21 @@ def _answer_so_far(state: AgentTaskState, ctx: ToolContext, plan_fn: PlannerFn) 
             f"{_STOP_NOW}\nThe owner's message to answer: {state.owner_request[:600]}")}]), state.steps_taken + 1)
         tool, args = validate_planner_call(out if isinstance(out, PlannerCall) else parse_planner_output(str(out)))
         if tool != "finish" or not isinstance(args, FinishArgs):
-            return _deterministic_findings_summary(state.ledger)
+            return _found_for(state.owner_request, state.ledger)
         checked = assess_completion(state.owner_request, args, state.ledger, require_evidence=state.require_evidence,
                                     assessor_fn=ctx.assessor_fn,
                                     llm=ctx.llm if (ctx.assessor_fn is None and state.require_evidence) else None,
                                     fast_model=str(getattr(ctx.settings, "llm_fast_model", "") or ""),
-                                    prior_context=state.prior_context)
+                                    prior_context=state.prior_context, can_retry=False,
+                                    today=ctx.now_fn().date())
     except Exception:  # noqa: BLE001 - the task has ended either way; fall back to deterministic findings
-        return _deterministic_findings_summary(state.ledger)
-    answer = _rewrite_missing_summary(args.answer.strip(), state.ledger)
+        return _found_for(state.owner_request, state.ledger)
+    answer = _rewrite_missing_summary(args.answer.strip(), state.ledger, state.owner_request)
+    answer = with_opened_pages(answer, state.owner_request, state.ledger)
+    answer = _facts_right(answer, state, ctx)
     answer = _with_skipped_off_host(answer, state.skipped_off_host)
     if not answer:
-        return _deterministic_findings_summary(state.ledger)
+        return _found_for(state.owner_request, state.ledger)
     return answer if checked.all_verified else f"{answer}\n\n{_NOT_CONFIRMED}"
 
 
@@ -1076,6 +1115,7 @@ def _run_loop(
                     "answers the owner, call finish again with the same answer.")})
                 continue
             assess_t0 = clock()
+            can_retry = state.finish_retries < MAX_FINISH_RETRIES and step_num < max_steps
             assessment = assess_completion(
                 state.owner_request,
                 valid_args,
@@ -1085,20 +1125,30 @@ def _run_loop(
                 llm=ctx.llm if (ctx.assessor_fn is None and state.require_evidence) else None,
                 fast_model=str(getattr(ctx.settings, "llm_fast_model", "") or ""),
                 prior_context=state.prior_context,
+                can_retry=can_retry,
+                today=ctx.now_fn().date(),
             )
             timing_ms["assess_ms"] = round((clock() - assess_t0) * 1000.0, 2)
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             all_sources = list(dict.fromkeys([*state.ledger.all_sources(), *valid_args.sources]))
             checks_dicts = [c.to_dict() for c in assessment.checks]
-            if not assessment.all_verified and state.finish_retries < MAX_FINISH_RETRIES and step_num < max_steps:
+            # Another round took 60 to 70 s in the live runs. Late in a chat task it only runs into the time limit, and the
+            # owner gets the same reply later: it is given now, marked as not confirmed. What code found wrong still
+            # goes back, except what code puts right itself or what may only be a derived date.
+            late = state.answer_on_stop and clock() - state.started_mono >= max_seconds * _RETRY_UNTIL
+            wrong = any(c.by_code and c.requirement not in (PAGES_NOT_REPORTED, WRONG_TODAY, NOT_SEEN) for c in assessment.checks if not c.verified)
+            if not assessment.all_verified and can_retry and (wrong or not late):
                 # A chance to cite the right step or do the missing one. Each new finish is assessed in full.
                 state.finish_retries += 1
                 state.last_call_sig = None
                 bad = [n for n, c in enumerate(assessment.checks, 1) if not c.verified]
+                # what code found missing in the reply comes first, so that the length limit never cuts it
+                why_not = sorted((c for c in assessment.checks if not c.verified), key=lambda c: not c.by_code)
                 entry = LedgerEntry(
                     step=step_num, tool="finish", args_summary={}, tier="T0", status="not_checked",
-                    observation=f"Finish not accepted: evidence item(s) {', '.join(map(str, bad))} not proved.",
+                    observation=f"Finish not accepted: evidence item(s) {', '.join(map(str, bad))} not proved."
+                                + (f" Missing: {PAGES_NOT_REPORTED}." if any(c.requirement == PAGES_NOT_REPORTED for c in why_not) else ""),
                     timing_ms=timing_ms,
                 )
                 ok_steps = ", ".join(f"step {e.step} {e.tool}" for e in state.ledger.entries
@@ -1111,7 +1161,7 @@ def _run_loop(
                     "role": "user",
                     "content": (
                         f"{entry.observation} Steps that can be cited: {ok_steps}. Why it was not accepted:\n"
-                        + wrap_untrusted("\n".join(c.reason for c in assessment.checks if not c.verified)[:600],
+                        + wrap_untrusted("\n".join(c.reason for c in why_not)[:600],
                                          source="assess:reasons")
                         + "\nCheck that the page you read is the one the owner asked about; if not, open or click it now. "
                         "If the task is not complete yet, do the missing step now. If it is complete, call finish again and "
@@ -1123,7 +1173,9 @@ def _run_loop(
                 continue
             if not assessment.all_verified:
                 state.status = "not_checked"
-                base_ans = _rewrite_missing_summary(valid_args.answer, state.ledger)
+                base_ans = _rewrite_missing_summary(valid_args.answer, state.ledger, state.owner_request)
+                base_ans = with_opened_pages(base_ans, state.owner_request, state.ledger)
+                base_ans = _facts_right(base_ans, state, ctx)
                 base_ans = _with_skipped_off_host(base_ans, state.skipped_off_host)
                 ans = f"{base_ans}\n\n{_NOT_CONFIRMED}"  # which item and why is in evidence_checks, not in the reply
                 _emit(on_event, {
@@ -1135,7 +1187,9 @@ def _run_loop(
                     evidence_verified=False, evidence_checks=checks_dicts,
                 )
             state.status = "done"
-            final_ans = _with_skipped_off_host(valid_args.answer, state.skipped_off_host)
+            final_ans = with_opened_pages(valid_args.answer, state.owner_request, state.ledger)
+            final_ans = _facts_right(final_ans, state, ctx)
+            final_ans = _with_skipped_off_host(final_ans, state.skipped_off_host)
             _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "status": "ok",
                              "observation": "Task finished.", "steps": state.ledger.to_dicts()})
             return _make_result(

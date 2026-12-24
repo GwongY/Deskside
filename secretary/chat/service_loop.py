@@ -27,6 +27,8 @@ from secretary.store.db import connect
 
 CHAT_LOOP_MAX_S = 200.0  # one chat task; the owner is waiting, and a longer job is better asked in parts
 CHAT_LOOP_GRACE_S = 75.0  # past the loop's own limit, how long chat still waits before it answers without it
+# "open my Canvas", "go to the library page": that tab is what the owner wanted. "Go through ..." is not.
+_WANTS_IT_OPEN_RE = re.compile(r"\b(?:open|pull\s+up|bring\s+up|(?:go|take\s+me)\s+to|leave\s+it\s+open)\b|\u6253\u958b|\u958b\u5497|\u53bb\u5230", re.I)
 
 
 class AgentLoopMixin:
@@ -127,6 +129,13 @@ class AgentLoopMixin:
         if hasattr(steps, "abort"):
             steps.abort()
         return None
+
+    @staticmethod
+    def _leave_page_for_owner(res: Any, ctx: Any) -> None:
+        """The task stopped at a step only the owner may do, or one it could not confirm: keep that page open."""
+        steps = getattr(ctx, "browser_steps", None)
+        if getattr(res, "status", "") in ("blocked", "stopped_uncertain") and hasattr(steps, "keep_open"):
+            steps.keep_open()
 
     def _drop_waiting_question(self) -> None:
         waiting = self._waiting_user_task_id
@@ -258,7 +267,7 @@ class AgentLoopMixin:
         sess = session if session is not None else ComputerUseSession(mode=active_mode)  # type: ignore[arg-type]
 
         if browser_steps is None and self.allow_network and cu_enabled:
-            browser_steps = _LazyBrowserStepController(self)
+            browser_steps = _LazyBrowserStepController(self, leave_open=_WANTS_IT_OPEN_RE.search(user_text or "") is not None)
 
         point_fn = None
         if self.allow_network and cu_enabled and (getattr(self.settings, "vision_base_url", "") or "").strip():
@@ -641,6 +650,7 @@ class AgentLoopMixin:
                     run_agent_loop, clean_text, ctx, token=token, ctx=ctx, pause_controller=pause_ctrl,
                     on_event=on_event, computer_use=cu_enabled, mode=mode, answer_on_stop=True, note="\n\n".join(x for x in (saved, note) if x),
                 )
+            self._leave_page_for_owner(res, ctx)
             is_wrap_up = self._is_session_wrap_up(clean_text)
             if res is None:
                 if is_wrap_up:
@@ -722,6 +732,7 @@ class AgentLoopMixin:
         keep_ctrl = False
         try:
             res = resume_agent_loop(state, ctx, approval_granted=True)
+            self._leave_page_for_owner(res, ctx)
             p2 = res.pending_approval
             if (res.status == "waiting_approval" and p2 is not None and p2.get("tool") == "draft"
                     and (p2.get("args") or {}).get("send")):

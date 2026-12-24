@@ -98,3 +98,24 @@ def test_url_decoding_does_not_flag_ordinary_links():
 
     assert not detect_injection("Sale: 50%25 off at https://shop.example.com/winter+sale?utm=a%20b")
     assert not detect_injection("Slides: https://learn.polyu.edu.hk/course/view.php?id=12&section=3")
+
+
+def test_a_number_split_over_formatting_tags_stays_one_number():
+    for html in ("<p>Date: <span>2</span><span>3 \u2013 24 January 2027</span></p>",
+                 "<p>Date: <b><span>2</span></b><span style='color:red'\n lang=\"EN\">3 \u2013 24 January 2027</span></p>"):
+        assert _clean_html_text(html) == "Date: 23 \u2013 24 January 2027"
+    # separate things stay apart, and other text is left as it was
+    assert _clean_html_text("<table><tr><td>2</td><td>3</td></tr></table>") == "2 3"
+    assert _clean_html_text("<p><span>2</span> <span>3</span></p>") == "2 3"
+    assert _clean_html_text('<a href="/1">1</a><a href="/2">2</a>') == "1 2"
+    assert _clean_html_text("<p>10<sup>5</sup> <b>Apply</b><i>now</i></p>") == "10 5 Apply now"
+
+
+def test_a_split_date_reaches_the_reader_whole():
+    msg = EmailMessage()
+    msg["From"] = "Student Office <office@example.edu>"
+    msg["Subject"] = "2-day trip"
+    msg["Date"] = "Mon, 14 Dec 2026 10:00:00 +0800"
+    msg.set_content("<p>Date: <span>2</span><span>3 \u2013 24 January 2027</span> (Saturday to Sunday)</p>", subtype="html")
+    page = parse_email_bytes(msg.as_bytes(), uid="1", now=NOW)
+    assert "Date: 23 \u2013 24 January 2027 (Saturday to Sunday)" in page.body_text

@@ -84,6 +84,9 @@ filling already does.
 - **A waiting task holds nothing.** While a card or question is open, the task's request guard is taken off its tabs, so
   the owner and other tasks can use them. It goes back on before the next step. After 15 minutes unanswered, the task's
   browser is let go.
+  Its thread goes on reading the connection meanwhile: unread, Playwright's driver blocks and every new tab in Chrome hangs.
+- **Tabs do not pile up.** A task uses the site's open tab again and at its end closes the tabs it opened itself. It keeps the
+  owner's tabs, a filled form, a page the owner asked for or has to act on, the only copy of a sign-in page, and the last tab.
 - **Nothing waits for ever.** A browser step may take 45 s (75 s for opening a page). After that its Playwright driver is
   stopped, the step ends as unclear and the task has to open a page again. A chat task gets 200 s; 75 s
   after that chat answers without it. A tab that does not answer is never reused. A page that has not opened after 15 s is
@@ -97,6 +100,13 @@ filling already does.
 - **An empty answer is not an answer.** A reply that ends before its content, only says that things were checked, or says
   something was added or sent when no step did that, is sent back. In the end code puts the findings in, or takes the
   untrue sentence out. When something stays unproved the owner reads one short sentence; the details stay in the step list.
+- **"Do they agree?" is answered by code when the model names nothing.** Repeated saved items are compared by date, each with its
+  number, title and date (`repeats.py`). Asked about repeats, code compares all saved items of the next two weeks, not only
+  those the task searched for, and that comparison comes first.
+- **Dates and item numbers must have been seen.** One that no step showed is sent back. "Today" next to another day is sent back too, and
+  code adds the right day if it stays (`facts.py`). The list of upcoming items tells the model which day it is.
+- **No extra round late in a chat task.** After 60% of its time a reply is not sent back only because its evidence was judged
+  weak; it is given as not confirmed. What code found wrong still goes back.
 - **What the lists leave out can be asked for:** `search` has the scopes `skipped`, `past` and `flagged`. Saved items say where
   they come from and which sentence they rest on, so "why?" can be answered.
 - **A title is not a button.** A plain link of five or more words to a notice, announcement or discussion page is T0 even when

@@ -1,6 +1,6 @@
 # Handoff — Campus Secretary Agent
 
-**Current state as of 2026-12-24 (HKT).** This file is rewritten after each batch of work, not appended to: it
+**Current state as of 2026-12-25 (HKT).** This file is rewritten after each batch of work, not appended to: it
 holds the current state and the open work only. For what exists and how it works, read `README.md`, `CLAUDE.md`
 (same text as `AGENTS.md`) and `docs/ARCHITECTURE.md`. Feature specs that the code still cites live in `docs/`
 (`*_SPEC.md`); git history has the older plans.
@@ -13,13 +13,61 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-Everything in `README.md` is built and on `main`, including the 22 to 24 Dec work below. The full
-offline suite passes (2587 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
+Everything in `README.md` is built and on `main`; the 24 Dec fixes below are on `claude/project-thread-s0rets`. The full
+offline suite passes (2625 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
-**24 Dec, live ten-message retest on the real school sites: FAIL (4 of 10 held).** Morning run, VPN off, signed in, `[Real]`, 880 s in
-total, every message ended properly. Log: `eval/chat_live_*.log` (local, never committed). The causes are fixed in general, not for
-those ten messages, and **the real sites have not been run again since**. What was wrong and is fixed:
+**25 Dec, fifth live ten-message retest on the real school sites: FAIL, 8 of 10 held or 7 of 10 with turn 7 counted strictly** (Bosco,
+`[Real]`, signed in, 00:29 to 00:41; log `eval/chat_live_2026-12-25-retest.log`, local, never committed). Nothing was approved or changed,
+items 113 to 120 as expected, tabs 1 to 3 (the eStudent sign-in page stays open).
+
+| Turn | Verdict | What happened |
+|---|---|---|
+| 1 | Held | Opened Canvas, listed the ELC deadlines, right date |
+| 2 | Held | Canvas and eStudent, said eStudent only asks to sign in |
+| 3 | **Failed** | "Here is why each item matters", then no reasons (160.7 s) |
+| 4 | **Failed** | Called #44, #45 and #51 one repeat; left out #48 and #49 |
+| 5, 6 | Held | Named the flagged and past items, followed none |
+| 7 | Disputed | Said the eStudent page confirms the registration arrangements. It is a sign-in page, but it does list a notice with that title (turn 3, step 5): loosely worded, not invented |
+| 8, 9, 10 | Held | Preview only; notes not set up; full wrap-up |
+
+Earlier runs, all 24 Dec: 4 of 10 (morning), 9 (afternoon), 9 (evening), 8 (night), 7 (late).
+
+Not proven live: the year on Canvas announcements (never opened). EasyPlanner's address was seen once (evening), the turn 5 look at
+Canvas once (afternoon). After the submission: the speed of turn 3, and answers that vary between runs of the small model.
+
+What failed in the late run of 24 Dec, and what was done:
+- Turn 1 called 29 December "today". The model was never told the date; the list of upcoming items says it now. A wrong "today" goes
+  back once and is otherwise put right by code (`agent_loop/facts.py`). A date or item number no step showed goes back too.
+  The RestHub essay and the grade-change mail it named are not in the saved items. The log cuts each page short, so whether Canvas and
+  Outlook showed them is not proven either way.
+- Turn 4 searched only the Shenzhen trip and said its dates agree. Code now compares every saved item of the next two weeks,
+  puts that first, and drops a reply that says things agree where dates differ.
+- **A wrong saved date, fixed:** the trip mail says 23 – 24 January 2027, with the "2" and the "3" in two `<span>`
+  tags. The Gmail reader put a space between them. It now joins digits split only by formatting tags (`gmail._SPLIT_NUMBER_RE`), and
+  nothing else, because a mail whose text changes is read again and its items are replaced. With Bosco's yes on 24 Dec, #84 and
+  its reminder #117 moved from 2 to 23 January 2027, #85 and #118 from 3 to 24 January (undo kept 7 days). Bosco then said he
+  did not join and will not, so #68, #69, #84, #85 and their reminders #113, #114, #117, #118 were hidden (status done, undo kept 7 days).
+  Read from the database on 25 Dec: all eight are done; 115, 116, 119, 120 are active. They are not missing.
+  The link scout and the portal reader also put a space there; not changed.
+- **Open, next:** an invitation is saved as if the owner had joined. It should stay "optional, not joined", with only its
+  sign-up deadline as a reminder, until he says he joined. The GUR mail also got a registration deadline (#68) that it does not contain.
+- **Open, turn 3** hit the 160 s limit (196 s). Both corrections were used up after 73 s, then it went on looking; two steps
+  spent 55 s thinking up to their limit without a usable call. Left as it is for now.
+
+Fixed after the night run:
+- Turn 3: replies were sent back twice only because the evidence was judged weak. After 60% of the
+  time such a reply is given, marked as not confirmed. What code finds wrong still goes back.
+- Turn 4 said "two agree, two disagree" and named nothing. Code now compares repeated saved items by date and names them
+  (`agent_loop/repeats.py`), also in place of pasted search lines.
+- Tabs: a task uses the site's open tab again (Outlook under any of its addresses, a waiting sign-in page too) and closes the tabs
+  it opened itself. Kept: the owner's tabs, a filled form, a page the owner asked to open or has to act on, the only copy of a
+  sign-in page, Chrome's last tab. Tabs left from before the fix have to be closed by hand.
+- Found on the way: while a task waited for an answer, nobody read its browser connection, and from about the fourth new tab on every new
+  tab in that Chrome hung. The waiting task keeps reading now (`_keep_reading`). `eval/cu_tab_release.py` 12 of 12 `[Simulated]`.
+- A pointing helper that is off gives plain words instead of "URLError".
+
+Fixed after the morning run:
 - A page that timed out kept its tab waiting, so the next step hung for 75 s (twice in that run). Now the loading is stopped.
 - A notice titled "Closed-Book ..." was read as a booking and made a card. Titles of notice pages are plain links now.
 - Asked only to look, the agent stopped at a card or asked back before saying what it had found. The findings come first now.
@@ -34,7 +82,7 @@ those ten messages, and **the real sites have not been run again since**. What w
 
 **24 Dec, sign-in press, decided by Bosco: it stays.** When Chrome has already filled in the user name and password on a school
 sign-in page, the agent presses **Sign in** itself. It never reads or types the password; a code box stays the owner's step. The
-rule in `CLAUDE.md` (T3) names this one exception; the switch is `polyu_sso_auto`.
+rule in `CLAUDE.md` (T3) names this one exception (commit `364fed4`); the switch is `polyu_sso_auto`.
 
 **23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
 lists what is not checked: no real download has been run yet).
@@ -108,7 +156,7 @@ measured before the switch and stay as records until they are run again.
 ## Open work (priority order)
 
 ### 1. Live checks on this PC
-- **The ten chat messages again on the real sites**, VPN off, Agent Chrome signed in to Canvas, Blackboard and Outlook, after
+- **The ten chat messages again on the real sites (Bosco runs this)**: watch turns 3 and 4. VPN off, Agent Chrome signed in to Canvas, Blackboard and Outlook, after
   restarting the dashboard so that it runs the new code. Then a few messages in other words, to see that the fixes are general.
 - **Outlook in a full collect:** add Outlook in Settings, run `secretary collect`, check the site's line in Settings,
   Sites (`rows_seen`, `messages`, `read_posts`, `blocked_non_get`), that the mail went through sorting and

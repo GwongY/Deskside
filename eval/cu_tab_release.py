@@ -1,5 +1,5 @@
-"""Check with a real browser `[Simulated]`, no model: a waiting task leaves its tab usable, and a frozen page ends its
-step in time instead of holding the app, and a page that never loads costs only its own time. Local pages, a separate headless Chromium.
+"""Check with a real browser `[Simulated]`, no model: a waiting task leaves its tab usable and does not hold up new
+tabs, a finished one leaves no extra tabs, a frozen page ends its step in time instead of holding the app, and a page that never loads costs only its own time. Local pages, a separate headless Chromium.
 
     .venv\\Scripts\\python eval/cu_tab_release.py
 """
@@ -24,6 +24,7 @@ from secretary.chat.service import _LazyBrowserStepController  # noqa: E402
 from secretary.collectors import cdp  # noqa: E402
 
 URL = f"https://{HOST}/"
+OTHER_HOST = "learn.polyu.edu.hk"  # the same local pages under a second address
 SLOW_PAGE_S = 25
 
 
@@ -78,6 +79,24 @@ def main() -> None:
         check("a page that never comes is given up", lambda: fails(lambda: first.open_url(URL + "slow", [HOST])), 5)
         check("the tab reads normally right after it", lambda: first.look().text, 3)
         check("and opens the next page", lambda: first.open_url(URL, [HOST]).text, 5)
+
+        def tabs() -> int:
+            return len(cdp.open_tabs(url))
+
+        def nine_tasks_leave_no_tabs() -> bool:
+            first.suspend()  # it waits for the owner; while it still runs it holds its tab
+            before, most, opened = tabs(), 0, 0
+            for n in range(9):
+                task = _LazyBrowserStepController(svc)
+                # by turns the site's open tab, and a second address of the site that no tab shows yet
+                task.open_url(URL if n % 2 else URL.replace(HOST, OTHER_HOST), [HOST, OTHER_HOST])
+                opened += len(task._opened)
+                most = max(most, tabs())
+                task.close()
+            print(f"     tabs before {before}, most at once {most}, opened {opened}, after nine tasks {tabs()}", flush=True)
+            return opened == 5 and most == before + 1 and tabs() == before
+
+        check("nine more tasks leave no extra tabs while one waits", nine_tasks_leave_no_tabs, 40)
 
         def freeze() -> bool:
             first._run(lambda: first._page.evaluate("void setTimeout(() => { while (true) {} }, 50)"))

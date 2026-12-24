@@ -23,8 +23,11 @@ class _LazyBrowserStepController:
     OPEN_LIMIT_S = 75.0  # may also start Agent Chrome and connect to it
     TIDY_LIMIT_S = 5.0
 
-    def __init__(self, service: "UnifiedChatService") -> None:
+    def __init__(self, service: "UnifiedChatService", *, leave_open: bool = False) -> None:
         self._svc = service
+        self._leave_open = leave_open  # the owner asked for a page to be opened: the last one stays
+        self._opened: list[Any] = []  # tabs this task opened itself; only these are ever closed
+        self._worked_in: list[Any] = []  # of those, the ones holding something for the owner (a filled box, a pressed button)
         self._inner: Any = None
         self._allowed: tuple[str, ...] = ()
         self._ctx_cm: Any = None
@@ -69,8 +72,19 @@ class _LazyBrowserStepController:
         self._suspended = True
         try:
             self._run(inner.surface.detach)
+            self._run(self._keep_reading, limit_s=self.TIDY_LIMIT_S)
         except Exception:  # noqa: BLE001 - the tab or Chrome is gone, and the guard with it
             pass
+
+    def _keep_reading(self) -> None:
+        """Playwright's driver reports every tab of Chrome to this connection. When nobody reads those reports the driver
+        blocks, and with it every tab opened from then on, by the owner too (the fourth one, in a real Chrome). So the
+        waiting task's thread goes on reading them with a small question to the browser itself, not to a page."""
+        session = self._browser.new_browser_cdp_session()
+        self._worker.while_idle = lambda: session.send("Browser.getVersion")
+
+    def _stop_reading(self) -> None:
+        self._worker.while_idle = None
 
     def _checked(self, fn: Any) -> Any:
         """Run one step (in the browser thread). If Chrome or the tab was closed, end the task with that message
@@ -101,12 +115,14 @@ class _LazyBrowserStepController:
             raise ToolExecutionError("No page of the owner's Sites is open yet. Call open with the site and its link first.")
         host = read_url(target)[1] if target else None
         if (self._inner is not None and allowed == self._allowed
-                and (not host or read_url(str(self._page.url))[1] == host)
+                and (not host or read_url(str(self._page.url))[1] in cdp_mod.same_site_hosts(host))
                 and (not host or cdp_mod.tab_answers(self._page))):
             if self._suspended:
+                self._stop_reading()
                 self._inner.surface.attach()
                 self._suspended = False
             return self._inner
+        self._stop_reading()
         self._suspended = False
         if self._browser is None:
             cm = self._svc._agent_browser()
@@ -128,9 +144,11 @@ class _LazyBrowserStepController:
             self._inner = None
             self._close_blank_tab()
         bctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
-        existing = cdp_mod.find_signed_in_tab(bctx, (host,) if host else allowed)
+        existing = cdp_mod.find_open_tab(bctx, host) if host else cdp_mod.find_signed_in_tab(bctx, allowed)
         self._reused_page = existing is not None
         self._page = page = existing if existing is not None else bctx.new_page()
+        if existing is None:
+            self._opened.append(page)
         self._allowed = allowed
         extra_danger = danger_words_from(self._svc.settings.portal_danger_words)
         surface = PlaywrightBrowserSurface(
@@ -150,6 +168,35 @@ class _LazyBrowserStepController:
         except Exception:  # noqa: BLE001 - already gone
             pass
 
+    def _close_own_tabs(self) -> None:
+        """Close the tabs this task opened and only read. Kept: a tab that holds something for the owner (a filled form, a
+        page they asked to have opened, the one copy of a sign-in page) and Chrome's last tab, which would end Chrome."""
+        from secretary.collectors import cdp as cdp_mod
+
+        for page in self._opened:
+            try:
+                others = [p for p in page.context.pages if p is not page and not p.is_closed()]
+                if page.is_closed() or not others or any(p is page for p in self._worked_in) or (self._leave_open and page is self._page):
+                    continue
+                url = str(page.url)
+                if not url.startswith("about:") and cdp_mod.tab_answers(page):
+                    copies = [p for p in others if str(p.url).split("?")[0].split("#")[0] == url.split("?")[0].split("#")[0]]
+                    if not copies and cdp_mod.page_signin_verdict(url, page.title() or "", page.content() or "") == "signed_out":
+                        continue
+                page.close()
+            except Exception:  # noqa: BLE001 - already gone, or not answering: it is found and used again next time
+                continue
+
+    def keep_open(self) -> None:
+        """The next step on the page is the owner's own: leave it there for them."""
+        self._leave_open = True
+
+    def _work(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        """A step that can leave something in the tab for the owner to see or finish."""
+        if self._page is not None:
+            self._worked_in.append(self._page)
+        return self._step(name, *args, **kwargs)
+
     def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> Any:
         self._lost_page = False
         return self._run(self._checked, lambda: self._ensure(allowed_hosts, url).open_url(url, allowed_hosts),
@@ -159,16 +206,16 @@ class _LazyBrowserStepController:
         return self._step("look")
 
     def click(self, ctrl: Any, expected_hash: str, *, approved: bool = False) -> Any:
-        return self._step("click", ctrl, expected_hash, approved=approved)
+        return (self._work if approved else self._step)("click", ctrl, expected_hash, approved=approved)
 
     def type_text(self, ctrl: Any, text: str, expected_hash: str, *, approved: bool = False) -> Any:
-        return self._step("type_text", ctrl, text, expected_hash, approved=approved)
+        return self._work("type_text", ctrl, text, expected_hash, approved=approved)
 
     def choose(self, ctrl: Any, option: str, expected_hash: str, *, approved: bool = False) -> Any:
-        return self._step("choose", ctrl, option, expected_hash, approved=approved)
+        return self._work("choose", ctrl, option, expected_hash, approved=approved)
 
     def press_key(self, key: str, expected_hash: str, *, approved: bool = False, in_form: bool = False) -> Any:
-        return self._step("press_key", key, expected_hash, approved=approved, in_form=in_form)
+        return self._work("press_key", key, expected_hash, approved=approved, in_form=in_form)
 
     def scroll(self, direction: str) -> Any:
         return self._step("scroll", direction)
@@ -186,10 +233,10 @@ class _LazyBrowserStepController:
         return self._step("element_at", x, y)
 
     def click_at(self, x: int, y: int, expected_hash: str, expected_label: str, *, approved: bool = False) -> Any:
-        return self._step("click_at", x, y, expected_hash, expected_label, approved=approved)
+        return self._work("click_at", x, y, expected_hash, expected_label, approved=approved)
 
     def fill_at(self, x: int, y: int, text: str, expected_hash: str, expected_label: str, *, approved: bool = False) -> Any:
-        return self._step("fill_at", x, y, text, expected_hash, expected_label, approved=approved)
+        return self._work("fill_at", x, y, text, expected_hash, expected_label, approved=approved)
 
     def close(self) -> None:
         if self._inner is not None and getattr(self._inner, "surface", None) is not None:
@@ -205,6 +252,8 @@ class _LazyBrowserStepController:
         if self._ctx_cm is not None:
             try:
                 self._run(self._close_blank_tab, limit_s=self.TIDY_LIMIT_S)
+                if self._opened:
+                    self._run(self._close_own_tabs, limit_s=self.TIDY_LIMIT_S * 2)
             except Exception:  # noqa: BLE001
                 pass
         if self._ctx_cm is not None:
@@ -221,6 +270,7 @@ class _LazyBrowserStepController:
 
     def _forget(self) -> None:
         self._ctx_cm = self._inner = self._browser = self._page = None
+        self._opened, self._worked_in = [], []
         self._reused_page = self._suspended = self._lost_page = False
         if self._worker is not None:
             self._worker.finish()

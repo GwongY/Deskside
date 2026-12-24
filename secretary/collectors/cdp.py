@@ -407,6 +407,33 @@ def _valid_account_email(addr: str) -> bool:
     return True
 
 
+# Outlook sends its old address on to a new one, so a tab opened at one is found at the other.
+_WORK_OUTLOOK_HOSTS = ("outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft")
+
+
+def same_site_hosts(host: str) -> tuple[str, ...]:
+    """The host itself, or every address of Outlook for work and school when it is one of them."""
+    h = (host or "").strip().lower()
+    return _WORK_OUTLOOK_HOSTS if h in _WORK_OUTLOOK_HOSTS else ((h,) if h else ())
+
+
+def find_open_tab(bctx, host: str):  # noqa: ANN001, ANN201
+    """The tab to use for `host`: a signed-in one, or else one that waits at the site's own sign-in page (a second
+    copy of that page would help nobody)."""
+    hosts = same_site_hosts(host)
+    signed_in = find_signed_in_tab(bctx, hosts)
+    if signed_in is not None:
+        return signed_in
+    for pg in reversed(list(getattr(bctx, "pages", None) or [])):
+        try:
+            at = (urlparse(str(getattr(pg, "url", "") or "")).hostname or "").lower()
+            if at in hosts and not getattr(pg, "is_closed", lambda: False)() and tab_answers(pg):
+                return pg
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
 def find_signed_in_tab(bctx, allowed_hosts: Iterable[str]):  # noqa: ANN001, ANN201
     """Find an already-open, non-closed signed-in tab matching `allowed_hosts` (most recent first)."""
     hosts = tuple(h for h in allowed_hosts if h)

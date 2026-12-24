@@ -184,7 +184,7 @@ class PortalMixin:
                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                 from secretary.collectors import cdp as cdp_mod
 
-                existing = cdp_mod.find_signed_in_tab(ctx, (read_url(target_url)[1],))
+                existing = cdp_mod.find_signed_in_tab(ctx, cdp_mod.same_site_hosts(read_url(target_url)[1]))
                 reused = existing is not None
                 page = existing if reused else ctx.new_page()
                 surface = None

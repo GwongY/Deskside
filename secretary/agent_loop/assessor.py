@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from secretary.agent_loop.facts import NOT_SEEN, WRONG_TODAY, never_seen, right_today
+from secretary.agent_loop.repeats import asks_if_they_agree, compare_repeats
 from secretary.agent_loop.schemas import FinishArgs, LedgerEntry, TaskLedger
 from secretary.safety.untrusted import wrap_untrusted
 
@@ -60,6 +63,7 @@ class EvidenceCheck:
     step: int | None
     verified: bool
     reason: str
+    by_code: bool = False  # found in the reply itself by fixed code, not a judgement about one step
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -272,6 +276,11 @@ _SAYS_NONE_RE = re.compile(r"\b(?:no|not|none|nothing|never|neither|cannot|witho
 READING_TOOLS = frozenset({"open", "look", "click", "back", "switch_tab", "scroll", "search", "read", "browse"})
 
 
+def _word_runs(text: str, size: int) -> set[tuple[str, ...]]:
+    words = re.findall(r"[a-z]+|[\u4e00-\u9fff]", text.lower())
+    return {tuple(words[i:i + size]) for i in range(len(words) - size + 1)}
+
+
 def only_says_it_checked(answer: str, ledger: TaskLedger, owner_request: str = "") -> bool:
     """True for "Everything was checked." and nothing else: a task that only read things, whose steps did find
     something, and a reply that names no number and no phrase of what they showed, nor says that nothing was found."""
@@ -283,11 +292,7 @@ def only_says_it_checked(answer: str, ledger: TaskLedger, owner_request: str = "
     if not _SAYS_CHECKED_RE.search(ans) or _SAYS_NONE_RE.search(ans) or re.search(r"\d", ans):
         return False
 
-    def runs(text: str) -> set[tuple[str, ...]]:
-        words = re.findall(r"[a-z]+|[\u4e00-\u9fff]", text.lower())
-        return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
-
-    return not (runs(ans) & runs("\n".join(shown)) - runs(owner_request))
+    return not (_word_runs(ans, 3) & _word_runs("\n".join(shown), 3) - _word_runs(owner_request, 3))
 
 
 _NOTHING_CHANGED_BY = READING_TOOLS | {"vault", "tell_user", "finish"}
@@ -351,12 +356,88 @@ def _needs_site_open_first(owner_request: str, ledger: TaskLedger) -> bool:
     return True
 
 
+PAGES_NOT_REPORTED = "Opened pages reported"  # also written in the ledger, so that this is asked only once
+_PAGE_TOOLS = frozenset({"open", "look", "click", "back", "switch_tab", "scroll"})
+_PAGE_PARTS_RE = re.compile(r"\burl=(?P<url>\S+) title=(?P<title>.*?)(?: text: (?P<text>.*?))?(?: controls: .*)?$", re.S)
+_ADDRESS_RE = re.compile(r"https?://\S+", re.I)
+_SIGN_IN_RE = re.compile(r"\b(?:sign(?:ed|ing)?[\s-]*in|log(?:ged|ging)?[\s-]*in|login)\b|\u767b\u5165", re.I)
+_PAGE_STATE_RE = re.compile(
+    r"\b(?:empty|blank|nothing|none|show(?:s|ed|n|ing)|lists|listed|displays|displayed|contains|contained|says|said"
+    r"|no\s+(?:\w+\s+){0,3}(?:entries|items|events|classes|announcements|notices|messages|"
+    r"deadlines|tasks|results|content|information))\b"
+    r"|\u7a7a\u767d|\u6c92\u6709|\u5187|\u986f\u793a", re.I)
+
+
+@dataclass(frozen=True)
+class _SeenPage:
+    names: frozenset[str]  # what the owner may know it by
+    title: str
+    text: str  # without the list of controls
+    sign_in: bool
+
+
+def _seen_pages(ledger: TaskLedger) -> list[tuple[str, _SeenPage]]:
+    """Every page the steps showed, with the part of the site it belongs to (host and first folder)."""
+    out: list[tuple[str, _SeenPage]] = []
+    for e in ledger.entries:
+        if e.tool not in _PAGE_TOOLS or e.status != "ok" or _SITE_LOAD_FAILURE_RE.search(e.observation or ""):
+            continue
+        m = _PAGE_PARTS_RE.search(e.observation or "")
+        site = str((e.args_summary or {}).get("site") or "").strip()
+        title = (m["title"].split("|")[0].strip() if m else "") or site or "the page"
+        text = " ".join((((m["text"] or "") if m else e.observation) or "").split())
+        names = frozenset(n.lower() for n in (title, title.rsplit(" - ", 1)[-1], site) if len(n) > 2 and n != "the page")
+        place = "/".join(m["url"].split("#")[0].split("?")[0].split("/")[2:4]).lower() if m else title.lower()
+        out.append((place, _SeenPage(names, title, text, _SIGN_IN_RE.search(text[:150]) is not None)))
+    return out
+
+
+def _unreported_pages(answer: str, owner_request: str, ledger: TaskLedger) -> list[_SeenPage]:
+    """Pages a look-around reply should have said something about: a sign-in page that is not mentioned as one, and
+    every page when the reply says nothing of what any of them showed.
+
+    A site name in passing is not enough: a sentence must name the page and say what it showed, or the reply must hold
+    words found on a page and not in the saved items."""
+    if not _LOOK_AROUND_OPEN_RE.search(owner_request or "") or not any(
+            e.tool == "open" and e.status == "ok" for e in ledger.entries):
+        return []
+    pages = _seen_pages(ledger)
+    last = dict(pages)  # a site that was signed in later is no longer a sign-in page
+    ans = _ADDRESS_RE.sub(" ", answer or "")
+    known = "\n".join([owner_request, *(e.observation for e in ledger.entries if e.tool not in _PAGE_TOOLS)])
+    names = frozenset().union(*(p.names for _, p in pages))
+    reported = bool(_word_runs(ans, 4) & _word_runs("\n".join(p.text for _, p in pages), 4) - _word_runs(known, 4)) or any(
+        (_PAGE_STATE_RE.search(x) or _SIGN_IN_RE.search(x))
+        and any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", x.lower()) for n in names)
+        for x in _SENTENCE_RE.split(ans))
+    says_sign_in = _SIGN_IN_RE.search(ans) is not None
+    return [p for p in last.values() if (p.sign_in and not says_sign_in) or not reported]
+
+
+def _why_pages_missing(pages: list[_SeenPage]) -> str:
+    said = "; ".join(f"{p.title[:40]} (it only asks to sign in)" if p.sign_in else f"{p.title[:40]} ({p.text[:90]})" for p in pages[:3])
+    return (f"The reply does not say what the pages you opened showed: {said}. Say for each in a few words what you saw, "
+            "also when it only asks to sign in or is empty.")
+
+
+def with_opened_pages(answer: str, owner_request: str, ledger: TaskLedger) -> str:
+    """The reply with one line about opened pages it still leaves out. Only what code knows for certain."""
+    pages = _unreported_pages(answer, owner_request, ledger)
+    if not pages or not answer:
+        return answer
+    said = [f"{p.title[:60]} only showed a sign-in page, so I could not look inside." if p.sign_in
+            else f"{p.title[:60]} opened, but nothing in this answer comes from it." for p in pages[:4]]
+    return f"{answer}\n\nPages I opened: {' '.join(said)}"
+
+
 def _unsupported_answer_claims(
     answer: str,
     ledger: TaskLedger,
     *,
     prior_context: str = "",
     owner_request: str = "",
+    can_retry: bool = True,
+    today: date | None = None,
 ) -> list[EvidenceCheck]:
     """Deterministic checks for claims the finish text must never fabricate."""
     extra: list[EvidenceCheck] = []
@@ -431,11 +512,13 @@ def _unsupported_answer_claims(
             reason="The reply says something was added, saved or sent, but no step did that. Leave that sentence out.",
         ))
     if not has_missing_summary_below(ans) and only_says_it_checked(ans, ledger, owner_request):
+        compared = compare_repeats(ledger)[:420] if asks_if_they_agree(owner_request) else ""
         extra.append(EvidenceCheck(
             requirement="Findings named in reply",
             step=None,
             verified=False,
-            reason="The reply only says that things were checked. Name what the steps showed (titles, dates), or say plainly that nothing was found.",
+            reason="The reply only says that things were checked. Name what the steps showed (titles, dates), or say plainly that nothing was found."
+                   + (f" {compared}" if compared else ""),
         ))
     if _needs_site_open_first(owner_request, ledger):
         extra.append(EvidenceCheck(
@@ -444,6 +527,20 @@ def _unsupported_answer_claims(
             verified=False,
             reason=_MISSING_SITE_OPEN_REASON,
         ))
+    if today is not None and (fix := right_today(ans, today)):
+        extra.append(EvidenceCheck(requirement=WRONG_TODAY, step=None, verified=False, reason=f"The reply calls the wrong day today. {fix}"))
+    unseen = never_seen(ans, "\n".join([ok_obs, prior_context, owner_request]), today)
+    if unseen:
+        extra.append(EvidenceCheck(
+            requirement=NOT_SEEN,
+            step=None,
+            verified=False,
+            reason=f"No step showed {', '.join(unseen[:5])}. Use the dates and item numbers exactly as the steps show them, or leave them out.",
+        ))
+    asked = any(e.tool == "finish" and PAGES_NOT_REPORTED in e.observation for e in ledger.entries)
+    pages = _unreported_pages(ans, owner_request, ledger) if can_retry and not asked else []
+    if pages:
+        extra.append(EvidenceCheck(requirement=PAGES_NOT_REPORTED, step=None, verified=False, reason=_why_pages_missing(pages)))
     return extra
 
 
@@ -457,12 +554,16 @@ def assess_completion(
     llm: Any = None,
     fast_model: str = "",
     prior_context: str = "",
+    can_retry: bool = True,
+    today: date | None = None,
 ) -> CompletionAssessment:
-    """Verify every claimed evidence pointer against real `status == 'ok'` steps in this task's ledger."""
+    """Verify every claimed evidence pointer against real `status == 'ok'` steps in this task's ledger.
+
+    `can_retry` is False when the reply cannot be sent back: then a merely incomplete one is not marked as unproved."""
     by_step: dict[int, LedgerEntry] = {e.step: e for e in ledger.entries}
     items = list(finish_args.evidence or ())
-    extra_checks = _unsupported_answer_claims(finish_args.answer, ledger, prior_context=prior_context,
-                                              owner_request=owner_request)
+    extra_checks = [replace(c, by_code=True) for c in _unsupported_answer_claims(
+        finish_args.answer, ledger, prior_context=prior_context, owner_request=owner_request, can_retry=can_retry, today=today)]
 
     if not items:
         ok_steps = [e for e in ledger.entries if e.status in ("ok", "dry_run", "guide")]

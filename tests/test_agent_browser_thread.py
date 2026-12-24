@@ -140,3 +140,146 @@ def test_a_download_uses_the_real_link_not_a_guess(tmp_path):
     assert get(file_hint="essay brief") == "https://canvas.polyu.edu.hk/files/88/download"
     with pytest.raises(ToolExecutionError):
         get(file_hint="COMP1011")  # two files match: ask again, never pick one
+
+
+# --- 24 Dec: seventeen tabs after ten messages. A site's open tab is used again, and a task closes the tabs it opened. ---
+
+OUTLOOK = ["outlook.office.com", "outlook.cloud.microsoft"]
+LOGIN = "<html><body><a href='/login'>Login</a></body></html>"
+SIGNED_IN = "<html><body><a href='/logout'>Log out</a></body></html>"
+
+
+class _Tab:
+    def __init__(self, world, url="about:blank", html=SIGNED_IN) -> None:
+        self.context, self.url, self.html, self.closed = world, url, html, False
+
+    def is_closed(self):
+        return self.closed
+
+    def title(self):
+        return ""
+
+    def content(self):
+        return self.html
+
+    def close(self):
+        self.closed = True
+        self.context.pages.remove(self)
+
+
+class _Chrome:
+    """One browser that outlives the tasks, as Agent Chrome does. `lands` maps an address to where it ends up."""
+
+    def __init__(self, monkeypatch, *owner_urls: str) -> None:
+        self.pages: list = []
+        self.lands = {"https://outlook.office.com/mail/": "https://outlook.cloud.microsoft/mail/"}
+        self.login_hosts = {"estudent.example.edu"}
+        self.owner = [self._add(u) for u in owner_urls]
+        browser = SimpleNamespace(contexts=[self], is_connected=lambda: True)
+
+        @contextmanager
+        def connect(_url):
+            yield browser
+
+        chrome = self
+
+        class Surface:
+            def __init__(self, page, **_kw) -> None:
+                self.page = page
+
+            def attach(self):
+                pass
+
+            detach = attach
+
+            def goto(self, url):
+                self.page.url = chrome.lands.get(url, url)
+                self.page.html = LOGIN if any(h in url for h in chrome.login_hosts) else SIGNED_IN
+
+            def observe(self):
+                return SimpleNamespace(snapshot_hash="h", url=self.page.url, controls=(), title="", text="")
+
+            def fill(self, *_a, **_kw):
+                pass
+
+        patch_chat(monkeypatch, "connect_cdp", connect)
+        patch_chat(monkeypatch, "PlaywrightBrowserSurface", Surface)
+        settings = SimpleNamespace(chrome_cdp_url="http://127.0.0.1:9333", portal_danger_words="")
+        self.svc = svc_mod.UnifiedChatService(":memory:", settings)
+
+    def _add(self, url="about:blank"):
+        self.pages.append(_Tab(self, url))
+        return self.pages[-1]
+
+    new_page = _add
+
+    def task(self, *urls: str, **kw):
+        ctrl = svc_mod._LazyBrowserStepController(self.svc, **kw)
+        for u in urls:
+            ctrl.open_url(u, OUTLOOK if "outlook" in u else [u.split("/")[2]])
+        return ctrl
+
+
+def test_ten_tasks_do_not_pile_up_tabs(monkeypatch):
+    c = _Chrome(monkeypatch, "https://canvas.example.edu/", "https://outlook.cloud.microsoft/mail/")
+    for _ in range(10):
+        c.task("https://outlook.office.com/mail/", "https://estudent.example.edu/", "https://learn.example.edu/",
+               "https://outlook.office.com/mail/").close()
+    # the owner's two tabs, and the one copy of the sign-in page they still have to use
+    assert [p.url for p in c.pages] == ["https://canvas.example.edu/", "https://outlook.cloud.microsoft/mail/", "https://estudent.example.edu/"]
+    assert c.pages[:2] == c.owner
+
+
+def test_a_tab_with_something_for_the_owner_stays_open(monkeypatch):
+    form = "https://forms.example.edu/a"
+    c = _Chrome(monkeypatch, "https://canvas.example.edu/")
+    filled = c.task(form)
+    filled.type_text(SimpleNamespace(n=1, label="Name", kind="input", tier="T1", url="", in_form=True), "x", "h")
+    filled.close()
+    assert form in [p.url for p in c.pages]
+    c.task("https://a.example.edu/", "https://b.example.edu/", leave_open=True).close()  # "open my B page"
+    stop = c.task("https://pay.example.edu/")
+    stop.keep_open()  # the next button there is the owner's own
+    stop.close()
+    left = [p.url for p in c.pages]
+    assert "https://b.example.edu/" in left and "https://pay.example.edu/" in left and "https://a.example.edu/" not in left
+
+
+def test_the_last_tab_is_never_closed(monkeypatch):
+    c = _Chrome(monkeypatch)
+    c.task("https://learn.example.edu/").close()
+    assert len(c.pages) == 1  # closing it would end Agent Chrome
+
+
+@pytest.mark.parametrize(("request_text", "stays"), [
+    ("open my Canvas", True), ("Go to the library page", True), ("Go a bit further into the usual places.", False),
+    ("For anything you find, show me why.", False), ("Morning, look around and tell me what matters", False)])
+def test_only_a_request_to_open_a_page_keeps_it(request_text, stays):
+    from secretary.chat.service_loop import _WANTS_IT_OPEN_RE
+
+    assert (_WANTS_IT_OPEN_RE.search(request_text) is not None) is stays
+
+
+def test_a_waiting_task_keeps_reading_so_that_new_tabs_can_load(monkeypatch):
+    """24 Dec, found with a real Chrome: nobody read the waiting task's connection, and the fourth new tab hung."""
+    import time
+
+    c = _Chrome(monkeypatch, "https://canvas.example.edu/")
+    asked: list[int] = []
+    ctrl = c.task("https://learn.example.edu/")
+    session = SimpleNamespace(send=lambda _m: asked.append(threading.get_ident()))
+    ctrl._browser.new_browser_cdp_session = lambda: session
+    time.sleep(0.3)
+    assert not asked  # a running task reads with every step
+    ctrl.suspend()
+    time.sleep(0.6)
+    assert len(asked) >= 2 and set(asked) == {ctrl._worker._thread.ident}
+    ctrl.look()
+    seen = len(asked)
+    time.sleep(0.3)
+    assert len(asked) == seen
+    ctrl.suspend()
+    session.send = lambda _m: (_ for _ in ()).throw(RuntimeError("Chrome is gone"))
+    time.sleep(0.4)
+    assert ctrl._worker.while_idle is None and ctrl._worker._thread.is_alive()
+    ctrl.close()

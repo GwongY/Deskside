@@ -1089,3 +1089,280 @@ def test_24dec_pure_list_question_without_look_around_finishes_without_open(tmp_
         assert res.state is not None and res.state.finish_retries == 0
         assert not any(e.tool == "open" for e in res.ledger.entries)
 
+
+# ---------------------------------------------------------------------------
+# 24 Dec evening retest fix: a look-around answer says what the opened pages showed
+# ---------------------------------------------------------------------------
+
+_LOGIN_PAGE = ("hash=a1 url=https://portal.example.com/ title=eStudent | Example University text: eStudent | Account Login | "
+               "If you are a new student and have no NetID yet, visit the identity portal | Class timetable for semester two of 2026-27 "
+               "controls: [1] link 'Class timetable for semester two of 2026-27'")
+_EMPTY_PAGE = ("hash=b2 url=https://planner.example.com/filter title=EasyPlanner | Example University "
+               "text: - | | | Mon | Tue | Wed | Thu | Fri | Sat | Sun | | | | 08:30 | | | | | | | | 08:30")
+# names a site in passing and quotes an address that is also a link on the page: neither says what a page showed
+_SAVED_ONLY = ("**What matters today:**\n1. ELC2020 Reflective Essay is due 2026-12-31.\n\n**Link note:** two links were not opened, such as "
+               "https://www.example.org/class-timetable-for-semester-two-of-2026-27. Please open that notice through an approved site "
+               "(Canvas/eStudent/Outlook) and I will check it then.")
+
+
+def _run_look_around(tmp_path: Path, monkeypatch, page: str, answers: list[str]):
+    """Replays the evening run: a finish before any open, the open, then one finish for each answer."""
+    from secretary.agent_loop.tools import ToolResult
+
+    prompt = "Morning—look around and tell me what actually matters today. Don’t change anything."
+
+    def finish(answer: str, step: int) -> PlannerCall:
+        return PlannerCall(tool="finish", args={"answer": answer, "sources": ["item:#1"],
+                                                "evidence": [{"step": step, "requirement": "Checked saved deadlines"}]}, reason="Finish")
+
+    decisions = [
+        PlannerCall(tool="search", args={"query": "upcoming", "scope": "deadlines"}, reason="Check saved items"),
+        finish(_SAVED_ONLY, 1),
+        PlannerCall(tool="open", args={"site": "Portal", "url": "https://portal.example.com/"}, reason="Open a site"),
+        *(finish(a, 1) for a in answers),
+    ]
+    ctx, base = _loop_ctx(tmp_path / "pages", prompt, decisions)
+    told: list[str] = []
+
+    def planner(msgs, step):
+        told[:] = [str(m.get("content") or "") for m in msgs if m.get("role") == "user"]
+        return base(msgs, step)
+
+    conn = connect(ctx.db_path)
+    try:
+        _insert_source_and_item(conn, source_name="canvas:elc", title="ELC2020 Reflective Essay",
+                                due_at="2026-12-30T16:00:00+00:00", time_known=0)
+        repo.add_site(conn, site_mod.new_site(name="Portal", kind="generic", start_url="https://portal.example.com/",
+                                              allowed_hosts=["portal.example.com"]), now=datetime(2026, 12, 23, 23, 0, tzinfo=HK))
+    finally:
+        conn.close()
+    monkeypatch.setattr("secretary.agent_loop.tools.run_open", lambda _a, _c: ToolResult(
+        text=page, sources=["site:Portal"], data={"snapshot_hash": "s1", "url": "https://portal.example.com/"}))
+    return run_agent_loop(prompt, ctx, planner=planner, computer_use=True), told
+
+
+@pytest.mark.parametrize(("page", "name", "said"), [
+    (_LOGIN_PAGE, "eStudent", "eStudent only showed its sign-in page, so I could not look inside."),
+    (_EMPTY_PAGE, "EasyPlanner", "EasyPlanner is empty: no entries this week."),
+])
+def test_24dec_eve_open_page_must_be_reported(tmp_path: Path, monkeypatch, page: str, name: str, said: str):
+    """The earlier "open a site first" rejection does not use up this one, and the reply that says it is accepted."""
+    res, told = _run_look_around(tmp_path, monkeypatch, page, [_SAVED_ONLY, f"ELC2020 Reflective Essay is due 2026-12-31. {said}"])
+    assert res.status == "done" and res.state is not None and res.state.finish_retries == 2
+    assert said in res.answer
+    assert any("does not say what the pages you opened showed" in m and name in m for m in told)
+    assert sum("Opened pages reported" in e.observation for e in res.ledger.entries) == 1
+
+
+def _look_ledger(*entries: tuple[str, str, str]) -> TaskLedger:
+    ledger = TaskLedger()
+    for n, (tool, status, obs) in enumerate(entries, 1):
+        ledger.append(LedgerEntry(step=n, tool=tool, args_summary={}, tier="T0", status=status, observation=obs))
+    return ledger
+
+
+def _pages_missing(answer: str, ledger: TaskLedger, *, request: str = "look around", can_retry: bool = True) -> bool:
+    done = assess_completion(request, FinishArgs(answer=answer, evidence=[]), ledger, can_retry=can_retry)
+    return any(c.requirement == "Opened pages reported" for c in done.checks)
+
+
+def test_24dec_eve_page_report_check_fires_only_when_it_helps():
+    opened = _look_ledger(("search", "ok", "- #1 Essay"), ("open", "ok", _LOGIN_PAGE))
+    assert _pages_missing(_SAVED_ONLY, opened)
+    assert not _pages_missing(_SAVED_ONLY, opened, request="show my deadlines")
+    assert not _pages_missing(_SAVED_ONLY, opened, can_retry=False)  # nothing can be sent back any more
+    # its own words count, but a sign-in page has to be called one
+    assert _pages_missing("The page says: if you are a new student, visit the identity portal.", opened)
+    assert not _pages_missing("If you are a new student, visit the identity portal. It asks me to log in first.", opened)
+    planner = _look_ledger(("open", "ok", _EMPTY_PAGE))
+    assert _pages_missing("I opened the EasyPlanner filter view to organise these tasks; no changes were made.", planner)
+    assert not _pages_missing("EasyPlanner has no entries this week.", planner)
+    later = _look_ledger(("open", "ok", _LOGIN_PAGE), ("look", "ok", "hash=d url=https://portal.example.com/ title=Home text: Timetable: no classes"))
+    assert not _pages_missing("Home shows no classes today.", later)  # signed in since then
+    assert not _pages_missing(_SAVED_ONLY, _look_ledger(("open", "error", "Agent Chrome couldn't load the site.")))
+    asked = _look_ledger(("open", "ok", _LOGIN_PAGE), ("finish", "not_checked", "Finish not accepted. Missing: Opened pages reported."))
+    assert not _pages_missing(_SAVED_ONLY, asked)  # once only
+
+
+def test_24dec_eve_words_already_saved_do_not_count_as_a_page_report():
+    line = "Reflective Essay for English is due on the last day of December"
+    ledger = _look_ledger(("search", "ok", f"- #1 {line}"), ("open", "ok", f"hash=c url=https://x.example/ title=Notices text: {line}"))
+    assert _pages_missing(f"{line}.", ledger)
+
+
+@pytest.mark.parametrize(("page", "line"), [
+    (_LOGIN_PAGE, "eStudent only showed a sign-in page, so I could not look inside."),
+    (_EMPTY_PAGE, "EasyPlanner opened, but nothing in this answer comes from it."),
+])
+def test_24dec_eve_code_says_it_when_the_model_does_not(tmp_path: Path, monkeypatch, page: str, line: str):
+    """A small model may ignore the correction; the owner is still told, once, without another round."""
+    res, _told = _run_look_around(tmp_path, monkeypatch, page, [_SAVED_ONLY, _SAVED_ONLY])
+    assert res.answer.count("Pages I opened:") == 1 and line in res.answer
+    assert sum("Opened pages reported" in e.observation for e in res.ledger.entries) == 1
+
+
+# ---------------------------------------------------------------------------
+# 24 Dec night retest fixes: which items agree (turn 4), and no late extra rounds (turn 3)
+# ---------------------------------------------------------------------------
+
+_REPEATED = ('- #44 (deadline) [ELC2020] LCR English Elective Registration Deadline — 2026-12-31 (no time given) | from: Email from "Notice" '
+             '- #45 (deadline) [ELC2020] Complete LCR English Subject Registration — 2027-01-04 (no time given) | from: Email from "Notice" '
+             '- #68 (deadline) GUR Information Session Registration for Sem 2 2026/27 — 2026-12-29 (no time given) | from: Email '
+             '- #69 (event) GUR Information Session for 4-year Undergraduate Students — 2026-12-29 14:30 | from: Email')
+_ASK_AGREE = "If it appears more than once, check whether they agree."
+_BARE_VERDICT = "Checked every notice that appeared more than once and compared the dates. **Verdict: two repeats agree; two repeats disagree.**"
+
+
+def test_24dec_night_repeats_are_compared_by_code_and_named():
+    from secretary.agent_loop.repeats import compare_repeats
+
+    text = compare_repeats(_look_ledger(("search", "ok", _REPEATED), ("search", "ok", _REPEATED)))
+    differ, agree = text.splitlines()[1:]
+    assert differ.startswith("- **Dates differ:** #44 ") and "2026-12-31" in differ and "#45 " in differ and "2027-01-04" in differ
+    assert agree.startswith("- **Dates agree:** #68 ") and "#69 " in agree and "from:" not in text
+    assert compare_repeats(_look_ledger(("search", "ok", "No matches found for 'x' in all."))) == ""
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("[COMP1011] Quiz 1 graph theory", "[COMP1011] Quiz 2 graph theory"),
+    ("[COMP1011] Lab report graph theory", "[ELC1000] Lab report graph theory"),
+    ("Fitness Training Course December 2026", "Fitness Training Course January 2027"),
+    ("Library Closure Notice", "Sports Skill Training Registration"),
+])
+def test_24dec_night_different_tasks_are_not_called_repeats(first: str, second: str):
+    from secretary.agent_loop.repeats import compare_repeats
+
+    text = compare_repeats(_look_ledger(("search", "ok", f"- #1 (deadline) {first} — 2026-12-30 - #2 (deadline) {second} — 2026-12-31")))
+    assert "nothing to compare" in text
+
+
+def _run_with_clock(tmp_path: Path, request: str, monkeypatch, answers: list[str], *, step_s: float, observation: str = _REPEATED):
+    """A search, then one finish for each answer. No item of evidence is ever accepted, and every planner turn takes `step_s`."""
+    from secretary.agent_loop.tools import ToolResult
+
+    ctx, base = _loop_ctx(tmp_path / "clock", request, [
+        PlannerCall(tool="search", args={"query": "registration", "scope": "deadlines"}, reason="Look"),
+        *(PlannerCall(tool="finish", args={"answer": a, "evidence": [{"step": 1, "requirement": "Checked"}]}, reason="Done") for a in answers)])
+    ctx.assessor_fn = lambda _req, _entry: (False, "not shown")
+    monkeypatch.setattr("secretary.agent_loop.tools.run_search", lambda _a, _c: ToolResult(text=observation, sources=["item:#44"]))
+    now = [0.0]
+
+    def planner(msgs, step):
+        now[0] += step_s
+        return base(msgs, step)
+
+    return run_agent_loop(request, ctx, planner=planner, computer_use=True, answer_on_stop=True, max_seconds=200.0, clock=lambda: now[0])
+
+
+def test_24dec_night_a_verdict_without_names_is_replaced_by_the_comparison(tmp_path: Path, monkeypatch):
+    res = _run_with_clock(tmp_path, _ASK_AGREE, monkeypatch, [_BARE_VERDICT] * 3, step_s=5)
+    assert res.status == "not_checked" and "two repeats agree" not in res.answer
+    assert "**Dates differ:** #44" in res.answer and "**Dates agree:** #68" in res.answer
+    assert "says:" not in res.answer and "from: Email" not in res.answer  # no pasted search lines
+
+
+@pytest.mark.parametrize(("step_s", "retries"), [(10, 2), (55, 0)])
+def test_24dec_night_a_late_finish_is_given_instead_of_running_into_the_limit(tmp_path: Path, monkeypatch, step_s: float, retries: int):
+    named = "#44 is due 2026-12-31 because the ELC notice says so."
+    res = _run_with_clock(tmp_path, "For anything you find, show me why.", monkeypatch, [named] * 3, step_s=step_s)
+    assert res.status == "not_checked" and res.state.finish_retries == retries
+    assert named in res.answer and "I could not confirm all of this" in res.answer and "time limit" not in res.answer
+
+
+def test_24dec_night_what_code_found_wrong_still_goes_back_late(tmp_path: Path, monkeypatch):
+    good = "#44 is due 2026-12-31."
+    res = _run_with_clock(tmp_path, "What is due?", monkeypatch, ["I added it to your calendar.", good], step_s=50)
+    assert res.state.finish_retries == 1 and good in res.answer and "calendar" not in res.answer
+
+
+def test_24dec_night_a_pointing_helper_that_is_off_gives_plain_words():
+    from types import SimpleNamespace
+    from urllib.error import URLError
+
+    from secretary.agent_loop.tools import ToolExecutionError, _call_point_helper
+
+    def off(*_a):
+        raise URLError("refused")
+
+    with pytest.raises(ToolExecutionError, match="not available right now"):
+        _call_point_helper(SimpleNamespace(point_fn=off, settings=SimpleNamespace(vision_base_url="http://127.0.0.1:1")), "x", b"", "")
+
+
+# ---------------------------------------------------------------------------
+# 24 Dec late retest fixes: "today (29 December)", and repeats the task never searched for
+# ---------------------------------------------------------------------------
+
+_DAY = datetime(2026, 12, 24, 22, 47, tzinfo=HK)
+
+
+@pytest.mark.parametrize(("said", "wrong"), [
+    ("Registration has a deadline today (29 December), and there is a session today at 14:30.", ["2026-12-29"]),
+    ("**Today, Tuesday 29 December 2026** is the deadline.", ["2026-12-29"]),
+    ("Due 2026-12-29 (today).", ["2026-12-29"]),
+    ("\u4eca\u65e5\uff0812\u670829\u65e5\uff09\u622a\u6b62", ["2026-12-29"]),
+    ("Today (24 December) nothing is due.", []),
+    ("From what I looked at today, the next deadline is 29 December.", []),
+    ("Register by 29 December, today I found no other deadline.", []),
+])
+def test_24dec_late_another_day_is_not_called_today(said: str, wrong: list[str]):
+    from secretary.agent_loop.facts import right_today, wrong_today
+
+    assert [d.isoformat() for d in wrong_today(said, _DAY.date())] == wrong
+    assert bool(right_today(said, _DAY.date())) is bool(wrong)
+
+
+def test_24dec_late_dates_and_numbers_no_step_showed():
+    from secretary.agent_loop.facts import never_seen
+
+    seen = "- #44 (deadline) Registration \u2014 2026-12-31 says: from 31 December 2026 to 4 January 2027. Trip 2\u20133 January, quiz Dec 5"
+    ok = "#44: 31 Dec to 4 January 2027. Trip on 2 and 3 January. Quiz 2026-12-05. Step 3 may take 10 minutes; #1 priority."
+    assert never_seen(ok, seen) == []
+    assert never_seen("Essay #91 is due 28 January.", seen) == ["28 Jan", "#91"]
+    assert never_seen("Nothing is due today, 24 December.", seen, _DAY.date()) == []
+
+
+def _run_late(tmp_path: Path, monkeypatch, request: str, answers: list[str], items=(), observation: str = "- #68 (deadline) GUR registration \u2014 2026-12-29"):
+    from secretary.agent_loop.tools import ToolResult
+
+    ctx, base = _loop_ctx(tmp_path / "late", request, [
+        PlannerCall(tool="search", args={"query": "GUR", "scope": "deadlines"}, reason="Look"),
+        *(PlannerCall(tool="finish", args={"answer": a, "evidence": [{"step": 1, "requirement": "Checked"}]}, reason="Done") for a in answers)], now=_DAY)
+    conn = connect(ctx.db_path)
+    try:
+        for source, title, due in items:
+            _insert_source_and_item(conn, source_name=source, title=title, due_at=due, time_known=0)
+    finally:
+        conn.close()
+    monkeypatch.setattr("secretary.agent_loop.tools.run_search", lambda _a, _c: ToolResult(text=observation, sources=["item:#68"]))
+    return run_agent_loop(request, ctx, planner=base, computer_use=True, answer_on_stop=True)
+
+
+def test_24dec_late_a_wrong_today_goes_back_and_is_put_right_by_code(tmp_path: Path, monkeypatch):
+    bad, good = "GUR registration closes today (29 December).", "GUR registration closes on 29 December."
+    res = _run_late(tmp_path, monkeypatch, "What matters?", [bad, good])
+    assert res.status == "done" and res.state.finish_retries == 1 and res.answer == good
+    res = _run_late(tmp_path / "again", monkeypatch, "What matters?", [bad] * 3)
+    assert res.status == "not_checked" and "Correction: today is 24 December. 29 December is in 5 days." in res.answer
+
+
+def test_24dec_late_every_repeat_is_compared_whatever_was_searched(tmp_path: Path, monkeypatch):
+    items = [("a", "Shenzhen Horizons Trip Day", "2027-01-01T16:00:00+00:00"), ("b", "Shenzhen Horizons Trip", "2027-01-02T16:00:00+00:00")]
+    res = _run_late(tmp_path, monkeypatch, _ASK_AGREE, ["GUR appears once and they agree overall."], items)
+    assert res.answer.startswith("Saved items that appear more than once") and "**Dates differ:**" in res.answer
+    assert "2027-01-02" in res.answer and "2027-01-03" in res.answer and "agree overall" not in res.answer
+    # a question that is not about repeats keeps its own answer
+    res = _run_late(tmp_path / "other", monkeypatch, "Does the mail agree with Canvas about GUR?", ["Both say 29 December."], items)
+    assert res.answer == "Both say 29 December."
+
+
+def test_24dec_late_the_model_is_told_which_day_it_is(tmp_path: Path):
+    from secretary.agent_loop.schemas import SearchArgs
+    from secretary.agent_loop.tools import run_search
+
+    ctx, _ = _loop_ctx(tmp_path / "day", "What is due?", [], now=_DAY)
+    conn = connect(ctx.db_path)
+    try:
+        _insert_source_and_item(conn, source_name="a", title="Essay", due_at="2026-12-28T16:00:00+00:00", time_known=0)
+    finally:
+        conn.close()
+    assert "(today is Thursday, 24 December 2026)" in run_search(SearchArgs(query="upcoming", scope="deadlines"), ctx).text

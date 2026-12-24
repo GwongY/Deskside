@@ -304,7 +304,7 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
         if args.scope in ("all", "deadlines") and _UPCOMING_RE.fullmatch(q):
             lines, sources = upcoming_lines(conn, ctx.now_fn(), limit=lim)
             if lines:
-                return ToolResult(text="Saved, due in the next 14 days:\n" + "\n".join(lines), sources=sources)
+                return ToolResult(text=f"Saved, due in the next 14 days (today is {ctx.now_fn():%A}, {ctx.now_fn().day} {ctx.now_fn():%B %Y}):\n" + "\n".join(lines), sources=sources)
 
         if args.scope in ("all", "deadlines", "mail"):
             from secretary.bot import messages
@@ -1499,14 +1499,14 @@ def run_switch_tab(args: SwitchTabArgs, ctx: ToolContext) -> ToolResult:
 
 
 def _call_point_helper(ctx: ToolContext, description: str, png: bytes, context_label: str) -> Any:
-    if ctx.point_fn is not None:
-        return ctx.point_fn(description, png, context_label)
     base = (getattr(ctx.settings, "vision_base_url", "") or "").strip()
-    if not base:
+    if ctx.point_fn is None and not base:
         raise ToolExecutionError("Pointing at a picture is not set up on this PC. Use click with a number from the controls list.")
     from secretary.collectors.portal.vision_cua import ask_fara_point
 
     try:
+        if ctx.point_fn is not None:
+            return ctx.point_fn(description, png, context_label)
         return ask_fara_point(description, png, context_label=context_label, base_url=base)
     except OSError as exc:  # the helper is optional and usually not running
         raise ToolExecutionError(

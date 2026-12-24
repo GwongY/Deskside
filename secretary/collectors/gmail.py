@@ -87,10 +87,16 @@ class ImapLike(Protocol):
     def logout(self): ...
 
 
+# "<span>2</span><span>3 January" is shown as "23 January". Only digits are joined: a mail whose text changes is read
+# again and its saved items are replaced, so no more of the text may change than that.
+_SPLIT_NUMBER_RE = re.compile(r"(?<=\d)(?:</?(?:span|b|i|u|em|strong|font|o:p)(?:\s[^<>]*)?>)+(?=\d)", re.I)
+
+
 def _clean_html_text(html: str) -> str:
     """Strip basic HTML tags and normalise whitespace. Active and tracking content (scripts, frames, forms,
     remote images, event handlers, script links) is removed first by `safety/mail_clean.clean_html`."""
     html, _report = mail_clean.clean_html(html)
+    html = _SPLIT_NUMBER_RE.sub("", html)
     text = re.sub(r"<style[\s\S]*?</style>", "", html, flags=re.IGNORECASE)
     text = re.sub(r"<script[\s\S]*?</script>", "", text, flags=re.IGNORECASE)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)

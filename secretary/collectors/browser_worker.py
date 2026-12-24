@@ -14,6 +14,7 @@ from typing import Any
 
 from secretary.collectors.cdp import DRIVER_STARTED
 
+IDLE_S = 0.1  # how often `while_idle` runs between calls
 UNSTICK_WAIT_S = 5.0  # how long an ended call gets to come back before its thread is left behind
 
 
@@ -25,12 +26,23 @@ class BrowserWorker:
     def __init__(self) -> None:
         self._jobs: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._stop_driver: Callable[[], None] | None = None
+        self.while_idle: Callable[[], Any] | None = None  # set and cleared from inside a job; dropped when it fails
         # a daemon, so a call that never comes back cannot keep the app from closing
         self._thread = threading.Thread(target=self._work, name="agent-browser", daemon=True)
         self._thread.start()
 
     def _work(self) -> None:
-        while (job := self._jobs.get()) is not None:
+        while True:
+            try:
+                job = self._jobs.get(timeout=IDLE_S if self.while_idle is not None else None)
+            except queue.Empty:
+                try:
+                    self.while_idle()
+                except Exception:  # noqa: BLE001 - Chrome is gone; the next call says so
+                    self.while_idle = None
+                continue
+            if job is None:
+                return
             job()
 
     def _driver_started(self, stop: Callable[[], None]) -> None:
