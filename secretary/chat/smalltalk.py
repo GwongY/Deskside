@@ -3,8 +3,9 @@
 The intent router decides WHAT the student asked for; it never writes free text. When it lands on
 `general_help`, this module lets the local model answer like a chatbot, inside tight limits:
 
-- The model sees only the student's own message (wrapped as untrusted data), never mail, LMS
-  items, finance rows or anything from SQLite, so it has no facts to leak or misquote.
+- The model sees the student's own message and, when present, the recent conversation (both
+  wrapped as untrusted data), never mail, LMS items, finance rows or anything from SQLite, so it
+  has no facts to leak or misquote.
 - Its reply cannot trigger anything: it only becomes the text of the help card.
 - The reply is rejected, and the fixed help text is shown instead, when it holds any digit (it
   has no data, so any date, time, amount or course code would be made up), a link, a mention, a
@@ -62,6 +63,8 @@ SYSTEM = (
     "to three short sentences, then, if it fits, suggest one thing you can help with: upcoming "
     "deadlines, a study plan, opportunities such as hackathons or scholarships, a draft question "
     "to a lecturer, or a read-only finance summary.\n"
+    "If a recent conversation is included, use it to understand a short follow-up such as yes. "
+    "Do not invent a grade, date or other fact from that conversation.\n"
     "Rules:\n"
     "1. You can see none of the student's data. Never state or guess a date, time, number, amount, "
     "course code, deadline, grade or name of a task. Write no digits at all.\n"
@@ -96,10 +99,14 @@ def safe_reply(text: str, canary: str) -> bool:
     )
 
 
-def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"]) -> str | None:
+def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"],
+               recent_context: str = "") -> str | None:
     """A checked conversational reply from the local model, or None (error or failed check)."""
     system, canary = inject_canary(SYSTEM)
     user = f"reply_language: {lang}\n" + wrap_untrusted(user_text[:1000], "chat:student")
+    hist = " ".join((recent_context or "").split())
+    if hist:
+        user += "\nRecent conversation:\n" + wrap_untrusted(hist[:1200], "chat:history")
     try:
         out = llm.complete_json(system=system, user=user, schema=ChatReply, step="chat_smalltalk",
                                 private=True, max_tokens=200)

@@ -86,6 +86,23 @@ def _observation_as_evidence(entry: LedgerEntry) -> str:
     return entry.observation
 
 
+def _clip_readable(text: str, limit: int = 240) -> str:
+    """Shorten text without ever cutting mid-word or mid-sentence awkwardly."""
+    clean = " ".join((text or "").split()).strip()
+    if len(clean) <= limit:
+        return clean
+    head = clean[: limit - 1]
+    for sep in (". ", "! ", "? ", "; ", "。"):
+        pos = head.rfind(sep)
+        if pos >= limit // 2:
+            end = pos + (0 if sep == "; " else 1)
+            return head[:end].rstrip(" ,;:-")
+    pos = head.rfind(" ")
+    if pos >= limit // 2:
+        return head[:pos].rstrip(" ,;:-") + "…"
+    return head.rstrip(" ,;:-") + "…"
+
+
 def _llm_judge_evidence(
     llm: Any,
     requirement: str,
@@ -117,7 +134,7 @@ def _llm_judge_evidence(
                 model_override=override or None,
             )
             verdict = res if isinstance(res, EvidenceVerdict) else EvidenceVerdict.model_validate(res)
-            return bool(verdict.proved), (verdict.reason or "checked by assessor")[:160]
+            return bool(verdict.proved), _clip_readable(verdict.reason or "checked by assessor", 240)
         if hasattr(llm, "complete_json"):
             res = llm.complete_json(
                 system=ASSESS_SYSTEM,
@@ -128,7 +145,7 @@ def _llm_judge_evidence(
                 max_tokens=200,
             )
             verdict = res if isinstance(res, EvidenceVerdict) else EvidenceVerdict.model_validate(res)
-            return bool(verdict.proved), (verdict.reason or "checked by assessor")[:160]
+            return bool(verdict.proved), _clip_readable(verdict.reason or "checked by assessor", 240)
     except Exception:  # noqa: BLE001 - fail closed to not_checked on assessor error
         return False, "Could not verify with the small assessor model."
     return True, f"Recorded ok step {entry.step} ({entry.tool})."
@@ -181,6 +198,128 @@ def _second_look(llm: Any, owner_request: str, answer: str, ledger: TaskLedger, 
         return False
 
 
+_PREVIEW_CLAIM_RE = re.compile(
+    r"\b(?:show(?:ed|n)\s+(?:it\s+|them\s+)?(?:to\s+you\s+)?first|preview(?:ed)?\s+(?:it\s+|them\s+)?(?:for\s+you\s+)?first)\b",
+    re.I,
+)
+_CADENCE_CLAIM_RE = re.compile(
+    r"\b(?:fires?\s+every\s+\d+|every\s+\d+(?:\s*[-–—]\s*\d+)?\s*(?:min(?:ute)?s?|hours?)\s+before)\b",
+    re.I,
+)
+_DAY_MON_YEAR_RE = re.compile(
+    r"\b(?P<d>\d{1,2})\s+(?P<m>" + "|".join(_MONTHS) + r")[a-z]*\s+(?P<y>20\d{2})\b"
+    r"|\b(?P<m2>" + "|".join(_MONTHS) + r")[a-z]*\s+(?P<d2>\d{1,2}),?\s+(?P<y2>20\d{2})\b",
+    re.I,
+)
+
+
+def _extract_day_month_years(text: str) -> set[tuple[int, str, int]]:
+    out: set[tuple[int, str, int]] = set()
+    for m in _DAY_MON_YEAR_RE.finditer(text or ""):
+        if m.group("d"):
+            out.add((int(m.group("d")), m.group("m").lower()[:3], int(m.group("y"))))
+        else:
+            out.add((int(m.group("d2")), m.group("m2").lower()[:3], int(m.group("y2"))))
+    return out
+
+
+_SUMMARY_BELOW_RE = re.compile(
+    r"\b(?:summari[sz]ed|listed|shown|outlined|detailed|included|reported|broken\s+down|noted)\s+below\b"
+    r"|\b(?:summary|findings|details|results|items)\s+(?:are\s+)?below\b",
+    re.I,
+)
+_LIST_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.M)
+_SUBSTANTIVE_DETAIL_RE = re.compile(r"(?:#\d+|\b20\d{2}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}\b)")
+
+
+def has_missing_summary_below(answer: str) -> bool:
+    """True when the reply claims findings are summarized/listed/shown below but includes no actual summary below."""
+    ans = (answer or "").strip()
+    m = _SUMMARY_BELOW_RE.search(ans)
+    if not m:
+        return False
+    after = ans[m.end():]
+    if "\n" in after:
+        below = after.split("\n", 1)[1].strip()
+    else:
+        end_sent = re.search(r"[.!?]\s+", after)
+        below = after[end_sent.end():].strip() if end_sent else ""
+        if below and not (_LIST_LINE_RE.search(below) or _SUBSTANTIVE_DETAIL_RE.search(below)):
+            return True
+    if not below:
+        return True
+    if _LIST_LINE_RE.search(below) or _SUBSTANTIVE_DETAIL_RE.search(below):
+        return False
+    return len(below) < 40
+
+
+def _unsupported_answer_claims(
+    answer: str,
+    ledger: TaskLedger,
+    *,
+    prior_context: str = "",
+) -> list[EvidenceCheck]:
+    """Deterministic checks for claims the finish text must never fabricate."""
+    extra: list[EvidenceCheck] = []
+    ans = answer or ""
+    ok_obs = "\n".join(e.observation for e in ledger.entries if e.status in ("ok", "dry_run", "guide") and e.tool != "tell_user")
+
+    # 1. Never claim a preview was shown first if no preview/approval/ask_user happened before writing.
+    if _PREVIEW_CLAIM_RE.search(ans):
+        saw_preview = any(
+            e.tool in ("ask_user",) or e.status in ("waiting_approval", "dry_run", "guide")
+            for e in ledger.entries
+        )
+        if not saw_preview:
+            extra.append(EvidenceCheck(
+                requirement="Preview shown first",
+                step=None,
+                verified=False,
+                reason="The answer claimed items were shown first, but no preview or approval step happened.",
+            ))
+
+    # 2. Never claim a recurring reminder firing schedule that no tool observation supports.
+    m_cad = _CADENCE_CLAIM_RE.search(ans)
+    if m_cad and not _CADENCE_CLAIM_RE.search(ok_obs):
+        extra.append(EvidenceCheck(
+            requirement="Reminder firing schedule",
+            step=None,
+            verified=False,
+            reason="The answer claimed a recurring reminder schedule that no tool result supports.",
+        ))
+
+    # 3. Never silently change the year of a day+month date already reported in earlier evidence.
+    ans_dates = _extract_day_month_years(ans)
+    if ans_dates:
+        obs_dates = _extract_day_month_years(ok_obs)
+        prior_dates = _extract_day_month_years(prior_context)
+        known_dates = obs_dates | prior_dates
+        for d, mon, yr in sorted(ans_dates):
+            if (d, mon, yr) in obs_dates:
+                continue
+            other_years = sorted({ky for kd, km, ky in known_dates if kd == d and km == mon and ky != yr})
+            if other_years:
+                extra.append(EvidenceCheck(
+                    requirement=f"Date {d} {mon.title()} {yr}",
+                    step=None,
+                    verified=False,
+                    reason=(
+                        f"Earlier evidence reported {d} {mon.title()} {other_years[0]}, "
+                        f"not {d} {mon.title()} {yr}; cite the recorded date rather than re-deriving the year."
+                    ),
+                ))
+
+    # 4. Never claim findings are summarized/listed/shown below without actually including them in the reply.
+    if has_missing_summary_below(ans):
+        extra.append(EvidenceCheck(
+            requirement="Summary included in reply",
+            step=None,
+            verified=False,
+            reason="The reply claimed findings were summarized or shown below, but included no summary. Include the actual findings in the reply.",
+        ))
+    return extra
+
+
 def assess_completion(
     owner_request: str,
     finish_args: FinishArgs,
@@ -190,13 +329,24 @@ def assess_completion(
     assessor_fn: AssessorFn | None = None,
     llm: Any = None,
     fast_model: str = "",
+    prior_context: str = "",
 ) -> CompletionAssessment:
     """Verify every claimed evidence pointer against real `status == 'ok'` steps in this task's ledger."""
     by_step: dict[int, LedgerEntry] = {e.step: e for e in ledger.entries}
     items = list(finish_args.evidence or ())
+    extra_checks = _unsupported_answer_claims(finish_args.answer, ledger, prior_context=prior_context)
 
     if not items:
         ok_steps = [e for e in ledger.entries if e.status in ("ok", "dry_run", "guide")]
+        if extra_checks:
+            unv = [f"{c.requirement}: {c.reason}" for c in extra_checks]
+            return CompletionAssessment(
+                all_verified=False,
+                explicit_evidence=False,
+                checks=tuple(extra_checks),
+                unverified_items=tuple(unv),
+                summary="Not checked: " + "; ".join(unv),
+            )
         if require_evidence or not ok_steps:
             msg = "No recorded step evidence proved this answer."
             return CompletionAssessment(
@@ -247,13 +397,17 @@ def assess_completion(
         if not proved:
             unverified.append(f"{req}: {reason}")
 
-    if unverified and use_llm and assessor_fn is None and _second_look(
+    if unverified and not extra_checks and use_llm and assessor_fn is None and _second_look(
         llm, owner_request, finish_args.answer, ledger, fast_model=fast_model
     ):
         checks = [c for c in checks if c.verified]
         checks.append(EvidenceCheck(requirement="The answer as a whole", step=None, verified=True,
                                     reason="Second look: the recorded steps show it."))
         unverified = []
+
+    if extra_checks:
+        checks.extend(extra_checks)
+        unverified.extend(f"{c.requirement}: {c.reason}" for c in extra_checks)
 
     all_ok = not unverified
     summary = "All requirements verified." if all_ok else ("Not checked: " + "; ".join(unverified))

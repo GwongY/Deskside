@@ -50,7 +50,7 @@ from secretary.collectors.portal import teach as recipe_teach
 from secretary.collectors.portal.links import danger_words_from
 from secretary.safety.approval_token import ApprovalBroker, ApprovalError, AutomationBiasGuardError
 from secretary.safety.untrusted import detect_injection, should_auto_quarantine, strip_hidden_content
-from secretary.store import repo
+from secretary.store import repo, vault_lock
 from secretary.store.db import connect
 
 LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -129,6 +129,70 @@ class LoopbackGuard:
         await self.app(scope, receive, send)
 
 
+class VaultLockGuard:
+    """ASGI gate: full-app lock returns 423 on all data/chat/WS routes; split-lock ('vault') only gates Vault endpoints."""
+
+    _OPEN_PATHS = frozenset({"/", "/health", "/api/vault/lock", "/api/vault/unlock"})
+    _VAULT_LOCKED_PREFIXES = ("/api/finance", "/api/personal-details", "/api/forms", "/api/secrets")
+
+    def __init__(self, app: Any, data_dir: Path) -> None:
+        self.app = app
+        self.data_dir = data_dir
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket"):
+            path = str(scope.get("path") or "")
+            open_route = path in self._OPEN_PATHS or path.startswith("/fonts/")
+            if vault_lock.is_locked(self.data_dir):
+                lock_mode = vault_lock.lock_scope(self.data_dir)
+                blocked = (
+                    not open_route
+                    if lock_mode == "full"
+                    else (scope["type"] == "http" and path.startswith(self._VAULT_LOCKED_PREFIXES))
+                )
+                if blocked:
+                    if scope["type"] == "http":
+                        body = b'{"detail":"Vault is locked. Enter your PIN to unlock.","locked":true}'
+                        await send({"type": "http.response.start", "status": 423,
+                                    "headers": [(b"content-type", b"application/json"),
+                                                (b"content-length", str(len(body)).encode())]})
+                        await send({"type": "http.response.body", "body": body})
+                    else:
+                        await send({"type": "websocket.close", "code": 4423})
+                    return
+            elif vault_lock.is_passphrase_mode(self.data_dir) and path.startswith("/api/"):
+                vault_lock.touch(self.data_dir)
+        await self.app(scope, receive, send)
+
+
+class PassphraseSetupPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    passphrase: str = Field(..., repr=False, min_length=1, max_length=512)
+    auto_lock_minutes: int = Field(default=vault_lock.DEFAULT_AUTO_LOCK_MINUTES, ge=0, le=1440)
+    scope: Literal["vault", "full"] = "vault"
+
+
+class PassphraseUnlockPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    passphrase: str = Field(..., repr=False, min_length=1, max_length=512)
+
+
+class PassphraseChangePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    old_passphrase: str = Field(..., repr=False, min_length=1, max_length=512)
+    new_passphrase: str = Field(..., repr=False, min_length=1, max_length=512)
+    auto_lock_minutes: int | None = Field(default=None, ge=0, le=1440)
+
+
+class RestageEmailPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token_id: str = Field(..., min_length=1, max_length=120)
+    to: list[str] | str
+    cc: list[str] | str = Field(default_factory=list)
+    subject: str = Field(..., max_length=200)
+    body: str = Field(..., max_length=5000)
+
+
 class SnoozePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hours: int = Field(default=24, ge=1, le=336)
@@ -191,7 +255,7 @@ class MailAccountPayload(BaseModel):
 
 class AiSetupPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    what: Literal["main", "vision"] = "main"
+    what: Literal["main", "vision", "speed"] = "main"
 
 
 class ModelStartPayload(BaseModel):
@@ -317,8 +381,8 @@ def _assert_safe_public_sandbox(db_path: Path, settings: Settings, llm: Any) -> 
         raise RuntimeError("Refusing public sandbox: data_label must be 'simulated'.")
     if settings.gmail_configured or settings.discord_bot_token.strip() or settings.gmail_app_password.strip():
         raise RuntimeError("Refusing public sandbox: real Gmail/Discord credentials detected.")
-    if settings.email_send_mode != "off" or settings.outlook_send_account.strip():
-        raise RuntimeError("Refusing public sandbox: email sending must be off (EMAIL_SEND_MODE=off).")
+    if settings.email_send_mode == "send" or settings.outlook_send_account.strip():
+        raise RuntimeError("Refusing public sandbox: email sending must not be 'send' and outlook_send_account must be empty.")
     if llm is not None:
         raise RuntimeError("Refusing public sandbox: a public server must not proxy the owner's local model.")
     real = {p.resolve() for p in _REAL_DEFAULT_PATHS}
@@ -349,13 +413,39 @@ def create_dashboard_app(
     `now_fn` (tests) replaces the clock used by /api/home and the test attack."""
     base = settings or Settings()
     settings = base.model_copy(update={"db_path": Path(db_path)})
-    settings_edit.apply_overrides_from_db(settings)  # chat-made setting changes (secretary/settings_edit.py)
-    if not sandbox_public:
+    data_dir = Path(db_path).parent
+    boot_state = {"unlocked_init_done": False}
+
+    def _on_unlocked() -> None:
+        if sandbox_public:
+            return
+        if vault_lock.is_locked(data_dir):
+            return
+        from secretary import secret_store
+
+        secret_store.apply(settings)
+        if boot_state["unlocked_init_done"]:
+            return
+        settings_edit.apply_overrides_from_db(settings)  # chat-made setting changes (secretary/settings_edit.py)
+        from secretary.safety import outbound as _outbound
+
+        _outbound.ensure_planted(db_path)
+        mail_warn.refresh_assessments(db_path, now=datetime.now(settings.tz))
+        if settings.notes_dir is not None:
+            try:
+                sync_notes(settings)
+            except Exception:  # noqa: BLE001
+                pass
+        boot_state["unlocked_init_done"] = True
+
+    if sandbox_public:
+        settings_edit.apply_overrides_from_db(settings)
+        _assert_safe_public_sandbox(Path(db_path), settings, llm)
+    elif not vault_lock.is_campus_locked(data_dir):
+        settings_edit.apply_overrides_from_db(settings)  # chat-made setting changes (secretary/settings_edit.py)
         from secretary import secret_store
 
         secret_store.apply(settings)  # the bot token pasted in Settings -> Discord bot (sealed on this PC)
-    if sandbox_public:
-        _assert_safe_public_sandbox(Path(db_path), settings, llm)
     bus = bus or ev.default_bus
     bus.enable()  # the graph hook publishes only while a dashboard is alive in this process
     collector = Collector(settings, bus, doctor_fn=doctor_fn, gpu_fn=gpu_fn, dev_repo=dev_repo)
@@ -367,13 +457,17 @@ def create_dashboard_app(
     async def lifespan(_app: FastAPI):  # noqa: ANN202
         # Index the notes folder (read-only) in a worker thread so a big folder never blocks the event loop.
         task = None
-        if settings.notes_dir is not None and not sandbox_public:
-            task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
-        if not sandbox_public:  # the hidden privacy decoys exist from the first start, not only after a collect
+        if not sandbox_public and not vault_lock.is_campus_locked(data_dir):
+            if settings.notes_dir is not None:
+                task = asyncio.create_task(asyncio.to_thread(sync_notes, settings))
+            # the hidden privacy decoys exist from the first start, not only after a collect
             from secretary.safety import outbound as _outbound
 
             await asyncio.to_thread(_outbound.ensure_planted, db_path)
+            await asyncio.to_thread(mail_warn.refresh_assessments, db_path, now=datetime.now(settings.tz))
+            boot_state["unlocked_init_done"] = True
 
+        if not sandbox_public:
             def _resume() -> None:  # the model server the owner started here comes back after a restart
                 try:
                     from secretary.llm import server as model_server
@@ -390,6 +484,8 @@ def create_dashboard_app(
         async def ledger_flush_loop() -> None:  # network ledger: write the counts every 5 minutes
             while True:
                 await asyncio.sleep(60)
+                if vault_lock.is_campus_locked(data_dir):
+                    continue
                 try:
                     await asyncio.to_thread(egress.flush_if_due, db_path)
                 except Exception:  # noqa: BLE001 - a ledger problem must not stop the dashboard
@@ -407,13 +503,22 @@ def create_dashboard_app(
                 except Exception:  # noqa: BLE001 - never stops the dashboard
                     pass
 
+        async def idle_lock_loop() -> None:
+            """Check passphrase idle auto-lock every 30 seconds."""
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    vault_lock.check_idle_lock(data_dir)
+                except Exception:  # noqa: BLE001
+                    pass
+
         async def watch_loop() -> None:
             """Watches run here only while the Discord bot is off (the bot runs them and sends the message)."""
             from secretary import watch as watch_mod
             from secretary.bot import process as bot_process
 
             def work() -> None:
-                if bot_process.status(settings)["running"]:
+                if vault_lock.is_campus_locked(data_dir) or bot_process.status(settings)["running"]:
                     return
                 conn = connect(db_path)
                 try:
@@ -432,6 +537,7 @@ def create_dashboard_app(
         flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         watcher = None if sandbox_public else asyncio.create_task(watch_loop())
         idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
+        locker = None if sandbox_public else asyncio.create_task(idle_lock_loop())
         try:
             yield
         finally:
@@ -443,10 +549,13 @@ def create_dashboard_app(
                 watcher.cancel()
             if idler is not None:
                 idler.cancel()
+            if locker is not None:
+                locker.cancel()
 
     app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
     if not sandbox_public:
+        app.add_middleware(VaultLockGuard, data_dir=data_dir)
         app.add_middleware(LoopbackGuard)
     app.state.bus = bus
     app.state.collector = collector
@@ -479,6 +588,7 @@ def create_dashboard_app(
         bind_t2_arguments=chat_service.bind_t2_arguments,
         prepare_send_email=chat_service.prepare_send_email,
         preview_t2=chat_service.preview_t2,
+        clarify_t2_target=chat_service.clarify_t2_target,
         should_use_agent_loop=chat_service.should_use_agent_loop,
         run_agent_loop=chat_service.run_agent_loop_for_chat,
     ))
@@ -527,6 +637,118 @@ def create_dashboard_app(
             raise HTTPException(status_code=404, detail="font not installed")
         return FileResponse(FONT_PATH, media_type="font/woff2",
                             headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+    # ---------------- passphrase vault lock (RAM-only key) ----------------
+    @app.get("/api/vault/lock")
+    def api_vault_lock_status() -> dict[str, Any]:
+        st = vault_lock.status(data_dir, db_path=Path(db_path), finance_db_path=Path(settings.finance_db_path))
+        st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
+        return st
+
+    @app.post("/api/vault/lock/setup", dependencies=[Depends(guard_mutation)])
+    async def api_vault_lock_setup(body: PassphraseSetupPayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            st = await asyncio.to_thread(
+                vault_lock.enable_passphrase,
+                data_dir,
+                body.passphrase,
+                db_path=Path(db_path),
+                finance_db_path=Path(settings.finance_db_path),
+                auto_lock_minutes=body.auto_lock_minutes,
+                scope=body.scope,
+            )
+        except vault_lock.VaultLockError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
+        return {"ok": True, **st}
+
+    @app.post("/api/vault/unlock", dependencies=[Depends(guard_mutation)])
+    async def api_vault_unlock(body: PassphraseUnlockPayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            st = await asyncio.to_thread(
+                vault_lock.unlock,
+                data_dir,
+                body.passphrase,
+                db_path=Path(db_path),
+                finance_db_path=Path(settings.finance_db_path),
+            )
+        except vault_lock.VaultLockError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from None
+        await asyncio.to_thread(_on_unlocked)
+        st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
+        return {"ok": True, **st}
+
+    @app.post("/api/vault/lock", dependencies=[Depends(guard_action)])
+    def api_vault_lock_now() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        if not vault_lock.is_passphrase_mode(data_dir):
+            raise HTTPException(status_code=400, detail="Passphrase lock is not enabled.")
+        vault_lock.lock(data_dir)
+        st = vault_lock.status(data_dir, db_path=Path(db_path), finance_db_path=Path(settings.finance_db_path))
+        st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
+        return {"ok": True, **st}
+
+    @app.post("/api/vault/lock/change", dependencies=[Depends(guard_mutation)])
+    async def api_vault_lock_change(body: PassphraseChangePayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            st = await asyncio.to_thread(
+                vault_lock.change_passphrase,
+                data_dir,
+                body.old_passphrase,
+                body.new_passphrase,
+                db_path=Path(db_path),
+                finance_db_path=Path(settings.finance_db_path),
+                auto_lock_minutes=body.auto_lock_minutes,
+                scope=body.scope,
+            )
+        except vault_lock.VaultLockError as exc:
+            raise HTTPException(status_code=403 if "Incorrect" in str(exc) else 400, detail=str(exc)) from None
+        st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
+        return {"ok": True, **st}
+
+    @app.post("/api/vault/lock/disable", dependencies=[Depends(guard_mutation)])
+    async def api_vault_lock_disable(body: PassphraseUnlockPayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            st = await asyncio.to_thread(
+                vault_lock.disable_passphrase,
+                data_dir,
+                body.passphrase,
+                db_path=Path(db_path),
+                finance_db_path=Path(settings.finance_db_path),
+            )
+        except vault_lock.VaultLockError as exc:
+            raise HTTPException(status_code=403 if "Incorrect" in str(exc) else 400, detail=str(exc)) from None
+        st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
+        return {"ok": True, **st}
+
+    # ---------------- editable email approval card restaging ----------------
+    @app.post("/api/approvals/restage-email", dependencies=[Depends(guard_mutation)])
+    async def api_approvals_restage_email(body: RestageEmailPayload) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Email sending is off in the public sandbox.")
+
+        def _split_addrs(val: list[str] | str) -> list[str]:
+            if isinstance(val, list):
+                return [s.strip() for s in val if s and s.strip()]
+            return [s.strip() for s in re.split(r"[,;\s]+", val or "") if s.strip()]
+
+        try:
+            card = await asyncio.to_thread(
+                chat_service.restage_email_approval,
+                approval_broker,
+                token_id=body.token_id,
+                to=_split_addrs(body.to),
+                cc=_split_addrs(body.cc),
+                subject=body.subject,
+                body=body.body,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "card": card}
 
     # ---------------- home screen ----------------
     @app.get("/api/home")
@@ -1152,10 +1374,19 @@ def create_dashboard_app(
     app.state.ai_setup = ai_setup
 
     @app.get("/api/ai-setup")
-    def api_ai_setup(what: Literal["main", "vision"] = "main") -> dict[str, Any]:
+    def api_ai_setup(what: Literal["main", "vision", "speed"] = "main") -> dict[str, Any]:
         """What the one-button AI setup would download, or how far it is. No file paths."""
         _no_my_data_in_sandbox()
-        return ai_setup.status(what)
+        st = ai_setup.status(what)
+        up = False
+        if not st.get("installed"):
+            url = settings.llm_base_url if what == "main" else settings.vision_base_url
+            try:
+                up = bool(server_status(url, timeout_s=0.4).get("up"))
+            except Exception:  # noqa: BLE001 - treat probe errors as offline
+                up = False
+        st["server_up"] = up
+        return st
 
     @app.post("/api/ai-setup/start", dependencies=[Depends(guard_mutation)])
     def api_ai_setup_start(body: AiSetupPayload) -> dict[str, Any]:

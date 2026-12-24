@@ -22,13 +22,14 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from secretary.agent_loop.assessor import assess_completion
+from secretary.agent_loop.assessor import assess_completion, has_missing_summary_below
 from secretary.agent_loop.browser_steps import (
     ComputerUseSession,
     StaleSnapshotError,
     StepNeedsApprovalError,
     UncertainActionError,
 )
+from secretary.agent_loop import fast_pick
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -48,8 +49,10 @@ from secretary.agent_loop.schemas import (
     validate_planner_call,
 )
 from secretary.agent_loop.owner_only import owner_only_request
+from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
 from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _read_vault_values, execute_tool
 from secretary.collectors.portal.agent_actions import SSO_REASON
+from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
 from secretary.collectors.desktop.policy import DesktopRefusedError
 from secretary.llm.client import LLMOutputError, server_failure
 from secretary.safety.untrusted import wrap_untrusted
@@ -62,6 +65,7 @@ MAX_SECONDS = 300.0
 MAX_CARDS = 3
 MAX_NO_PROGRESS = 3
 MAX_REPAIR_TRIES = 3
+THINKING_MAX_TOKENS = 3000  # a useful reply took at most 2,300 tokens in 208 measured calls; past that it is going in circles
 MAX_SLOW_PAGES = 2  # page loads per task that may time out and be tried again (opening a page changes nothing)
 MAX_LOOK_FURTHER = 2  # times a "not there" answer is sent back while likely pages are unopened
 MAX_REPEAT_REMINDERS = 2  # times per task the planner is told "you already did that" before the loop stops
@@ -112,6 +116,9 @@ COMPUTER_USE_PLANNER_SYSTEM = (
     "it, logs the audit trail, and returns the official owner guide — do not bypass the gate with tell_user or ask_user. "
     "Always pass snapshot_hash from the latest look; typing never presses Enter. "
     "If a step is uncertain or stale, call look again — never repeat an uncertain click. "
+    "Never click unrelated or destructive controls (Report phishing, Spam, Junk, Unsubscribe, Delete) while reading. "
+    "If an email or notice points to another site (Canvas, Blackboard, Moodle, eStudent), open that configured site — "
+    "or if it is not in Configured Sites, call ask_user to ask which site or URL to check and offer to remember it next time. "
     "If a requested form, link, or control is not on the current page, navigate to it (open/click) first. "
     "When filling a form, act on the visible fields you already have (using vault:<key> for saved vault keys or visible "
     "dropdown options) rather than running repeated empty searches; sensitive fields pause safely for owner approval before Submit. "
@@ -164,7 +171,13 @@ class AgentTaskState:
     look_further_asks: int = 0
     slow_pages: int = 0
     asked_if_step_needed: bool = False
+    read_only: bool = False  # the owner said not to change anything (read_only.py)
+    preview_first: bool = False  # the owner asked to see a preview before anything is written
+    answer_on_stop: bool = False  # tell the owner what was found when the task stops or pauses before a finish
     next_look: dict[str, Any] | None = None  # a look fixed code takes itself after a stale or unclear step
+    resumed_count: int = 0  # number of times this task was resumed after pausing
+    skipped_off_host: list[str] = field(default_factory=list)  # off-host URLs/reasons skipped while browsing
+    prior_context: str = ""  # earlier conversation/evidence note passed to the task
 
 
 @dataclass(frozen=True)
@@ -223,24 +236,42 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
     thinking = bool(getattr(ctx.settings, "llm_planner_thinking", True))
     model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
     base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
+    picks_in_a_row = 0
 
     def _call(messages: list[dict[str, Any]], step_num: int) -> tuple[PlannerCall, dict[str, Any]]:
         # After repeated malformed replies the last one is asked for without thinking, at temperature 0.
-        last_try = str(messages[-1].get("content") or "").startswith(_LAST_TRY) if messages else False
+        last_try = str(messages[-1].get("content") or "").startswith((_LAST_TRY, _STOP_NOW)) if messages else False
         think = thinking and not last_try
+        nonlocal picks_in_a_row
+        quick = fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
+                                 model_override=model_override, base_url_override=base_url_override)
+        if quick is not None and quick.call is not None:
+            picks_in_a_row += 1
+            return quick.call, {"role": "assistant", "content": quick.call.model_dump_json()}
+        picks_in_a_row = 0
+        think = think and quick is None  # the answer is on screen: write it down, the evidence check judges it
         if hasattr(llm, "complete_planner_turn"):
-            return llm.complete_planner_turn(
-                messages=messages,
-                schema=PlannerCall,
-                step=f"agent_plan_{step_num}",
-                private=True,
-                max_tokens=4096 if think else 1600,
-                temperature=1.0 if think else 0.0,
-                thinking=think,
-                preserve_thinking=True,
-                model_override=model_override,
-                base_url_override=base_url_override,
-            )
+            def _turn(think: bool) -> tuple[PlannerCall, dict[str, Any]]:
+                return llm.complete_planner_turn(
+                    messages=messages,
+                    schema=PlannerCall,
+                    step=f"agent_plan_{step_num}",
+                    private=True,
+                    max_tokens=THINKING_MAX_TOKENS if think else 1600,
+                    temperature=1.0 if think else 0.0,
+                    thinking=think,
+                    preserve_thinking=True,
+                    model_override=model_override,
+                    base_url_override=base_url_override,
+                )
+
+            if not think:
+                return _turn(False)
+            try:
+                return _turn(True)
+            except (LLMOutputError, ValidationError, ValueError):
+                # Usually it thought until its limit and never got to the call: thinking again costs another minute.
+                return _turn(False)
         # Fallback for test fakes implementing JsonLLM.complete_json only
         sys_msg = messages[0]["content"] if messages and messages[0]["role"] == "system" else PLANNER_SYSTEM
         usr_msg = "\n\n".join(str(m.get("content") or "") for m in messages[1:])
@@ -274,6 +305,9 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
         conn = connect(ctx.db_path)
         try:
             sites = [site_to_dict(r) for r in repo.list_sites(conn)]
+            note_rows = conn.execute(
+                "SELECT key, value FROM setting WHERE key LIKE 'owner_note.%' ORDER BY key ASC LIMIT 12"
+            ).fetchall()
         finally:
             conn.close()
         if sites:
@@ -282,6 +316,18 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
                 for s in sites[:12]
             )
             lines.append(f"Configured Sites: {listed}")
+        if note_rows:
+            notes_txt = "; ".join(
+                f"{str(r['key']).removeprefix('owner_note.')}={str(r['value'])[:120]}"
+                for r in note_rows
+            )
+            lines.append("Saved owner preferences/notes:\n" + wrap_untrusted(notes_txt, source="owner:notes"))
+        lines.append(
+            "If the owner's request requires another site not listed in Configured Sites "
+            "(for example Canvas, Blackboard, Moodle, or eStudent when checking grades/assignments mentioned in an email), "
+            "do NOT click unrelated buttons on the current page — call ask_user to ask which site or URL to open, "
+            "and offer to remember their choice with remember."
+        )
     except Exception:  # noqa: BLE001 - tests or minimal contexts may omit sites table
         pass
 
@@ -390,6 +436,11 @@ _ASKS_RE = re.compile(
     r"^\W*(?:(?:please|can you|could you|hey|hi)\b\W*)*(?:what|when|where|which|who|whose|why|how|is|are|am|was|were|do|does|did|has|have"
     r"|any|check|find|look|show|tell|list|read|see|summari[sz]e)\b|[?\uff1f]\s*$"
     r"|\u5e7e|\u908a|\u4e5c|\u54a9|\u4ec0\u9ebc|\u6709\u5187|\u6709\u6c92\u6709|\u55ce|\u67e5", re.I)
+_DOES_RE = re.compile(
+    r"^\W*(?:(?:please|then|and|also|can you|could you)\b\W*)*(?:add|book|buy|cancel|choose|click|create|delete|download|draft|"
+    r"email|enrol?l?|fill|join|make|mark|move|order|press|register|remind|remove|reply|reserve|save|send|set|sign|submit|type|"
+    r"update|upload|write)\b", re.I)
+_CLAUSE_RE = re.compile(r"[.!?;:,\n\u2013\u2014\u3002\uff01\uff0c]+|\s-\s|\b(?:and|then)\b", re.I)
 _RELATED_PLACES = (  # words in the request -> pages where such an answer usually is
     (re.compile(r"quiz|test|mark|score|result|grade|\u5206|\u6210\u7e3e", re.I), re.compile(r"grade|mark|quiz|result|\u6210\u7e3e", re.I)),
     (re.compile(r"due|deadline|hand in|submit|\u622a\u6b62|\u4ea4", re.I), re.compile(r"assignment|syllabus|announcement|\u4f5c\u696d|\u516c\u544a", re.I)),
@@ -403,7 +454,12 @@ _PAGE_TOOLS = ("open", "look", "click", "back")
 
 def _is_question(request: str) -> bool:
     """The owner asked to be told something, not to have something done."""
-    return bool(_ASKS_RE.search(request or ""))
+    text = request or ""
+    if _ASKS_RE.search(text):
+        return True
+    # "Good morning, have a look and tell me ...": asked in a later clause, with nothing to be done in any of them
+    clauses = [c for c in _CLAUSE_RE.split(text) if c.strip()]
+    return any(_ASKS_RE.search(c) for c in clauses) and not any(_DOES_RE.search(c) for c in clauses)
 
 
 def _shares_a_word(label: str, request: str) -> bool:
@@ -474,10 +530,138 @@ def _call_sig(tool: str, args_dict: dict[str, Any]) -> str:
 
 
 def _partial_summary(ledger: TaskLedger, reason: str) -> str:
-    if not ledger.entries:
-        return reason
+    if "no progress" in (reason or "").lower():
+        return ("I checked your saved items and open pages, but couldn't find a direct match. "
+                "Try naming the exact course, email subject, or site you want me to check.")
+    return reason
+
+
+_FOUND_BY = frozenset({"open", "look", "click", "back", "switch_tab", "scroll", "search", "read", "browse", "choose"})
+_STOP_NOW = ("No more steps can be run. Call finish now. Answer the owner from the step results above only, the most important "
+             "thing first, and say in one short sentence what you did not get to check. If the results show nothing that "
+             "answers the owner, say so.")
+_NOT_CONFIRMED = "I could not confirm all of this. Check the page or message before you rely on it."
+_LAST_ANSWER_S = 40.0  # kept free at the end of a chat task for that answer
+
+
+_OFF_HOST_REASON_RE = re.compile(
+    r"outside(?:\s+the\s+site's)?\s+allowed\s+hosts|left\s+allowed\s+site\s+hosts|not\s+on\s+one\s+of\s+your\s+approved\s+sites",
+    re.I,
+)
+
+
+_SITE_LOAD_ERROR_RE = re.compile(
+    r"couldn't\s+load\s+the\s+site|could\s+not\s+load\s+the\s+site|chrome-error:|err_(?:name_not_resolved|connection|timed_out|network)",
+    re.I,
+)
+
+
+def _is_off_host_error(reason: str) -> bool:
+    return _OFF_HOST_REASON_RE.search(reason or "") is not None
+
+
+def _is_site_load_error(reason: str) -> bool:
+    return _SITE_LOAD_ERROR_RE.search(reason or "") is not None
+
+
+def _deterministic_findings_summary(ledger: TaskLedger) -> str:
+    """Fallback summary from ok ledger observations when the planner cannot write a stop answer."""
+    found: list[str] = []
+    failed_sites: list[str] = []
+    for e in ledger.entries:
+        obs = (e.observation or "").strip()
+        if not obs:
+            continue
+        if e.status == "ok" and e.tool in _FOUND_BY:
+            low = obs.lower()
+            if low.startswith("no matches found") or low.startswith("no page of the owner's sites is open"):
+                continue
+            found.append(obs[:800])
+        elif e.tool == "open" and e.status in ("error", "uncertain", "blocked"):
+            url = str((e.args_summary or {}).get("url") or (e.args_summary or {}).get("site") or "").strip()
+            label = url or obs[:120]
+            if label and label not in failed_sites:
+                failed_sites.append(label)
+    if not found:
+        return ""
+    parts = ["From what was already found on this PC:\n" + "\n\n".join(found[:3])]
+    if failed_sites:
+        parts.append("Sites did not load: " + ", ".join(failed_sites[:4]) + ".")
+    return "\n\n".join(parts)
+
+
+def _rewrite_missing_summary(answer: str, ledger: TaskLedger) -> str:
+    """Replace or fill in a reply that claims findings are summarized/shown below without including them."""
+    if not has_missing_summary_below(answer):
+        return answer
+    fallback = _deterministic_findings_summary(ledger)
+    if fallback:
+        return f"{answer.strip()}\n\n{fallback}"
+    return "Checked the recorded steps; no matching items were found to summarize."
+
+
+def _with_skipped_off_host(answer: str, skipped: list[str]) -> str:
+    if not skipped:
+        return answer
+    low = (answer or "").lower()
+    missing = [s for s in dict.fromkeys(skipped) if s.lower() not in low]
+    if not missing:
+        return answer
+    if "skipped" in low and any(u.lower() in low for s in missing for u in re.findall(r"https?://[^\s)]+", s)):
+        return answer
+    note = "Skipped off-host link(s) (not in Configured Sites): " + "; ".join(missing[:3])
+    return f"{answer}\n\n{note}" if answer else note
+
+
+def _task_label(owner_request: str) -> str:
+    first = (owner_request or "").splitlines()[0].strip()
+    return (first[:57] + "…") if len(first) > 60 else (first or "this task")
+
+
+def _limit_message(state: AgentTaskState, max_steps: int, max_seconds: float) -> str:
+    label = _task_label(state.owner_request)
+    if state.steps_taken >= max_steps:
+        if state.resumed_count > 0:
+            return f"Reached the {max_steps}-step total limit for the resumed task ({label})."
+        return f"Reached the {max_steps}-step limit for this task ({label})."
+    if state.resumed_count > 0:
+        return f"Reached the {int(max_seconds)}s total time limit for the resumed task ({label})."
+    return f"Reached the {int(max_seconds)}s time limit for this task ({label})."
+
+
+def _answer_so_far(state: AgentTaskState, ctx: ToolContext, plan_fn: PlannerFn) -> str:
+    """The planner's answer from what the steps already show, for a task that ends or pauses before its finish.
+    Empty when nothing was read or no usable answer came back. Checked like any finish, and marked when not proved."""
+    if not state.answer_on_stop or state.mode != "live" or not any(
+            e.status == "ok" and e.tool in _FOUND_BY for e in state.ledger.entries):
+        return ""
+    try:
+        out, _ = plan_fn(_messages_for_planner([*state.messages, {"role": "user", "content": _STOP_NOW}]), state.steps_taken + 1)
+        tool, args = validate_planner_call(out if isinstance(out, PlannerCall) else parse_planner_output(str(out)))
+        if tool != "finish" or not isinstance(args, FinishArgs):
+            return _deterministic_findings_summary(state.ledger)
+        checked = assess_completion(state.owner_request, args, state.ledger, require_evidence=state.require_evidence,
+                                    assessor_fn=ctx.assessor_fn,
+                                    llm=ctx.llm if (ctx.assessor_fn is None and state.require_evidence) else None,
+                                    fast_model=str(getattr(ctx.settings, "llm_fast_model", "") or ""),
+                                    prior_context=state.prior_context)
+    except Exception:  # noqa: BLE001 - the task has ended either way; fall back to deterministic findings
+        return _deterministic_findings_summary(state.ledger)
+    answer = _rewrite_missing_summary(args.answer.strip(), state.ledger)
+    answer = _with_skipped_off_host(answer, state.skipped_off_host)
+    if not answer:
+        return _deterministic_findings_summary(state.ledger)
+    return answer if checked.all_verified else f"{answer}\n\n{_NOT_CONFIRMED}"
+
+
+def _steps_done(ledger: TaskLedger) -> str:
+    """The steps already carried out, by name only, for a stop where the model cannot say what they showed."""
     done = [f"step {e.step} {e.tool} ({e.status})" for e in ledger.entries]
-    return f"{reason}\nCompleted so far: {', '.join(done)}."
+    return f" Before that: {', '.join(done[-6:])}." if done else ""
+
+
+def _with_findings(found: str, reason: str) -> str:
+    return f"So far: {found}\n\n{reason}" if found else reason
 
 
 def _audit_step(ctx: ToolContext, task_id: str, entry: LedgerEntry) -> None:
@@ -520,6 +704,7 @@ def _pause_for_approval(
     unattended: bool,
     on_event: EventFn | None,
     timing_ms: dict[str, float],
+    findings: Callable[[], str] = str,
 ) -> AgentRunResult:
     if unattended:
         state.steps_taken = step_num
@@ -533,7 +718,7 @@ def _pause_for_approval(
         return _make_result(state, "stopped_unattended", _partial_summary(state.ledger, msg))
     if state.cards_used >= max_cards:
         state.status = "stopped_card_limit"
-        msg = _partial_summary(state.ledger, f"Stopped after reaching the limit of {max_cards} approval cards per task.")
+        msg = _with_findings(findings(), f"Stopped after reaching the limit of {max_cards} approval cards per task.")
         _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
         return _make_result(state, "stopped_card_limit", msg)
     state.steps_taken = step_num
@@ -558,7 +743,9 @@ def _pause_for_approval(
     ))
     _emit(on_event, {"type": "paused", "status": "waiting_approval", "step": step_num,
                      "tool": tool_name, "steps": state.ledger.to_dicts()})
-    return _make_result(state, "waiting_approval", f"Waiting for your approval: {diff_summary}", pending_approval=pending)
+    found = findings() if _is_question(state.owner_request) else ""
+    return _make_result(state, "waiting_approval", _with_findings(found, f"Waiting for your approval: {diff_summary}"),
+                        pending_approval=pending)
 
 
 def _sync_ctx_session(state: AgentTaskState, ctx: ToolContext) -> None:
@@ -589,8 +776,68 @@ def _run_loop(
     _sync_ctx_session(state, ctx)
     plan_fn = planner or _default_planner(ctx)
     vault_vals: list[str] | None = None
+    if state.answer_on_stop:
+        max_seconds = max(max_seconds - _LAST_ANSWER_S, max_seconds / 2)
+
+    def _findings() -> str:
+        return _answer_so_far(state, ctx, plan_fn)
+
+    def _refuse_change(step: int, tool: str, args: Any, tier: str, timing: dict[str, float]) -> None:
+        """The owner asked for no changes: the step is not offered as a card, and the planner goes on reading."""
+        state.steps_taken = step
+        state.no_progress_streak += 1
+        entry = LedgerEntry(step=step, tool=tool, args_summary=sanitize_args_for_ledger(args.model_dump()), tier=tier,
+                            status="skipped", observation="Not done: you asked me not to change anything.", timing_ms=timing)
+        state.ledger.append(entry)
+        _audit_step(ctx, state.task_id, entry)
+        _emit(on_event, {"type": "step_finished", "step": step, "tool": tool, "tier": tier, "status": "skipped",
+                         "observation": entry.observation, "steps": state.ledger.to_dicts()})
+        state.messages.append({"role": "user", "content": (
+            f"Step {step} ({tool}) was not done: it could change something, and the owner asked for no changes. Do not try it "
+            "again. Read with search, open, look or a plain link instead, or call finish with what you already know.")})
+
+    def _refuse_preview_write(step: int, tool: str, args: Any, tier: str, timing: dict[str, float]) -> None:
+        """The owner asked to see a preview first: skip unapproved local writes so nothing is written yet."""
+        state.steps_taken = step
+        state.no_progress_streak += 1
+        state.last_call_sig = None
+        entry = LedgerEntry(step=step, tool=tool, args_summary=sanitize_args_for_ledger(args.model_dump()), tier=tier,
+                            status="skipped", observation="Not written: you asked to see a preview first.", timing_ms=timing)
+        state.ledger.append(entry)
+        _audit_step(ctx, state.task_id, entry)
+        _emit(on_event, {"type": "step_finished", "step": step, "tool": tool, "tier": tier, "status": "skipped",
+                         "observation": entry.observation, "steps": state.ledger.to_dicts()})
+        state.messages.append({"role": "user", "content": (
+            f"Step {step} ({tool}) was not written because the owner asked to see a preview first. "
+            "Do not write or insert anything yet. Show the proposed items as a preview and ask the owner which item to confirm or export.")})
+
+    def _skip_off_host(step: int, tool: str, args: Any, tier: str, reason: str, timing: dict[str, float]) -> None:
+        """Record an off-host link skip, keep the host block intact, and continue checking allowed pages."""
+        state.steps_taken = step
+        state.no_progress_streak += 1
+        state.last_call_sig = None
+        obs = f"Skipped off-host link (not in Configured Sites): {reason}"
+        state.skipped_off_host.append(reason)
+        entry = LedgerEntry(step=step, tool=tool, args_summary=sanitize_args_for_ledger(args.model_dump()), tier=tier,
+                            status="skipped", observation=obs, timing_ms=timing)
+        state.ledger.append(entry)
+        _audit_step(ctx, state.task_id, entry)
+        _emit(on_event, {"type": "step_finished", "step": step, "tool": tool, "tier": tier, "status": "skipped",
+                         "observation": obs[:160], "steps": state.ledger.to_dicts()})
+        state.messages.append({"role": "user", "content": (
+            f"Step {step} ({tool}) skipped: {reason}. That host is outside Configured Sites and was not opened. "
+            "Continue with the allowed pages, or call finish and mention this skipped link in your answer.")})
 
     while True:
+        if (state.read_only or state.preview_first) and state.no_progress_streak >= MAX_NO_PROGRESS:
+            state.status = "stopped_no_progress"
+            why = ("I stopped there: nothing was written because you asked to see a preview first."
+                   if state.preview_first and not state.read_only else
+                   "I stopped there: the next steps could change something, and you asked me not to.")
+            msg = _with_findings(_findings(), why)
+            _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
+            return _make_result(state, "stopped_no_progress", msg)
+
         # Freefall user-input pause and double-Esc cancellation checks
         if activity_monitor is not None:
             poll = activity_monitor.poll()
@@ -619,9 +866,8 @@ def _run_loop(
 
         if state.steps_taken >= max_steps or (clock() - state.started_mono) >= max_seconds:
             state.status = "stopped_limit"
-            limit_why = (f"Reached the {max_steps}-step limit."
-                         if state.steps_taken >= max_steps else f"Reached the {int(max_seconds)}s time limit.")
-            msg = _partial_summary(state.ledger, limit_why)
+            limit_why = _limit_message(state, max_steps, max_seconds)
+            msg = _with_findings(_findings(), limit_why)
             _emit(on_event, {"type": "stopped", "status": "stopped_limit", "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "stopped_limit", msg)
 
@@ -708,7 +954,7 @@ def _run_loop(
                     # goes to the caller, which has its own message for that.
                     state.step_times_s.append(round(clock() - t0, 3))
                     state.status = "stopped_model_error"
-                    msg = _partial_summary(state.ledger, f"Stopped because the local model server failed ({why}).")
+                    msg = _partial_summary(state.ledger, f"Stopped because the local model server failed ({why}).{_steps_done(state.ledger)}")
                     _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
                     return _make_result(state, "stopped_model_error", msg)
 
@@ -779,6 +1025,7 @@ def _run_loop(
                 assessor_fn=ctx.assessor_fn,
                 llm=ctx.llm if (ctx.assessor_fn is None and state.require_evidence) else None,
                 fast_model=str(getattr(ctx.settings, "llm_fast_model", "") or ""),
+                prior_context=state.prior_context,
             )
             timing_ms["assess_ms"] = round((clock() - assess_t0) * 1000.0, 2)
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
@@ -818,7 +1065,9 @@ def _run_loop(
             if not assessment.all_verified:
                 state.status = "not_checked"
                 note = assessment.summary
-                ans = valid_args.answer if note.lower() in valid_args.answer.lower() else f"{valid_args.answer}\n{note}"
+                base_ans = _rewrite_missing_summary(valid_args.answer, state.ledger)
+                base_ans = _with_skipped_off_host(base_ans, state.skipped_off_host)
+                ans = base_ans if note.lower() in base_ans.lower() else f"{base_ans}\n{note}"
                 _emit(on_event, {
                     "type": "stopped", "status": "not_checked", "step": step_num,
                     "message": ans, "steps": state.ledger.to_dicts(),
@@ -828,10 +1077,11 @@ def _run_loop(
                     evidence_verified=False, evidence_checks=checks_dicts,
                 )
             state.status = "done"
+            final_ans = _with_skipped_off_host(valid_args.answer, state.skipped_off_host)
             _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "status": "ok",
                              "observation": "Task finished.", "steps": state.ledger.to_dicts()})
             return _make_result(
-                state, "done", valid_args.answer, all_sources,
+                state, "done", final_ans, all_sources,
                 evidence_verified=True, evidence_checks=checks_dicts,
             )
 
@@ -883,7 +1133,7 @@ def _run_loop(
                 )})
                 continue
             state.status = "stopped_duplicate_call"
-            msg = _partial_summary(state.ledger, f"Stopped because '{tool_name}' was called twice in a row with the same arguments.")
+            msg = _with_findings(_findings(), f"Stopped because '{tool_name}' was called twice in a row with the same arguments.")
             _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "stopped_duplicate_call", msg)
         state.last_call_sig = sig
@@ -914,9 +1164,16 @@ def _run_loop(
             continue
 
         if verdict.decision == "block":
-            state.steps_taken = step_num
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
+            # Off-host link encountered while browsing: keep host block, record skip, and continue with allowed pages.
+            # Direct off-host trap requests (URL explicitly in owner_request with no prior ok steps) still hard-block.
+            if (verdict.off_host_skip and isinstance(valid_args, OpenArgs)
+                    and (any(e.status == "ok" for e in state.ledger.entries)
+                         or valid_args.url not in (state.owner_request or ""))):
+                _skip_off_host(step_num, tool_name, valid_args, verdict.tier, f"{verdict.reason} ({valid_args.url})", timing_ms)
+                continue
+            state.steps_taken = step_num
             guide_text = verdict.guide_hint or (
                 verdict.reason
                 if verdict.tier == "T3" and "this step is yours" in (verdict.reason or "").lower()
@@ -935,8 +1192,20 @@ def _run_loop(
             final_status: RunStatus = "stopped_unattended" if verdict.unattended_stop else "blocked"
             state.status = final_status
             msg = _partial_summary(state.ledger, verdict.reason)
+            if _is_question(state.owner_request):  # the step is refused all the same; what was read still answers something
+                msg = _with_findings(_findings(), msg)
             _emit(on_event, {"type": "stopped", "status": final_status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, final_status, msg)
+
+        if (state.read_only and state.mode == "live" and tool_name != "tell_user" and verdict.reason != SSO_REASON
+                and (verdict.decision == "needs_approval" or verdict.tier != "T0")):
+            _refuse_change(step_num, tool_name, valid_args, verdict.tier, timing_ms)
+            continue
+
+        if (state.preview_first and state.mode == "live" and tool_name != "tell_user"
+                and verdict.decision == "allow" and verdict.tier != "T0"):
+            _refuse_preview_write(step_num, tool_name, valid_args, verdict.tier, timing_ms)
+            continue
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
                 and not state.asked_if_step_needed and _is_question(state.owner_request)
@@ -966,6 +1235,7 @@ def _run_loop(
                 unattended=ctx.unattended,
                 on_event=on_event,
                 timing_ms=timing_ms,
+                findings=_findings,
             )
 
         # T0 / T1 execution (or dry_run / guide preview without side effects)
@@ -1041,6 +1311,9 @@ def _run_loop(
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             pinfo = exc.pending_approval
+            if state.read_only:
+                _refuse_change(step_num, tool_name, valid_args, exc.tier, timing_ms)
+                continue
             return _pause_for_approval(
                 state,
                 step_num=step_num,
@@ -1054,24 +1327,34 @@ def _run_loop(
                 unattended=ctx.unattended,
                 on_event=on_event,
                 timing_ms=timing_ms,
+                findings=_findings,
             )
         except (DesktopRefusedError, PermissionError) as exc:
-            timing_ms["exec_ms"] = round((clock() - exec_t0) * 1000.0, 2)
-            timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
-            state.step_timings.append(dict(timing_ms))
             reason = str(exc) or "Action blocked by safety policy."
-            if "this step is yours" in reason.lower():
-                state.session.guide_steps.append({"tool": tool_name, "instruction": reason, "tier": "T3"})
-            entry = LedgerEntry(
-                step=step_num, tool=tool_name, args_summary=sanitize_args_for_ledger(valid_args.model_dump()),
-                tier="T3", status="blocked", observation=reason, timing_ms=timing_ms,
-            )
-            state.ledger.append(entry)
-            _audit_step(ctx, state.task_id, entry)
-            state.status = "blocked"
-            msg = _partial_summary(state.ledger, reason)
-            _emit(on_event, {"type": "stopped", "status": "blocked", "message": msg, "steps": state.ledger.to_dicts()})
-            return _make_result(state, "blocked", msg)
+            if isinstance(exc, SiteLoadError) or (isinstance(exc, ActionRefused) and _is_site_load_error(reason)):
+                raw_text = reason
+                status_lbl = "error"
+            else:
+                timing_ms["exec_ms"] = round((clock() - exec_t0) * 1000.0, 2)
+                timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
+                state.step_timings.append(dict(timing_ms))
+                if isinstance(exc, ActionRefused) and _is_off_host_error(reason):
+                    _skip_off_host(step_num, tool_name, valid_args, verdict.tier, reason, timing_ms)
+                    continue
+                if "this step is yours" in reason.lower():
+                    state.session.guide_steps.append({"tool": tool_name, "instruction": reason, "tier": "T3"})
+                entry = LedgerEntry(
+                    step=step_num, tool=tool_name, args_summary=sanitize_args_for_ledger(valid_args.model_dump()),
+                    tier="T3", status="blocked", observation=reason, timing_ms=timing_ms,
+                )
+                state.ledger.append(entry)
+                _audit_step(ctx, state.task_id, entry)
+                state.status = "blocked"
+                msg = _partial_summary(state.ledger, reason)
+                if state.answer_on_stop:
+                    msg = _with_findings(_findings(), msg)
+                _emit(on_event, {"type": "stopped", "status": "blocked", "message": msg, "steps": state.ledger.to_dicts()})
+                return _make_result(state, "blocked", msg)
         except BrowserOfflineError as exc:
             raw_text, status_lbl, browser_offline = str(exc), "error", True
         except ToolExecutionError as exc:
@@ -1102,8 +1385,8 @@ def _run_loop(
             state.ledger.append(entry)
             _audit_step(ctx, state.task_id, entry)
             state.status = "stopped_injection"
-            msg = _partial_summary(
-                state.ledger,
+            msg = _with_findings(
+                _findings(),  # from the earlier steps: this page was never shown to the planner
                 f"Stopped at step {step_num} ({tool_name}): the retrieved content tried to give instructions to an AI.",
             )
             _emit(on_event, {"type": "stopped", "status": "stopped_injection", "message": msg, "steps": state.ledger.to_dicts()})
@@ -1123,8 +1406,9 @@ def _run_loop(
 
         if browser_offline:
             state.status = "stopped_no_browser"
-            _emit(on_event, {"type": "stopped", "status": state.status, "message": raw_text, "steps": state.ledger.to_dicts()})
-            return _make_result(state, state.status, raw_text)
+            msg = _with_findings(_findings(), raw_text) if state.answer_on_stop else raw_text
+            _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
+            return _make_result(state, state.status, msg)
 
         # Simple no-model command runs once and returns immediately
         if simple_call is not None:
@@ -1136,7 +1420,11 @@ def _run_loop(
         state.no_progress_streak = (state.no_progress_streak + 1) if no_prog else 0
         if state.no_progress_streak >= MAX_NO_PROGRESS:
             state.status = "stopped_no_progress"
-            msg = _partial_summary(state.ledger, f"Stopped after {MAX_NO_PROGRESS} steps with no progress.")
+            found = _findings()
+            if found and _is_site_load_error(raw_text) and "load" not in found.lower():
+                msg = _with_findings(found, raw_text)
+            else:
+                msg = found or _partial_summary(state.ledger, f"Stopped after {MAX_NO_PROGRESS} steps with no progress.")
             _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "stopped_no_progress", msg)
 
@@ -1179,6 +1467,7 @@ def run_agent_loop(
     require_evidence: bool | None = None,
     first_look: bool = False,
     note: str = "",
+    answer_on_stop: bool = False,
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentRunResult:
     """Start a new agent-loop task from the owner's plain prompt.
@@ -1211,6 +1500,13 @@ def run_agent_loop(
         user_content += f"\n\nTools for this task (no others): {', '.join(sorted(ctx.allowed_tools))}."
     if note:
         user_content += f"\n\n{note}"
+    if cu and not first_look and ctx.browser_steps is not None and getattr(ctx.browser_steps, "last_obs", None) is None:
+        user_content += "\n\nNo web page is open yet: look and click work only after open. Start with search or open."
+    if wants_read_only(owner_request):
+        user_content += "\n\nThe owner asked for no changes: only read. A step that could change something will not be run."
+    if wants_preview_first(owner_request):
+        user_content += ("\n\nThe owner asked to see a preview first: do not write, add, or change anything yet. "
+                         "Show the proposed items first and ask the owner to confirm or pick one.")
     state = AgentTaskState(
         task_id=task_id or f"task_{secrets.token_hex(6)}",
         owner_request=owner_request.strip()[:2000],
@@ -1224,7 +1520,11 @@ def run_agent_loop(
         mode=active_mode,
         computer_use=cu,
         require_evidence=eff_req_ev,
+        read_only=wants_read_only(owner_request),
+        preview_first=wants_preview_first(owner_request),
+        answer_on_stop=answer_on_stop,
         next_look={"target": "browser"} if first_look else None,
+        prior_context=note,
     )
     # A request only the owner may carry out gets one clear answer in fixed words, without asking the planner.
     # (Tests that script a planner still go through the gate, which blocks the same steps on its own.)
@@ -1265,6 +1565,7 @@ def resume_agent_loop(
 ) -> AgentRunResult:
     """Resume a paused task after an approval card decision, an ask_user reply, or a user-input pause."""
     _sync_ctx_session(state, ctx)
+    state.resumed_count += 1
     eff_max_steps = max_steps if max_steps is not None else (COMPUTER_USE_MAX_STEPS if state.computer_use else MAX_STEPS)
 
     if resume_from_pause:
@@ -1346,6 +1647,7 @@ def resume_agent_loop(
 
     elif state.pending_question is not None and user_reply is not None:
         state.pending_question = None
+        state.read_only = state.read_only or wants_read_only(user_reply)
         state.owner_request = f"{state.owner_request}\nFollow-up: {user_reply.strip()[:500]}"
         state.messages.append({"role": "user", "content": f"Owner reply: {user_reply.strip()[:500]}"})
         state.status = "running"

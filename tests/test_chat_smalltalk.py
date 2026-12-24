@@ -63,9 +63,9 @@ def test_model_writes_the_reply_for_small_talk(tmp_path):
 
 
 def test_requests_do_not_trigger_a_chat_call(tmp_path):
-    llm = ScriptedLLM(intent="read_deadlines")
-    env = asyncio.run(_svc(tmp_path, llm).parse_intent("what's due?"))
-    assert env.parsed.intent == "read_deadlines"
+    llm = ScriptedLLM(intent="list_opportunities")
+    env = asyncio.run(_svc(tmp_path, llm).parse_intent("any hackathons open?"))
+    assert env.parsed.intent == "list_opportunities"
     assert [c["step"] for c in llm.calls] == ["chat_intent_route"]
 
 

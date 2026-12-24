@@ -131,6 +131,10 @@ Use `Nanbeige4.3-3B-Q4_K_M.gguf` (~2.60 GiB) + `Nanbeige4.3-3B-Dflash2-Q4_K_M.gg
 `draft-dflash2` speculative decoding. Total memory with a 16K `q8_0` KV cache is ~4.5 GB (fits inside 8 GB VRAM
 and leaves >11 GB free on a 16 GB Apple Silicon Mac).
 
+The app does this by itself (`llm/server.py`, `draft_file` / `usable_draft`): a `<model name>-Dflash2-*.gguf` next to the
+model file is used at every start, on Windows and on a Mac, unless less than 5.5 GB of graphics memory is free, the last
+start with it crashed, or `LLM_DRAFT=false`. The commands below are for starting the server by hand.
+
 On macOS Apple Silicon (Metal is used automatically with `-ngl 99`):
 
 ```bash

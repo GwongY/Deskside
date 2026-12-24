@@ -51,9 +51,10 @@ def test_states_follow_settings_and_data(tmp_path: Path):
     assert res["lms"]["state"] == "warn"
     assert res["email_send"]["detail"] == "Sends after your approval"
     assert res["gmail"]["state"] == "ok" and res["discord"]["state"] == "ok"
-    off = _by_id(setup_status(_settings(db, tmp_path, email_send_mode="off"), conn,
-                              tcp_probe=lambda h, p: False))
-    assert off["email_send"]["state"] == "off"
+    from secretary.config import Settings
+
+    default_s = _by_id(setup_status(Settings(_env_file=None, db_path=db), conn, tcp_probe=lambda h, p: False))
+    assert default_s["email_send"]["state"] == "ok" and default_s["email_send"]["detail"] == "Drafts only"
 
 
 def test_labels_count_towards_the_checklist(tmp_path: Path):

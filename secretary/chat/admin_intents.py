@@ -1,8 +1,9 @@
 """Owner admin requests by chat: settings, logs, grades and sites, read from the owner's own words by code.
 
-`detect_admin_request(text, site_names)` runs before the model (and in the keyword router), so these work with
-the model off. Every change it returns (settings, adding / editing / removing a site) still ends in a signed
-approval card; turning a site on or off is the only change without one. The model never builds a change:
+`detect_admin_request(text, site_names)` is the keyword path, used when the model is off and as the fallback.
+While the model is running, `detect_admin_change` keeps only settings, site and recipe changes in code, so a
+read such as grades goes to the model with the conversation. Every change still ends in a signed approval
+card; turning a site on or off is the only change without one. The model never builds a change:
 `chat/service.py` refuses a model-built one.
 
 Only the owner's chat reaches this (dashboard origin guard; Discord owner check). Text from mail, pages or notes
@@ -434,6 +435,19 @@ def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentU
         if hit2 is not None:
             return hit2
     return None
+
+
+_ADMIN_READS = (ShowSettingsIntent, ShowLogsIntent, ShowGradesIntent, ListSitesIntent, ShowRecipeIntent)
+
+
+def detect_admin_change(text: str, site_names: Collection[str] = ()) -> IntentUnion | None:
+    """A settings, site or recipe change in the owner's own words. Reads are left for the model."""
+    hit = detect_admin_request(text, site_names)
+    if hit is None or isinstance(hit, _ADMIN_READS):
+        return None
+    if isinstance(hit, GeneralHelpIntent) and hit.topic == "capabilities":
+        return None
+    return hit
 
 
 ADMIN_CHANGE_INTENTS = (ChangeSettingIntent, AddSiteIntent, AddTypedSiteIntent, EditSiteIntent, RemoveSiteIntent, ToggleSiteIntent,

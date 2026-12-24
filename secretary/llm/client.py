@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
@@ -206,14 +207,24 @@ class LLMClient:
     def __init__(self, base_url: str, model: str, timeout_s: float = 300.0, *,
                  on_log: Callable[[RunLogEntry], None] | None = None,
                  transport: httpx.BaseTransport | None = None, retry_wait_s: float = 5.0,
-                 reasoning_effort: str | None = None, lora_by_step: dict[str, int] | None = None) -> None:
+                 reasoning_effort: str | None = None, lora_by_step: dict[str, int] | None = None,
+                 probe_lora_adapters: bool | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         # "none" turns off a reasoning model's hidden thinking, which otherwise eats the reply budget
         self.reasoning_effort = reasoning_effort or None
-        # Campus experts: step -> llama-server LoRA adapter id. Every request then names every known adapter,
-        # the chosen one at scale 1 and the rest at 0, so an expert never leaks into another step.
+        # Campus experts: step -> llama-server LoRA adapter id. Every request names every known adapter
+        # (configured AND discovered on llama-server), the chosen one at scale 1 and the rest at 0, so an
+        # expert loaded on the server never leaks into unrelated steps (llama-server b13435 applies loaded
+        # LoRAs at full strength whenever "lora" is omitted).
         self.lora_by_step = dict(lora_by_step or {})
+        self._probe_lora_adapters = (
+            (transport is None and is_local(self.base_url))
+            if probe_lora_adapters is None
+            else bool(probe_lora_adapters)
+        )
+        self._discovered_lora_ids: list[int] | None = None
+        self._lora_probe_lock = threading.Lock()
         connect_s = min(LOCAL_CONNECT_TIMEOUT_S if is_local(self.base_url) else 10.0, timeout_s)
         self._http = httpx.Client(timeout=httpx.Timeout(timeout_s, connect=connect_s), transport=transport)
         self._offline_until = 0.0
@@ -222,17 +233,43 @@ class LLMClient:
 
     def mark_online(self) -> None:
         self._offline_until = 0.0
+        self._discovered_lora_ids = None
 
     def offline(self) -> bool:
         """True while a recent request found no model server on the address (cleared after OFFLINE_TTL_S)."""
         return time.monotonic() < self._offline_until
 
+    def _ensure_lora_ids(self) -> list[int]:
+        if not self._probe_lora_adapters:
+            return []
+        if self._discovered_lora_ids is not None:
+            return self._discovered_lora_ids
+        with self._lora_probe_lock:
+            if self._discovered_lora_ids is not None:
+                return self._discovered_lora_ids
+            root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+            ids: list[int] = []
+            try:
+                resp = self._http.get(f"{root}/lora-adapters", timeout=LOCAL_CONNECT_TIMEOUT_S)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, list):
+                        ids = sorted({
+                            int(item["id"])
+                            for item in data
+                            if isinstance(item, dict) and isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool)
+                        })
+            except (httpx.HTTPError, ValueError):
+                ids = []
+            self._discovered_lora_ids = ids
+            return ids
+
     def lora_for_step(self, step: str) -> list[dict[str, float]]:
-        """The per-request adapter list for `step` (empty when no experts are configured)."""
-        if not self.lora_by_step:
+        """The per-request adapter list for `step` (zeroing any adapter not assigned to `step`)."""
+        ids = sorted(set(self.lora_by_step.values()) | set(self._ensure_lora_ids()))
+        if not ids:
             return []
         chosen = self.lora_by_step.get(step)
-        ids = sorted(set(self.lora_by_step.values()))
         return [{"id": i, "scale": 1.0 if i == chosen else 0.0} for i in ids]
 
     @staticmethod
@@ -260,6 +297,7 @@ class LLMClient:
                 return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._offline_until = time.monotonic() + OFFLINE_TTL_S
+                self._discovered_lora_ids = None
                 raise ModelOfflineError("the local model server is not running") from None
         except (httpx.TransportError, httpx.HTTPStatusError) as e:
             if isinstance(e, httpx.HTTPStatusError):
@@ -377,6 +415,7 @@ class LLMClient:
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._offline_until = time.monotonic() + OFFLINE_TTL_S
+                self._discovered_lora_ids = None
                 raise ModelOfflineError("the local model server is not running") from None
         except httpx.HTTPStatusError as e:
             if e.response.status_code in (400, 422):
@@ -423,6 +462,51 @@ class LLMClient:
                         last_exc = retry_exc
                 raise last_exc
             raise
+
+    def short_reply(self, *, messages: list[dict[str, Any]], step: str, max_tokens: int = 24, begin: str = "Choice: **",
+                    model_override: str | None = None, base_url_override: str | None = None) -> tuple[str, float]:
+        """A few words without thinking, and how likely the model found them (all tokens together, 0 to 1). It costs
+        little more than reading what is new in `messages`. The reply is begun for it (`begin`) and ends at the next
+        "**": small models otherwise start explaining. 0.0 when the server reports no probabilities or the reply
+        did not end. The messages carry the owner's request: loopback only."""
+        base_url = (base_url_override or "").strip().rstrip("/") or self.base_url
+        if not is_local(base_url):
+            raise PrivacyError(f"refusing to send private data to non-local model at {base_url}")
+        if base_url == self.base_url and self.offline():
+            raise ModelOfflineError("the local model server is not running")
+        model = (model_override or self.model).strip() or self.model
+        body: dict[str, Any] = {"model": model, "temperature": 0.0, "max_tokens": max_tokens,
+                                "messages": [*messages, {"role": "assistant", "content": begin}],
+                                "stop": ["**", "\n"], "logprobs": True, "top_logprobs": 1,
+                                "chat_template_kwargs": {"enable_thinking": False, "preserve_thinking": True}}
+        if lora := self.lora_for_step(step):
+            body["lora"] = lora
+        started = datetime.now(timezone.utc)
+        t0 = time.perf_counter()
+        usage: dict[str, Any] = {}
+        error: str | None = None
+        try:
+            with _GPU_LOCK:
+                resp = self._http.post(f"{base_url}/chat/completions", json=body)
+            resp.raise_for_status()
+            data = resp.json()
+            usage = data.get("usage") or {}
+            choice = data["choices"][0]
+            tokens = (choice.get("logprobs") or {}).get("content") or []
+            sure = math.exp(sum(float(t["logprob"]) for t in tokens)) if tokens else 0.0
+            text = _THINK_BLOCK.sub("", choice["message"].get("content") or "").strip()
+            text = text.removeprefix(begin).strip()  # some servers send the beginning back
+            return text, sure if choice.get("finish_reason") != "length" else 0.0
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"[:300]
+            raise
+        finally:
+            if self._on_log:
+                self._on_log(RunLogEntry(
+                    started=started, finished=datetime.now(timezone.utc), step=step, model=model,
+                    ms=int((time.perf_counter() - t0) * 1000), tokens_in=usage.get("prompt_tokens"),
+                    tokens_out=usage.get("completion_tokens"), error=error,
+                ))
 
     def _planner_attempt(
         self,

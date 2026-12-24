@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -75,15 +76,107 @@ def lora_files(settings: Any) -> list[str]:
     return [] if raw.casefold() in ("", "off", "none") else [x.strip() for x in raw.split(",") if x.strip()]
 
 
-def server_args(settings: Any, *, experts: bool) -> list[str]:
+def _ai_dir(settings: Any) -> Path | None:
+    db = getattr(settings, "db_path", None)
+    if not db:
+        return None
+    try:
+        p = Path(db).resolve().parent / "ai"
+        return p if p.is_dir() else None
+    except OSError:
+        return None
+
+
+def _effective_path(settings: Any, key: str) -> str:
+    """Return the configured path if it exists on disk, else check ONLY the app's own `data/ai/` folder."""
+    raw = str(getattr(settings, key, "") or "").strip()
+    if raw and Path(raw).is_file():
+        return raw
+    base = _ai_dir(settings)
+    if base is None:
+        return raw
+    if key == "llama_server_bin":
+        exe_name = "llama-server.exe" if os.name == "nt" else "llama-server"
+        cands = [p for p in base.glob(f"llama-*/{exe_name}") if p.is_file()]
+        if cands:
+            cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            return str(cands[0])
+    else:
+        names = {
+            "llm_model_file": "Nanbeige4.3-3B-Q4_K_M.gguf",
+            "vision_model_file": "Fara1.5-4B-Q4_K_M.gguf",
+            "vision_mmproj_file": "mmproj-Fara1.5-4B-f16.gguf",
+        }
+        fname = names.get(key)
+        if fname and (base / fname).is_file():
+            return str(base / fname)
+    return raw
+
+
+_QUANT_RE = re.compile(r"[-_.](?:UD-)?(?:I?Q\d\w*|BF16|F16)$", re.IGNORECASE)
+DRAFT_FREE_MIB = 5500  # graphics memory the model and its draft need together, with a little to spare
+
+
+def draft_file(settings: Any) -> str:
+    """The speed-up file made for the model in use ("" = none): a "<model name>-Dflash2-*.gguf" beside the model or
+    in the app's own folder. Matched by name, so another model never gets a draft that was not made for it."""
+    if not getattr(settings, "llm_draft", True):
+        return ""
+    model = Path(_effective_path(settings, "llm_model_file") or "-")
+    start = _QUANT_RE.sub("", model.stem).casefold() + "-dflash2"
+    for folder in (model.parent, _ai_dir(settings)):
+        if folder is not None and model.suffix and folder.is_dir():
+            found = sorted(p for p in folder.glob("*.gguf") if p.name.casefold().startswith(start))
+            if found:
+                return str(found[0])
+    return ""
+
+
+def _draft_refused_path(settings: Any) -> Path:
+    return _state_path(settings).with_name("model-draft-off")
+
+
+def usable_draft(settings: Any, *, gpu: Callable[[], tuple[int, int] | None] | None = None) -> str:
+    """The speed-up file for this start, or "" when it would do harm: this llama-server refused it before, the last
+    start with it crashed, or the graphics card is nearly full (a Mac shares its memory, so nothing is read there)."""
+    draft = draft_file(settings)
+    if not draft:
+        return ""
+    exe = _effective_path(settings, "llama_server_bin")
+    try:
+        if _draft_refused_path(settings).read_text(encoding="utf-8") == exe:
+            return ""
+    except OSError:
+        pass
+    if _read_state(settings).get("draft"):
+        if _ARG_RE.search(_run_log(settings)):
+            _draft_refused_path(settings).write_text(exe, encoding="utf-8")  # an older build: not tried again
+            return ""
+        if crash_reason(settings):
+            return ""
+    if gpu is None:
+        from secretary.llm.on_demand import gpu as read_gpu  # on_demand imports this module
+        gpu = read_gpu
+    room = gpu()
+    return "" if room is not None and room[0] < DRAFT_FREE_MIB else draft
+
+
+def server_args(settings: Any, *, experts: bool, draft: str = "") -> list[str]:
     """The llama-server command line: loopback only, the model alias the app asks for, the low-VRAM defaults
     from the README, and the expert files (applied per request only, never to every request)."""
     host, port = host_port(settings.llm_base_url)
     ctx = max(2048, min(int(getattr(settings, "llm_context_tokens", 16384) or 16384), 32768))
-    args = [str(settings.llama_server_bin), "-m", str(settings.llm_model_file), "--alias", str(settings.llm_model),
+    exe = _effective_path(settings, "llama_server_bin")
+    model = _effective_path(settings, "llm_model_file")
+    args = [exe, "-m", model, "--alias", str(settings.llm_model),
             "--host", "127.0.0.1" if host in ("localhost", "127.0.0.1", "::1") else "127.0.0.1",
             "--port", str(port), "--ctx-size", str(ctx), "--reasoning", "off", "-ngl", "99", "--parallel", "1",
             "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-fa", "on"]
+    if sys.platform == "darwin":  # earlier prompts are kept in memory the whole Mac shares (default: up to 8 GB)
+        args += ["--cache-ram", "2048"]
+    if draft:
+        args += ["--spec-draft-model", draft, "--spec-type", "draft-dflash2", "--spec-draft-n-max", "7",
+                 "--spec-draft-ngl", "99", "--spec-draft-type-k", "q8_0", "--spec-draft-type-v", "q8_0"]
     if experts:
         for f in lora_files(settings):
             args += ["--lora", f]
@@ -94,10 +187,10 @@ def server_args(settings: Any, *, experts: bool) -> list[str]:
 def missing(settings: Any, *, experts: bool) -> list[str]:
     """What still has to be set before Start can work (plain words for the page)."""
     out = []
-    exe = str(getattr(settings, "llama_server_bin", "") or "")
+    exe = _effective_path(settings, "llama_server_bin")
     if not exe or not Path(exe).is_file():
         out.append("the model server program (llama-server)")
-    model = str(getattr(settings, "llm_model_file", "") or "")
+    model = _effective_path(settings, "llm_model_file")
     if not model or not Path(model).is_file():
         out.append("the model file (.gguf)")
     if experts:
@@ -117,23 +210,30 @@ _CRASH_RE = re.compile(
     re.IGNORECASE)
 
 
+_ARG_RE = re.compile(r"error: (?:invalid argument|unknown argument|error while handling argument)|unknown speculative", re.I)
+
+
+def _run_log(settings: Any, *, max_bytes: int = 64_000) -> str:
+    """What the last model server started here wrote to data/model-server.log (its end, when it is long)."""
+    path = _state_path(settings).parent / LOG_NAME
+    try:
+        size = path.stat().st_size
+        start = int(_read_state(settings).get("log_offset") or 0)
+        start = 0 if start > size else start
+        with open(path, "rb") as f:
+            f.seek(max(start, size - max_bytes))
+            return f.read().decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
+
+
 def crash_reason(settings: Any, *, max_bytes: int = 64_000) -> str | None:
     """Why the model server this dashboard started stopped working, in plain words, from what that run wrote to
     data/model-server.log; None when it shows no crash (or the server was not started here)."""
     state = _read_state(settings)
     if not state:
         return None
-    path = _state_path(settings).parent / LOG_NAME
-    try:
-        size = path.stat().st_size
-        start = int(state.get("log_offset") or 0)
-        start = 0 if start > size else start
-        with open(path, "rb") as f:
-            f.seek(max(start, size - max_bytes))
-            text = f.read().decode("utf-8", "replace")
-    except (OSError, ValueError):
-        return None
-    hits = _CRASH_RE.findall(text)
+    hits = _CRASH_RE.findall(_run_log(settings, max_bytes=max_bytes))
     if not hits:
         return None
     line = " ".join(hits[-1].split())[:60]
@@ -181,6 +281,10 @@ def status(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_statu
                                "every step uses the base model.")
         if settings.llm_model not in out["models"] and out["models"]:
             out["message"] += f" The app asks for \"{settings.llm_model}\", which this server does not list."
+        if not mine:
+            out["message"] += " Started outside this window (for example from the launcher or another app), so Stop here is disabled."
+            if not out["can_start_base"]:
+                out["message"] += " Set the file paths below if you want this window to start and stop it."
     elif out["loading"] or (mine and not out["up"]):
         out["message"] = "The model server is starting and loading the model. This can take a minute."
     else:
@@ -190,31 +294,34 @@ def status(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_statu
 
 
 def start(settings: Any, *, experts: bool, popen: Callable[..., Any] = subprocess.Popen,
-          probe: Callable[..., dict[str, Any]] = server_status) -> tuple[int, str]:
+          probe: Callable[..., dict[str, Any]] = server_status, draft: str | None = None) -> tuple[int, str]:
+    """`draft`: the speed-up file to load with it ("" = without; None = decide here)."""
     if probe(settings.llm_base_url).get("up"):
         return 1, "A model server is already running on this address. Stop it first to start another one."
     need = missing(settings, experts=experts)
     if need:
         return 1, "Set " + ", ".join(need) + " first (Settings -> Model)."
-    exe = Path(settings.llama_server_bin)
+    exe = Path(_effective_path(settings, "llama_server_bin"))
     if exe.name.casefold() not in ("llama-server", "llama-server.exe"):
         return 1, "The model server program must be llama-server."
     state_path = _state_path(settings)
     state_path.parent.mkdir(parents=True, exist_ok=True)
+    draft = usable_draft(settings) if draft is None else draft
+    args = server_args(settings, experts=experts, draft=draft)
     log = open(state_path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
     log_offset = log.tell()  # a crash is looked for only in what this run writes
     try:
         try:  # its own process: a dashboard restart leaves the model loaded (Stop closes it)
-            proc = popen(server_args(settings, experts=experts), stdin=subprocess.DEVNULL, stdout=log,
+            proc = popen(args, stdin=subprocess.DEVNULL, stdout=log,
                          stderr=subprocess.STDOUT, cwd=str(exe.parent), close_fds=True, **detached_kwargs())
         except OSError:
-            proc = popen(server_args(settings, experts=experts), stdin=subprocess.DEVNULL, stdout=log,
+            proc = popen(args, stdin=subprocess.DEVNULL, stdout=log,
                          stderr=subprocess.STDOUT, cwd=str(exe.parent), close_fds=True,
                          **detached_kwargs(breakaway=False))
     finally:
         log.close()
     state_path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0), "experts": experts,
-                                      "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+                                      "draft": bool(draft), "started": datetime.now().astimezone().isoformat(timespec="seconds"),
                                       "log_offset": int(log_offset)}),
                           encoding="utf-8")
     which = "with the campus experts" if experts else "with the base model only"
@@ -259,10 +366,11 @@ def restart(settings: Any, *, alive: Callable[[int], bool] = _alive, kill: Calla
     if not state:
         return 1, "This model server was not started from the dashboard. Start it with Start instead."
     experts = bool(state.get("experts"))
+    draft = "" if state.get("draft") and crash_reason(settings) else None  # it may be what did not fit
     code, msg = stop(settings, alive=alive, kill=kill, probe=probe, wait_s=wait_s, sleep=sleep)
     if code:
         return code, msg
-    return start(settings, experts=experts, popen=popen, probe=probe)
+    return start(settings, experts=experts, popen=popen, probe=probe, draft=draft)
 
 
 # ---------------------------------------------------------------- the screen-reading helper (vision model)
@@ -270,19 +378,19 @@ def restart(settings: Any, *, alive: Callable[[int], bool] = _alive, kill: Calla
 def vision_args(settings: Any) -> list[str]:
     """llama-server for the vision helper: the model and its projector, loopback only, its own port."""
     _host, port = host_port(settings.vision_base_url)
-    return [str(settings.llama_server_bin), "-m", str(settings.vision_model_file), "--mmproj",
-            str(settings.vision_mmproj_file), "--alias", "fara1.5-4b", "--host", "127.0.0.1", "--port", str(port),
-            "--ctx-size", "8192", "-ngl", "99"]
+    return [_effective_path(settings, "llama_server_bin"), "-m", _effective_path(settings, "vision_model_file"),
+            "--mmproj", _effective_path(settings, "vision_mmproj_file"), "--alias", "fara1.5-4b",
+            "--host", "127.0.0.1", "--port", str(port), "--ctx-size", "8192", "-ngl", "99"]
 
 
 def vision_missing(settings: Any) -> list[str]:
     out = []
-    exe = str(getattr(settings, "llama_server_bin", "") or "")
+    exe = _effective_path(settings, "llama_server_bin")
     if not exe or not Path(exe).is_file():
         out.append("the model server program (llama-server)")
     for key, label in (("vision_model_file", "the vision model file (.gguf)"),
                        ("vision_mmproj_file", "the vision projector file (mmproj .gguf)")):
-        f = str(getattr(settings, key, "") or "")
+        f = _effective_path(settings, key)
         if not f or not Path(f).is_file():
             out.append(label)
     return out
@@ -295,8 +403,10 @@ def vision_status(settings: Any, *, probe: Callable[..., dict[str, Any]] = serve
     pid = int(state.get("pid") or 0)
     mine = bool(pid) and alive(pid)
     need = vision_missing(settings)
+    exe = _effective_path(settings, "llama_server_bin")
     out = {"up": bool(st.get("up")), "loading": st.get("error") == "loading", "address": settings.vision_base_url,
-           "started_here": mine, "can_start": not need, "missing": need}
+           "started_here": mine, "can_start": not need, "missing": need,
+           "has_engine": bool(exe and Path(exe).is_file())}
     if out["up"]:
         out["message"] = ("The screen-reading helper is running. When a page's text is not enough, the browser "
                           "agent looks at a screenshot on this PC.")
@@ -315,7 +425,7 @@ def start_vision(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen,
     need = vision_missing(settings)
     if need:
         return 1, "Set " + ", ".join(need) + " first (Settings -> Model)."
-    exe = Path(settings.llama_server_bin)
+    exe = Path(_effective_path(settings, "llama_server_bin"))
     if exe.name.casefold() not in ("llama-server", "llama-server.exe"):
         return 1, "The model server program must be llama-server."
     path = _state_path(settings, "vision")

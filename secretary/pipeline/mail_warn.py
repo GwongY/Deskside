@@ -51,6 +51,50 @@ def apply_to_items(conn: sqlite3.Connection, raw_item_id: int) -> int:
     return 0
 
 
+def refresh_assessments(db_path, *, now: datetime) -> None:
+    """Re-evaluate obsolete derived findings, not owner decisions or independent item holds."""
+    from secretary.store.db import connect
+
+    conn = connect(db_path)
+    try:
+        for rid in repo.warned_raw_item_ids(conn, limit=-1):
+            rows = repo.mail_warning_rows(conn, rid)
+            review = {r["code"] for r in rows} & {
+                "link_mismatch", "urgent_threat", "brand_mismatch", "reply_to_differs",
+            }
+            if not review:
+                continue
+            mail = repo.raw_item_mail(conn, rid)
+            if not mail or not (mail["body_text"] or "").strip():
+                continue  # retention or an unavailable vault is not evidence of safety
+            try:
+                meta = json.loads(mail["meta_json"] or "{}")
+                if not isinstance(meta, dict) or not isinstance(meta.get("links"), list):
+                    continue
+                if not meta["links"]:
+                    review.discard("link_mismatch")
+                if not meta.get("reply_to_domain"):
+                    review.discard("reply_to_differs")
+                fresh = phishing.assess_message(sender_of(mail["name"]), mail["title"], mail["body_text"], meta)
+            except (TypeError, ValueError):
+                continue
+            obsolete = review.difference(w.code for w in fresh)
+            if not obsolete:
+                continue
+            with conn:
+                conn.executemany("DELETE FROM mail_warning WHERE raw_item_id=? AND code=? AND dismissed_at IS NULL",
+                                 [(rid, code) for code in obsolete])
+                repo.add_mail_warnings(conn, rid, [(w.code, w.severity) for w in fresh], now=now, commit=False)
+                if repo.has_high_mail_warning(conn, rid):
+                    repo.mark_items_suspicious_for_raw(conn, rid, commit=False)
+                # The historical suspicious bit is shared with injection and extraction checks.
+                # Never clear it merely because an address warning changed.
+                repo.audit(conn, "collector", "mail_warning_reassessed",
+                           {"raw_item_id": rid, "obsolete": sorted(obsolete)}, now=now, commit=False)
+    finally:
+        conn.close()
+
+
 def warnings_for_raw(conn: sqlite3.Connection, raw_item_id: int, *, include_dismissed: bool = False) -> list[MailWarning]:
     """The open warnings of one stored message, with their sentences rebuilt from the message itself."""
     rows = repo.mail_warning_rows(conn, raw_item_id, include_dismissed=include_dismissed)

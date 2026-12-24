@@ -86,6 +86,13 @@ def gpu_in_use(*, quiet: bool, probe: Callable[[], tuple[int, int] | None] | Non
 
 
 def _process_name(pid: int) -> str:
+    if os.name != "nt":
+        try:
+            out = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True, timeout=10,
+                                 **NO_WINDOW).stdout or ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.strip().rsplit("/", 1)[-1].casefold()
     try:
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True,
                              timeout=10, **NO_WINDOW).stdout or ""
@@ -187,7 +194,15 @@ def last_used(settings: Any, state: dict[str, Any]) -> float:
     """When the model was last busy (seconds since 1970): ready, or a finished call."""
     newest = float(state.get("ready") or state.get("started") or 0)
     try:
-        conn = sqlite3.connect(f"{Path(settings.db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        from secretary.store import db as campus_db, vault_lock
+
+        db_p = Path(settings.db_path)
+        if vault_lock.is_passphrase_mode(db_p.parent):
+            if vault_lock.is_locked(db_p.parent):
+                return newest
+            conn = campus_db.connect(db_p)
+        else:
+            conn = sqlite3.connect(f"{db_p.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         try:
             row = conn.execute("SELECT finished FROM run_log WHERE error IS NULL ORDER BY id DESC LIMIT 1").fetchone()
         finally:
@@ -195,7 +210,7 @@ def last_used(settings: Any, state: dict[str, Any]) -> float:
         if row and row[0]:
             done = datetime.fromisoformat(row[0])
             newest = max(newest, (done if done.tzinfo else done.replace(tzinfo=timezone.utc)).timestamp())
-    except (sqlite3.Error, ValueError):
+    except (sqlite3.Error, ValueError, RuntimeError):
         pass
     return newest
 

@@ -481,10 +481,10 @@ class LiveRecorder:
         return self.events()
 
     def _run(self) -> None:  # pragma: no cover - needs a live Chrome
-        from secretary.collectors.cdp import connect_cdp
+        from secretary.collectors.cdp import connect_cdp, connection_limit
 
         try:
-            with connect_cdp(self.cdp_url) as browser:
+            with connection_limit(None), connect_cdp(self.cdp_url) as browser:  # the owner is clicking in it
                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                 page = ctx.new_page()
 

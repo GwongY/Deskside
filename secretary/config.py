@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     llama_server_bin: str = ""
     llm_model_file: str = ""
     llm_lora_files: str = ""
+    # Speed-up file: a small draft model next to the model file (same name + "-Dflash2-") that guesses ahead. The big
+    # model still decides every word. Used when the file is there and the graphics card has room; false = never.
+    llm_draft: bool = True
     # The screen-reading helper (vision model, e.g. Fara1.5-4B) the browser agent asks when a page's text is not
     # enough. Its own llama-server on this PC; Settings -> Model starts it from these two files.
     vision_base_url: str = "http://127.0.0.1:8092/v1"
@@ -35,6 +38,7 @@ class Settings(BaseSettings):
     # General agent loop (docs/AGENT_LOOP_DESIGN.md): planner runs thinking on with preserve_thinking.
     agent_loop_enabled: bool = True
     llm_planner_thinking: bool = True
+    agent_fast_pick: bool = True  # pick the next link with a few words when the model is sure (agent_loop/fast_pick.py)
     llm_planner_model: str = ""  # empty = use llm_model
     llm_planner_base_url: str = ""  # empty = use llm_base_url (must be loopback)
     llm_fast_model: str = ""  # optional small model for yes/no evidence checks (empty = llm_model)
@@ -58,6 +62,7 @@ class Settings(BaseSettings):
     db_path: Path = Path("data/secretary.db")
     finance_db_path: Path = Path("data/finance.db")
     vault_drop_dir: Path = Path("data/vault_drop")
+    vault_shred_drop: bool = True  # shred raw PDF/CSV statements in vault_drop/ after successful ingest
     data_label: Literal["real", "simulated"] = "real"
     timezone: str = "Asia/Hong_Kong"
 
@@ -120,15 +125,20 @@ class Settings(BaseSettings):
     gmail_max_messages: int = 30
 
     # Sending email through classic Outlook (T2S, one signed approval per email).
-    # off: text drafts only (default) | drafts: approved mail is saved to Outlook Drafts |
+    # drafts (default): approved mail is saved to Outlook Drafts |
     # send: approved mail is sent (and saved to Drafts instead if sending fails).
-    email_send_mode: Literal["off", "drafts", "send"] = "off"
+    email_send_mode: Literal["drafts", "send"] = "drafts"
     outlook_send_account: str = ""  # the Outlook account to send from, e.g. your PolyU address
     email_send_max_per_day: int = 5  # approved sends per Hong Kong day
 
+    @field_validator("email_send_mode", mode="before")
+    @classmethod
+    def _coerce_legacy_send_mode(cls, v):
+        return "drafts" if isinstance(v, str) and v.strip().lower() == "off" else v
+
     @property
     def email_send_ready(self) -> bool:
-        return self.email_send_mode != "off" and bool(self.outlook_send_account.strip())
+        return bool(self.outlook_send_account.strip())
 
     @property
     def gmail_configured(self) -> bool:

@@ -132,7 +132,17 @@ def open_vault(path: Path, *, create: bool = True) -> Any | None:
     if not create and not path.is_file():
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
-    if encrypted():
+    from secretary.store import vault_lock
+
+    data_dir = path.parent.parent
+    if vault_lock.is_passphrase_mode(data_dir):
+        if finance_db._sqlcipher is None:
+            raise vault_lock.VaultLockError("SQLCipher is not installed, so this encrypted account vault cannot be opened.")
+        conn = finance_db._sqlcipher.connect(str(path), timeout=30)
+        conn.row_factory = finance_db._sqlcipher.Row
+        finance_db._apply_key(conn, vault_lock.require_account_db_key(data_dir, path.stem))
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # a wrong key fails here
+    elif encrypted():
         conn = finance_db._sqlcipher.connect(str(path), timeout=30)
         conn.row_factory = finance_db._sqlcipher.Row
         finance_db._apply_key(conn, _key(path))

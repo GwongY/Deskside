@@ -221,3 +221,51 @@ def test_model_server_off_fails_fast_and_is_remembered():
 def test_local_connect_timeout_is_short():
     c = LLMClient("http://127.0.0.1:1234/v1", "m", timeout_s=300)
     assert c._http.timeout.connect <= 2 and c._http.timeout.read == 300
+
+
+def test_discovered_lora_adapters_are_zeroed_even_when_lora_by_step_is_empty():
+    """llama-server b13435 applies loaded LoRAs at 1.0 whenever 'lora' is omitted."""
+    seen_bodies = []
+
+    def handler(request):
+        if request.method == "GET" and request.url.path == "/lora-adapters":
+            return httpx.Response(200, json=[{"id": 0, "path": "models/triage-lora.gguf"}])
+        seen_bodies.append(json.loads(request.content))
+        return chat_response('{"answer": "ok", "n": 1}')
+
+    c = LLMClient("http://127.0.0.1:8080/v1", "m", transport=httpx.MockTransport(handler),
+                  probe_lora_adapters=True)
+    call(c)
+    assert seen_bodies[0]["lora"] == [{"id": 0, "scale": 0.0}]
+
+
+def test_discovered_lora_adapters_merge_with_configured_mapping():
+    seen = []
+
+    def handler(request):
+        if request.method == "GET" and request.url.path == "/lora-adapters":
+            return httpx.Response(200, json=[{"id": 0, "path": "triage.gguf"}, {"id": 1, "path": "extract.gguf"}])
+        seen.append(json.loads(request.content))
+        return chat_response('{"answer": "ok", "n": 1}')
+
+    c = LLMClient("http://127.0.0.1:8080/v1", "m", transport=httpx.MockTransport(handler),
+                  lora_by_step={"triage": 0}, probe_lora_adapters=True)
+    c.complete_json(system="s", user="u", schema=Echo, step="triage")
+    c.complete_json(system="s", user="u", schema=Echo, step="chat_intent_route")
+    assert seen[0]["lora"] == [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]
+    assert seen[1]["lora"] == [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]
+
+
+def test_missing_lora_adapters_endpoint_omits_lora_field():
+    seen = []
+
+    def handler(request):
+        if request.method == "GET" and request.url.path == "/lora-adapters":
+            return httpx.Response(404)
+        seen.append(json.loads(request.content))
+        return chat_response('{"answer": "ok", "n": 1}')
+
+    c = LLMClient("http://127.0.0.1:8080/v1", "m", transport=httpx.MockTransport(handler),
+                  probe_lora_adapters=True)
+    call(c)
+    assert "lora" not in seen[0]

@@ -73,10 +73,39 @@ def _enable_wal(conn: sqlite3.Connection, *, attempts: int = 50, delay_s: float 
             time.sleep(delay_s)
 
 
+def is_encrypted_db(path: Path | str) -> bool:
+    from secretary.store import finance_db
+
+    p = Path(path)
+    return p.is_file() and p.stat().st_size >= 16 and not finance_db.is_plaintext_sqlite(p)
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     in_memory = str(path) == ":memory:"
+    p = Path(path)
     if not in_memory:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
+    if not in_memory:
+        from secretary.store import vault_lock
+
+        if vault_lock.is_passphrase_mode(p.parent) and vault_lock.lock_scope(p.parent) == "full":
+            from secretary.store import finance_db
+
+            if finance_db._sqlcipher is None:
+                raise vault_lock.VaultLockError("SQLCipher is not installed, so this encrypted database cannot be opened.")
+            key_hex = vault_lock.require_campus_db_key(p.parent)
+            conn = finance_db._sqlcipher.connect(str(p), timeout=30)
+            conn.row_factory = finance_db._sqlcipher.Row
+            finance_db._apply_key(conn, key_hex)
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            from secretary.store import account_vault
+
+            account_vault.register(conn, p)
+            conn.execute("PRAGMA foreign_keys = ON")
+            _enable_wal(conn)
+            conn.executescript(SCHEMA)
+            _migrate(conn)
+            return conn
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     from secretary.store import account_vault  # vault_body(id, body_text): bodies kept in per-account vaults

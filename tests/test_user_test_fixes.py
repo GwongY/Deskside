@@ -100,7 +100,7 @@ def test_capabilities_card_does_not_repeat_the_reply(tmp_path):
     args = "".join(e.get("delta", "") for e in events if e.get("type") == "TOOL_CALL_ARGS")
     assert "render_help_card" in r.text and '"same_as_reply": true' in args
     html = STATIC.read_text(encoding="utf-8")
-    assert "d.same_as_reply === true) return null" in html and "if (node) add(node);" in html
+    assert "d.same_as_reply === true) return null" in html and "if (node)" in html and "add(node);" in html
 
 
 # ---------------------------------------------------------------- 6. Agent Chrome status, start, sign-in per site
@@ -288,11 +288,11 @@ def test_notes_folder_and_email_sending_changes_take_effect(tmp_path):
         pc = plan_change(conn, settings, "notes folder", str(notes))
         apply_change(conn, settings, {"setting_key": pc.key, "new_value": pc.new, "old_value": pc.old}, now=NOW)
         assert isinstance(settings.notes_dir, Path) and settings.notes_dir == notes
-        pc = plan_change(conn, settings, "email sending", "drafts")
+        pc = plan_change(conn, settings, "email sending", "send")
         assert pc.safety  # loosens: the card says so
         apply_change(conn, settings, {"setting_key": pc.key, "new_value": pc.new, "old_value": pc.old,
                                       "safety": True}, now=NOW)
-        assert settings.email_send_mode == "drafts"
+        assert settings.email_send_mode == "send"
         pc = plan_change(conn, settings, "notes folder", "off")
         apply_change(conn, settings, {"setting_key": pc.key, "new_value": pc.new, "old_value": pc.old}, now=NOW)
         assert settings.notes_dir is None
@@ -313,7 +313,7 @@ def test_apply_change_with_an_unknown_key_is_refused_cleanly(tmp_path):
 def test_setting_values_endpoint(tmp_path):
     settings = _settings(tmp_path)
     d = TestClient(_app(settings)).get("/api/setting-values").json()["settings"]
-    assert d["email_send_mode"]["raw"] == "off" and d["notes_dir"]["value"] == "(not set)"
+    assert d["email_send_mode"]["raw"] == "drafts" and d["notes_dir"]["value"] == "(not set)"
     assert "llama_server_bin" in d and "llm_lora_files" in d
 
 

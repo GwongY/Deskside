@@ -23,7 +23,7 @@ from secretary.chat.intents import GeneralHelpIntent, detect_setup_request
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
-from secretary.llm import setup_ai
+from secretary.llm import server, setup_ai
 from secretary.llm.setup_ai import AiSetup, Part, SetupError
 from secretary.safety import egress
 from secretary.store import repo
@@ -41,6 +41,7 @@ def _zip(names: dict[str, bytes]) -> bytes:
 
 
 MODEL_BYTES = b"GGUF" + bytes(range(256)) * 40
+DRAFT_BYTES = b"GGUF" + b"draft" * 300
 ENGINE_BYTES = _zip({"llama-server.exe": b"MZ", "build/ggml.dll": b"dll", "../../evil.exe": b"x", "run.bat": b"no",
                      "LICENSE-x": b"mit"})
 
@@ -54,9 +55,10 @@ def small(monkeypatch):
     model = _part("m.gguf", MODEL_BYTES, "https://huggingface.co/x/m.gguf")
     engine = _part("e.zip", ENGINE_BYTES, "https://github.com/x/e.zip", 100)
     monkeypatch.setattr(setup_ai, "MODEL", model)
+    monkeypatch.setattr(setup_ai, "DRAFT", _part("m-Dflash2-Q4_K_M.gguf", DRAFT_BYTES, "https://huggingface.co/x/m-Dflash2-Q4_K_M.gguf"))
     monkeypatch.setattr(setup_ai, "ENGINE_VULKAN", (engine,))
     monkeypatch.setattr(setup_ai, "CHUNK", 1000)
-    return {"m.gguf": MODEL_BYTES, "e.zip": ENGINE_BYTES}
+    return {"m.gguf": MODEL_BYTES, "m-Dflash2-Q4_K_M.gguf": DRAFT_BYTES, "e.zip": ENGINE_BYTES}
 
 
 class Site:
@@ -94,7 +96,7 @@ def test_one_press_downloads_checks_unpacks_saves_and_starts(tmp_path, small):
     site = Site(small)
     s, a, started = _setup(tmp_path, site)
     st = a.status()
-    assert not st["installed"] and st["done_bytes"] == 0 and st["total_bytes"] == len(MODEL_BYTES) + len(ENGINE_BYTES)
+    assert not st["installed"] and st["done_bytes"] == 0 and st["total_bytes"] == len(MODEL_BYTES) + len(ENGINE_BYTES) + len(DRAFT_BYTES)
     a.start()
     a.join(20)
     st = a.status()
@@ -170,6 +172,18 @@ def test_a_mac_login_item_is_written_and_removed(monkeypatch, tmp_path):
     assert not target.exists()
 
 
+def test_the_speed_up_file_alone_for_someone_already_set_up(tmp_path, small):
+    s, a, _ = _setup(tmp_path, Site(small))
+    a.start()
+    a.join(20)
+    assert a.installed("speed") and server.draft_file(s).endswith("m-Dflash2-Q4_K_M.gguf")
+    Path(server.draft_file(s)).unlink()  # set up before the file existed
+    assert a.installed() and not a.installed("speed")
+    a.start("speed")
+    a.join(20)
+    assert a.status("speed")["error"] == "" and a.installed("speed") and Path(server.draft_file(s)).read_bytes() == DRAFT_BYTES
+
+
 def test_a_broken_connection_goes_on_from_where_it_stopped(tmp_path, small):
     site = Site(small, breaks=3)
     _s, a, _ = _setup(tmp_path, site)
@@ -223,7 +237,7 @@ def test_it_says_what_is_wrong_before_downloading(tmp_path, small):
 
 
 def test_the_real_pins_are_complete_and_each_card_gets_its_engine():
-    parts = [setup_ai.MODEL, *setup_ai.ENGINE_CUDA, *setup_ai.ENGINE_VULKAN, *setup_ai.VISION]
+    parts = [setup_ai.MODEL, setup_ai.DRAFT, *setup_ai.ENGINE_CUDA, *setup_ai.ENGINE_VULKAN, *setup_ai.VISION]
     assert all(len(p.sha256) == 64 and p.size > 10 ** 7 and setup_ai._allowed(p.url) and "/main/" not in p.url for p in parts)
     assert setup_ai.engine_parts(13)[0] == "cuda" and setup_ai.engine_parts(12)[0] == setup_ai.engine_parts(0)[0] == "vulkan"
 

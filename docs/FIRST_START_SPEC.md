@@ -24,6 +24,7 @@ the AI may not exist yet, and says "not set up yet" instead of "stopped" when no
 | Part | From | Size |
 | --- | --- | --- |
 | Nanbeige4.3-3B Q4_K_M | Hugging Face | 2.79 GB |
+| Its speed-up file (DFlash2 draft, Q4_K_M) | Hugging Face | 0.51 GB |
 | llama.cpp b13435, CUDA 13 build and its runtime files | GitHub releases | about 0.66 GB |
 | or the Vulkan build, for any other graphics card | GitHub releases | about 0.03 GB |
 | or the Metal build, on a Mac with an Apple chip | GitHub releases | about 0.02 GB |
@@ -34,6 +35,7 @@ the AI may not exist yet, and says "not set up yet" instead of "stopped" when no
 - A broken download goes on from where it stopped, also after a restart (`<data>/ai/*.part`). Pause works the same way.
 - Disk space is checked first. Offline mode refuses. Windows, and Macs with an Apple chip.
 - The archive is unpacked by file name only (no paths from the zip; program, library and licence files only).
+- Someone who set up the AI before the speed-up file existed gets a **Make the AI faster** button in Settings, AI helper.
 - The paths are saved like any other setting (`settings_edit.save_installed_files`), with an audit row, and the AI starts.
 - The network ledger and the privacy report count it as its own line (`ai_download`). Nothing is sent but the request.
 

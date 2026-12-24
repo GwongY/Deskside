@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import json
 import base64
 import hashlib
@@ -18,8 +17,9 @@ import os
 import re
 import secrets
 import sqlite3
+import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace as dc_replace
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -35,6 +35,7 @@ from secretary.chat.admin_intents import (
     ADMIN_CHANGE_INTENTS,
     MODEL_CHANGE_REFUSAL,
     capabilities_text,
+    detect_admin_change,
     detect_admin_request,
 )
 from secretary.collectors.cdp import CDPConnectionError, connect_cdp
@@ -77,6 +78,7 @@ from secretary.chat.intents import (
     ListSitesIntent,
     RemoveSiteIntent,
     ReplayRecipeIntent,
+    OpenSitesIntent,
     RunPortalGoalIntent,
     ShowBrowserStepIntent,
     SignInHandbackIntent,
@@ -153,6 +155,7 @@ from secretary.llm.client import JsonLLM
 from secretary.pipeline.send_mail import (
     EMAIL_RE,
     MAX_RECIPIENTS,
+    AutoOutlookClient,
     EmailValidationError,
     MailClient,
     OutgoingEmail,
@@ -176,6 +179,25 @@ from secretary.store.db import connect
 _COURSE_RE = re.compile(r"\b([A-Z]{2,5}\s?\d{3,4}[A-Z]?)\b", re.IGNORECASE)
 _NUM_ID_RE = re.compile(r"#(\d+)\b")
 _ZH_RE = re.compile(r"[一-鿿]")
+_T3_DEFAULT_ALTERNATIVES: dict[str, str] = {
+    "credential_login": (
+        "For security, I never type passwords or sign in for you (T3). "
+        "Say \"let me sign in\" or \"open sign in for <site>\" and I will open the sign-in page "
+        "in Agent Chrome so you can sign in yourself, then reply \"done\"."
+    ),
+    "bank_payment_or_transfer": (
+        "Finance Vault is read-only — I never make payments or transfers (T3). "
+        "I can export a bill reminder or draft a note for you instead."
+    ),
+    "portal_submission": (
+        "Direct form or portal submission is disabled (T3). "
+        "I can prepare a checklist or calendar reminder instead."
+    ),
+    "delete_external_data": (
+        "Deleting external emails or portal data is disabled (T3)."
+    ),
+}
+_LOGIN_WORD_RE = re.compile(r"\b(?:sign[\s-]?in|log[\s-]?in|login|password)\b|登入|密碼", re.IGNORECASE)
 _DIGEST_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _DRAFT_PLACEHOLDER = "[Write your question here]"
 _INJECTION_REPLY = (
@@ -203,6 +225,7 @@ _IntentName = Literal[
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
     "check_message", "ask_notes", "explain_decision", "show_settings", "show_logs", "show_grades", "list_sites",
+    "sign_in_handback",
 ]
 
 
@@ -247,6 +270,7 @@ class FlatIntentCall(BaseModel):
     setting_name: str | None = None  # show_settings: the setting the owner named (reads only)
     log_scope: Literal["errors", "audit", "privacy", "site_run", "dead_letters", "requests"] = "errors"
     site_name: str | None = None
+    signin_action: Literal["open", "done", "cancel"] = "open"
     attempted_t3_action: Literal[
         "bank_payment_or_transfer", "portal_submission", "credential_login", "delete_external_data",
     ] = "portal_submission"
@@ -326,7 +350,9 @@ class FlatIntentCall(BaseModel):
             parsed = SendEmailIntent(item_id=self.item_id, title_hint=hint,
                                      question=(self.question or raw_text)[:400])
         elif self.intent == "prohibited_t3":
-            parsed = ProhibitedT3Intent(attempted_action=self.attempted_t3_action)
+            action = self.attempted_t3_action
+            alt = _T3_DEFAULT_ALTERNATIVES.get(action, _T3_DEFAULT_ALTERNATIVES["portal_submission"])
+            parsed = ProhibitedT3Intent(attempted_action=action, safe_t2_alternative=alt)
         elif self.intent == "show_settings":
             parsed = ShowSettingsIntent(name=(self.setting_name or None) and self.setting_name[:60])
         elif self.intent == "show_logs":
@@ -335,6 +361,12 @@ class FlatIntentCall(BaseModel):
             parsed = ShowGradesIntent(course=self.course_code)
         elif self.intent == "list_sites":
             parsed = ListSitesIntent()
+        elif self.intent == "sign_in_handback":
+            parsed = SignInHandbackIntent(
+                action=self.signin_action,
+                site=(self.site_name or None) and self.site_name[:80],
+                reply_language=self.reply_language,
+            )
         else:
             parsed = GeneralHelpIntent(reply_language=self.reply_language)
         return IntentEnvelope(parsed=parsed, reply_language=self.reply_language, confidence=self.confidence)
@@ -552,6 +584,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
         return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
     if (timeline_req := detect_timeline_request(text)) is not None:
         return env(timeline_req, 0.9)
+    if (signin_req := detect_signin_handback(text)) is not None and not signin_req.bare:
+        return env(signin_req, 0.95)
     if (ask_notes := detect_ask_notes(text, loose=True)) is not None:
         return env(ask_notes, 0.9)  # a question about the owner's own notes
     if _has(low, "audit", "查核", "審計") and explicit_id and not _has(low, *_COMPLIANCE_WORDS):
@@ -767,7 +801,7 @@ def _grades_text(conn: sqlite3.Connection, course: str | None) -> str:
         key = course.replace(" ", "").upper()
         rows = [r for r in rows if key in (r["course_name"] or "").replace(" ", "").upper()]
     if not rows:
-        return ("No grades stored yet. They are read from Canvas on the next collect." if not course
+        return ("No grades stored yet. They are read from your course sites on the next collect." if not course
                 else f"No grades stored for {course}.")
     by_course: dict[str, list[sqlite3.Row]] = {}
     for r in rows:
@@ -817,12 +851,32 @@ _OPP_WORDS_RE = re.compile(r"#\s?\d+|\b(?:opportunit\w*|competitions?|scholarshi
                            re.IGNORECASE)
 
 
+_PREFS_WORDS_RE = re.compile(
+    r"\b(?:digest|routine|keep|skip|interest|window|look\s+ahead|every\s*day|weekdays?|weekends?|"
+    r"mon|tue|wed|thu|fri|sat|sun|\d{1,2}[:.]\d{2}|\d{1,2}\s*(?:am|pm))\b|摘要|例行|平日|週末|睇多",
+    re.IGNORECASE,
+)
+
+
+# The activity log answers only "what did you do"; "are these the dates you saved?" is a different question.
+_ACTIVITY_WORDS_RE = re.compile(r"\b(?:did|do|done|doing|chang\w+|work\w*|handled?|happen\w*|activity|timeline|history|logs?|"
+                                r"recently|actions?|up\s+to|busy)\b|做|改|處理|紀錄|記錄|最近|時間線", re.IGNORECASE)
+
+
 def _off_topic_route(parsed: Any, text: str) -> bool:
-    """True when the model picked a profile or opportunity card the owner's words do not name."""
+    """True when the model picked an unrelated card the owner's words do not name."""
+    if isinstance(parsed, ShowTimelineIntent):
+        return not _ACTIVITY_WORDS_RE.search(text or "")
     if isinstance(parsed, ShowProfileIntent):
         return not _PROFILE_WORDS_RE.search(text or "")
     if isinstance(parsed, (MarkInterestedIntent, ShowOpportunityIntent, ListOpportunitiesIntent)):
         return not _OPP_WORDS_RE.search(text or "")
+    if isinstance(parsed, UpdatePreferencesIntent):
+        has_change = bool(
+            parsed.add_keep or parsed.add_skip or parsed.remove_terms
+            or parsed.digest_time or parsed.digest_days or parsed.window_days or parsed.opps_days
+        )
+        return (not has_change) and (not _PREFS_WORDS_RE.search(text or ""))
     return False
 
 
@@ -997,6 +1051,8 @@ class PendingBrowserStep:
 
 
 SIGNIN_TTL_S = 15 * 60
+CHAT_LOOP_MAX_S = 200.0  # one chat task; the owner is waiting, and a longer job is better asked in parts
+CHAT_LOOP_GRACE_S = 75.0  # past the loop's own limit, how long chat still waits before it answers without it
 AGENT_QUESTION_TTL_S = 15 * 60  # an agent-loop question takes the owner's next message only for this long
 _LOOP_STOP_WORDS = ("stop", "cancel", "停", "取消")
 _NO_FILL_TYPES = frozenset({"password", "file", "hidden", "submit", "button", "image", "reset"})
@@ -1035,13 +1091,19 @@ class PendingSignIn:
     target_url: str | None
     zh: bool
     created: datetime
-    kind: str = "sign_in"          # "sign_in", or "your_step": a T3 step (confirm, pay, drop) only the owner does
+    kind: str = "sign_in"          # "browser": connection failed; "your_step": owner-only T3 step
     step: str = ""                 # what the owner's step is, in fixed words (your_step only)
 
 
 def signin_card(p: PendingSignIn, *, note: str = "") -> dict[str, Any]:
     """The sign-in card (dashboard) and its words (Discord). Buttons: open the page, I've signed in, cancel."""
     zh = p.zh
+    if p.kind == "browser":
+        return {"id": p.id, "site": p.site_name, "kind": p.kind, "message": note or signin_text(p),
+                "goal": p.goal or "", "expires_in_min": SIGNIN_TTL_S // 60,
+                "open_label": "打開 Agent Chrome" if zh else "Open Agent Chrome",
+                "done_label": "再試" if zh else "Retry", "cancel_label": "取消" if zh else "Cancel",
+                "done_text": "搞掂" if zh else "done", "cancel_text": "取消" if zh else "cancel"}
     if p.kind == "your_step":
         msg = (f"呢一步要你自己做：{p.step}（{p.site_name}）。我唔會代你做（T3）。撳「打開頁面」，想做就自己做，"
                "然後撳「我做完」或者回覆「搞掂」。" if zh else
@@ -1084,6 +1146,10 @@ def _t3_step_words(reason: str, *, zh: bool) -> str:
 
 def signin_text(p: PendingSignIn) -> str:
     """The same hand-off in words, for Discord (no buttons there): open, sign in by hand, reply done."""
+    if p.kind == "browser":
+        return (f"連唔到 Agent Chrome。要我打開 {p.site_name} 嗎？回覆「好」，準備好就講「搞掂」再試。"
+                if p.zh else f"I couldn't connect to Agent Chrome. Open {p.site_name} in it? "
+                'Reply "yes" to open it, then "done" when ready to retry.')
     if p.kind == "your_step":
         return (f"呢一步要你自己做：{p.step}。回覆「開登入頁」我會喺 Agent Chrome 打開嗰頁，你做完回覆「搞掂」。" if p.zh else
                 f"This step is yours: {p.step}. Reply \"open sign in\" and I bring that page up in Agent Chrome on "
@@ -1173,6 +1239,92 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
     return "\n".join(x for x in (tail, found, _portal_help_line(res.reason, zh=zh)) if x)
 
 
+# A question of the owner's own is a new request, not the answer to what a waiting task asked.
+_OWN_QUESTION_RE = re.compile(
+    r"^\W*(?:(?:and|but|so|also|ok(?:ay)?|wait|by the way)\b\W*)*(?:what|when|where|which|who|whose|why|how)\b.*[?？]\s*$"
+    r"|(?:幾時|邊個|邊度|點解|幾多|乜嘢|咩).*[?？]\s*$", re.IGNORECASE | re.DOTALL)
+# Imperative task starters that indicate a brand-new request rather than an answer to ask_user.
+_NEW_TASK_IMPERATIVE_RE = re.compile(
+    r"^\W*(?:please\s+|can\s+you\s+|could\s+you\s+)?"
+    r"(?:give\s+me|show\s+me|tell\s+me|wrap\s+up|summari[sz]e|list\b|set\s+up|create\b|make\b|draft\b|send\b|"
+    r"export\b|compare\b|review\b|find\b|search\b|look\s+around|check\s+(?:my|the\s+older|if|whether|for))\b"
+    r"|^(?:俾我|幫我|總結|列出|整理|睇下)",
+    re.IGNORECASE,
+)
+_DIRECT_ANSWER_CUE_RE = re.compile(
+    r"^\W*(?:yes|yeah|yep|no|nope|nah|ok(?:ay)?|sure|ignore|skip|leave\s+it|never\s+mind|cancel|stop|"
+    r"none|neither|both|all\s+of\s+them|either|first|second|third|last|the\s+\w+(?:\s+\w+)?\s+one|"
+    r"https?://|好|唔好|唔使|跳過|忽略|停|全部|第一個|第二個)",
+    re.IGNORECASE,
+)
+_QUESTION_STOP_WORDS = frozenset({
+    "what", "which", "where", "when", "would", "should", "could", "want", "like", "next", "with",
+    "this", "that", "from", "into", "about", "there", "their", "your", "have", "been", "please",
+    "check", "open", "look", "site", "page", "link", "url", "urls", "next",
+})
+
+
+def _answers_pending_question(user_text: str, pending_question: str) -> bool:
+    """True only when user_text plausibly answers a waiting ask_user question instead of starting a new task."""
+    text = (user_text or "").strip()
+    if not text:
+        return False
+    if text.lower() in _LOOP_STOP_WORDS:
+        return True
+    if _OWN_QUESTION_RE.search(text):
+        return False
+    if _DIRECT_ANSWER_CUE_RE.search(text):
+        return True
+    if _NEW_TASK_IMPERATIVE_RE.search(text):
+        return False
+    # Long multi-clause instructions are almost always a new task unless they echo a concrete choice from the question.
+    words = re.findall(r"[A-Za-z0-9_\-]+", text.lower())
+    if len(words) > 12:
+        q_words = {
+            w for w in re.findall(r"[A-Za-z0-9_\-]+", (pending_question or "").lower())
+            if len(w) >= 4 and w not in _QUESTION_STOP_WORDS
+        }
+        if not (set(words) & q_words):
+            return False
+    return True
+
+
+# Words that point at an earlier answer without naming anything in it.
+_NAMELESS_RE = re.compile(r"\b(?:any|every|some)(?:thing|one)?\b|\b(?:all|each|both|none|of|it|its|they|them|those|these|that|this|"
+                          r"the|ones?|you|your|i|find|found|show\w*|said|say|list\w*|answers?|results?|items?|things?|above|"
+                          r"for|me|why|evidence|source|sources|proof|reason|reasons)\b"
+                          r"|[^\w]+|呢啲|嗰啲|全部|所有|佢哋|佢|呢個|嗰個|點解|證據|來源", re.IGNORECASE)
+_WHY_CUE_RE = re.compile(r"\b(?:why|evidence|source|sources|proof|where\s+did\s+that\s+come\s+from)\b|點解|證據|來源", re.IGNORECASE)
+_LOOK_AROUND_RE = re.compile(
+    r"\b(?:look\s+around|check\s+around|go\s+(?:a\s+bit\s+)?further|usual\s+places|check\s+(?:the\s+)?sites?|"
+    r"older\s+or\s+usually\s+ignored)\b|周圍睇|睇多啲", re.IGNORECASE,
+)
+_TODAY_ONLY_RE = re.compile(r"\btoday\b|今日|今天", re.IGNORECASE)
+_TODAY_BROAD_RE = re.compile(r"\b(?:week|fortnight|month|upcoming|14[ -]?day|digest|overview)\b|今個禮拜|呢個禮拜|下個禮拜|未來", re.IGNORECASE)
+_SKIPPED_OR_WAITING_RE = re.compile(
+    r"\b(?:skipped|waiting\s+on\s+me|waiting\s+for\s+me|blocked|wrap\s+up)\b|跳過|等我|總結", re.IGNORECASE,
+)
+
+
+def _is_nameless_why_search(user_text: str, query: str) -> bool:
+    """True when a SearchMemoryIntent is actually a nameless 'show me why' follow-up rather than a keyword search."""
+    if not _WHY_CUE_RE.search(user_text or ""):
+        return False
+    rem_user = _NAMELESS_RE.sub("", user_text or "").strip()
+    rem_query = _NAMELESS_RE.sub("", query or "").strip()
+    return not rem_user or not rem_query
+
+
+# Views of what is already saved; none of them opens a site.
+_SAVED_VIEWS = (ReadDeadlinesIntent, ShowGradesIntent, ShowDigestIntent, ShowTimelineIntent, SearchMemoryIntent)
+
+
+def _names_site(text: str, name: str) -> bool:
+    """The owner wrote this site's own name as a word ("anything on Canvas about ...")."""
+    name = " ".join((name or "").split())
+    return len(name) >= 3 and re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text or "", re.I) is not None
+
+
 _NAMED_GOAL_RE = re.compile(
     r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|go\s+to|check|look\s+(?:at|in)|use|browse)\s+"
     r"(?:my\s+|the\s+)?(?P<site>[\w@.\- ]{2,40}?)\s*(?:,\s*|\s+)(?:and|to|then)\s+(?P<goal>.{3,300}?)\s*[.!?]*\s*$",
@@ -1188,7 +1340,7 @@ _TIMETABLE_ASK_RE = re.compile(r"\btime\s*tables?\b|\bclass(?:es)?\s+schedules?\
 # Not a read of the timetable: a clash check, a file, a date choice, an item, a pasted address or a change.
 _TIMETABLE_NOT_RE = re.compile(
     r"\b(?:clash(?:es)?|conflicts?|ics|import|export|file|due|deadlines?|date|use|keep|trust|prefer|add|drop|swap|"
-    r"change|register|enrol|enroll)\b|https?://|#\d|撞|衝突|匯入|截止|日期|加入|退修", re.IGNORECASE)
+    r"change|register|enrol|enroll|study|revision|plan)\b|https?://|#\d|撞|衝突|匯入|截止|日期|加入|退修|溫書|溫習|讀書|排", re.IGNORECASE)
 _WRITE_GOAL_RE = re.compile(
     r"\b(?:add|register|enrol|enroll|submit|swap|drop|withdraw|pay|apply|book|save|send|upload|cart|accept|"
     r"confirm|change|update|delete|remove|reserve)\b|加入|報名|提交|退修|付款|登記|預約|刪除",
@@ -1325,7 +1477,14 @@ class _LazyBrowserStepController:
 
     Every browser call runs in this task's own single thread. Playwright's objects work only in the thread that made
     them, while the app starts a task in one worker thread and continues it after an approval in another; and a thread
-    with a live connection cannot open a second one, which a download or a form fill in the same task needs."""
+    with a live connection cannot open a second one, which a download or a form fill in the same task needs.
+
+    Every call has a time limit (browser_worker.py), and while the task waits for the owner `suspend` takes the
+    request guard off the tab, so the tab stays usable for the owner and for the next task."""
+
+    STEP_LIMIT_S = 45.0
+    OPEN_LIMIT_S = 75.0  # may also start Agent Chrome and connect to it
+    TIDY_LIMIT_S = 5.0
 
     def __init__(self, service: "UnifiedChatService") -> None:
         self._svc = service
@@ -1334,15 +1493,47 @@ class _LazyBrowserStepController:
         self._ctx_cm: Any = None
         self._browser: Any = None
         self._page: Any = None
-        self._pool: ThreadPoolExecutor | None = None
+        self._reused_page: bool = False
+        self._worker: Any = None
+        self._suspended = False
+        self._lost_page = False  # the connection was ended because the page stopped answering
 
-    def _run(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
-        if self._pool is None:
-            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-browser")
-        return self._pool.submit(contextvars.copy_context().run, partial(fn, *args, **kwargs)).result()
+    def _run(self, fn: Any, *args: Any, limit_s: float | None = None) -> Any:
+        from secretary.agent_loop.browser_steps import UncertainActionError
+        from secretary.collectors.browser_worker import BrowserStuckError, BrowserWorker
+
+        if self._worker is None:
+            self._worker = BrowserWorker()
+        try:
+            return self._worker.run(partial(fn, *args), limit_s or self.STEP_LIMIT_S)
+        except BrowserStuckError:
+            allowed, cm = self._allowed, self._ctx_cm
+            if cm is not None:
+                try:  # its driver is gone; this only tidies up, in the thread that made it
+                    self._worker.run(lambda: cm.__exit__(None, None, None), self.TIDY_LIMIT_S)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._forget()
+            self._allowed, self._lost_page = allowed, True
+            raise UncertainActionError("The page stopped answering, so I let go of it. Open it again.") from None
 
     def _step(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        from secretary.agent_loop.tools import ToolExecutionError
+
+        if self._lost_page:
+            raise ToolExecutionError("The page stopped answering and was let go. Call open with its address first.")
         return self._run(self._checked, lambda: getattr(self._ensure(), name)(*args, **kwargs))
+
+    def suspend(self) -> None:
+        """The task now waits for the owner: leave the tab as an ordinary tab until the next step."""
+        inner = self._inner
+        if inner is None or self._suspended:
+            return
+        self._suspended = True
+        try:
+            self._run(inner.surface.detach)
+        except Exception:  # noqa: BLE001 - the tab or Chrome is gone, and the guard with it
+            pass
 
     def _checked(self, fn: Any) -> Any:
         """Run one step (in the browser thread). If Chrome or the tab was closed, end the task with that message
@@ -1363,27 +1554,45 @@ class _LazyBrowserStepController:
     def last_obs(self) -> Any:
         return self._inner.last_obs if self._inner is not None else None
 
-    def _ensure(self, allowed_hosts: tuple[str, ...] | list[str] = ()) -> Any:
+    def _ensure(self, allowed_hosts: tuple[str, ...] | list[str] = (), target: str = "") -> Any:
         from secretary.agent_loop.browser_steps import BrowserStepController
         from secretary.agent_loop.tools import BrowserOfflineError, ToolExecutionError
+        from secretary.collectors import cdp as cdp_mod
 
         allowed = tuple(h for h in (allowed_hosts or self._allowed) if h)
         if not allowed:
             raise ToolExecutionError("No page of the owner's Sites is open yet. Call open with the site and its link first.")
-        if self._inner is not None and allowed == self._allowed:
+        host = read_url(target)[1] if target else None
+        if (self._inner is not None and allowed == self._allowed
+                and (not host or read_url(str(self._page.url))[1] == host)
+                and (not host or cdp_mod.tab_answers(self._page))):
+            if self._suspended:
+                self._inner.surface.attach()
+                self._suspended = False
             return self._inner
-        if self._inner is None:
-            cm = connect_cdp(self._svc.settings.chrome_cdp_url)
+        self._suspended = False
+        if self._browser is None:
+            cm = self._svc._agent_browser()
             try:
                 browser = cm.__enter__()
             except CDPConnectionError:
+                try:
+                    running = bool(cdp_mod.open_tabs(self._svc.settings.chrome_cdp_url))
+                except CDPConnectionError:
+                    running = False
+                if running:  # Chrome lists its tabs, but one that is frozen keeps anything from connecting
+                    raise BrowserOfflineError("Agent Chrome is open, but one of its tabs has stopped responding. Close the "
+                                              "tab that is stuck (or restart Agent Chrome), then ask me again.") from None
                 raise BrowserOfflineError("I could not reach Agent Chrome. Start it in Settings, then ask me again.") from None
             self._ctx_cm = cm
-            bctx = browser.contexts[0] if browser.contexts else browser.new_context()
-            page = bctx.new_page()
-            self._browser, self._page = browser, page
-        else:
-            page = self._inner.surface._page
+            self._browser = browser
+        elif self._inner is not None:
+            self._inner.surface.detach()
+            self._inner = None
+        bctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
+        existing = cdp_mod.find_signed_in_tab(bctx, (host,) if host else allowed)
+        self._reused_page = existing is not None
+        self._page = page = existing if existing is not None else bctx.new_page()
         self._allowed = allowed
         extra_danger = danger_words_from(self._svc.settings.portal_danger_words)
         surface = PlaywrightBrowserSurface(
@@ -1396,7 +1605,9 @@ class _LazyBrowserStepController:
         return self._inner
 
     def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> Any:
-        return self._run(self._checked, lambda: self._ensure(allowed_hosts).open_url(url, allowed_hosts))
+        self._lost_page = False
+        return self._run(self._checked, lambda: self._ensure(allowed_hosts, url).open_url(url, allowed_hosts),
+                         limit_s=self.OPEN_LIMIT_S)
 
     def look(self) -> Any:
         return self._step("look")
@@ -1435,15 +1646,34 @@ class _LazyBrowserStepController:
         return self._step("fill_at", x, y, text, expected_hash, expected_label, approved=approved)
 
     def close(self) -> None:
+        if self._inner is not None and getattr(self._inner, "surface", None) is not None:
+            detach = getattr(self._inner.surface, "detach", None)
+            if callable(detach):
+                try:
+                    self._run(detach)
+                except Exception:  # noqa: BLE001
+                    pass
+        if self._reused_page and self._page is not None:
+            # Never close the user's own already-open tab; just detach our CDP connection.
+            pass
         if self._ctx_cm is not None:
             try:
                 self._run(self._ctx_cm.__exit__, None, None, None)
             except Exception:  # noqa: BLE001
                 pass
+        self._forget()
+
+    def abort(self) -> None:
+        """End the connection from another thread, so a step that is still running fails now."""
+        if self._worker is not None:
+            self._worker.end_connection()
+
+    def _forget(self) -> None:
         self._ctx_cm = self._inner = self._browser = self._page = None
-        if self._pool is not None:
-            self._pool.shutdown(wait=False)
-            self._pool = None
+        self._reused_page = self._suspended = self._lost_page = False
+        if self._worker is not None:
+            self._worker.finish()
+            self._worker = None
         self._allowed = ()
 
 
@@ -1467,14 +1697,52 @@ class UnifiedChatService:
         # general agent loop tasks and cancellation tokens (in memory, per running process)
         self._agent_tasks: dict[str, Any] = {}
         self._agent_browser_controllers: dict[str, Any] = {}
+        self._agent_browser_since: dict[str, float] = {}
         self._cancel_tokens: dict[str, Any] = {}
         self._pause_controllers: dict[str, Any] = {}
         self._paused_task_id: str | None = None
         self._waiting_user_task_id: str | None = None
+        self._waiting_question_text: str = ""
         self._waiting_since: dict[str, datetime] = {}
+        self._session_skipped: list[str] = []
+        self._session_waiting: list[str] = []
+        self._recent_turns: list[tuple[str, str]] = []
+        self._last_user_text = ""
+        self._route_context = ""
+        self._grade_context = False
+        self._last_open: tuple[str, ...] = ()
+        self._last_view: dict[str, Any] | None = None  # the saved list the previous message was answered with
+        self._grade_offer: tuple[datetime, str, str] | None = None
+
+    def _model_ready(self) -> bool:
+        if self.llm is None:
+            return False
+        return not (callable(getattr(self.llm, "offline", None)) and self.llm.offline())
+
+    def _remember_turn(self, user_text: str, reply_text: str) -> None:
+        u = " ".join((user_text or "").split())[:400]
+        a = " ".join((reply_text or "").split())[:400]
+        if not u or not a:
+            return
+        if self._recent_turns and self._recent_turns[-1] == (u, a):
+            return
+        self._recent_turns.append((u, a))
+        if len(self._recent_turns) > 3:
+            self._recent_turns = self._recent_turns[-3:]
+
+    def note_chat_turn(self, user_text: str, reply_text: str) -> None:
+        """Keep the latest owner message and reply so the next turn can follow the conversation."""
+        self._remember_turn(user_text, reply_text)
+
+    def _recent_context_text(self) -> str:
+        lines: list[str] = []
+        for u, a in self._recent_turns[-3:]:
+            lines.append(f"User: {u}")
+            lines.append(f"Assistant: {a}")
+        return "\n".join(lines)[-1200:]
 
     def mail_client(self) -> MailClient:
-        return self._mail_client or OutlookComClient()
+        return self._mail_client or AutoOutlookClient(self.settings.chrome_cdp_url)
 
     def _now(self) -> datetime:
         return datetime.now(self.settings.tz)
@@ -1515,8 +1783,13 @@ class UnifiedChatService:
 
     def should_use_agent_loop(self, user_text: str, envelope: IntentEnvelope) -> bool:
         """True only for open/uncertain prompts (or simple computer commands) when the loop is enabled."""
+        if isinstance(envelope.parsed, OpenSitesIntent):
+            self._drop_waiting_question()
+            return False
         if not getattr(self.settings, "agent_loop_enabled", True):
             return False
+        if not re.search(r"[A-Za-z0-9\u4e00-\u9fff]", user_text or ""):
+            return False  # bare punctuation ("?", "...") never triggers a browser crawl
         if getattr(self.settings, "computer_use_enabled", True):
             from secretary.agent_loop.fast_commands import parse_simple_computer_command
 
@@ -1533,7 +1806,8 @@ class UnifiedChatService:
             asked = self._waiting_since.get(waiting)
             fresh = asked is not None and (self._now() - asked).total_seconds() <= AGENT_QUESTION_TTL_S
             stop = user_text.strip().lower() in _LOOP_STOP_WORDS
-            if fresh and (stop or isinstance(parsed, GeneralHelpIntent)
+            answers_q = _answers_pending_question(user_text, self._waiting_question_text)
+            if fresh and answers_q and (stop or isinstance(parsed, GeneralHelpIntent)
                           or float(getattr(envelope, "confidence", 1.0)) < 1.0):
                 return True
             # The owner moved on to another request (or the question is old): drop the waiting question
@@ -1550,7 +1824,49 @@ class UnifiedChatService:
             return False
         if greeting_reply(user_text, envelope.reply_language):
             return False
+        stripped = (user_text or "").strip()
+        if (len(stripped.split()) == 1
+                and not re.search(r"https?://|\d", stripped)
+                and len(re.findall(r"[\u4e00-\u9fff]", stripped)) < 2
+                and not self._route_context):
+            return False  # a lone "hi" is small talk; "yes" after a question can continue the task
         return True
+
+    def _keep_agent_browser(self, task_id: str, ctrl: Any) -> None:
+        """Hold a paused task's browser for its next step, with the tab left free meanwhile."""
+        if hasattr(ctrl, "suspend"):
+            ctrl.suspend()
+        self._agent_browser_controllers[task_id] = ctrl
+        self._agent_browser_since[task_id] = time.monotonic()
+
+    def _drop_stale_agent_browsers(self) -> None:
+        """Let go of the browser of a task whose card or question can no longer be answered."""
+        for task_id, since in list(self._agent_browser_since.items()):
+            if task_id not in self._agent_browser_controllers:
+                self._agent_browser_since.pop(task_id, None)
+            elif time.monotonic() - since > AGENT_QUESTION_TTL_S:
+                self._agent_browser_since.pop(task_id, None)
+                self._agent_tasks.pop(task_id, None)
+                ctrl = self._agent_browser_controllers.pop(task_id)
+                if hasattr(ctrl, "close"):
+                    ctrl.close()
+
+    async def _loop_in_thread(self, fn: Any, *args: Any, token: Any, ctx: Any, on_event: Any = None, **kwargs: Any) -> Any:
+        """Run the agent loop in a worker thread, and answer the owner even if a step inside it never ends.
+
+        The loop keeps its own time limit between steps; this is the limit around it. None means it was given up:
+        the task is told to stop and its browser connection is ended, so nothing goes on in the background."""
+        work = asyncio.ensure_future(asyncio.to_thread(fn, *args, cancel_token=token, on_event=on_event,
+                                                       max_seconds=CHAT_LOOP_MAX_S, **kwargs))
+        done, _ = await asyncio.wait({work}, timeout=CHAT_LOOP_MAX_S + CHAT_LOOP_GRACE_S)
+        if done:
+            return work.result()
+        token.cancel()
+        work.add_done_callback(lambda f: f.cancelled() or f.exception())  # its late result or error is not used
+        steps = getattr(ctx, "browser_steps", None)
+        if hasattr(steps, "abort"):
+            steps.abort()
+        return None
 
     def _drop_waiting_question(self) -> None:
         waiting = self._waiting_user_task_id
@@ -1561,6 +1877,7 @@ class UnifiedChatService:
             if ctrl is not None and hasattr(ctrl, "close"):
                 ctrl.close()
         self._waiting_user_task_id = None
+        self._waiting_question_text = ""
 
     def _loop_portal_actor(self, site: dict[str, Any], goal: str, url: str | None) -> str:
         """An approved browse step that changes something: the agent loop runs it. It still pauses on
@@ -1729,6 +2046,23 @@ class UnifiedChatService:
             # Email is never sent from inside the loop: a send step becomes the usual signed Send email card.
         )
 
+    def _saved_items_note(self) -> str:
+        """What is already saved on this PC and due soon, so a broad question need not start from an empty page."""
+        from secretary.agent_loop.tools import upcoming_lines
+        from secretary.safety.untrusted import wrap_untrusted
+
+        conn = connect(self.db_path)
+        try:
+            lines, _sources = upcoming_lines(conn, self._now(), limit=8)
+        except sqlite3.Error:
+            return ""
+        finally:
+            conn.close()
+        if not lines:
+            return ""
+        return ("Already saved on this PC and due soon (from mail and sites read earlier). To use or cite these, call search "
+                'with scope "deadlines" and query "upcoming":\n' + wrap_untrusted("\n".join(lines), source="saved:items"))
+
     def _loop_payload(self, res: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "task_id": res.task_id,
@@ -1775,13 +2109,136 @@ class UnifiedChatService:
             summary_text="Here is the email. Nothing is sent until you check it and click Send email.",
             card_tool_name="render_plan_progress", card_payload=payload, offer=offer)
 
+    def _note_session_skipped(self, item: str) -> None:
+        s = " ".join(str(item or "").split())[:220]
+        if s and s not in self._session_skipped:
+            self._session_skipped.append(s)
+        if len(self._session_skipped) > 8:
+            self._session_skipped = self._session_skipped[-8:]
+
+    def _note_session_waiting(self, item: str) -> None:
+        s = " ".join(str(item or "").split())[:220]
+        if s and s not in self._session_waiting:
+            self._session_waiting.append(s)
+        if len(self._session_waiting) > 8:
+            self._session_waiting = self._session_waiting[-8:]
+
+    @staticmethod
+    def _is_session_wrap_up(text: str) -> bool:
+        t = text or ""
+        if re.search(r"\b(?:wrap[\s-]*up|recap|session\s+summary)\b", t, re.I):
+            return True
+        hits = 0
+        if re.search(r"\b(?:what\s+matters?|important|obligations?)\b", t, re.I):
+            hits += 1
+        if re.search(r"\b(?:skip(?:ped)?|left\s+out|couldn'?t\s+check)\b", t, re.I):
+            hits += 1
+        if re.search(r"\b(?:waiting\s+on\s+me|needs?\s+me|pending\s+on\s+me)\b", t, re.I):
+            hits += 1
+        return hits >= 2
+
+    @staticmethod
+    def _wrap_up_covers_all_parts(text: str) -> bool:
+        t = text or ""
+        has_matters = bool(re.search(r"\b(?:matter|due|deadline|obligation|upcoming|priorit(?:y|ies))\b|#\d+", t, re.I))
+        has_skipped = bool(re.search(
+            r"\b(?:skip(?:ped)?|could\s+not\s+load|couldn'?t\s+load|did\s+not\s+load|didn'?t\s+load|not\s+loaded|ignored|not\s+set\s+up|not\s+configured|unopened|left\s+out|off-host)\b",
+            t,
+            re.I,
+        ))
+        has_waiting = bool(re.search(
+            r"\b(?:wait(?:ing)?|pending|choose|pick|confirm|approval|notes_dir|needs\s+you|your\s+turn|owner\s+action)\b",
+            t,
+            re.I,
+        ))
+        return has_matters and has_skipped and has_waiting
+
+    def _build_session_wrap_up(self, recent_context: str = "") -> str:
+        from secretary.agent_loop.tools import upcoming_lines
+
+        conn = connect(self.db_path)
+        try:
+            up_lines, _ = upcoming_lines(conn, self._now(), limit=8)
+        except sqlite3.Error:
+            up_lines = []
+        finally:
+            conn.close()
+
+        skipped = list(self._session_skipped)
+        waiting = list(self._session_waiting)
+        ctx_blob = "\n".join([recent_context or "", *(a for _, a in self._recent_turns)])
+        ctx_low = ctx_blob.lower()
+        if "no notes folder is set up" in ctx_low:
+            if not any("notes" in s.lower() for s in skipped):
+                skipped.append("Notes check skipped (no notes folder is set up).")
+            if not any("notes_dir" in w.lower() for w in waiting):
+                waiting.append("Set up NOTES_DIR in .env if you want your notes checked.")
+        if "couldn't load the site" in ctx_low or "sites did not load" in ctx_low:
+            if not any("load" in s.lower() for s in skipped):
+                skipped.append("One or more school sites did not load in Agent Chrome.")
+        if "calendar" in ctx_low and ("which one" in ctx_low or "which item" in ctx_low):
+            if not any("calendar" in w.lower() for w in waiting):
+                waiting.append("Choose one confirmed saved item to preview for calendar export.")
+
+        sections: list[str] = []
+        if up_lines:
+            sections.append("**What matters (saved obligations due soon):**\n" + "\n".join(up_lines))
+        else:
+            sections.append("**What matters:**\n- No upcoming saved deadlines or events in the next 14 days.")
+        if skipped:
+            sections.append("**What was skipped:**\n" + "\n".join(f"- {s}" for s in skipped[:6]))
+        else:
+            sections.append("**What was skipped:**\n- Nothing was skipped in this session.")
+        if waiting:
+            sections.append("**What's waiting on you:**\n" + "\n".join(f"- {w}" for w in waiting[:6]))
+        else:
+            sections.append("**What's waiting on you:**\n- Nothing is waiting on your action right now.")
+        return "\n\n".join(sections)
+
+    def _record_session_findings(self, res: Any) -> None:
+        state = getattr(res, "state", None)
+        for item in list(getattr(state, "skipped_off_host", ()) or ()):
+            self._note_session_skipped(str(item))
+        ledger = getattr(res, "ledger", None)
+        for e in list(getattr(ledger, "entries", ()) or ()):
+            if e.tool == "open" and e.status in ("error", "uncertain", "blocked"):
+                raw_url = str((e.args_summary or {}).get("url") or "").strip()
+                host = ""
+                if raw_url:
+                    canon = normalize_url(raw_url)
+                    if "://" in canon:
+                        host = canon.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0]
+                        if "@" in host:
+                            host = host.rsplit("@", 1)[-1]
+                        if host.startswith("["):
+                            end = host.find("]")
+                            host = host[1:end] if end > 1 else ""
+                        else:
+                            host = host.split(":", 1)[0]
+                site_lbl = host or str((e.args_summary or {}).get("site") or "").strip() or "a configured site"
+                self._note_session_skipped(f"Could not load {site_lbl} in Agent Chrome.")
+            elif e.status == "skipped" and e.observation:
+                self._note_session_skipped(e.observation)
+        if res.status == "waiting_user":
+            q = " ".join((getattr(res, "answer", "") or "").split())[:220]
+            if q:
+                self._note_session_waiting(q)
+        elif res.status == "waiting_approval" and getattr(res, "pending_approval", None):
+            p = res.pending_approval
+            w = " ".join(f"{p.get('question') or p.get('diff_summary') or p.get('tool')}".split())[:220]
+            if w:
+                self._note_session_waiting(w)
+
     def _loop_result_to_chat(self, res: Any) -> IntentExecutionResult:
+        self._record_session_findings(res)
         if res.status == "waiting_user" and res.state is not None:
             self._agent_tasks[res.task_id] = res.state
             self._waiting_user_task_id = res.task_id
+            self._waiting_question_text = getattr(res, "answer", "") or ""
             self._waiting_since[res.task_id] = self._now()
         elif self._waiting_user_task_id == res.task_id:
             self._waiting_user_task_id = None
+            self._waiting_question_text = ""
         if res.status == "paused_user_input" and res.state is not None:
             self._agent_tasks[res.task_id] = res.state
             self._paused_task_id = res.task_id
@@ -1831,6 +2288,7 @@ class UnifiedChatService:
         on_event: Any = None,
         *,
         via: str = "chat",
+        recent_context: str = "",
     ) -> IntentExecutionResult:
         from secretary.agent_loop.input_guard import PauseController
         from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
@@ -1843,6 +2301,7 @@ class UnifiedChatService:
         cu_enabled = bool(getattr(self.settings, "computer_use_enabled", True))
         keep_ctrl = False
         ctx: Any = None
+        await asyncio.to_thread(self._drop_stale_agent_browsers)
         try:
             waiting_id = self._waiting_user_task_id
             paused_id = self._paused_task_id
@@ -1865,9 +2324,9 @@ class UnifiedChatService:
                     state.owner_request, via=state.via, session=getattr(state, "session", None),
                     mode=getattr(state, "mode", mode), browser_steps=saved_ctrl,
                 )
-                res = await asyncio.to_thread(
+                res = await self._loop_in_thread(
                     resume_agent_loop, state, ctx, user_reply=user_text,
-                    cancel_token=token, pause_controller=pause_ctrl, on_event=on_event,
+                    token=token, ctx=ctx, pause_controller=pause_ctrl, on_event=on_event,
                 )
             elif paused_id and paused_id in self._agent_tasks and user_text.strip().lower() in (
                 "resume", "continue", "keep going", "繼續",
@@ -1880,16 +2339,66 @@ class UnifiedChatService:
                     state.owner_request, via=state.via, session=getattr(state, "session", None),
                     mode=getattr(state, "mode", mode), browser_steps=saved_ctrl,
                 )
-                res = await asyncio.to_thread(
+                res = await self._loop_in_thread(
                     resume_agent_loop, state, ctx, resume_from_pause=True,
-                    cancel_token=token, pause_controller=pause_ctrl, on_event=on_event,
+                    token=token, ctx=ctx, pause_controller=pause_ctrl, on_event=on_event,
                 )
             else:
+                hist = (recent_context or "").strip() or self._recent_context_text()
+                note_parts: list[str] = []
+                if hist:
+                    from secretary.safety.untrusted import wrap_untrusted
+
+                    note_parts.append(
+                        "Recent conversation (use this to resolve follow-ups like 'them'/'it'; "
+                        "reuse exact dates already observed in earlier turns rather than guessing a different year):\n"
+                        + wrap_untrusted(hist, source="chat:history")
+                    )
+                if self._session_skipped:
+                    note_parts.append("Skipped off-host or unlisted items in this session:\n- " + "\n- ".join(self._session_skipped))
+                if self._session_waiting:
+                    note_parts.append("Items waiting on the owner in this session:\n- " + "\n- ".join(self._session_waiting))
+                if self._is_session_wrap_up(clean_text):
+                    note_parts.append(
+                        "The owner asked for a session wrap-up. Answer with all three parts: "
+                        "(1) what matters, (2) what was skipped, and (3) what is waiting on the owner. "
+                        "Do not call ask_user to re-ask pending questions."
+                    )
+                note = "\n\n".join(note_parts)
                 ctx = self._build_loop_context(clean_text, via=via, mode=mode)
-                res = await asyncio.to_thread(
-                    run_agent_loop, clean_text, ctx, cancel_token=token, pause_controller=pause_ctrl,
-                    on_event=on_event, computer_use=cu_enabled, mode=mode,
+                saved = await asyncio.to_thread(self._saved_items_note)
+                res = await self._loop_in_thread(
+                    run_agent_loop, clean_text, ctx, token=token, ctx=ctx, pause_controller=pause_ctrl,
+                    on_event=on_event, computer_use=cu_enabled, mode=mode, answer_on_stop=True, note="\n\n".join(x for x in (saved, note) if x),
                 )
+            is_wrap_up = self._is_session_wrap_up(clean_text)
+            if res is None:
+                if is_wrap_up:
+                    wrap_text = await asyncio.to_thread(self._build_session_wrap_up, (recent_context or "").strip())
+                    self._remember_turn(clean_text, wrap_text)
+                    return IntentExecutionResult(
+                        summary_text=wrap_text,
+                        card_tool_name="render_plan_progress",
+                        card_payload={"status": "done", "steps": [], "sources": []},
+                    )
+                keep_ctrl = True  # still held by the stuck step; its connection is already ended
+                text = ("呢個要求用咗太耐，我停咗。可能有網頁冇回應；請再試一次，或者講明邊個網站。"
+                        if _ZH_RE.search(user_text) else
+                        "That took too long, so I stopped. A page or the AI helper did not answer in time. "
+                        "Try again, or name the one site you want me to check.")
+                return IntentExecutionResult(summary_text=text, card_tool_name="render_plan_progress",
+                                             card_payload={"status": "stopped_limit", "steps": [], "sources": []})
+            if is_wrap_up and (res.status == "waiting_user" or not self._wrap_up_covers_all_parts(getattr(res, "answer", "") or "")):
+                wrap_text = await asyncio.to_thread(self._build_session_wrap_up, (recent_context or "").strip())
+                self._remember_turn(clean_text, wrap_text)
+                payload = self._loop_payload(res)
+                payload["status"] = "done"
+                return IntentExecutionResult(
+                    summary_text=wrap_text,
+                    card_tool_name="render_plan_progress",
+                    card_payload=payload,
+                )
+            self._remember_turn(clean_text, getattr(res, "answer", "") or "")
             p0 = res.pending_approval
             is_send_handoff = (
                 res.status == "waiting_approval" and p0 is not None and p0.get("tool") == "draft"
@@ -1901,7 +2410,7 @@ class UnifiedChatService:
                 and ctx is not None
                 and ctx.browser_steps is not None
             ):
-                self._agent_browser_controllers[res.task_id] = ctx.browser_steps
+                await asyncio.to_thread(self._keep_agent_browser, res.task_id, ctx.browser_steps)
                 keep_ctrl = True
             return self._loop_result_to_chat(res)
         finally:
@@ -1951,7 +2460,7 @@ class UnifiedChatService:
             if res.status in ("waiting_approval", "waiting_user", "paused_user_input") and res.state is not None:
                 self._agent_tasks[res.task_id] = res.state
                 if ctx.browser_steps is not None:
-                    self._agent_browser_controllers[res.task_id] = ctx.browser_steps
+                    self._keep_agent_browser(res.task_id, ctx.browser_steps)
                     keep_ctrl = True
                 if res.status == "waiting_user":
                     self._waiting_user_task_id = res.task_id
@@ -1980,10 +2489,19 @@ class UnifiedChatService:
 
     # -- routing --
 
-    async def parse_intent(self, user_text: str, *, via: str = "chat") -> IntentEnvelope:
+    async def parse_intent(self, user_text: str, *, via: str = "chat",
+                           recent_context: str = "") -> IntentEnvelope:
         """Route the owner's message, and write one `request_log` row for it (docs/PRIVACY_PROOF_SPEC.md B1).
         The row's id becomes the current request, so what this message changes is linked to the owner's words."""
-        envelope = await self._route_intent(user_text)
+        self._last_user_text = user_text
+        self._route_context = (recent_context or "").strip()[-1200:] or self._recent_context_text()
+        offer, self._grade_offer = self._grade_offer, None
+        grade_context, self._grade_context = self._grade_context, False
+        envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
+        self._last_view = (envelope.parsed.model_dump(exclude={"reply_language"})
+                           if isinstance(envelope.parsed, _SAVED_VIEWS) else None)
+        if isinstance(envelope.parsed, (ShowGradesIntent, RunPortalGoalIntent)):
+            self._grade_context = True
         redact = personal_detail.contains_hkid_pattern(user_text)
         try:
             rid = await asyncio.to_thread(self._write_request, via, user_text, envelope.parsed.intent, redact)
@@ -1999,9 +2517,27 @@ class UnifiedChatService:
         finally:
             conn.close()
 
-    async def _route_intent(self, user_text: str) -> IntentEnvelope:
+    async def _route_intent(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
-        if not detect_injection(user_text):
+        if not detect_injection(user_text, owner_chat=True):
+            if re.fullmatch(
+                r"\s*(?:please\s+)?(?:let\s+me\s+edit(?:\s+(?:it|the\s+draft|the\s+email))?"
+                r"|edit\s+(?:the\s+|my\s+)?(?:draft|email(?:\s+card)?))\s*[.!?]*\s*",
+                user_text or "",
+                re.IGNORECASE,
+            ):
+                return IntentEnvelope(
+                    parsed=GeneralHelpIntent(
+                        reply_language=lang,
+                        clarification_prompt=(
+                            "你可以直接喺上面張電郵卡修改收件人、副本、主旨同內文，然後撳「Save edits」。"
+                            if lang == "zh-HK"
+                            else "You can edit To, Cc, Subject, and Body directly inside the email card above, then click Save edits."
+                        ),
+                    ),
+                    reply_language=lang,
+                    confidence=1.0,
+                )
             # "why did you skip the IAEE mail?": a short question read by code. It runs before the model router and
             # before the check-message rule (so "why is this mail phishing?" is explained, not re-scanned); a
             # provenance question ("why is the lab due Friday?") has no explain shape and still goes to show_audit.
@@ -2020,7 +2556,7 @@ class UnifiedChatService:
         check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
         if check is not None:
             return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
-        if detect_injection(user_text):
+        if detect_injection(user_text, owner_chat=True):
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
@@ -2072,8 +2608,20 @@ class UnifiedChatService:
         guide = detect_settings_guide(user_text)  # "how do I turn on email sending?": the Settings section, a button
         if guide is not None:
             return IntentEnvelope(parsed=guide, reply_language=guide.reply_language, confidence=1.0)
-        admin = detect_admin_request(user_text, await asyncio.to_thread(self._site_names))
-        if admin is not None:  # settings, logs, grades, sites: the owner's own words, never the model's
+        sites = await asyncio.to_thread(self._chat_sites)
+        site_names = [s.name for s in sites]
+        from secretary.chat.open_sites import parse as parse_open
+
+        last_open, self._last_open = self._last_open, ()
+        courses = tuple(s.name for s in sites if s.enabled and s.kind in ("canvas", "blackboard", "moodle", "brightspace"))
+        direct = parse_open(user_text, site_names, last_open, courses)
+        if direct:
+            return IntentEnvelope(parsed=direct, reply_language=lang, confidence=1.0)
+        # With the model running, grades / settings / logs / site lists are ordinary chat. A settings or site
+        # change still has to be read from the owner's own words, because it ends on a signed card.
+        admin = (detect_admin_change(user_text, site_names) if self._model_ready()
+                 else detect_admin_request(user_text, site_names))
+        if admin is not None:
             if isinstance(admin, AddSiteIntent) and admin.preset == TAB_PRESET:
                 admin = await asyncio.to_thread(self._tab_add, admin, lang)  # the page open in Agent Chrome: a card
             if (isinstance(admin, AddSiteIntent) and admin.url and not admin.preset and not admin.hosts
@@ -2088,14 +2636,29 @@ class UnifiedChatService:
         forget = detect_forget_request(user_text)  # a delete is asked for in the owner's own words, never the model's
         if forget is not None:
             return IntentEnvelope(parsed=forget, reply_language=lang, confidence=1.0)
-        timeline_req = detect_timeline_request(user_text)
-        if timeline_req is not None:
-            return IntentEnvelope(parsed=timeline_req, reply_language=lang, confidence=1.0)
         ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
         if ask_notes is not None:
             return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
-        signin = detect_signin_handback(user_text)  # "open sign in" / "done" / "cancel sign in": the owner's words
-        if signin is not None and (not signin.bare or self.pending_signin() is not None):
+        # Bare "done" / "cancel" while a sign-in card is waiting skips the model.
+        # Full phrases ("lemme sign in", "I want to log into Outlook") go to the local LLM when online.
+        signin = detect_signin_handback(user_text)
+        pending = self.pending_signin()
+        # Accept only an immediately preceding, server-created read offer. Never infer consent from history.
+        if self._recent_turns and re.fullmatch(
+            r"(?:yes(?: please)?|ok(?:ay)?|sure|好呀?|係)[.!！。]?", user_text.strip(), re.I
+        ):
+            previous = self._recent_turns[-1][1]
+            if pending and pending.kind == "browser" and previous == signin_text(pending):
+                return IntentEnvelope(parsed=SignInHandbackIntent(action="open", reply_language=lang),
+                                      reply_language=lang, confidence=1.0)
+            if offer and previous == offer[1] and self._now() < offer[0]:
+                read = RunPortalGoalIntent(url=offer[2], goal="Read my current grades and assessment scores",
+                                           reply_language=lang)
+                return IntentEnvelope(parsed=read, reply_language=lang, confidence=1.0)
+        if signin is not None and signin.bare and self.pending_signin() is not None:
+            return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
+        if signin is not None and not signin.bare and (
+                self.llm is None or (callable(getattr(self.llm, "offline", None)) and self.llm.offline())):
             return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
         browser_step = detect_browser_step_request(user_text)  # shows a card; nothing runs without approval
         if browser_step is not None:
@@ -2103,15 +2666,15 @@ class UnifiedChatService:
         portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
         if portal_goal is not None:
             return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
-        if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
-            # "show my timetable" / "我嘅課表": read it from eStudent, with or without the model (Bosco's Dec 21 run:
-            # the model sent it to "what I did"). Same limits as "open eStudent and ...": reads only.
-            tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
-            if tt is not None:
-                return IntentEnvelope(parsed=tt, reply_language=lang, confidence=1.0)
-        named = await asyncio.to_thread(self._named_site_goal, user_text, lang)  # "open eStudent and ..."
-        if named is not None:
-            return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
+        if not self._model_ready():
+            if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
+                # "show my timetable" / "我嘅課表": read it from eStudent when the model is off.
+                tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
+                if tt is not None:
+                    return IntentEnvelope(parsed=tt, reply_language=lang, confidence=1.0)
+            named = await asyncio.to_thread(self._named_site_goal, user_text, lang)  # "open eStudent and ..."
+            if named is not None:
+                return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
         envelope = await self._route(user_text)
         if isinstance(envelope.parsed, ADMIN_CHANGE_INTENTS):
             # a settings or site change the code did not read from the owner's own words: never staged
@@ -2123,8 +2686,19 @@ class UnifiedChatService:
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
         if _off_topic_route(envelope.parsed, user_text):
             # The small router model sometimes jumps to an unrelated card ("open <Blackboard> and list my courses" ->
-            # portfolio; "I'm interested in AI ..." -> an opportunity). These intents need their own words.
+            # portfolio; "I'm interested in AI ..." -> an opportunity; English deadlines -> timeline; study plan -> routine).
             envelope = _heuristic_route(user_text)
+        if (isinstance(envelope.parsed, ProhibitedT3Intent)
+                and envelope.parsed.attempted_action == "portal_submission"
+                and _LOGIN_WORD_RE.search(user_text)):
+            envelope = IntentEnvelope(
+                parsed=ProhibitedT3Intent(
+                    attempted_action="credential_login",
+                    safe_t2_alternative=_T3_DEFAULT_ALTERNATIVES["credential_login"],
+                ),
+                reply_language=lang,
+                confidence=envelope.confidence,
+            )
         if isinstance(envelope.parsed, UpdateProfileIntent):
             envelope = self._vet_profile_edit(envelope, user_text)
         if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
@@ -2136,7 +2710,125 @@ class UnifiedChatService:
                 item_id=getattr(p, "item_id", None) or (id_m.group(1) if id_m else None),
                 title_hint=getattr(p, "title_hint", None) or _send_hint(user_text) or None,
                 question=user_text[:400]), reply_language=lang, confidence=envelope.confidence)
+        if self._model_ready():
+            envelope = await self._live_site_after_model(envelope, user_text, lang, grade_context=grade_context)
         return envelope
+
+    def _explains_something(self, intent: ExplainDecisionIntent) -> bool:
+        """The question names a message (found or not), or "that one" still points at one."""
+        if intent.item_id or _NAMELESS_RE.sub("", intent.title_hint or "").strip():
+            return True
+        conn = connect(self.db_path)
+        try:
+            return bool(explain.find_candidates(conn, intent.title_hint, intent.item_id, aspect=intent.aspect))
+        finally:
+            conn.close()
+
+    def _audits_something(self, intent: ShowAuditIntent) -> bool:
+        conn = connect(self.db_path)
+        try:
+            return self._lead_item(conn, intent.title_hint) is not None
+        finally:
+            conn.close()
+
+    def _view_shown(self, parsed: Any) -> bool:
+        """The previous message was already answered with this very list."""
+        return self._last_view is not None and self._last_view == parsed.model_dump(exclude={"reply_language"})
+
+    async def _live_site_after_model(self, envelope: IntentEnvelope, user_text: str,
+                                     lang: str, *, grade_context: bool = False) -> IntentEnvelope:
+        """A named course-site read the model left as help, or mistook for stored grades or the timeline."""
+        parsed = envelope.parsed
+        if isinstance(parsed, (ProhibitedT3Intent, SendEmailIntent, RunPortalGoalIntent)):
+            return envelope
+        timetable = (_TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text)
+                     and len(user_text) <= 160)
+        if timetable:
+            tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
+            if tt is not None:
+                return IntentEnvelope(parsed=tt, reply_language=lang, confidence=envelope.confidence)
+        named = await asyncio.to_thread(self._named_site_goal, user_text, lang)
+        if named is not None:
+            return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
+        help_ = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+        if isinstance(parsed, ExplainDecisionIntent) and not await asyncio.to_thread(self._explains_something, parsed):
+            return help_  # "why" about the last answer, not about one stored message
+        if (isinstance(parsed, ShowAuditIntent) and not parsed.item_id and self._route_context
+                and not await asyncio.to_thread(self._audits_something, parsed)):
+            return help_  # "do they agree?": about the items just talked about, not one the log can be asked for
+        if isinstance(parsed, SearchMemoryIntent) and _is_nameless_why_search(user_text, parsed.query):
+            return help_  # "For anything you find, show me why." is not a literal text search in memory
+        if isinstance(parsed, _SAVED_VIEWS) and _LOOK_AROUND_RE.search(user_text) and not _LOCAL_DATA_RE.search(user_text):
+            return help_  # a saved list alone cannot look around the live sites
+        if isinstance(parsed, ShowDigestIntent) and _SKIPPED_OR_WAITING_RE.search(user_text):
+            return help_  # the saved digest does not know what was skipped or what is waiting on the owner
+        if isinstance(parsed, ShowDigestIntent) and _TODAY_ONLY_RE.search(user_text) and not _TODAY_BROAD_RE.search(user_text):
+            return IntentEnvelope(parsed=ReadDeadlinesIntent(window_days=1),
+                                  reply_language=lang, confidence=envelope.confidence)
+        if isinstance(parsed, _SAVED_VIEWS) and self._view_shown(parsed) and self._recent_turns \
+                and " ".join(user_text.casefold().split()) != " ".join(self._recent_turns[-1][0].casefold().split()):
+            return help_  # the same list again cannot be what other words asked for ("go further", "is that all?")
+        if isinstance(parsed, _SAVED_VIEWS) and not _LOCAL_DATA_RE.search(user_text):
+            # A saved list cannot say what a site shows: when the owner names one of their own sites, look there.
+            sites = await asyncio.to_thread(self._chat_sites)
+            if any(s.enabled and _names_site(user_text, s.name) for s in sites):
+                return help_
+        if isinstance(parsed, ShowGradesIntent) or (
+            isinstance(parsed, GeneralHelpIntent) and grade_context and self._route_context and envelope.confidence < 1
+            and not self._waiting_user_task_id
+        ):
+            reply = await asyncio.to_thread(self._grade_followup, user_text, self._route_context, lang)
+            if reply:
+                self._grade_context = True
+                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
+                                      reply_language=lang, confidence=1.0)
+        return envelope
+
+    def _grade_followup(self, question: str, history: str, lang: str) -> str | None:
+        from secretary.chat import grade_focus
+
+        conn = connect(self.db_path)
+        try:
+            rows = repo.list_grades(conn)
+            sites = [s for s in repo.list_sites(conn, enabled_only=True)
+                     if s.kind in ("canvas", "blackboard", "moodle", "brightspace")]
+        finally:
+            conn.close()
+        if not rows and not history:
+            return None
+        pick = grade_focus.select(self.llm, question, history, rows)
+        if not pick or pick.view in ("overview", "unrelated"):
+            return None
+        zh = lang == "zh-HK"
+        row = rows[pick.row - 1] if pick.row else None
+        if pick.view == "live":
+            if not sites:
+                return ("請先喺 Sites 加入課程網站，先可以查最新分數。" if zh else
+                        "I need a course site to check live marks. Add one in Sites first.")
+            name = messages.esc(sites[0].name)[:80]
+            prompt = (f"要我去 {name} 查最新分數嗎？" if zh else
+                      f"Should I check {name} for your latest marks?")
+            self._grade_offer = (self._now() + timedelta(minutes=5), prompt, sites[0].start_url)
+            return prompt
+        if pick.view == "latest":
+            row = grade_focus.latest(rows, row)
+            if row is None:
+                return ("未有評分日期，分唔到邊份最新。" if zh else
+                        "I don't have a dated assessment for that. I can't tell which mark came back last.")
+        if pick.view == "unclear" or row is None:
+            if pick.view == "pass":
+                return ("邊科或邊份功課？我仲需要合格分數先可以判斷。" if zh else
+                        "Which course or assessment do you mean? I also need the pass mark to tell whether you passed.")
+            return ("未能確定你指邊個分數。係邊科或邊份功課？" if zh else
+                    "I couldn't pin that down to one stored mark. Which course or assessment do you mean?")
+        label = messages.esc(row["title"])[:55] if row["assignment_id"] else ("目前總分" if zh else "current total")
+        result = f"{messages.esc(row['course_name'])[:60]} — {label}: {_score(row)}"
+        if pick.view == "pass":
+            result += ("\n我冇合格標準。合格分數係幾多？" if zh else
+                       "\nI don't have the pass criteria. What's the pass mark?")
+        if pick.view == "latest":
+            result += f" ({row['graded_at'][:10]})"
+        return result[:280]
 
     @staticmethod
     def _vet_profile_edit(envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
@@ -2163,8 +2855,15 @@ class UnifiedChatService:
 
         guarded_sys, canary = inject_canary(build_intent_router_system_prompt(self._now().date().isoformat()))
         try:
+            router_user = user_text
+            hist = (self._route_context or "").strip()
+            if hist:
+                from secretary.safety.untrusted import wrap_untrusted
+
+                router_user = ("Recent conversation (context only):\n" + wrap_untrusted(hist[-1200:], "chat:history")
+                               + "\nCurrent user request: " + user_text)
             flat = await asyncio.to_thread(
-                self.llm.complete_json, system=guarded_sys, user=user_text, schema=FlatIntentCall,
+                self.llm.complete_json, system=guarded_sys, user=router_user, schema=FlatIntentCall,
                 step="chat_intent_route", private=True, max_tokens=400)
             if detect_canary_leak(flat.model_dump_json(), canary):
                 return _heuristic_route(user_text)
@@ -2187,7 +2886,8 @@ class UnifiedChatService:
         if isinstance(envelope.parsed, GeneralHelpIntent) and not detect_send_request(user_text):
             # Not a request: answer like a chatbot (checked text only, no data, no actions). A reply in the other
             # language is refused by chat_reply, and the fixed greeting in the owner's language is used instead.
-            reply = await asyncio.to_thread(chat_reply, self.llm, user_text, lang) or greeting_reply(user_text, lang)
+            reply = await asyncio.to_thread(
+                chat_reply, self.llm, user_text, lang, self._route_context) or greeting_reply(user_text, lang)
             if reply:
                 envelope = IntentEnvelope(
                     parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
@@ -2276,6 +2976,69 @@ class UnifiedChatService:
 
     async def resolve_t2_target(self, intent: IntentUnion) -> str | None:
         return await asyncio.to_thread(self._resolve_t2_sync, intent)
+
+    async def clarify_t2_target(
+        self,
+        intent: IntentUnion,
+        user_text: str = "",
+        recent_context: str = "",
+    ) -> str | None:
+        return await asyncio.to_thread(self._clarify_t2_sync, intent, user_text, recent_context)
+
+    def _clarify_t2_sync(self, intent: IntentUnion, user_text: str, recent_context: str) -> str | None:
+        if not isinstance(intent, ExportCalendarIntent):
+            return None
+        from secretary.agent_loop.read_only import wants_preview_first
+        from secretary.agent_loop.tools import _format_due_local
+
+        plural_or_preview = wants_preview_first(user_text) or bool(
+            re.search(r"\b(?:ones|them|those|these|all|confirmed|items|deadlines|events|obligations)\b", user_text or "", re.I)
+        )
+        if not plural_or_preview:
+            return None
+        tz = self.settings.tz
+        now = self._now()
+        ctx_text = "\n".join([recent_context or "", *(a for _, a in self._recent_turns)])
+        mentioned_ids = list(dict.fromkeys(int(m) for m in re.findall(r"#(\d+)", ctx_text)))
+        conn = connect(self.db_path)
+        try:
+            rows: list[sqlite3.Row] = []
+            if mentioned_ids:
+                marks = ",".join("?" for _ in mentioned_ids)
+                fetched = conn.execute(
+                    f"SELECT id, type, title, course, due_at, time_known, status, suspicious FROM item "
+                    f"WHERE id IN ({marks}) AND status NOT IN ('dismissed', 'superseded') AND suspicious = 0",
+                    mentioned_ids,
+                ).fetchall()
+                by_id = {int(r["id"]): r for r in fetched}
+                ordered = [by_id[i] for i in mentioned_ids if i in by_id]
+                rows = messages.dedupe_reminder_clones(conn, ordered, tz=tz, check_all_saved=True)[:8]
+            if not rows:
+                rows = messages.dedupe_reminder_clones(
+                    conn,
+                    repo.items_due_between(conn, now, now + timedelta(days=14)),
+                    tz=tz,
+                    check_all_saved=True,
+                )[:8]
+        finally:
+            conn.close()
+        if not rows:
+            return None
+        lines: list[str] = []
+        for r in rows:
+            course = f" [{r['course']}]" if r["course"] else ""
+            tk = r["time_known"] if "time_known" in r.keys() else 1
+            due = _format_due_local(r["due_at"], tk, tz)
+            lines.append(f"- #{r['id']} ({r['type']}){course} {r['title']} — {due}")
+        reply = (
+            "Nothing has been written or staged yet. Calendar export stages one item at a time on an approval card.\n\n"
+            "Confirmed saved items you can preview for your calendar:\n"
+            + "\n".join(lines)
+            + "\n\nWhich one should I preview on a calendar approval card? Reply with its #number, course code, or exact title."
+        )
+        self._remember_turn(user_text, reply)
+        self._note_session_waiting("Choose one confirmed saved item to preview for calendar export.")
+        return reply
 
     def _resolve_t2_sync(self, intent: IntentUnion) -> str | None:
         conn = connect(self.db_path)
@@ -2371,10 +3134,10 @@ class UnifiedChatService:
 
     # -- settings and sites by chat (secretary/settings_edit.py, secretary/site_admin.py) --
 
-    def _site_names(self) -> list[str]:
+    def _chat_sites(self) -> list:
         conn = connect(self.db_path)
         try:
-            return [s.name for s in repo.list_sites(conn)]
+            return repo.list_sites(conn)
         except sqlite3.Error:
             return []
         finally:
@@ -2425,7 +3188,7 @@ class UnifiedChatService:
 
         try:
             return bool(server_status(getattr(self.settings, "vision_base_url", "http://127.0.0.1:8092/v1"),
-                                      timeout_s=1.0).get("up"))
+                                      timeout_s=0.25).get("up"))
         except Exception:  # noqa: BLE001
             return False
 
@@ -2475,6 +3238,62 @@ class UnifiedChatService:
                 pass
         return _finish_read(res, goal)
 
+    def _start_agent_chrome(self) -> tuple[int, str]:
+        import socket
+        from secretary import chrome_launcher
+
+        def up(host: str, port: int) -> bool:
+            try:
+                with socket.create_connection((host, port), timeout=0.5):
+                    return True
+            except OSError:
+                return False
+
+        if not self.allow_network:
+            return 1, "Live browser actions are disabled."
+        return chrome_launcher.launch(self.settings, tcp_probe=up)
+
+    @contextmanager
+    def _agent_browser(self):
+        """Retry connection only, never replay an action that already started."""
+        with ExitStack() as stack:
+            try:
+                browser = stack.enter_context(connect_cdp(self.settings.chrome_cdp_url))
+            except CDPConnectionError:
+                code, _ = self._start_agent_chrome()
+                if code:
+                    raise
+                browser = stack.enter_context(connect_cdp(self.settings.chrome_cdp_url))
+            yield browser
+
+    def _open_sites(self, conn: sqlite3.Connection, intent: OpenSitesIntent) -> str:
+        from secretary.collectors import cdp
+
+        if not self.allow_network or not self.settings.computer_use_enabled:
+            return "Live browser actions are disabled."
+        sites = {s.name: s for s in repo.list_sites(conn, enabled_only=True)}
+        targets = {name: sites[name].start_url for name in intent.names if name in sites
+                   and is_site_url_allowed(sites[name].start_url, sites[name].allowed_hosts)}
+        zh = intent.reply_language == "zh-HK"
+        if not targets:
+            return "未有可用嘅網站。" if zh else "None of those sites is enabled with an allowed start address."
+        self._last_open = tuple(targets)
+        urls = list(targets.values())
+        try:
+            try:
+                states = cdp.open_site_tabs(self.settings.chrome_cdp_url, urls)
+            except CDPConnectionError:
+                code, msg = self._start_agent_chrome()
+                if code:
+                    return msg
+                states = cdp.open_site_tabs(self.settings.chrome_cdp_url, urls)
+        except CDPConnectionError:
+            return "連唔到 Agent Chrome。" if zh else "I couldn't reach Agent Chrome after trying to start it."
+        results = dict(zip(targets, states))
+        labels = ({"existing": "已開啟", "opened": "已開新分頁", "failed": "未能打開"} if zh else
+                  {"existing": "already open", "opened": "opened in a new tab", "failed": "couldn't open"})
+        return "\n".join(f"{name}: {labels[results.get(name, 'failed')]}" for name in intent.names)
+
     def _run_portal_goal(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent,
                          now: datetime) -> tuple[str, dict[str, Any] | None]:
         text, offer, _signin = self._run_portal_goal_full(conn, intent, now)
@@ -2500,10 +3319,17 @@ class UnifiedChatService:
                 f"That URL is not in your configured allowed_hosts: {target_url}. Add the site in Sites first."
             ), None, None
         extra_danger = danger_words_from(self.settings.portal_danger_words)
+        connected = False
         try:
-            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+            with self._agent_browser() as browser:
+                connected = True
                 ctx = browser.contexts[0] if browser.contexts else browser.new_context()
-                page = ctx.new_page()
+                from secretary.collectors import cdp as cdp_mod
+
+                existing = cdp_mod.find_signed_in_tab(ctx, (read_url(target_url)[1],))
+                reused = existing is not None
+                page = existing if reused else ctx.new_page()
+                surface = None
                 res = None
                 last_url = None
                 try:
@@ -2514,14 +3340,23 @@ class UnifiedChatService:
                     res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
                     last_url = str(getattr(page, "url", "") or "") or None
                 finally:
-                    # Keep the tab open only when the owner has something to do in it: sign in, or the
-                    # step that waits for approval. Every other ending closes it.
-                    if res is None or res.status not in ("signed_out", "needs_approval", "blocked"):
+                    detach = getattr(surface, "detach", None) if surface is not None else None
+                    if callable(detach):
+                        detach()
+                    # Keep the tab open when reused or when the owner has something to do in it.
+                    if (not reused) and (res is None or res.status not in ("signed_out", "needs_approval", "blocked")):
                         try:
                             page.close()
                         except Exception:
                             pass
         except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused / timeout
+            if isinstance(exc, CDPConnectionError) and not connected:
+                pending = self._remember_signin(conn, target_url, now=now, goal=intent.goal,
+                                                signin_url=None, zh=zh, kind="browser")
+                return "", None, pending
+            if connected:
+                return ("Agent Chrome 已連線，但未能讀取網站。請檢查網頁再試。" if zh else
+                        "Agent Chrome connected, but I couldn't read the site. Check the page and try again."), None, None
             return (
                 f"連唔到 Agent Chrome 或執行失敗（{type(exc).__name__}）。請先開 Agent Chrome（port 9333）再試。"
                 if zh else
@@ -2586,17 +3421,7 @@ class UnifiedChatService:
             return {"ok": False, "message": "That sign-in card has expired. Ask me again and I make a new one."}
         if not self.allow_network:
             return {"ok": False, "message": "The public sandbox does not open a browser."}
-        import socket
-
-        from secretary import chrome_launcher
-
-        def up(host: str, port: int) -> bool:
-            try:
-                with socket.create_connection((host, port), timeout=1.0):
-                    return True
-            except OSError:
-                return False
-        code, msg = chrome_launcher.launch(self.settings, tcp_probe=up)
+        code, msg = self._start_agent_chrome()
         if code:
             return {"ok": False, "message": msg}
         from secretary.collectors.cdp import host_matches
@@ -2622,6 +3447,9 @@ class UnifiedChatService:
         except Exception as exc:  # noqa: BLE001 - Chrome closed / CDP refused / timeout
             return {"ok": False, "message": f"Could not reach Agent Chrome ({type(exc).__name__}). Start it in "
                                             "Settings -> Agent Chrome and press the button again."}
+        if p.kind == "browser":
+            return {"ok": True, "message": (f"已打開 {p.site_name}。如有需要請自行登入，準備好就講「搞掂」。"
+                    if p.zh else f"{p.site_name} is open. Sign in yourself if needed, then reply “done” to retry.")}
         return {"ok": True, "message": ("Agent Chrome 已經打開咗登入頁。你自己登入，然後撳「我登入咗」或者回覆「登入咗」。"
                                         if p.zh else
                                         f"{p.site_name} is open in Agent Chrome. Sign in there yourself, then press "
@@ -2645,6 +3473,160 @@ class UnifiedChatService:
         states = cdp_mod.site_signin_states([fake], tabs)
         return states[0]["state"] if states else "not_open"
 
+    def _detect_and_save_outlook_account(self, conn: sqlite3.Connection) -> str:
+        cur = self.settings.outlook_send_account.strip()
+        local = cur.split("@", 1)[0].lower() if "@" in cur else ""
+        corrupted = bool(cur) and (local.startswith(("olk-", "owa-")) or "stringsinformation" in local)
+        if cur and not corrupted:
+            return cur
+        if corrupted:
+            self.settings.outlook_send_account = ""
+        if not self.allow_network:
+            return ""
+        from secretary.collectors import cdp as cdp_mod
+
+        addr = cdp_mod.outlook_signed_in_email(self.settings.chrome_cdp_url)
+        if addr and is_plain_address(addr):
+            self.settings.outlook_send_account = addr
+            try:
+                repo.set_setting(conn, "override.outlook_send_account", addr)
+            except Exception:  # noqa: BLE001 - best-effort persistence
+                pass
+            return addr
+        return ""
+
+    @staticmethod
+    def _row_matches_words(text: str, words: tuple[str, ...]) -> bool:
+        if not words:
+            return True
+        low = text.lower()
+        for w in words:
+            wl = (w or "").strip().lower()
+            if not wl:
+                continue
+            if re.search(r"[\u4e00-\u9fff]", wl):
+                if wl in low:
+                    return True
+            elif re.search(rf"\b{re.escape(wl)}\b", low):
+                return True
+        return False
+
+    @staticmethod
+    def _summarize_mail_rows(rows: list[str]) -> str:
+        """Clean and group mail/notification rows so repeated course/sender names appear once."""
+        from secretary.collectors.portal.browser_surface import strip_mail_noise
+
+        parsed: list[tuple[str, str, bool, str]] = []
+        time_re = re.compile(
+            r"\b(\d{1,2}:\d{2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:\s+\d{4})?)\b",
+            re.I,
+        )
+        for raw in rows:
+            s = strip_mail_noise(raw)
+            if not s:
+                continue
+            unread = False
+            if re.match(r"^unread\b", s, re.I):
+                unread = True
+                s = re.sub(r"^unread\b[\s:,-]*", "", s, count=1, flags=re.I).strip()
+            tm = time_re.search(s)
+            ts = tm.group(1) if tm else ""
+            if tm:
+                s = (s[:tm.start()] + " " + s[tm.end():]).strip(" |-–—:,")
+                s = " ".join(s.split())
+            # Strip trailing repeated prefix if Outlook/Gmail repeats the course/list title after ":" or ","
+            group = ""
+            subj = s
+            # Pattern: "GROUP Subject: GROUP" or "GROUP Subject, GROUP" (greedy so full course title wins)
+            m_rep = re.match(r"^([A-Z0-9][A-Z0-9 &/'\-]{8,90})\s+(.+?)\s*[:,\-]\s*\1\b.*$", s)
+            if m_rep:
+                group = m_rep.group(1).strip()
+                subj = m_rep.group(2).strip(" |-–—:,")
+            else:
+                # Pattern: "GROUP Subject: ..." where a leading chunk starts the subject
+                m_grp = re.match(r"^([A-Z][A-Z0-9 &/'\-]{10,80})\s+(.+)$", s)
+                if m_grp:
+                    group = m_grp.group(1).strip()
+                    subj = m_grp.group(2).strip(" |-–—:,")
+                    if group.lower() in subj.lower():
+                        subj = re.sub(rf"\s*[:,\-]?\s*{re.escape(group)}\b.*$", "", subj, flags=re.I).strip(" |-–—:,")
+            subj = re.sub(r"\s*[:,\-]\s*$", "", subj).strip()
+            if not subj:
+                subj = group
+                group = ""
+            parsed.append((group, subj[:140], unread, ts))
+
+        # Keep grouping only when a group appears in >= 2 rows; otherwise list standalone.
+        counts: dict[str, int] = {}
+        for g, _sub, _u, _t in parsed:
+            if g:
+                counts[g.casefold()] = counts.get(g.casefold(), 0) + 1
+
+        grouped_order: list[str] = []
+        grouped_items: dict[str, list[str]] = {}
+        standalone: list[str] = []
+        for g, sub, unread, ts in parsed:
+            line = f"{sub}{' (unread)' if unread else ''}{f' — {ts}' if ts else ''}"
+            if g and counts.get(g.casefold(), 0) >= 2:
+                key = g.casefold()
+                if key not in grouped_items:
+                    grouped_order.append(g)
+                    grouped_items[key] = []
+                if line not in grouped_items[key]:
+                    grouped_items[key].append(line)
+            else:
+                full = f"{g}: {line}" if g else line
+                if full not in standalone:
+                    standalone.append(full)
+
+        out: list[str] = []
+        for g in grouped_order:
+            items = grouped_items[g.casefold()]
+            out.append(f"**{g}** ({len(items)} notification{'s' if len(items) != 1 else ''})")
+            for it in items:
+                out.append(f"- {it}")
+        for it in standalone:
+            out.append(f"- {it}")
+        return "\n".join(out)
+
+    def _live_outlook_inbox_lines(
+        self,
+        *,
+        query_words: tuple[str, ...] = (),
+        course: str | None = None,
+        limit: int = 8,
+    ) -> list[str]:
+        """Read-only snapshot of rows from any open signed-in webmail tab (never opens or clicks)."""
+        if not self.allow_network:
+            return []
+        try:
+            from secretary.collectors import cdp as cdp_mod
+            from secretary.collectors.portal.browser_surface import extract_list_rows, strip_mail_noise
+            from secretary.collectors.sites import OUTLOOK_HOSTS
+
+            mail_hosts = (*OUTLOOK_HOSTS, "mail.google.com")
+            with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                bctx = browser.contexts[0] if browser.contexts else None
+                if bctx is None:
+                    return []
+                pg = cdp_mod.find_signed_in_tab(bctx, mail_hosts)
+                if pg is None:
+                    return []
+                rows = extract_list_rows(pg.content() or "", max_rows=25)
+        except Exception:  # noqa: BLE001 - Chrome offline or tab closing
+            return []
+        cleaned = [strip_mail_noise(r)[:220] for r in rows]
+        cleaned = [ln for ln in cleaned if ln]
+        if not query_words:
+            return cleaned[:limit]
+        matched = [ln for ln in cleaned if self._row_matches_words(ln, query_words)]
+        if course:
+            key = course.replace(" ", "").lower()
+            course_hits = [ln for ln in matched if key in ln.replace(" ", "").lower()]
+            if course_hits:
+                return course_hits[:limit]
+        return matched[:limit]
+
     def _signin_handback(self, conn: sqlite3.Connection, intent: SignInHandbackIntent,
                          now: datetime) -> IntentExecutionResult:
         zh = intent.reply_language == "zh-HK"
@@ -2658,12 +3640,57 @@ class UnifiedChatService:
                     p = self._remember_signin(conn, site.start_url, now=now, goal=None, signin_url=None, zh=zh,
                                               site=site)
             if p is None:
-                return self._text_result("冇網站等緊你登入。講「開 <網站> 登入頁」。" if zh else
-                                         "No site is waiting for you to sign in. Say \"open sign in for <site>\".",
-                                         "sign_in")
+                repo.ensure_default_sites(conn, now=now)
+                sites = repo.list_sites(conn, enabled_only=True)
+                signed_out = [s for s in sites if s.last_status == "signed_out"]
+                chosen = signed_out[0] if signed_out else (sites[0] if len(sites) == 1 else None)
+                if chosen is not None:
+                    p = self._remember_signin(conn, chosen.start_url, now=now, goal=None, signin_url=None, zh=zh,
+                                              site=chosen)
+                elif sites:
+                    names = ", ".join(s.name for s in sites)
+                    return self._text_result(
+                        f"我唔會代你打密碼。你想開邊個網站登入？（{names}）講「開 <網站> 登入頁」，或者去 Settings → Agent Chrome 撳 Open to sign in。"
+                        if zh else
+                        f"I never type passwords for you. Tell me which site to open — e.g. \"open sign in for {sites[0].name}\" "
+                        f"({names}) — or open Settings → Agent Chrome and press Open to sign in.",
+                        "sign_in",
+                    )
+                else:
+                    return self._text_result(
+                        "你仲未加入任何網站。去 Settings → Mail account 或者 Setup guide 先加入 Outlook 或你嘅學校網站。"
+                        if zh else
+                        "No sites are added yet. Open Settings → Mail account (or the setup guide) to add Outlook or your school site first.",
+                        "sign_in",
+                    )
+            if p.kind != "browser" and self.allow_network and self._signin_state(p) == "signed_in":
+                self._signins.pop(p.id, None)
+                if "outlook" in p.site_name.casefold():
+                    acct = self._detect_and_save_outlook_account(conn)
+                    acct_note = f" ({acct})" if acct else ""
+                    lines = self._live_outlook_inbox_lines(limit=6)
+                    if lines:
+                        summary = self._summarize_mail_rows(lines)
+                        msg = (
+                            f"你已經登入咗 Outlook{acct_note}。最新收件匣電郵：\n{summary}"
+                            if zh else
+                            f"You're already signed in to Outlook{acct_note}. Latest inbox emails:\n{summary}"
+                        )
+                    else:
+                        msg = (
+                            f"你已經登入咗 Outlook{acct_note}。話我知你想查邊封電郵。"
+                            if zh else
+                            f"You're already signed in to Outlook{acct_note}. Ask me what you want to check in your inbox."
+                        )
+                    return self._text_result(msg, "sign_in")
+                return self._text_result(
+                    f"你已經登入咗 {p.site_name}。" if zh else f"You're already signed in to {p.site_name}.",
+                    "sign_in",
+                )
             out = self.open_signin(p.id)
             return IntentExecutionResult(summary_text=out["message"], card_tool_name="render_signin_card",
-                                         card_payload=signin_card(p, note="" if out["ok"] else out["message"]))
+                                         card_payload=signin_card(p, note=out["message"] if p.kind == "browser"
+                                                                  or not out["ok"] else ""))
         if p is None:
             return self._text_result("冇登入等緊你，或者張登入卡已經過咗 15 分鐘。再叫我做一次就得。" if zh else
                                      "No sign-in is waiting (a sign-in card lasts 15 minutes). Ask me again and I "
@@ -2682,18 +3709,32 @@ class UnifiedChatService:
             text, offer, again = self._run_portal_goal_full(
                 conn, RunPortalGoalIntent(url=p.target_url, goal=p.goal, reply_language="zh-HK" if zh else "en"), now)
             if again is not None:
+                if again.kind == "browser":
+                    return IntentExecutionResult(summary_text=signin_text(again), card_tool_name="render_signin_card",
+                                                 card_payload=signin_card(again))
                 note = ("我仲見到登入頁，即係未登入好。" if zh else
                         f"You still look signed out of {again.site_name}: the tab is on the sign-in page.")
                 return IntentExecutionResult(summary_text=note + "\n" + signin_text(again),
                                              card_tool_name="render_signin_card",
                                              card_payload=signin_card(again, note=note))
             head = "多謝，你已經登入，我繼續做。" if zh else "Thanks, you're signed in. I carried on:"
-            return dc_replace(self._text_result(head + "\n" + text, "portal_goal"), offer=offer)
+            return dc_replace(self._text_result(text if p.kind == "browser" else head + "\n" + text,
+                                                "portal_goal"), offer=offer)
         state = self._signin_state(p)
         if state == "signed_in":
             self._signins.pop(p.id, None)
-            return self._text_result(f"已確認你登入咗 {p.site_name}。下次收集會讀佢。" if zh else
-                                     f"Checked: you're signed in to {p.site_name}. The next collect reads it.",
+            extra = ""
+            if "outlook" in p.site_name.casefold():
+                acct = self._detect_and_save_outlook_account(conn)
+                if acct:
+                    extra = (f" 已自動記低你嘅 Outlook 帳戶（{acct}）。" if zh else
+                             f" Detected your Outlook account ({acct}) for drafts and sending.")
+                lines = self._live_outlook_inbox_lines(limit=5)
+                if lines:
+                    head_lines = "\n最新收件匣電郵：\n" if zh else "\nLatest emails in your inbox:\n"
+                    extra += head_lines + self._summarize_mail_rows(lines)
+            return self._text_result((f"已確認你登入咗 {p.site_name}。下次收集會讀佢。{extra}" if zh else
+                                     f"Checked: you're signed in to {p.site_name}. The next collect reads it.{extra}"),
                                      "sign_in")
         note = {"no_chrome": "Agent Chrome is not open, so I can't see the sign-in.",
                 "not_open": f"I can't see a {p.site_name} tab in Agent Chrome.",
@@ -3139,22 +4180,26 @@ class UnifiedChatService:
         s = self.settings
         if not self.allow_network:
             return "Sending email is turned off in the public sandbox."
-        if s.email_send_mode == "off":
-            return ("Sending email is off (EMAIL_SEND_MODE=off in .env). "
-                    "Ask me to draft the email and you can send it yourself.")
-        if not s.outlook_send_account.strip():
-            return "Set OUTLOOK_SEND_ACCOUNT in .env to the Outlook address to send from."
+        if not self._detect_and_save_outlook_account(conn):
+            return ("Set your Outlook email address in Settings → Email sending and notes folder "
+                    "(or OUTLOOK_SEND_ACCOUNT in .env) so I know which account to save drafts to.")
         if repo.is_paused(conn):
             return "The agent is paused, so no email is sent. Send /resume first."
         if repo.count_sends_since(conn, self._day_start(now)) >= s.email_send_max_per_day:
             return f"You have reached today's limit of {s.email_send_max_per_day} emails. Nothing was sent."
         return None
 
+    _SELF_EMAIL_RE = re.compile(
+        r"\b(?:to\s+myself|email\s+myself|send\s+myself|message\s+myself|to\s+me)\b|寄俾我自己|俾我自己|俾自己",
+        re.IGNORECASE,
+    )
+
     def _owner_recipients(self, conn: sqlite3.Connection,
                           user_text: str) -> tuple[list[str], list[str], dict[str, str]]:
         """Recipients from the owner only: addresses typed in his own message, or contacts he
-        saved whose name he wrote. Addresses inside stored mail, LMS pages or PDFs, the model's
-        output and the source mail's sender are never used. After "cc" they go to Cc."""
+        saved whose name he wrote (or explicit 'myself' -> his own Outlook address). Addresses
+        inside stored mail, LMS pages or PDFs, the model's output and the source mail's sender
+        are never used. After "cc" they go to Cc."""
         cc_m = re.search(r"\bcc\b", user_text, re.IGNORECASE)
         cc_pos = cc_m.start() if cc_m else None
         to: list[str] = []
@@ -3176,6 +4221,10 @@ class UnifiedChatService:
             m = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", user_text, re.IGNORECASE)
             if m:
                 add(str(c["address"]).lower(), m.start(), "contact")
+        self_m = self._SELF_EMAIL_RE.search(user_text)
+        own_acct = self.settings.outlook_send_account.strip().lower()
+        if self_m and is_plain_address(own_acct):
+            add(own_acct, self_m.start(), "typed")
         return to, cc, sources
 
     def _email_verdict(self, conn: sqlite3.Connection, email: OutgoingEmail, now: datetime) -> outbound.OutboundVerdict:
@@ -3198,16 +4247,40 @@ class UnifiedChatService:
     def _prepare_send_sync(self, intent: IntentUnion, target: str | None, user_text: str) -> SendPreparation | str:
         if not isinstance(intent, SendEmailIntent):
             return "That is not an email request."
-        if detect_injection(user_text):
+        if detect_injection(user_text, owner_chat=True):
             return _INJECTION_REPLY
         now = self._now()
         conn = connect(self.db_path)
         try:
             if (blocked := self._send_blocker(conn, now)) is not None:
                 return blocked
-            if not target or not str(target).isdigit():
-                return ("Which item is the email about? Give its #number, or its course code and title, "
-                        "e.g. \"email chan@polyu.edu.hk about #12: can I submit on Friday?\"")
+            if not target or not str(target).isdigit() or int(target) == 0:
+                if intent.item_id or _NUM_ID_RE.search(user_text):
+                    return ("Which item is the email about? Give its #number, or its course code and title, "
+                            "e.g. \"email chan@polyu.edu.hk about #12: can I submit on Friday?\"")
+                to, cc, sources = self._owner_recipients(conn, user_text)
+                if not to:
+                    return ("Who should I email, and what should it say? For example: "
+                            "\"send an email to myself: reminder\" or \"email prof@polyu.edu.hk: can we meet?\"")
+                if len(to) + len(cc) > MAX_RECIPIENTS:
+                    return f"At most {MAX_RECIPIENTS} recipients (To and Cc) per email."
+                parts = _QUESTION_SPLIT.split(user_text, maxsplit=1)
+                if len(parts) == 2 and parts[1].strip():
+                    body = _CC_TAIL.sub(" ", parts[1]).strip()[:1500]
+                else:
+                    raw_q = _owner_question(user_text, intent.question)
+                    cleaned = re.sub(
+                        r"^\s*(?:please\s+|help\s+me\s+)?(?:send|write|compose)\s+(?:an?\s+)?(?:e-?mail|mail|message)"
+                        r"(?:\s+to\s+(?:myself|me|[\w.%+-]+@[\w.-]+))?\s*",
+                        "",
+                        raw_q,
+                        flags=re.IGNORECASE,
+                    ).strip(" :,-")
+                    body = cleaned or "Hello,\n\n(Drafted via Campus Secretary)"
+                first_line = body.splitlines()[0].strip()[:80]
+                subject = (first_line if first_line and not first_line.startswith("Hello,")
+                           else "Message from Campus Secretary")[:200]
+                return self._signed_send_prep(conn, "0", to, cc, sources, subject, body, now)
             row = repo.item_with_source(conn, int(target))
             if not row or row["status"] != "active":
                 return f"No open item #{target}."
@@ -3248,7 +4321,7 @@ class UnifiedChatService:
                    now: datetime) -> SendPreparation | str:
         """An email the agent loop wrote, made into the same signed Send email card as a typed request: the
         same item, recipient (typed by the owner or a saved contact he named), outbound and limit checks."""
-        if detect_injection(owner_request) or detect_injection(f"{subject}\n{body}"):
+        if detect_injection(owner_request, owner_chat=True) or detect_injection(f"{subject}\n{body}"):
             return _INJECTION_REPLY
         if (blocked := self._send_blocker(conn, now)) is not None:
             return blocked
@@ -3296,6 +4369,63 @@ class UnifiedChatService:
             warnings=warnings,
         )
 
+    def restage_email_approval(
+        self,
+        broker: ApprovalBroker,
+        *,
+        token_id: str,
+        to: list[str],
+        cc: list[str],
+        subject: str,
+        body: str,
+    ) -> dict[str, Any]:
+        """Validate owner edits on a pending email card, revoke the old token, and issue a fresh signed token."""
+        old = broker.peek(token_id)
+        if old is None or old.action_type != "send_email":
+            raise ValueError("That email card has expired or is no longer pending.")
+        now = self._now()
+        conn = connect(self.db_path)
+        try:
+            if (blocked := self._send_blocker(conn, now)) is not None:
+                raise ValueError(blocked)
+            item_id = str(old.arguments.get("item_id") or old.target or "0")
+            if item_id.isdigit() and int(item_id) != 0:
+                row = repo.item_with_source(conn, int(item_id))
+                if not row or row["status"] != "active" or row["suspicious"]:
+                    raise ValueError(f"#{item_id} is no longer an open, trusted item.")
+            clean_to = [a.strip().lower() for a in to if a and a.strip()]
+            clean_cc = [a.strip().lower() for a in cc if a and a.strip()]
+            sources = {a: "typed" for a in (*clean_to, *clean_cc)}
+            prep = self._signed_send_prep(conn, item_id, clean_to, clean_cc, sources, subject.strip(), body.strip(), now)
+            if isinstance(prep, str):
+                raise ValueError(prep)
+        finally:
+            conn.close()
+        broker.revoke(token_id)
+        proposal = broker.propose(
+            action_type="send_email",
+            target=item_id,
+            arguments=prep.arguments,
+            diff_summary=prep.diff_summary,
+        )
+        preview = outbound_preview.preview(
+            "send_email", proposal.arguments, self.settings
+        )
+        return {
+            "tier": "T2S",
+            "preview": preview,
+            "token_id": proposal.token_id,
+            "signature": proposal.signature,
+            "action_type": proposal.action_type,
+            "target": proposal.target,
+            "arguments": proposal.arguments,
+            "email": prep.email,
+            "warnings": list(prep.warnings),
+            "diff_summary": proposal.diff_summary,
+            "expires_at": proposal.expires_at,
+            "require_diff_ack": proposal.require_diff_ack,
+        }
+
     def _execute_send(self, conn: sqlite3.Connection, tid: int, arguments: dict[str, Any],
                       now: datetime) -> dict[str, Any]:
         """Runs only after a verified, single-use approval of exactly these fields. Every rule is
@@ -3319,9 +4449,10 @@ class UnifiedChatService:
         if not verdict.ok:
             outbound.record_block(conn, "email", verdict, now=now)
             return refuse("Not sent: the email holds text that must never leave this PC. Nothing was sent.")
-        row = repo.item_with_source(conn, tid)
-        if not row or row["status"] != "active" or row["suspicious"]:
-            return refuse(f"#{tid} is no longer an open, trusted item. Nothing was sent.")
+        if tid != 0:
+            row = repo.item_with_source(conn, tid)
+            if not row or row["status"] != "active" or row["suspicious"]:
+                return refuse(f"#{tid} is no longer an open, trusted item. Nothing was sent.")
         sources = dict(arguments.get("recipient_sources") or {})
         for addr in list(email.to) + list(email.cc):
             src = sources.get(addr)
@@ -3365,16 +4496,23 @@ class UnifiedChatService:
     # -- T0 / T1 --
 
     async def execute_safe_intent(self, intent_obj: IntentUnion) -> IntentExecutionResult:
-        return await asyncio.to_thread(self._execute_safe_sync, intent_obj)
+        result = await asyncio.to_thread(self._execute_safe_sync, intent_obj)
+        self._remember_turn(self._last_user_text, result.summary_text)
+        return result
 
     def _execute_safe_sync(self, intent_obj: IntentUnion) -> IntentExecutionResult:
         now = self._now()
         conn = connect(self.db_path)
         try:
             if isinstance(intent_obj, ReadDeadlinesIntent):
-                rows = messages.visible(  # same skip-list rule as /today and /week
-                    repo.items_due_between(conn, now, now + timedelta(days=intent_obj.window_days)),
-                    load_interests(conn))
+                rows = messages.dedupe_reminder_clones(
+                    conn,
+                    messages.visible(  # same skip-list rule as /today and /week
+                        repo.items_due_between(conn, now, now + timedelta(days=intent_obj.window_days)),
+                        load_interests(conn),
+                    ),
+                    tz=self.settings.tz,
+                )
                 items: list[dict[str, Any]] = []
                 for r in rows:
                     if intent_obj.course_code and (r["course"] or "").replace(" ", "").upper() \
@@ -3560,6 +4698,16 @@ class UnifiedChatService:
                 if not msgs:  # nothing to change: show the current routine, like /routine with no options
                     msgs.append(commands.cmd_routine(conn, self.settings, now=now))
                 reply = "\n".join(msgs)
+                # Keep desktop chat clean: strip Discord slash-command hints from the reply.
+                reply_lines = []
+                for ln in reply.splitlines():
+                    if ln.startswith("Change with `/routine "):
+                        reply_lines.append("To change this, just tell me — for example: 'send my digest at 08:00 on weekdays'.")
+                    elif ln.startswith("Change with `/interests "):
+                        continue
+                    else:
+                        reply_lines.append(ln)
+                reply = "\n".join(reply_lines).strip()
                 return IntentExecutionResult(
                     summary_text=reply,
                     card_tool_name="render_preferences_diff",
@@ -3708,10 +4856,12 @@ class UnifiedChatService:
                 return self._text_result(text, "site_enabled")
             if isinstance(intent_obj, (ShowRecipeIntent, TeachSiteIntent, ReplayRecipeIntent)):
                 return self._text_result(self._recipe_command(conn, intent_obj, now), "recipe")
+            if isinstance(intent_obj, OpenSitesIntent):
+                return self._text_result(self._open_sites(conn, intent_obj), "open_sites")
             if isinstance(intent_obj, RunPortalGoalIntent):
                 text, offer, signin = self._run_portal_goal_full(conn, intent_obj, now)
                 if signin is not None:  # paused for the owner's own sign-in: the sign-in card, then "done"
-                    return IntentExecutionResult(summary_text=text + "\n" + signin_text(signin),
+                    return IntentExecutionResult(summary_text=(text + "\n" + signin_text(signin)).strip(),
                                                  card_tool_name="render_signin_card", card_payload=signin_card(signin))
                 return dc_replace(self._text_result(text, "portal_goal"), offer=offer)
             if isinstance(intent_obj, SignInHandbackIntent):
@@ -4175,6 +5325,9 @@ class UnifiedChatService:
         in the passages it cites (pipeline/notes_answer.py). Locations are file names relative to the notes
         folder, never absolute paths."""
         reply = notes_answer.ask_notes(conn, self.settings.notes_dir is not None, self.llm, intent.question)
+        if self.settings.notes_dir is None or getattr(reply, "status", "") == "not_configured":
+            self._note_session_skipped("Notes check skipped (no notes folder is set up).")
+            self._note_session_waiting("Set up NOTES_DIR in .env if you want your notes checked.")
         return IntentExecutionResult(
             summary_text=reply.message, card_tool_name="render_notes_card",
             card_payload={"question": intent.question, "status": reply.status, "answer": reply.answer,

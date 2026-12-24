@@ -103,3 +103,49 @@ def test_discord_natural_chat_runs_loop_and_defangs(tmp_path: Path):
     assert "Steps:" in reply.text
     assert "](https://evil.example)" not in reply.text  # defanged
     assert "@everyone" not in reply.text  # defanged
+
+
+def test_agui_passes_recent_context_to_agent_loop(tmp_path: Path):
+    from secretary.chat.agui_stream import IntentExecutionResult, create_agui_router
+    from secretary.chat.intents import GeneralHelpIntent, IntentEnvelope
+    from secretary.safety.approval_token import ApprovalBroker
+    from fastapi import FastAPI
+
+    seen: dict[str, str] = {}
+
+    async def _parse(_t: str):
+        return IntentEnvelope(parsed=GeneralHelpIntent(), confidence=0.5)
+
+    async def _safe(_i):
+        return IntentExecutionResult(summary_text="ok", card_tool_name="render_help_card", card_payload={})
+
+    async def _exec_t2(_a, _t, _args):
+        return {"ok": True}
+
+    async def _loop(user_text: str, _run_id: str, _on_event, *, recent_context: str = ""):
+        seen["user_text"] = user_text
+        seen["recent_context"] = recent_context
+        return IntentExecutionResult(summary_text="Checked.", card_tool_name="render_plan_progress", card_payload={})
+
+    app = FastAPI()
+    app.include_router(create_agui_router(
+        parse_intent=_parse,
+        execute_safe_intent=_safe,
+        execute_approved_t2=_exec_t2,
+        approval_broker=ApprovalBroker(b"k" * 32),
+        should_use_agent_loop=lambda _t, _e: True,
+        run_agent_loop=_loop,
+    ))
+    c = TestClient(app)
+    r = c.post("/api/ag-ui", json={
+        "threadId": "t1", "runId": "r2", "state": {}, "tools": [], "context": [], "forwardedProps": {},
+        "messages": [
+            {"id": "m1", "role": "user", "content": "check grades in outlook"},
+            {"id": "m2", "role": "assistant", "content": "Found Final quiz scores."},
+            {"id": "m3", "role": "user", "content": "then check them"},
+        ],
+    })
+    assert r.status_code == 200
+    assert seen["user_text"] == "then check them"
+    assert "check grades in outlook" in seen["recent_context"]
+    assert "Found Final quiz scores." in seen["recent_context"]

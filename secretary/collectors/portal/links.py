@@ -21,7 +21,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Iterable
+from typing import Any, Iterable
 from urllib.parse import urldefrag, urlsplit
 
 from secretary.collectors.portal.capture import LINK_ROLES, RawLink
@@ -205,3 +205,30 @@ def url_path(url: str | None) -> str:
     """Path and query of a URL, for showing the owner where a step went (never the host's secrets)."""
     p = urlsplit(url or "")
     return (p.path or "/") + (f"?{p.query}" if p.query else "")
+
+
+_FILE_LINK_RE = re.compile(r"\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|csv|ics|exe|msi|dmg|pkg|mp[34]|png|jpe?g)$", re.I)
+
+
+def openable_links(obs: Any, opened: Iterable[str]) -> list[tuple[str, str]]:
+    """(name, address) of the plain links on an observed page that only open another page of the same website and
+    were not opened before, each address once. For the agent loop's fast picker."""
+    def address(url: str) -> str:
+        return url.split("#", 1)[0].rstrip("/")
+
+    here = urlsplit(obs.url)
+    seen = {address(obs.url), *opened}
+    labels = Counter(str(c.label or "").casefold() for c in obs.controls if c.kind == "link")
+    out: list[tuple[str, str]] = []
+    for c in obs.controls:
+        if c.kind != "link" or c.tier != "T0" or not c.url:
+            continue
+        to = urlsplit(c.url)
+        name = " ".join(str(c.label or "").split())[:80]
+        if (to.scheme != "https" or to.netloc != here.netloc or address(c.url) in seen or not name
+                or len(c.url) > 500 or _FILE_LINK_RE.search(to.path)):
+            continue
+        seen.add(address(c.url))
+        near = " ".join(str(c.near or "").split())[:60] if labels[str(c.label or "").casefold()] > 1 else ""
+        out.append((f"{name} ({near})" if near else name, c.url))
+    return out

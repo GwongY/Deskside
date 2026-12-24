@@ -81,11 +81,26 @@ filling already does.
 - **One browser thread.** The app runs every browser call of a task in one thread of its own, because Playwright only works
   in the thread that started it. If Agent Chrome is not running, or it or the tab is closed, the task ends at once
   (`stopped_no_browser`) and says what to do.
+- **A waiting task holds nothing.** While a card or question is open, the task's request guard is taken off its tabs, so
+  the owner and other tasks can use them. It goes back on before the next step. After 15 minutes unanswered, the task's
+  browser is let go.
+- **Nothing waits for ever.** A browser step may take 45 s (75 s for opening a page). After that its Playwright driver is
+  stopped, the step ends as unclear and the task has to open a page again. A chat task gets 200 s; 75 s
+  after that chat answers without it. A tab that does not answer is never reused.
+- **"Don't change anything" is kept.** Steps above T0 are then skipped and never become a card.
+- **"Show me first" stays a preview.** Writes are not carried out until the owner has seen them. A personal reminder
+  stays T1 even when its title contains a word such as submit.
+- **An off-host link is skipped, and the task goes on** with the sites that are allowed.
+- **A stop still answers.** A chat task that ends at a limit, a card or a refused step first says what it found, and marks
+  it when it is not confirmed. A chat task keeps 40 s of its time for that last answer. A saved deadline and the same
+  instant written in UTC are one due time, not a conflict.
+- **Calendar view buttons read.** A button whose whole label is Today, Week, Month or similar, outside a form, is T0.
+- **Thinking has a limit.** A planner reply that is still thinking after 3,000 tokens is asked for again without thinking.
 - **Steps that are always the owner's** (sign in, pay, submit, drop, delete) are answered at once with what to do
   (`owner_only.py`). This only saves time: the gate still blocks them.
 - **Nobody there, no cards.** A run from a schedule or watch can't create a card. A step that needs one ends that
   run, and the owner gets a message.
-- **Limits:** 12 steps, 5 minutes, 3 cards per task. Every step goes into the activity log and can be undone where
+- **Limits:** 12 steps, 5 minutes (200 s in chat), 3 cards per task. Every step goes into the activity log and can be undone where
   undo exists.
 
 ## 5. Planning: base Nanbeige first
@@ -141,6 +156,20 @@ Thinking makes each planning step slower; the step time is measured with the sco
   browse expert was dropped on 23 Dec: the failures were in the code (docs/TRAINING_EXPERTS.md, last section).
 - **Letter photos need a different model.** Fara is trained to click, not to read a whole page of text. The `read`
   tool needs a text-reading (OCR) model that runs on the PC, with its licence checked first. Fara stays for clicking.
+
+## 5c. Speed: the fast picker
+
+Most steps only open the right page. Before the planner thinks, `agent_loop/fast_pick.py` puts one short question at the
+end of the same messages and reads how likely the model finds its own reply: first "does this page state the answer?"
+(yes at 0.7 or more: the planner writes the answer without thinking), then "which link?" (0.9 or more: open it).
+Otherwise the planner thinks as before, from a prompt the server has already read. It works with any model on
+llama-server (Windows, Mac) and needs no training, so it stays useful if the model changes.
+
+Two things that did not work with Nanbeige: a letter per link (it leaned to "A", sure in 1 of 32 cases) and an open
+reply (it started explaining). Asking for the link's name after a reply begun by code did (`eval/fast_pick_cases.py`).
+
+Limits kept on purpose: plain T0 links of the same website only, never a file, a button, typing or a page already opened;
+four picks in a row at most; the gate, the injection check and the evidence check are unchanged.
 
 ## 6. How to measure it
 

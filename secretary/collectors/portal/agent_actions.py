@@ -55,8 +55,11 @@ _AUTH_WORD_RE = re.compile(r"\b(?:sign\s*in|log\s*in|login|signin|sign\s*out|sig
 _T3_ACTION_RE = re.compile(
     r"\b(sign\s*in|log\s*in|login|signin|sign\s*out|signout|log\s*out|logout|delete|remove|drop|"
     r"withdraw|unenrol|unenroll|final\s*submit|confirm\s*(?:registration|submission|order|payment)|"
-    r"pay|payment|checkout|transfer|purchase|submit\s*(?:application|form|order|assignment))\b|"
-    r"登入|登录|登出|刪除|删除|退選|退选|付款|繳費|缴费|轉賬|转账|確認提交|确认提交|註銷|注销",
+    r"pay|payment|checkout|transfer|purchase|submit\s*(?:application|form|order|assignment)|"
+    r"report\s+(?:this\s+message\s+as\s+)?(?:phishing|spam|junk|abuse)|mark\s+as\s+(?:spam|junk|phishing)|"
+    r"block\s+sender|unsubscribe)\b|"
+    r"登入|登录|登出|刪除|删除|退選|退选|付款|繳費|缴费|轉賬|转账|確認提交|确认提交|註銷|注销|"
+    r"舉報|檢舉|垃圾郵件|封鎖寄件人|取消訂閱",
     re.I,
 )
 # Never automatic, whatever kind of control or other words it has: these change something on the site
@@ -127,6 +130,7 @@ class PageObservation:
     tables: list[list[list[str]]] = field(default_factory=list)
     controls: list[InteractiveControl] = field(default_factory=list)
     has_password: bool = False
+    autofilled_signin: bool = False
     hidden_attack: bool = False
     snapshot_hash: str = ""
 
@@ -152,6 +156,12 @@ def compute_stable_signature(url: str, controls: Iterable[InteractiveControl]) -
         link = (c.url or "").split("#", 1)[0].split("?", 1)[0]
         parts.append(f"{c.kind}|{c.label}|{c.tier}|{link}|{c.frame_url or ''}")
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+# A calendar's own view buttons, matched as the whole label ("Today", "Week view"): they only change what is shown.
+_VIEW_BUTTON_RE = re.compile(
+    r"\s*(?:today|day|(?:work\s*)?week|month|year|agenda|list|grid|board|timeline)(?:\s+view)?\s*"
+    r"|\s*(?:今天|今日|日|週|周|星期|月|年|議程|议程|清單|列表)(?:視圖|视图|檢視)?\s*", re.I)
 
 
 def classify_control(
@@ -199,6 +209,8 @@ def classify_control(
     if kind == "button":
         if t in ("submit", "reset") and not _T0_BUTTON_RE.search(label):
             return "T2", "submit button requires approval"
+        if _VIEW_BUTTON_RE.fullmatch(label) and not in_form and not danger_hit(label, extra=extra_danger):
+            return "T0", ""
         if _T0_BUTTON_RE.search(label) and not danger_hit(label, extra=extra_danger):
             return "T0", ""
         return "T2", "general button click requires approval"
@@ -662,10 +674,17 @@ def is_signin_page_host(host: str) -> bool:
 
 
 def _sso_resume_page_ok(obs: PageObservation) -> bool:
-    """True only on a PolyU page with no password, code, or other T3 input/select box."""
+    """True on a PolyU page with no password/code/T3 input, OR on any sign-in page whose username and password
+    are already autofilled in Agent Chrome (with no OTP/code/other T3 input). Password boxes themselves stay T3."""
     from urllib.parse import urlsplit
 
-    if obs.has_password or not _polyu(urlsplit(obs.url or "").hostname or ""):
+    host = (urlsplit(obs.url or "").hostname or "").lower()
+    if obs.autofilled_signin:
+        # The password input itself stays T3 (never typed into); any OTHER T3 input (OTP/2FA/PIN/HKID) blocks resume.
+        if any(c.kind in ("input", "select") and c.tier == "T3" and c.type_attr != "password" for c in obs.controls):
+            return False
+        return True
+    if obs.has_password or not _polyu(host):
         return False
     if any(c.kind in ("input", "select") and c.tier == "T3" for c in obs.controls):
         return False  # a code, PIN or identity box: this is a real sign-in form
@@ -673,25 +692,24 @@ def _sso_resume_page_ok(obs: PageObservation) -> bool:
 
 
 def allow_sso_resume_control(ctrl: InteractiveControl, obs: PageObservation, *, auto: bool = False) -> InteractiveControl:
-    """Downgrade one plain PolyU Login / Sign in / Continue button or link from T3 to T2 (or T0 when `auto`)
-    if `obs` is a PolyU page with no password, code, or other sensitive box. Sign-out and off-PolyU targets stay T3."""
+    """Downgrade one plain Login / Sign in / Continue button or link from T3 to T2 (or T0 when `auto`)
+    if `_sso_resume_page_ok(obs)` holds. Password inputs and sign-out stay T3."""
     from urllib.parse import urlsplit
 
     if not _sso_resume_page_ok(obs):
         return ctrl
-    target = (urlsplit(ctrl.url).hostname or "") if ctrl.url else ""
+    target = (urlsplit(ctrl.url).hostname or "").lower() if ctrl.url else ""
+    target_ok = obs.autofilled_signin or (not ctrl.url) or _polyu(target)
     if (ctrl.tier == "T3" and ctrl.kind in ("button", "link") and _SSO_LABEL_RE.match(ctrl.label or "")
-            and (not ctrl.url or _polyu(target))):
+            and target_ok):
         return replace(ctrl, tier="T0" if auto else "T2", block_reason=SSO_REASON)
     return ctrl
 
 
 def allow_sso_resume(obs: PageObservation, *, auto: bool = False) -> PageObservation:
-    """eStudent's Login button with a PolyU session already open signs the owner in without a password. On a PolyU
-    page with no password, code or other sensitive box, a plain Login / Sign in / Continue control becomes T2 (an
-    approval card) instead of T3, or T0 with `auto` (the owner's setting "resume my PolyU sign-in automatically":
-    the agent presses it itself during a read). A password or code box anywhere on the page keeps it T3; typing them
-    never happens. Sign-out stays T3."""
+    """Allow clicking a school Login / Sign in / Continue button when either (a) the PolyU page has no password/code
+    box (existing session resume), or (b) the school sign-in page already has username and password autofilled in
+    Agent Chrome (no OTP/code box). Password inputs themselves always stay T3 (never typed into). Sign-out stays T3."""
     if not _sso_resume_page_ok(obs):
         return obs
     changed = False
@@ -704,4 +722,5 @@ def allow_sso_resume(obs: PageObservation, *, auto: bool = False) -> PageObserva
     if not changed:
         return obs
     return PageObservation(url=obs.url, title=obs.title, text=obs.text, tables=obs.tables, controls=out,
-                           has_password=obs.has_password, hidden_attack=obs.hidden_attack)
+                           has_password=obs.has_password, autofilled_signin=obs.autofilled_signin,
+                           hidden_attack=obs.hidden_attack)

@@ -363,11 +363,23 @@ class Conflict:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
 
+def _parse_instant(iso: str, tz: ZoneInfo) -> datetime:
+    dt = datetime.fromisoformat(str(iso).strip().replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    return dt
+
+
 def _differs(a_iso: str, a_known: bool, b_iso: str, b_known: bool, tz: ZoneInfo) -> bool:
-    a, b = datetime.fromisoformat(a_iso), datetime.fromisoformat(b_iso)
+    a, b = _parse_instant(a_iso, tz), _parse_instant(b_iso, tz)
     if a_known and b_known:
-        return a != b
+        return a.astimezone(tz) != b.astimezone(tz)
     return a.astimezone(tz).date() != b.astimezone(tz).date()  # an all-day date has no clock to compare
+
+
+def due_times_agree(a_iso: str, a_known: bool, b_iso: str, b_known: bool, *, tz: ZoneInfo = _HK) -> bool:
+    """True when two due timestamps represent the same instant (or same local day when time is unknown)."""
+    return not _differs(a_iso, a_known, b_iso, b_known, tz)
 
 
 def _using_sentence(this: sqlite3.Row, other: sqlite3.Row, this_auth: int, other_auth: int,

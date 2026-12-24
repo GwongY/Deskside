@@ -348,6 +348,7 @@ class NaturalChat:
     async def respond(self, user_text: str) -> Reply:
         reply = await self._respond(user_text)
         reply.text = defang(reply.text)
+        self.chat.note_chat_turn(user_text, reply.text)
         return reply
 
     async def _respond(self, user_text: str) -> Reply:
@@ -376,7 +377,9 @@ class NaturalChat:
                 return Reply(say("minimal", lang))
             target = await self.chat.resolve_t2_target(parsed)
             if not target:
-                return Reply(say("clarify", lang))
+                clarify_fn = getattr(self.chat, "clarify_t2_target", None)
+                custom = await clarify_fn(parsed, user_text, "") if clarify_fn is not None else None
+                return Reply(messages.fit_message(defang(custom)) if custom else say("clarify", lang))
             intent_dict = parsed.model_dump()
             intent_dict.update(await self.chat.bind_t2_arguments(parsed, target))
             diff = await self.chat.describe_t2_target(parsed, target)

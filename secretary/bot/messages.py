@@ -86,11 +86,81 @@ def visible(rows: list[sqlite3.Row], interests: Interests) -> list[sqlite3.Row]:
     return [r for r in rows if shown(r)]
 
 
+_COURSE_PREFIX_RE = re.compile(r"^\[[A-Za-z0-9_-]{2,12}\]\s*")
+
+
+def _norm_obligation_title(title: str) -> str:
+    cleaned = _COURSE_PREFIX_RE.sub("", str(title or "").strip())
+    return " ".join(re.findall(r"[a-z0-9\u4e00-\u9fff]+", cleaned.casefold()))
+
+
+def dedupe_reminder_clones(
+    conn: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+    *,
+    tz: ZoneInfo | Any,
+    check_all_saved: bool = False,
+) -> list[sqlite3.Row]:
+    """Hide owner:reminders rows that duplicate a non-reminder obligation (render-time join)."""
+    if not rows or (not check_all_saved and len(rows) < 2):
+        return rows
+    ids = [int(r["id"]) for r in rows if r["id"] is not None]
+    if not ids:
+        return rows
+    marks = ",".join("?" for _ in ids)
+    source_rows = conn.execute(
+        f"SELECT i.id, s.kind, s.name FROM item i "
+        f"JOIN raw_item r ON r.id = i.raw_item_id "
+        f"JOIN source s ON s.id = r.source_id "
+        f"WHERE i.id IN ({marks})",
+        ids,
+    ).fetchall()
+    reminder_ids = {
+        int(sr["id"]) for sr in source_rows
+        if sr["kind"] == "owner" and sr["name"] == "owner:reminders"
+    }
+    if not reminder_ids:
+        return rows
+    originals: list[tuple[str, str, bool]] = []
+    for r in rows:
+        if int(r["id"]) in reminder_ids or not r["due_at"]:
+            continue
+        originals.append((_norm_obligation_title(r["title"]), str(r["due_at"]), bool(r["time_known"])))
+    if check_all_saved:
+        db_originals = conn.execute(
+            "SELECT i.title, i.due_at, i.time_known FROM item i "
+            "JOIN raw_item r ON r.id = i.raw_item_id "
+            "JOIN source s ON s.id = r.source_id "
+            "WHERE i.status NOT IN ('dismissed', 'superseded') AND i.due_at IS NOT NULL "
+            "AND NOT (s.kind = 'owner' AND s.name = 'owner:reminders')"
+        ).fetchall()
+        for r in db_originals:
+            originals.append((_norm_obligation_title(r["title"]), str(r["due_at"]), bool(r["time_known"])))
+    if not originals:
+        return rows
+    eff_tz = tz if tz is not None else ZoneInfo("Asia/Hong_Kong")
+    kept: list[sqlite3.Row] = []
+    for r in rows:
+        if int(r["id"]) in reminder_ids and r["due_at"]:
+            norm = _norm_obligation_title(r["title"])
+            if norm and any(
+                norm == orig_norm and deadlines.due_times_agree(str(r["due_at"]), bool(r["time_known"]), orig_due, orig_known, tz=eff_tz)
+                for orig_norm, orig_due, orig_known in originals
+            ):
+                continue
+        kept.append(r)
+    return kept
+
+
 CHECK_FOOTER = "Lines marked (check) are guesses: say 'why' to see the source."
 
 
 def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: int = 7) -> str:
-    rows = visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn))
+    rows = dedupe_reminder_clones(
+        conn,
+        visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn)),
+        tz=tz,
+    )
     header = f"**Next {days} days**"
     if not rows:
         return f"{header}\nNothing due. 🎉"
@@ -111,7 +181,11 @@ def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: i
 def build_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
     local = now.astimezone(tz)
     midnight = datetime(local.year, local.month, local.day, tzinfo=tz) + timedelta(days=1)
-    rows = visible(repo.items_due_between(conn, now, midnight), load_interests(conn))
+    rows = dedupe_reminder_clones(
+        conn,
+        visible(repo.items_due_between(conn, now, midnight), load_interests(conn)),
+        tz=tz,
+    )
     if not rows:
         return "**Today**\nNothing else due today."
     return fit_message("\n".join(["**Today**", *(_line(r, tz, now, with_day=False) for r in rows)]))

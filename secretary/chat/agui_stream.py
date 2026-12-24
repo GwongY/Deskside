@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -80,6 +81,7 @@ class SendPreparation:
 # why no email can be staged (sending off, no owner-given recipient, daily limit, ...).
 PreviewT2Fn = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]]
 PrepareSendEmailFn = Callable[[IntentUnion, str | None, str], Awaitable["SendPreparation | str"]]
+ClarifyT2TargetFn = Callable[[IntentUnion, str, str], Awaitable[str | None]]
 ShouldUseLoopFn = Callable[[str, IntentEnvelope], bool]
 RunAgentLoopFn = Callable[[str, str, Callable[[dict[str, Any]], None]], Awaitable[IntentExecutionResult]]
 
@@ -107,6 +109,30 @@ def _extract_last_user_text(input_data: RunAgentInput) -> str:
             if isinstance(content, str) and content.strip():
                 return content.strip()[:MAX_USER_TEXT_CHARS]
     return ""
+
+
+def _extract_recent_context(input_data: RunAgentInput, *, max_messages: int = 4, max_chars: int = 1200) -> str:
+    """Format up to the last `max_messages` messages before the final user message."""
+    msgs = list(input_data.messages or [])
+    last_user = -1
+    for i in range(len(msgs) - 1, -1, -1):
+        if getattr(msgs[i], "role", None) == "user":
+            last_user = i
+            break
+    if last_user <= 0:
+        return ""
+    prior = msgs[max(0, last_user - max_messages):last_user]
+    lines: list[str] = []
+    for m in prior:
+        role = str(getattr(m, "role", "") or "").lower()
+        content = getattr(m, "content", "")
+        if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+            continue
+        label = "User" if role == "user" else "Assistant"
+        clean = " ".join(content.split())[:350]
+        lines.append(f"{label}: {clean}")
+    text = "\n".join(lines)
+    return text[-max_chars:]
 
 
 async def _default_t2_target(intent: IntentUnion) -> str | None:
@@ -159,11 +185,13 @@ def create_agui_router(
     bind_t2_arguments: BindT2ArgumentsFn | None = None,
     prepare_send_email: PrepareSendEmailFn | None = None,
     preview_t2: PreviewT2Fn | None = None,
+    clarify_t2_target: ClarifyT2TargetFn | None = None,
     should_use_agent_loop: ShouldUseLoopFn | None = None,
     run_agent_loop: RunAgentLoopFn | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["ag-ui"])
     resolve_target = resolve_t2_target or _default_t2_target
+    clarify_target = clarify_t2_target or getattr(getattr(resolve_t2_target, "__self__", None), "clarify_t2_target", None)
 
     @router.post("/ag-ui")
     async def run_agui_agent(input_data: RunAgentInput, request: Request) -> StreamingResponse:
@@ -188,7 +216,11 @@ def create_agui_router(
                 yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="intent_route"))
                 envelope = detect_explicit_t3_request(user_text)
                 if envelope is None:
-                    envelope = await parse_intent(user_text)
+                    recent_ctx = _extract_recent_context(input_data)
+                    if "recent_context" in inspect.signature(parse_intent).parameters:
+                        envelope = await parse_intent(user_text, recent_context=recent_ctx)
+                    else:
+                        envelope = await parse_intent(user_text)
                 tier = tier_for_intent(envelope.parsed)
                 yield encoder.encode(StepFinishedEvent(type=EventType.STEP_FINISHED, step_name="intent_route"))
 
@@ -219,7 +251,13 @@ def create_agui_router(
                     target = await resolve_target(envelope.parsed)
                     if not target:
                         # Fail closed: never sign an approval for an item we could not pin down.
-                        reply_text = _CLARIFY_TARGET
+                        recent_ctx_t2 = _extract_recent_context(input_data)
+                        custom_clarify = (
+                            await clarify_target(envelope.parsed, user_text, recent_ctx_t2)
+                            if clarify_target is not None
+                            else None
+                        )
+                        reply_text = custom_clarify or _CLARIFY_TARGET
                     else:
                         intent_dict = envelope.parsed.model_dump()
                         if bind_t2_arguments is not None:
@@ -268,6 +306,8 @@ def create_agui_router(
                             reply_text = prep  # fail closed: explain, sign nothing
                         else:
                             if not target:
+                                target = str(prep.arguments.get("item_id") or "")
+                            if not target:
                                 raise ValueError("send preparation without a resolved item")
                             proposal = approval_broker.propose(
                                 action_type="send_email",
@@ -294,11 +334,13 @@ def create_agui_router(
                                     "require_diff_ack": proposal.require_diff_ack,
                                 },
                             ))
-                            reply_text = ("Here is the email. Nothing is sent until you check it and "
-                                          "click Send email.")
+                            btn = "Save to Drafts" if prep.arguments.get("mode") == "drafts" else "Send email"
+                            reply_text = (f"Here is the email. Nothing is sent until you check it and click {btn}.")
 
                 # Branch C: General agent loop (for open multi-step prompts that fast paths can't answer)
                 elif should_use_agent_loop is not None and run_agent_loop is not None and should_use_agent_loop(user_text, envelope):
+                    recent_ctx = _extract_recent_context(input_data)
+                    accepts_ctx = "recent_context" in inspect.signature(run_agent_loop).parameters
                     loop = asyncio.get_running_loop()
                     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
@@ -307,6 +349,9 @@ def create_agui_router(
 
                     async def _exec_loop() -> IntentExecutionResult:
                         try:
+                            if accepts_ctx:
+                                return await run_agent_loop(user_text, input_data.run_id, _on_event,
+                                                            recent_context=recent_ctx)
                             return await run_agent_loop(user_text, input_data.run_id, _on_event)
                         finally:
                             loop.call_soon_threadsafe(queue.put_nowait, None)
@@ -418,6 +463,9 @@ def create_agui_router(
                         message_id=msg_id,
                     )
                 )
+                note = getattr(getattr(parse_intent, "__self__", None), "note_chat_turn", None)
+                if callable(note):
+                    note(user_text, reply_text)
                 for tool_name, payload in cards:
                     for chunk in _emit_tool_card(
                         encoder, tool_name=tool_name, payload=payload, parent_message_id=msg_id

@@ -260,7 +260,7 @@ def _more(old: Any, new: Any) -> bool:
         return True
 
 
-_SEND_ORDER = {"off": 0, "drafts": 1, "send": 2}
+_SEND_ORDER = {"drafts": 0, "send": 1}
 _EXPERT_STEPS = {"extract", "triage", "eligibility"}
 
 SPECS: tuple[Spec, ...] = (
@@ -359,8 +359,8 @@ SPECS: tuple[Spec, ...] = (
          warn="Message bodies are kept longer on this PC before they are blanked."),
     Spec("email_send_mode", "email sending", "choice", "override",
          ("email sending", "email send mode", "send mode", "email_send_mode", "sending mode", "outlook sending"),
-         choices=("off", "drafts", "send"), safety=True,
-         loosens=lambda o, n: _SEND_ORDER.get(str(n), 2) > _SEND_ORDER.get(str(o), 0),
+         choices=("drafts", "send"), safety=True,
+         loosens=lambda o, n: _SEND_ORDER.get(str(n), 1) > _SEND_ORDER.get(str(o), 0),
          warn="Approved emails will be saved or sent from your Outlook. Each one still needs its own approval."),
     Spec("email_send_max_per_day", "daily email limit", "int", "override",
          ("daily email limit", "email limit", "emails per day", "email send max per day", "send limit"),
@@ -571,6 +571,8 @@ def apply_overrides(settings: Any, conn: sqlite3.Connection) -> list[str]:
         found, val = _stored_override(conn, spec.key)
         new = base[spec.key]
         if found:
+            if spec.key == "email_send_mode" and str(val).strip().casefold() == "off":
+                val = "drafts"
             try:
                 parsed = spec.parse(str(val).lower() if isinstance(val, bool) else str(val))
                 new = _coerce(settings, spec.key, parsed)

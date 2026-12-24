@@ -271,15 +271,24 @@ def ingest_document(conn: sqlite3.Connection, doc: finance_drop.ParsedDocument, 
 
 def scan_vault(conn: sqlite3.Connection, *, drop_dir: Path | str | None = None, today: date,
                llm: JsonLLM | None = None, mapping: dict[str, str] | None = None,
-               main_conn: sqlite3.Connection | None = None, now: datetime | None = None) -> dict[str, int]:
-    """One-shot scan of data/vault_drop/. Re-running with unchanged files adds nothing."""
+               main_conn: sqlite3.Connection | None = None, now: datetime | None = None,
+               shred: bool = True) -> dict[str, int]:
+    """One-shot scan of data/vault_drop/. Re-running with unchanged files adds nothing.
+
+    When `shred=True` (default), each ingested plaintext statement file is overwritten and deleted
+    from the drop folder after it has been stored in the encrypted vault.
+    """
+    from secretary.store import vault_lock
+
     docs = finance_drop.scan_drop(drop_dir, today=today, is_known=lambda sha: finance_db.is_ingested(conn, sha),
                                   llm=llm, mapping=mapping)
-    totals = {"files": len(docs), "tx": 0, "bills": 0, "quarantined": 0, "anomalies": 0}
+    totals = {"files": len(docs), "tx": 0, "bills": 0, "quarantined": 0, "anomalies": 0, "shredded": 0}
     for doc in docs:
         c = ingest_document(conn, doc, main_conn=main_conn, now=now)
         for k in ("tx", "bills", "quarantined", "anomalies"):
             totals[k] += c[k]
+        if shred and doc.source_path is not None and vault_lock.secure_shred(doc.source_path):
+            totals["shredded"] += 1
     return totals
 
 

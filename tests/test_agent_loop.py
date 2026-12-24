@@ -559,3 +559,63 @@ def test_messages_for_planner_prunes_old_reasoning_and_t3_guide_and_assessor_his
     )
     assert res.status == "blocked"
     assert res.guide_steps and "this step is yours" in res.guide_steps[0]["instruction"].lower()
+
+
+def test_search_falls_back_to_open_browser_tab_text(tmp_path: Path):
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.schemas import SearchArgs
+    from secretary.agent_loop.tools import run_search
+    from secretary.collectors.portal.agent_actions import PageObservation
+
+    db, _, _, settings = _setup(tmp_path)
+    sess = ComputerUseSession(
+        last_browser_obs=PageObservation(
+            url="https://outlook.cloud.microsoft/mail/inbox",
+            title="Mail - Outlook",
+            text="Outlook inbox messages (newest first):\n- Submission Posted: Final quiz, AI course\n- Career fair notice",
+            controls=(),
+            snapshot_hash="abc123",
+            has_password=False,
+        )
+    )
+    ctx = _ctx(db, settings, "check grades", session=sess)
+    res = run_search(SearchArgs(query="grades", scope="mail", limit=5), ctx)
+    assert res.sources == ["page:open_tab"]
+    assert "Final quiz" in res.text
+
+
+def test_fts_search_handles_boolean_keywords_and_preview_hides_internal_fields(tmp_path: Path):
+    from secretary.agent_loop.runner import _workspace_context
+    from secretary.config import Settings
+    from secretary.safety import outbound_preview
+    from secretary.store import repo
+    from secretary.store.db import connect
+
+    db, _, _, settings = _setup(tmp_path)
+    conn = connect(db)
+    try:
+        assert repo.search_items_fts(conn, "grades OR NOT spam") == []
+        repo.set_setting(conn, "owner_note.lms", "Check Blackboard for AI grades")
+    finally:
+        conn.close()
+
+    ctx = _ctx(db, settings, "check grades", computer_use=True)
+    ws = _workspace_context(ctx, computer_use=True)
+    assert "Saved owner preferences/notes:" in ws
+    assert "lms=Check Blackboard for AI grades" in ws
+    assert "call ask_user" in ws
+
+    s = Settings(_env_file=None, data_label="simulated")
+    pv = outbound_preview.preview(
+        "agent_loop_step",
+        {
+            "tool": "click",
+            "target": "Next page",
+            "args_display": {"target": "browser", "n": 38, "snapshot_hash": "f41f69a89da65d98", "allow_foreground": False},
+        },
+        s,
+    )
+    labels = {f["label"] for f in pv["fields"]}
+    assert "Action" in labels and "On" in labels
+    for hidden in ("snapshot_hash", "allow_foreground", "n", "target"):
+        assert hidden not in labels

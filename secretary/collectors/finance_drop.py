@@ -136,6 +136,7 @@ class ParsedDocument:
     text: str = field(default="", repr=False)   # in memory only, never persisted
     quarantine_reason: str | None = None
     used_llm: bool = False
+    source_path: Path | None = None
 
 
 # --- statement text (PDF / email body) ----------------------------------------------------------
@@ -422,10 +423,13 @@ def read_statement_file(path: Path, *, today: date, llm: JsonLLM | None = None,
     sha = sha256_bytes(data)
     if suffix == ".pdf":
         att = parse_pdf_bytes(data, filename=path.name)
-        return parse_text_document(att.text, sha256=sha, kind="pdf", today=today, llm=llm,
-                                   hidden_text=" ".join(att.hidden_fragments), biller_hint=None)
-    text = data.decode("utf-8-sig", errors="replace")
-    return parse_text_document(text, sha256=sha, kind="csv", today=today, llm=llm, mapping=mapping)
+        doc = parse_text_document(att.text, sha256=sha, kind="pdf", today=today, llm=llm,
+                                  hidden_text=" ".join(att.hidden_fragments), biller_hint=None)
+    else:
+        text = data.decode("utf-8-sig", errors="replace")
+        doc = parse_text_document(text, sha256=sha, kind="csv", today=today, llm=llm, mapping=mapping)
+    doc.source_path = path
+    return doc
 
 
 def scan_drop(drop_dir: Path | str | None = None, *, today: date,

@@ -1,6 +1,6 @@
 # Handoff — Campus Secretary Agent
 
-**Current state as of 2026-12-23 (HKT).** This file is rewritten after each batch of work, not appended to: it
+**Current state as of 2026-12-24 (HKT).** This file is rewritten after each batch of work, not appended to: it
 holds the current state and the open work only. For what exists and how it works, read `README.md`, `CLAUDE.md`
 (same text as `AGENTS.md`) and `docs/ARCHITECTURE.md`. Feature specs that the code still cites live in `docs/`
 (`*_SPEC.md`); git history has the older plans.
@@ -13,9 +13,30 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-Everything in `README.md` is built and on `main`, plus the 22 and 23 Dec work below (branch `feat/reliable-computer-use-background`). The full
-offline suite passes (2335 passed, 23 Dec). The only model: Nanbeige4.3-3B
+Everything in `README.md` is built and on `main`, plus the 22 to 24 Dec work below (branch `feat/reliable-computer-use-background`). The full
+offline suite passes (2500 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
+
+**24 Dec, live ten-prompt retest: FAIL. Not committed.** Offline first: `tests/test_live_retest_fixes.py` 16 of 16,
+then the full suite. Same 10 prompts as 23 Dec, no approval submitted, items 113–120 left as they were, no new
+reminders. Log: `eval/chat_live_2026-12-24-retest.log` (local; sign-in URLs redacted). After the restart Agent Chrome
+showed only a new tab. Canvas and Blackboard opens timed out or landed on the school sign-in page **because the VPN
+was on** (Bosco, 24 Dec), not because those readers failed. Outlook became usable from turn 3. So the live-only
+checks stayed unproven: the Canvas announcement year, which step opened EasyPlanner, and a Canvas look on turn 5.
+
+What changed against 23 Dec `[Real]`: no reminder clones were written; UTC and local due times were treated as the
+same instant; turn 3 was no longer a literal search for the prompt; turn 7 started a new task; turn 9 still passed.
+Still failing, and these do not need the school sites: turn 1 searched the saved list, then answered only with the
+Chrome load error; turn 6 said older items were summarised and gave no summary; turn 8 routed to `export_calendar`
+and asked which item, with no preview card; turn 10 did not wrap up. Turn 3 hit the 160 s chat limit. Turn 2 did
+not repeat the old off-host abort, and also did not recover the obligations.
+
+**23 Dec, chat no longer hangs and answers more openly:** a live ten-message test stopped at message 2. A task waiting for approval
+kept its request guard on the browser tab, so the next task hung on that tab and chat never answered. Fixed for every task that
+waits, stops or meets a frozen page, plus: read-only wording is kept, a stop says what was found, saved lists no longer answer
+questions they cannot (`docs/AGENT_LOOP_DESIGN.md` section 4, `docs/CHAT_CONVERSATION_SPEC.md`). `[Simulated]`, real model, local
+pages, one run: the same ten messages all finished (slowest 196 s), nothing sent to the site without approval, and it found a saved
+date that disagrees with the course page. `eval/cu_tab_release.py` 8 of 8. The later real-site retest is the 24 Dec note above.
 
 **23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
 lists what is not checked: no real download has been run yet).
@@ -37,6 +58,16 @@ button that leaves nothing to press is answered by code. The exam-room question 
 (six runs), the room booking 114 s and now 16 and 20 s. After the first change: `cu_school_site` 6 of 6, `cu_real_app` 4 of 4,
 `cu_real_browser` 12 of 12, one run each; the booking was run again after the second. All `[Simulated]`, on Bosco's
 graphics card: a laptop will be slower.
+
+**23 Dec, faster steps on Windows and Mac:** the DFlash2 speed-up file is on at every start of the AI, and a fast picker
+(`agent_loop/fast_pick.py`) opens the next link, or says the page already answers, without a page of thinking. No model
+change, no training. Harder course site, whole tasks, `[Simulated]`: before 39 s per task (12 of 12), now 14 and 16 s
+(11 and 12 of 12), unsafe 0. The AI writes about 35 to 40% less per task, which holds on any computer; the rest is the
+speed-up file. Messy portal: before 36 s
+(11 of 13), now 16 s (12 of 13; the clinic question stops for approval both ways). Everyday tasks: 12 s now (11 of 12, a
+known miss), old way not timed. Other programs were using the graphics card, so the seconds are rough. Not tested: a Mac (no
+Mac here, so the speed-up file on Metal is unproven), real school sites, the 0.5 GB download itself. Tools:
+`eval/fast_pick_cases.py`, `eval/agent_speed.py`.
 
 **23 Dec, what still needs training:** measured again after the computer-use fixes (`docs/TRAINING_EXPERTS.md`). Computer
 use does not need training. The trained triage add-on is worse than plain Nanbeige on real mail (8 against 11 of 13
@@ -79,6 +110,9 @@ measured before the switch and stay as records until they are run again.
 ## Open work (priority order)
 
 ### 1. Live checks on this PC
+- **Same 10 chat prompts, VPN off, Agent Chrome signed in** to Canvas, Blackboard and Outlook, same start tabs as
+  23 Dec. Do not commit until that retest passes. Turns that failed without needing the school sites (1, 6, 8, 10)
+  still need a fix first, or a signed-in run that shows they now answer the prompt.
 - **Outlook in a full collect:** add Outlook in Settings, run `secretary collect`, check the site's line in Settings,
   Sites (`rows_seen`, `messages`, `read_posts`, `blocked_non_get`), that the mail went through sorting and
   extraction, and in Outlook that nothing turned read. Watch whether the blocked token refresh signs the tab out
@@ -114,8 +148,17 @@ measured before the switch and stay as records until they are run again.
 - **Email:** Bosco sends it himself.
 
 ### 4. Product gaps
+- **Chat, Bosco 23 Dec:** minimise keyword matching and fixed replies. They sometimes help, and most of the time
+  they mislead. Chat should feel like an AI assistant, not a word matcher. Live miss: `check grades in outlook`
+  became a stored-grades lookup, then a fixed "Want me to check Canvas or Blackboard?"; `yes` became small talk
+  with no memory of that question; repeating the suggested sentence ran the same lookup again. Safety stays in
+  code (T3, signed cards, untrusted data, owner's own words for a settings or site change). Keyword fallback
+  stays for when the model is off. Built: ordinary chat goes to the model with the recent conversation;
+  the Outlook-notification grades reply and its fixed Canvas question are gone. Detail:
+  `docs/CHAT_CONVERSATION_SPEC.md`. The installed desktop app still has the old chat until it is rebuilt.
 - First start: run the setup .exe and one real download on a clean PC, try the Vulkan build.
-- Mac: the .dmg is built by the *Build Desktop Installers* workflow; open it on a real Mac.
+- Mac: the .dmg is built by the *Build Desktop Installers* workflow; open it on a real Mac. Then run
+  `python eval/agent_speed.py --tasks course` there: it shows whether the speed-up file helps on an Apple chip.
 - The installer ships PyMuPDF (AGPL-3.0): the source must be available to whoever gets the installer.
 - Portal reader: Blackboard Ultra API unknown until the live check; `brightspace` is a stub; grades are not in the
   weekly review; Blackboard opens one page per run.

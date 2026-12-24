@@ -107,7 +107,7 @@ on the same Google page.
 
 **In the background:** Settings, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
 
-**First time:** the app opens a setup guide: one button downloads the AI (about 3.5 GB with an NVIDIA card, 2.8 GB otherwise; checked, resumable), then you choose your university and sign in yourself. Open it again from Settings, **Open the setup guide** (`docs/FIRST_START_SPEC.md`).
+**First time:** the app opens a setup guide: one button downloads the AI (about 4.0 GB with an NVIDIA card, 3.3 GB otherwise; checked, resumable), then you choose your university and sign in yourself. Open it again from Settings, **Open the setup guide** (`docs/FIRST_START_SPEC.md`).
 
 By hand: start the model first (see **The model** below), then use the commands.
 
@@ -129,7 +129,7 @@ By hand: start the model first (see **The model** below), then use the commands.
 
 ### The model (Nanbeige4.3-3B)
 
-One small model does everything: `Nanbeige4.3-3B-Q4_K_M.gguf` on llama.cpp (about 4.1 GB of VRAM with an 8-bit KV
+One small model does everything: `Nanbeige4.3-3B-Q4_K_M.gguf` on llama.cpp (about 4.1 GB of VRAM, or 4.8 GB with its speed-up file, with an 8-bit KV
 cache, ~100 tok/s), so an 8 GB graphics card is enough. It is only injection-safe behind the AgentGraph (stock
 red-team ASR 42%, defended 0% [Simulated]). The setup guide downloads and sets it up. To use your own files, in Settings → **Model** set **Model server program** and **Model file** and press
 **Start (base model)** or **Start with campus experts** (adds `--lora` for each expert file and
@@ -506,6 +506,8 @@ The chat box at the top of the page answers in English, Traditional Chinese and 
 calendar"). The local model picks the intent; if it is down, a keyword router is used instead.
 Requests to pay, transfer, submit or log in are refused before the model sees them, with a safe
 alternative (for example a calendar reminder). Requests to email someone become a send card (below).
+"Don't change anything" keeps the turn read-only. "Show me first" shows a preview before a write.
+School sites need Agent Chrome signed in, and the VPN off if the school pages will not load.
 
 Anything that leaves the PC (a calendar file, an email draft, a link check, an email) is a T2 or
 T2S action and shows an approval card: nothing happens until you click Approve. If you approve three cards in a row,

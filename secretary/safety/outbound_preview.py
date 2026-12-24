@@ -172,11 +172,28 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         targs = args.get("args_display") if isinstance(args.get("args_display"), dict) else (
             args.get("args") if isinstance(args.get("args"), dict) else {}
         )
-        rows = [_field("Tool", tool)]
+        _action_labels = {
+            "click": "Click",
+            "type": "Type",
+            "choose": "Select",
+            "press_key": "Press key",
+            "point": "Click",
+            "open": "Open page",
+            "browse": "Browse",
+            "fill_form": "Fill form",
+            "draft": "Send email",
+            "schedule": "Schedule check",
+        }
+        rows = [_field("Action", _action_labels.get(tool, tool.replace("_", " ").capitalize()))]
         if target:
-            rows.append(_field("Target", target))
-        for k, v in list(targs.items())[:5]:
-            rows.append(_field(str(k), v))
+            rows.append(_field("On", target))
+        _hidden = {"snapshot_hash", "expected_hash", "n", "target", "allow_foreground", "ctrl_n", "window_id", "kind"}
+        _nice = {"text": "Text", "option": "Choice", "url": "URL", "key": "Key", "goal": "Goal",
+                 "subject": "Subject", "to": "To", "every_min": "Every (min)"}
+        for k, v in targs.items():
+            if str(k) in _hidden or v is None or v == "":
+                continue
+            rows.append(_field(_nice.get(str(k), str(k).replace("_", " ").capitalize()), v))
         rows.extend(extra)
         leaves = tool in ("browse", "draft", "open") or (
             tool == "fill_form" and str(targs.get("kind") or "") == "web"

@@ -672,7 +672,7 @@ def test_a_bare_hkid_never_reaches_the_model(env):
     assert finance_db.get_personal_details(vault) == {}
     vault.close()
     # a normal question still goes to the model
-    _chat(env.client, "what is due this week")
+    _chat(env.client, "any competitions open right now")
     assert env.llm.calls == 1
 
 

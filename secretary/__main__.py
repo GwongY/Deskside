@@ -150,8 +150,13 @@ def run_doctor(
     cdp_up = tcp_probe(cdp_host, cdp_port)
     gpu = gpu_probe()
 
-    gi_text = gitignore_path.read_text(encoding="utf-8") if gitignore_path.exists() else ""
-    env_ignored = ".env" in gi_text
+    in_git_repo = (gitignore_path.parent / ".git").exists()
+    if gitignore_path.exists():
+        gi_text = gitignore_path.read_text(encoding="utf-8")
+        env_ignored = ".env" in gi_text
+    else:
+        # Outside a git repo (e.g. an installed app in %APPDATA%), there is no repo to leak .env into.
+        env_ignored = not in_git_repo
     env_exists = env_path.exists()
 
     conn = connect(settings.db_path)

@@ -321,6 +321,11 @@ def collect_outlook_web(browser, *, now: datetime, start_url: str = "", base_url
             raise SessionExpired("Outlook asked for a sign-in", url=page.signin_url())
         report.requests += 1
         rows = message_rows(page.content())
+        if not rows:
+            wait_end = min(deadline, clock() + 8.0)
+            while not rows and clock() < wait_end and not page.signin_url():
+                sleep(0.5)
+                rows = message_rows(page.content())
         report.count("rows_seen", len(rows))
         limit = max(1, min(MAX_MESSAGES, int(page_budget)))
         previous = (reading_pane(page.content()) or {}).get("text", "")

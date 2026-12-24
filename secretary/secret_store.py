@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from secretary.store import vault_lock
 from secretary.store.finance_db import _DPAPI_PREFIX, seal, unseal
 
 FILE_NAME = "secrets.json"
@@ -50,6 +51,14 @@ class SecretError(ValueError):
 
 def _path(settings: Any) -> Path:
     return Path(settings.db_path).parent / FILE_NAME
+
+
+def _seal_for(settings: Any, text: str) -> str:
+    return seal(text, data_dir=_path(settings).parent)
+
+
+def _unseal_for(settings: Any, stored: str) -> str:
+    return unseal(stored, data_dir=_path(settings).parent)
 
 
 def _read(settings: Any) -> dict[str, dict[str, str]]:
@@ -99,7 +108,7 @@ def save(settings: Any, name: str, value: str, *, now: datetime) -> dict[str, An
     v = check(name, value)
     _remember_env(settings, name)
     data = _read(settings)
-    data[name] = {"value": seal(v), "saved": now.isoformat(timespec="seconds")}
+    data[name] = {"value": _seal_for(settings, v), "saved": now.isoformat(timespec="seconds")}
     _write(settings, data)
     setattr(settings, name, v)  # the running dashboard uses it at once; the bot reads it when it starts
     return describe(settings, name)
@@ -112,7 +121,7 @@ def save_many(settings: Any, values: dict[str, str], *, now: datetime) -> None:
         _remember_env(settings, name)
     data = _read(settings)
     for name, v in checked.items():
-        data[name] = {"value": seal(v), "saved": now.isoformat(timespec="seconds")}
+        data[name] = {"value": _seal_for(settings, v), "saved": now.isoformat(timespec="seconds")}
     _write(settings, data)
     for name, v in checked.items():
         setattr(settings, name, v)
@@ -121,7 +130,7 @@ def save_many(settings: Any, values: dict[str, str], *, now: datetime) -> None:
 def stored_value(settings: Any, name: str) -> str:
     """The saved value, for the code that uses it (never for a page, a log or a reply)."""
     entry = _read(settings).get(name) or {}
-    return unseal(str(entry["value"])) if entry.get("value") else ""
+    return _unseal_for(settings, str(entry["value"])) if entry.get("value") else ""
 
 
 def clear(settings: Any, name: str, *, env_value: str | None = None) -> dict[str, Any]:
@@ -140,9 +149,10 @@ def describe(settings: Any, name: str) -> dict[str, Any]:
     """Set or not, where from and how protected. Never the value or any part of it."""
     entry = _read(settings).get(name) or {}
     if entry.get("value"):
-        return {"set": True, "source": "app",
-                "protection": "windows" if str(entry["value"]).startswith(_DPAPI_PREFIX) else "file",
-                "saved": entry.get("saved")}
+        raw = str(entry["value"])
+        prot = ("passphrase" if raw.startswith(vault_lock.VLOCK_PREFIX)
+                else "windows" if raw.startswith(_DPAPI_PREFIX) else "file")
+        return {"set": True, "source": "app", "protection": prot, "saved": entry.get("saved")}
     if str(getattr(settings, name, "") or "").strip():
         return {"set": True, "source": "env", "protection": "env", "saved": None}  # from .env (Remove keeps it)
     return {"set": False, "source": None, "protection": None, "saved": None}
@@ -155,10 +165,10 @@ def apply(settings: Any) -> list[str]:
         if name in NAMES and isinstance(entry, dict) and entry.get("value"):
             _remember_env(settings, name)
             try:
-                setattr(settings, name, unseal(str(entry["value"])))
+                setattr(settings, name, _unseal_for(settings, str(entry["value"])))
                 done.append(name)
-            except (OSError, ValueError):
-                pass  # sealed by another Windows account: the page shows it as not usable
+            except (OSError, ValueError, vault_lock.VaultLockedError):
+                pass  # locked or sealed by another Windows account: applied once unlocked
     return done
 
 
@@ -171,8 +181,8 @@ _MORE = "gmail_more_accounts"
 def _more(settings: Any) -> list[dict[str, str]]:
     entry = _read(settings).get(_MORE) or {}
     try:
-        rows = json.loads(unseal(str(entry["value"]))) if entry.get("value") else []
-    except (OSError, ValueError, KeyError):
+        rows = json.loads(_unseal_for(settings, str(entry["value"]))) if entry.get("value") else []
+    except (OSError, ValueError, KeyError, vault_lock.VaultLockedError):
         rows = []
     return [r for r in rows if isinstance(r, dict) and r.get("address") and r.get("password")]
 
@@ -180,7 +190,7 @@ def _more(settings: Any) -> list[dict[str, str]]:
 def _write_more(settings: Any, rows: list[dict[str, str]], now: datetime) -> None:
     data = _read(settings)
     if rows:
-        data[_MORE] = {"value": seal(json.dumps(rows)), "saved": now.isoformat(timespec="seconds")}
+        data[_MORE] = {"value": _seal_for(settings, json.dumps(rows)), "saved": now.isoformat(timespec="seconds")}
     else:
         data.pop(_MORE, None)
     _write(settings, data)

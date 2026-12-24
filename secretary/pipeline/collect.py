@@ -24,7 +24,7 @@ from secretary.agents.state import AgentStage, AgentState, RawDocument, SourceKi
 from secretary.collectors.base import FetchedPage
 from secretary.collectors.blackboard import collect_blackboard
 from secretary.collectors.canvas import collect_canvas
-from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect_cdp
+from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect_cdp, connection_limit
 from secretary.collectors.fixture_pages import load_fixture_pages
 from secretary.collectors.gmail import collect_gmail_messages
 from secretary.collectors.moodle import collect_moodle
@@ -470,7 +470,7 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             sites = repo.list_sites(conn, enabled_only=True)
             registry = site_registry()
             try:
-                with connect_cdp(settings.chrome_cdp_url) as browser:
+                with connection_limit(3600), connect_cdp(settings.chrome_cdp_url) as browser:  # all sites, each with its own limit
                     for site in sites:
                         report = SiteRunReport(site_name=site.name)
                         try:

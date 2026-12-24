@@ -802,19 +802,22 @@ def verify_audit_chain(conn: sqlite3.Connection) -> tuple[bool, int]:
 
 def search_items_fts(conn: sqlite3.Connection, query: str, *, limit: int = 15) -> list[sqlite3.Row]:
     """Full-text search across item title, course, and evidence_quote via SQLite FTS5."""
-    tokens = re.findall(r"[A-Za-z0-9_一-鿿]+", query or "")
+    tokens = re.findall(r"[A-Za-z0-9_\u4e00-\u9fff]+", query or "")
     if not tokens:
         return []
-    fts_expr = " AND ".join(f"{t}*" for t in tokens[:8])
-    return conn.execute(
-        """SELECT i.*, bm25(item_fts) AS rank
-           FROM item_fts
-           JOIN item i ON i.id = item_fts.rowid
-           WHERE item_fts MATCH ? AND i.status != 'superseded'
-           ORDER BY rank, i.id DESC
-           LIMIT ?""",
-        (fts_expr, limit),
-    ).fetchall()
+    fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:8])
+    try:
+        return conn.execute(
+            """SELECT i.*, bm25(item_fts) AS rank
+               FROM item_fts
+               JOIN item i ON i.id = item_fts.rowid
+               WHERE item_fts MATCH ? AND i.status != 'superseded'
+               ORDER BY rank, i.id DESC
+               LIMIT ?""",
+            (fts_expr, limit),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
 
 
 def update_item_due(

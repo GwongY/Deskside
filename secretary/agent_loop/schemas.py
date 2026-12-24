@@ -158,7 +158,15 @@ class FinishArgs(BaseModel):
     @field_validator("answer", mode="before")
     @classmethod
     def _clip_answer(cls, v: Any) -> Any:
-        return v[:2000] if isinstance(v, str) else v
+        if not isinstance(v, str) or len(v) <= 2000:
+            return v
+        cut = v[:1999]
+        for sep in (". ", "! ", "? ", "\n", "。"):
+            pos = cut.rfind(sep)
+            if pos >= 1200:
+                return cut[: pos + (1 if sep != "\n" else 0)].rstrip()
+        pos = cut.rfind(" ")
+        return (cut[:pos].rstrip() if pos >= 1200 else cut.rstrip()) + "…"
 
 
 class AskUserArgs(BaseModel):

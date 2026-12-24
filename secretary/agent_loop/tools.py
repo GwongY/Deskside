@@ -179,6 +179,43 @@ def _read_vault_values(ctx: ToolContext) -> dict[str, str]:
 # Tool 1: search (T0)
 # ---------------------------------------------------------------------------
 
+# a query that names no subject: it asks for the list itself
+_UPCOMING_RE = re.compile(r"\W*(?:(?:all|my|any|the|upcoming|next|due|soon|urgent|today|tomorrow|this|week|month|deadlines?|"
+                          r"tasks?|assignments?|events?|items?|obligations?|priorit(?:y|ies)|important)\W*)+", re.I)
+
+
+def _format_due_local(due_at: Any, time_known: Any, tz: Any) -> str:
+    """Format a stored UTC/aware ISO due_at timestamp consistently in the owner's local timezone."""
+    raw = str(due_at or "").strip()
+    if not raw:
+        return "no date"
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        local = dt.astimezone(tz)
+        if time_known is False or time_known == 0:
+            return f"{local:%Y-%m-%d} (no time given)"
+        return f"{local:%Y-%m-%d %H:%M}"
+    except ValueError:
+        return raw[:16]
+
+
+def upcoming_lines(conn: sqlite3.Connection, now: datetime, *, limit: int = 8, days: int = 14) -> tuple[list[str], list[str]]:
+    """Saved deadlines and events due in the next `days` days, soonest first, with their sources."""
+    from secretary.bot import messages
+
+    tz = now.tzinfo
+    rows = messages.dedupe_reminder_clones(conn, repo.items_due_between(conn, now, now + timedelta(days=days)), tz=tz)[:limit]
+    lines = []
+    for r in rows:
+        course = f" [{r['course']}]" if r["course"] else ""
+        tk = r["time_known"] if "time_known" in r.keys() else 1
+        due = _format_due_local(r["due_at"], tk, tz)
+        lines.append(f"- #{r['id']} ({r['type']}){course} {r['title']} \u2014 {due}")
+    return lines, [f"item:#{r['id']}" for r in rows]
+
+
 def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
     conn = connect(ctx.db_path)
     try:
@@ -186,22 +223,31 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
         sources: list[str] = []
         q = args.query.strip()
         lim = args.limit
+        tz = getattr(ctx.settings, "tz", None) or ctx.now_fn().tzinfo
+        if args.scope in ("all", "deadlines") and _UPCOMING_RE.fullmatch(q):
+            lines, sources = upcoming_lines(conn, ctx.now_fn(), limit=lim)
+            if lines:
+                return ToolResult(text="Saved, due in the next 14 days:\n" + "\n".join(lines), sources=sources)
 
         if args.scope in ("all", "deadlines", "mail"):
-            hits = repo.search_items_fts(conn, q, limit=lim)
+            from secretary.bot import messages
+
+            fetch_lim = max(lim * 2, lim + 8)
+            hits = repo.search_items_fts(conn, q, limit=fetch_lim)
             if not hits:
                 like = f"%{q}%"
                 hits = list(conn.execute(
-                    "SELECT id, type, title, course, due_at, status, suspicious FROM item "
+                    "SELECT id, type, title, course, due_at, time_known, status, suspicious FROM item "
                     "WHERE status != 'dismissed' AND (title LIKE ? OR course LIKE ? OR evidence_quote LIKE ?) "
                     "ORDER BY due_at IS NULL, due_at ASC LIMIT ?",
-                    (like, like, like, lim),
+                    (like, like, like, fetch_lim),
                 ))
+            hits = messages.dedupe_reminder_clones(conn, hits, tz=tz, check_all_saved=True)
             for h in hits[:lim]:
                 row = dict(h)
                 if row.get("suspicious"):
                     continue
-                due = str(row.get("due_at") or "no date")[:16]
+                due = _format_due_local(row.get("due_at"), row.get("time_known"), tz)
                 course = f" [{row['course']}]" if row.get("course") else ""
                 lines.append(f"- #{row['id']} ({row.get('type', 'item')}){course} {row['title']} — {due}")
                 sources.append(f"item:#{row['id']}")
@@ -251,6 +297,30 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
                         fconn.close()
             except Exception:  # noqa: BLE001 - finance vault optional
                 pass
+
+        if not lines and args.scope in ("all", "mail", "grades"):
+            last_obs = ctx.session.last_browser_obs if ctx.session is not None else None
+            obs_text = str(getattr(last_obs, "text", "") or "")
+            if obs_text:
+                q_words = {w for w in re.findall(r"[a-z0-9\u4e00-\u9fff]{3,}", q.lower()) if w not in ("the", "and", "for", "from", "all", "check")}
+                if any(g in q_words for g in ("grade", "grades", "score", "scores", "mark", "marks", "result", "results")):
+                    q_words.update(("grade", "grades", "quiz", "score", "mark", "result", "submission", "feedback"))
+                if q_words:
+                    matched: list[str] = []
+                    for raw_ln in obs_text.splitlines():
+                        ln = " ".join(raw_ln.split())
+                        if not ln:
+                            continue
+                        low = ln.lower()
+                        if any(w in low for w in q_words):
+                            matched.append(ln[:220])
+                            if len(matched) >= lim:
+                                break
+                    if matched:
+                        return ToolResult(
+                            text="\n".join(f"- {ln}" for ln in matched),
+                            sources=["page:open_tab"],
+                        )
 
         if not lines:
             return ToolResult(text=f"No matches found for '{q}' in {args.scope}.", sources=[])

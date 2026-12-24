@@ -275,3 +275,88 @@ def test_setting_and_activity_log(tmp_path):
     # shown as "school" (other students are not at PolyU); the old PolyU phrase still finds the setting
     assert "Resume my school sign-in automatically" in html and "set resume my school sign-in automatically to" in html
     assert "PolyU" not in spec.label and "resume my polyu sign-in automatically" in spec.aliases
+
+
+def test_autofilled_school_signin_auto_clicks_sign_in_and_keeps_password_t3():
+    from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
+
+    signin_url = "https://login.microsoftonline.com/polyu/saml2"
+    home_url = "https://www38.polyu.edu.hk/eStudent/secure/home"
+
+    class _AutofillSigninPage(_SsoPage):
+        def __init__(self, *, autofilled: bool = True, html: str | None = None):
+            super().__init__(
+                hops=[("POST", signin_url), ("POST", "https://www38.polyu.edu.hk/eStudent/saml/acs")],
+                end=home_url,
+                end_html="<h1>My timetable</h1>",
+            )
+            self._autofilled = autofilled
+            self.signin_html = html or (
+                '<form><input name="UserName" type="email"><input name="Password" type="password">'
+                '<span id="submitButton" role="button">Sign in</span></form>'
+            )
+            self.url = signin_url
+            self.html = self.signin_html
+
+        def evaluate(self, script, *args):
+            return self._autofilled
+
+        def goto(self, url, **kwargs):
+            self.handler(_Route(self.log, signin_url), _Req("GET", signin_url, frame=self.main_frame))
+            self.url = signin_url
+            self.html = self.signin_html
+
+    page = _AutofillSigninPage(autofilled=True)
+    surf = PlaywrightBrowserSurface(page, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=True)
+    obs = surf.observe()
+    assert obs.autofilled_signin is True
+    signin_btn = next(c for c in obs.controls if c.label == "Sign in")
+    pw_box = next(c for c in obs.controls if c.type_attr == "password")
+    assert signin_btn.tier == "T0"
+    assert pw_box.tier == "T3"  # never typed into
+
+    surf.goto(home_url)
+    assert page.clicks == 1
+    assert surf.sso_resumed == 1
+    assert page.url == home_url
+    assert not surf.signin_seen
+
+
+def test_empty_password_and_otp_signin_pages_stay_blocked():
+    from secretary.collectors.portal.browser_surface import ActionRefused, PlaywrightBrowserSurface
+
+    signin_url = "https://login.microsoftonline.com/polyu/saml2"
+    home_url = "https://www38.polyu.edu.hk/eStudent/secure/home"
+
+    class _EmptyOrOtpPage(_SsoPage):
+        def __init__(self, *, autofilled: bool, html: str):
+            super().__init__(hops=[], end=home_url)
+            self._autofilled = autofilled
+            self.signin_html = html
+            self.url = signin_url
+            self.html = html
+
+        def evaluate(self, script, *args):
+            return self._autofilled
+
+        def goto(self, url, **kwargs):
+            self.handler(_Route(self.log, signin_url), _Req("GET", signin_url, frame=self.main_frame))
+            self.url = signin_url
+            self.html = self.signin_html
+
+    empty = _EmptyOrOtpPage(
+        autofilled=False,
+        html='<form><input name="UserName"><input name="Password" type="password"><button>Sign in</button></form>',
+    )
+    surf = PlaywrightBrowserSurface(empty, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=True)
+    with pytest.raises(ActionRefused):
+        surf.goto(home_url)
+    assert empty.clicks == 0 and surf.signin_seen
+
+    otp = _EmptyOrOtpPage(
+        autofilled=True,
+        html='<form><input name="Password" type="password"><input name="otp" placeholder="Verification code">'
+             '<button>Sign in</button></form>',
+    )
+    obs_otp = PlaywrightBrowserSurface(otp, allowed_hosts=("www38.polyu.edu.hk",), sso_auto=True).observe()
+    assert next(c for c in obs_otp.controls if c.label == "Sign in").tier == "T3"

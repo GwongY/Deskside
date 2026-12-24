@@ -38,3 +38,6 @@ desktop/src-tauri/icons/
 dist-backend/
 build/
 *.spec
+
+# live chat test logs quote real course pages, mail and grades: keep on this PC
+eval/chat_live_*.log

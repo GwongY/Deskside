@@ -125,9 +125,9 @@ html.frost .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 
 /* Buttons: one shape, 48 px */
 .btn {
-  position: relative; height: 48px; padding: 0 20px; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
-  border: 0; border-radius: var(--r); background: var(--field); color: var(--text); font: inherit; font-size: 18px; font-weight: 550;
-  white-space: nowrap; cursor: pointer; overflow: hidden; flex-shrink: 0; min-height: 48px;
+  position: relative; min-height: 48px; height: auto; max-width: 100%; padding: 10px 20px; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  border: 0; border-radius: var(--r); background: var(--field); color: var(--text); font: inherit; font-size: 18px; font-weight: 550; line-height: 1.25; text-align: center;
+  white-space: normal; overflow-wrap: break-word; cursor: pointer; overflow: hidden; flex-shrink: 1;
   box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--line); transition: transform .12s, filter .2s;
 }
 .btn:hover { filter: brightness(1.15); }
@@ -136,7 +136,7 @@ html.frost .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .btn.primary { background: var(--action); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30), 0 10px 30px rgba(37, 99, 235, .40); }
 .btn.primary::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, .30) 50%, transparent 65%) -100% 0 / 200% 100% no-repeat; transition: background-position .8s; }
 .btn.primary:hover::after { background-position: 200% 0; }
-.btn.icon { width: 48px; padding: 0; }
+.btn.icon { width: 48px; height: 48px; padding: 0; white-space: nowrap; flex-shrink: 0; }
 .btn:focus-visible, .field:focus-visible, .scroll:focus-visible, [tabindex="0"]:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
 
 .tag { height: 32px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--r); font-size: 16px; font-weight: 600; white-space: nowrap; }
@@ -204,13 +204,13 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .pane:not(.on) { opacity: 0; visibility: hidden; transform: translateX(28px) scale(.985); transition: opacity .2s, transform .28s, visibility 0s .28s; }
 .sheet-head { display: none; }
 
-.chat-log { padding: 24px 22px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; scrollbar-width: none; }
+.chat-log { padding: 24px 22px 12px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 18px; scrollbar-width: none; }
 .chat-log > :first-child { margin-top: auto; }
 .msg-user { align-self: flex-end; max-width: 86%; padding: 12px 16px; border-radius: var(--r); background: var(--user-bg); box-shadow: inset 0 0 0 1px var(--user-rim); white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.55; }
 /* AI replies: one soft bubble each, roomy lines, real paragraphs and lists (rich() below); words only break when one cannot fit */
-.msg-bot, .chat-log > .card { align-self: flex-start; max-width: 94%; padding: 14px 18px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line);
-  line-height: 1.65; letter-spacing: .005em; word-spacing: .04em; white-space: normal; overflow-wrap: break-word; }
-.chat-log > .card { width: 94%; }
+.msg-bot, .chat-log > .card { align-self: flex-start; min-width: 0; max-width: 100%; padding: 14px 18px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line);
+  line-height: 1.65; letter-spacing: .005em; word-spacing: .04em; white-space: normal; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; }
+.chat-log > .card { width: 94%; max-width: 100%; }
 .msg-bot p { margin: 0 0 .75em; }
 .msg-bot p:last-child, .msg-bot ul:last-child, .msg-bot ol:last-child { margin-bottom: 0; }
 .msg-bot ul, .msg-bot ol { margin: .25em 0 .85em; padding-left: 1.35em; }
@@ -231,11 +231,16 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .card h3 { font-size: 20px; font-weight: 600; line-height: 1.3; margin-bottom: 6px; }
 .items { margin-top: 2px; }
 /* title left, date right; when space runs out the date drops under the title instead of squeezing it */
-.item { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 16px; padding: 10px 0; border-bottom: 1px solid var(--line); line-height: 1.45; }
+.item { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 16px; min-width: 0; max-width: 100%; padding: 10px 0; border-bottom: 1px solid var(--line); line-height: 1.45; }
 .item:last-child { border-bottom: 0; }
-.item > span:first-child { flex: 1 1 12em; min-width: 0; overflow-wrap: break-word; }
+.item > span:first-child { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .item > span:nth-child(2) { flex: none; white-space: nowrap; }
-.item .q { flex-basis: 100%; font-size: 16px; color: var(--text2); overflow-wrap: break-word; }
+.item .q { flex-basis: 100%; min-width: 0; max-width: 100%; font-size: 16px; color: var(--text2); overflow-wrap: anywhere; word-break: break-word; }
+.steps-details { margin-top: 2px; min-width: 0; max-width: 100%; }
+.steps-details > summary { cursor: pointer; font-size: 16px; color: var(--text2); list-style: none; padding: 4px 0; user-select: none; }
+.steps-details > summary::-webkit-details-marker { display: none; }
+.steps-details > summary::before { content: '\25B8 '; }
+.steps-details[open] > summary::before { content: '\25BE '; }
 .item .tag { margin: 4px 0; }
 .item.bad > span:first-child { color: var(--danger); }
 .leaves { margin: 10px 0 0; padding: 12px 14px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--line); background: var(--field); }
@@ -284,7 +289,8 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .pd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 10px 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .pd-row:last-of-type { border-bottom: 0; }
 .pd-row .field { flex: none; width: 100%; height: 44px; }
-.pd-row .pd-btns { display: flex; gap: 8px; }
+.pd-btns { display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.pd-row .pd-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .mydata-list { margin-top: 16px; }
 .mydata-list h3 { margin: 0 0 4px; }
 .mydata-confirm { margin: 12px 0; }
@@ -436,8 +442,8 @@ select.field option { background: var(--bg); color: var(--text); }
 .dl-bar { height: 8px; border-radius: var(--r); background: var(--line); overflow: hidden; margin: 8px 0; }
 .dl-bar b { display: block; height: 100%; width: 0; background: var(--ok); transition: width .6s; }
 .stepper { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
-.stepper .btn { width: 48px; padding: 0; }
-.plan-btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.stepper .btn { width: 48px; height: 48px; padding: 0; white-space: nowrap; flex-shrink: 0; }
+.plan-btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; max-width: 100%; }
 .pl-sum { color: var(--text2); font-size: 16px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 .pl-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; min-height: 48px; }
 .pl-pick .lbl { flex: 1 1 200px; overflow-wrap: anywhere; }
@@ -533,6 +539,15 @@ select.field option { background: var(--bg); color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+/* Vault passphrase lock overlay */
+#lock-screen { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 24px;
+  background: rgba(10, 14, 24, .78); -webkit-backdrop-filter: blur(22px) saturate(140%); backdrop-filter: blur(22px) saturate(140%); }
+#lock-screen[hidden] { display: none; }
+.lock-card { width: min(440px, 100%); padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+.lock-card h2 { margin: 0; font-size: 24px; font-weight: 650; }
+.lock-card p { margin: 0; color: var(--text2); line-height: 1.5; }
+.lock-card .lock-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#lock-btn { height: 36px; min-height: 36px; padding: 0 12px; font-size: 16px; }
 </style>
 </head>
 <body>
@@ -557,7 +572,7 @@ select.field option { background: var(--bg); color: var(--text); }
         <button type="button" role="tab" id="tab-ask" aria-selected="true" aria-controls="pane-ask" data-pane="ask">Ask<i class="dot"></i></button>
         <button type="button" role="tab" id="tab-trust" aria-selected="false" aria-controls="pane-trust" data-pane="trust">Privacy</button>
       </div>
-      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span></div>
+      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span><button type="button" class="btn" id="lock-btn" hidden>Lock</button></div>
     </div>
   </header>
 
@@ -612,7 +627,7 @@ select.field option { background: var(--bg); color: var(--text); }
             <div class="kv"><span>Runs on</span><span>This PC only, 127.0.0.1</span></div>
             <div class="kv"><span>Model</span><span id="t-model">-</span></div>
             <div class="kv"><span>Graphics memory</span><span class="mem"><i class="bar" role="progressbar" aria-label="Graphics memory used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="mem-barwrap"><b id="mem-bar"></b></i><span class="num" id="mem-txt">Not available</span></span></div>
-            <div class="kv"><span>Sending email</span><span id="sendMode">Off</span></div>
+            <div class="kv"><span>Sending email</span><span id="sendMode">To Outlook Drafts only</span></div>
             <div class="kv"><span>Paying and transfers</span><span>Not built in</span></div>
           </div>
           <div>
@@ -625,8 +640,8 @@ select.field option { background: var(--bg); color: var(--text); }
             </div>
           </div>
           <div class="counters">
-            <div class="counter"><b id="c-read">-</b><span>Read</span></div>
-            <div class="counter"><b id="c-saved">-</b><span>Saved</span></div>
+            <div class="counter"><b id="c-read">-</b><span title="Read-only steps logged in the audit chain (pipeline reads and browser looks)">Read steps</span></div>
+            <div class="counter"><b id="c-saved">-</b><span title="Local writes logged in the audit chain">Saved steps</span></div>
             <div class="counter notice"><b id="c-wait">-</b><span>Waiting for you</span></div>
             <div class="counter danger" id="cnt-q-wrap"><b id="c-q">-</b><span>Quarantined</span></div>
           </div>
@@ -698,6 +713,19 @@ select.field option { background: var(--bg); color: var(--text); }
 
 <button type="button" class="btn" id="sheetbar" aria-controls="side" aria-expanded="false"><span>Ask a question</span><span data-icon="arrow-up"></span></button>
 
+<div id="lock-screen" hidden role="dialog" aria-modal="true" aria-labelledby="lock-title">
+  <form class="lock-card glass strong" id="lock-form" autocomplete="off">
+    <h2 id="lock-title">Vault locked</h2>
+    <p id="lock-desc">Enter your PIN to unlock Finance, Personal details, and saved secrets.</p>
+    <input type="password" class="field" id="lock-pass" inputmode="numeric" placeholder="Enter 4–6 digit PIN" aria-label="PIN" autocomplete="off" spellcheck="false" required>
+    <div class="lock-actions">
+      <button type="submit" class="btn primary" id="lock-submit">Unlock</button>
+      <button type="button" class="btn" id="lock-cancel" hidden>Cancel</button>
+    </div>
+    <div class="pl-msg" id="lock-msg" role="status" aria-live="polite"></div>
+  </form>
+</div>
+
 <script>
 (function () {
 'use strict';
@@ -735,8 +763,10 @@ function $(id) { return document.getElementById(id); }
 function $$(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
 function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
 function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var onVaultLocked = null;
 function getJSON(path) {
   return fetch(path, {cache: 'no-store'}).then(function (r) {
+    if (r.status === 423 && onVaultLocked) onVaultLocked();
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   });
@@ -1065,7 +1095,7 @@ addEventListener('pointerdown', function (e) { Water.ripple(e.clientX / innerWid
 
 /* ---------------------------------------------------------------- state shared by the parts below */
 var S = {view: 'home', pane: 'ask', dataLabel: null, simulated: false, telemActive: false, chatBusy: false,
-         skew: 0, quarantined: null, lastEventTs: null, tel: null};
+         skew: 0, quarantined: null, lastEventTs: null, tel: null, chatHistory: []};
 var STAGES = ['ingest', 'triage', 'extract', 'verify', 'scout_propose', 'commit'];
 var STAGE_LABEL = {ingest: 'Ingest', triage: 'Triage', extract: 'Extract', verify: 'Verify', scout_propose: 'Scout', commit: 'Commit', quarantine: 'Quarantine', dead_letter: 'Failed'};
 function stageName(n) { return STAGE_LABEL[n] || cap(n); }
@@ -1366,7 +1396,7 @@ function renderHome(h) {
   if (h) {
     if (h.data_label) setDataLabel(h.data_label);
     if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
-    var SEND_MODE = {off: 'Off', drafts: 'To Outlook Drafts only', send: 'Only after you approve'};
+    var SEND_MODE = {drafts: 'To Outlook Drafts only', send: 'Only after you approve'};
     if (SEND_MODE[h.email_send_mode]) $('sendMode').textContent = SEND_MODE[h.email_send_mode];
   }
 }
@@ -1729,13 +1759,8 @@ function studySettings(body, d) {
 function helpCard(d) {
   if (d && d.same_as_reply === true) return null;  // "what can you do": the reply bubble already shows the list
   var sg = Array.isArray(d.suggestions) ? d.suggestions.filter(function (x) { return typeof x === 'string' && x; }) : [];
+  if (!sg.length) return null;  // plain help / greeting / refusal is already shown in the chat bubble above
   var c = card('Did you mean');
-  if (!sg.length) {
-    c.querySelector('h3').textContent = 'Help';
-    var m = d.message || 'Ask about deadlines, search, or plan my week.';
-    c.appendChild(m.indexOf('\n') >= 0 ? el('pre', 'plan', m) : el('div', 'muted', m));  // "what can you do" is a list
-    return c;
-  }
   var row = el('div', 'plan-btns');
   sg.forEach(function (t) { var b = btn(t); b.onclick = function () { ask(t); }; row.appendChild(b); });
   c.appendChild(row); return c;
@@ -1963,6 +1988,8 @@ var RENDER = {
   },
   render_plan_card: planCard,
   render_help_card: helpCard,
+  render_status_pill: function () { return null; },       // already shown in the chat bubble above
+  render_preferences_diff: function () { return null; },  // already shown in the chat bubble above
   render_signin_card: signinCard,
   render_settings_link: function (d) {  // "how do I ...?": a button that opens that Settings section
     var c = card('Settings \u2192 ' + (d.section || ''));
@@ -1990,21 +2017,38 @@ var RENDER = {
     return c;
   },
   render_t3_blocked_card: function (d) {
-    var r = region('danger', 'ban', 'Not possible', cap(d.attempted_action));
+    var titles = {
+      credential_login: 'Sign in yourself (T3)',
+      bank_payment_or_transfer: 'Payments are disabled (T3)',
+      portal_submission: 'Direct submission is disabled (T3)',
+      delete_external_data: 'External deletion is disabled (T3)'
+    };
+    var r = region('danger', 'ban', 'Not possible', titles[d.attempted_action] || cap(d.attempted_action));
     r.appendChild(el('div', 'detail', d.safe_t2_alternative));
     return r;
   },
   render_plan_progress: function (d) {
+    function cleanStepObs(txt) {
+      var s = String(txt || '').replace(/\bhash=[0-9a-f]+\s*/gi, '');
+      s = s.replace(/\burl=(https?:\/\/[^\/\s]+)\/[^\s]*/gi, 'url=$1/...');
+      s = s.replace(/\s+/g, ' ').trim();
+      return s.length > 220 ? s.slice(0, 217) + '...' : s;
+    }
     var steps = Array.isArray(d && d.steps) ? d.steps : [];
-    var parts = ['Plan progress'];
-    if (d && d.mode && d.mode !== 'live') parts.push(cap(String(d.mode).replace(/_/g, ' ')));
-    if (d && d.status) parts.push(cap(String(d.status).replace(/_/g, ' ')));
-    var c = card(parts.join(' · '));
+    var c = el('div', 'card');
+    var det = el('details', 'steps-details');
+    var hasGuide = d && Array.isArray(d.guide_steps) && d.guide_steps.length > 0;
+    det.open = Boolean(hasGuide || (d && d.status === 'waiting_approval'));
+    var sumLabel = steps.length
+      ? 'Details (' + steps.length + ' step' + (steps.length === 1 ? '' : 's') + ')'
+      : 'Plan progress';
+    if (d && d.mode && d.mode !== 'live') sumLabel = cap(String(d.mode).replace(/_/g, ' ')) + ' · ' + sumLabel;
+    det.appendChild(el('summary', '', sumLabel));
     if (!steps.length) {
-      c.appendChild(el('div', 'muted small', 'No tool steps ran.'));
+      det.appendChild(el('div', 'muted small', 'No tool steps ran.'));
     } else {
-      list(c, steps, function (s) {
-        var row = item('Step ' + (s.step || '') + ': ' + (s.tool || ''), '', s.observation || '');
+      list(det, steps, function (s) {
+        var row = item('Step ' + (s.step || '') + ': ' + (s.tool || ''), '', cleanStepObs(s.observation));
         var st = String(s.status || '');
         var cls = st === 'ok' ? 'ok'
           : (st === 'blocked' || st === 'error' || st === 'stopped_uncertain') ? 'danger'
@@ -2024,19 +2068,20 @@ var RENDER = {
         line.appendChild(document.createTextNode(' ' + String(ch.requirement || '') + (ch.step ? ' (step ' + ch.step + ')' : '')));
         evWrap.appendChild(line);
       });
-      c.appendChild(evWrap);
+      det.appendChild(evWrap);
     }
-    if (d && Array.isArray(d.guide_steps) && d.guide_steps.length) {
+    if (hasGuide) {
       var gWrap = el('div', 'small');
       gWrap.appendChild(el('div', 'muted', 'Your steps:'));
       d.guide_steps.forEach(function (g) {
         gWrap.appendChild(el('div', '', String(g.instruction || g.summary || '')));
       });
-      c.appendChild(gWrap);
+      det.appendChild(gWrap);
     }
     if (d && Array.isArray(d.sources) && d.sources.length) {
-      c.appendChild(el('div', 'muted small', 'Sources: ' + d.sources.join(', ')));
+      det.appendChild(el('div', 'muted small', 'Sources: ' + d.sources.join(', ')));
     }
+    c.appendChild(det);
     return c;
   },
   render_t2_approval_card: function (d) { return approvalCard(d); }
@@ -2063,34 +2108,104 @@ function leavesBox(pv) {  // "Leaves this device" / "Stays on this PC"; every va
 }
 function approvalCard(d) {
   var isMail = d.tier === 'T2S' && d.email && typeof d.email === 'object';
+  var isDraftMode = isMail && !(d.arguments && d.arguments.mode === 'send');
   var isForm = d.action_type === 'fill_form';
   var isLesson = d.action_type === 'save_lesson';  // "remember this?": a local lesson, shown only after a correction
   var diffLines = String(d.diff_summary || '').split('\n'), multi = !isMail && !isForm && !isLesson && diffLines.length > 1;
   var r = region('notice live', isForm ? 'file-text' : 'clock', isLesson ? 'Remember this?' : 'Needs your approval',
-                 isMail ? 'Send this email from Outlook' : isForm ? 'Fill in this form' : isLesson ? (d.title || d.diff_summary) : cap(multi ? diffLines[0] : (d.diff_summary || d.action_type)));
+                 isMail ? (isDraftMode ? 'Save email draft to Outlook' : 'Send this email from Outlook') : isForm ? 'Fill in this form' : isLesson ? (d.title || d.diff_summary) : cap(multi ? diffLines[0] : (d.diff_summary || d.action_type)));
   if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
   if (multi) r.appendChild(el('pre', 'plan', diffLines.slice(1).join('\n')));  // settings / site cards: old and new values
+  var mailInputs = null, mailDirty = false, saveEditsBtn = null, editStatus = null, previewWrap = el('div');
+  var primaryLabel = isMail ? (isDraftMode ? 'Save to Drafts' : 'Send email') : isLesson ? (d.approve_label || 'Yes, remember') : isForm ? 'Fill it in' : 'Approve';
+  function setOkLabel() {
+    clear(ok);
+    if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode(primaryLabel)); }
+    else ok.textContent = primaryLabel;
+  }
+  function updatePreview() {
+    clear(previewWrap);
+    if (d.preview && typeof d.preview === 'object') previewWrap.appendChild(leavesBox(d.preview));
+  }
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');
-    function addField(k, v) { fl.appendChild(el('dt', null, k)); fl.appendChild(el('dd', null, v)); }
     function addrs(v) { return Array.isArray(v) ? v.join(', ') : String(v || ''); }
-    addField('From', addrs(em.from)); addField('To', addrs(em.to));
-    if (em.cc && addrs(em.cc)) addField('Cc', addrs(em.cc));
-    addField('Subject', em.subject || '');
+    fl.appendChild(el('dt', null, 'From')); fl.appendChild(el('dd', null, addrs(em.from)));
+    var toInp = el('input', 'field'); toInp.type = 'text'; toInp.value = addrs(em.to); toInp.setAttribute('aria-label', 'To');
+    var ccInp = el('input', 'field'); ccInp.type = 'text'; ccInp.value = addrs(em.cc); ccInp.placeholder = 'Optional'; ccInp.setAttribute('aria-label', 'Cc');
+    var subjInp = el('input', 'field'); subjInp.type = 'text'; subjInp.value = em.subject || ''; subjInp.setAttribute('aria-label', 'Subject');
+    var bodyInp = el('textarea', 'field'); bodyInp.rows = 5; bodyInp.value = em.body || ''; bodyInp.setAttribute('aria-label', 'Body'); bodyInp.style.resize = 'vertical';
+    function addEdit(k, inp) { var dd = el('dd'); dd.appendChild(inp); fl.appendChild(el('dt', null, k)); fl.appendChild(dd); }
+    addEdit('To', toInp); addEdit('Cc', ccInp); addEdit('Subject', subjInp);
     r.appendChild(fl);
     (d.warnings || []).forEach(function (w) { r.appendChild(el('div', 'warnline', w)); });  // outbound guard notes
-    r.appendChild(el('div', 'draft', em.body || ''));
+    r.appendChild(bodyInp);
+    editStatus = el('div', 'pl-msg'); editStatus.setAttribute('role', 'status'); editStatus.setAttribute('aria-live', 'polite');
+    r.appendChild(editStatus);
+    mailInputs = {to: toInp, cc: ccInp, subject: subjInp, body: bodyInp};
   }
-  if (d.preview && typeof d.preview === 'object') r.appendChild(leavesBox(d.preview));
+  updatePreview();
+  r.appendChild(previewWrap);
   var det = [];
   if (d.arguments && d.arguments.bound_url) det.push('Exact link: ' + d.arguments.bound_url);
   if (d.expires_at) det.push('Expires ' + new Date(d.expires_at * 1000).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}));  // Unix seconds from the approval broker
   if (det.length) r.appendChild(el('div', 'detail num', det.join('. ') + '.'));
   var row = el('div', 'btns'), ok = el('button', 'btn primary'), no = el('button', 'btn', isLesson ? (d.cancel_label || 'Just this once') : 'Cancel');
   ok.type = no.type = 'button';
-  if (isMail) { ok.appendChild(icon('send')); ok.appendChild(document.createTextNode('Send email')); } else ok.textContent = isLesson ? (d.approve_label || 'Yes, remember') : isForm ? 'Fill it in' : 'Approve';
+  setOkLabel();
+  if (isMail) {
+    saveEditsBtn = el('button', 'btn', 'Save edits');
+    saveEditsBtn.type = 'button';
+    saveEditsBtn.hidden = true;
+    row.appendChild(saveEditsBtn);
+  }
   row.appendChild(ok); row.appendChild(no); r.appendChild(row);
   var warn = null;
+
+  function restageEdits() {
+    if (!mailInputs) return Promise.resolve(true);
+    saveEditsBtn.disabled = ok.disabled = no.disabled = true;
+    editStatus.textContent = 'Saving edits...';
+    return fetch('/api/approvals/restage-email', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        token_id: d.token_id,
+        to: mailInputs.to.value,
+        cc: mailInputs.cc.value,
+        subject: mailInputs.subject.value,
+        body: mailInputs.body.value
+      })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (b) { return {status: res.status, body: b}; });
+    }).then(function (res) {
+      saveEditsBtn.disabled = ok.disabled = no.disabled = false;
+      if (res.status !== 200 || !res.body || !res.body.card) {
+        editStatus.textContent = (res.body && res.body.detail) || 'Could not save edits.';
+        return false;
+      }
+      var nc = res.body.card;
+      d.token_id = nc.token_id; d.signature = nc.signature; d.arguments = nc.arguments;
+      d.email = nc.email; d.preview = nc.preview; d.warnings = nc.warnings; d.expires_at = nc.expires_at;
+      mailDirty = false; saveEditsBtn.hidden = true;
+      updatePreview();
+      editStatus.textContent = 'Draft updated — click ' + primaryLabel + ' to confirm.';
+      return true;
+    }).catch(function (e) {
+      saveEditsBtn.disabled = ok.disabled = no.disabled = false;
+      editStatus.textContent = 'Could not save edits: ' + e.message;
+      return false;
+    });
+  }
+  if (mailInputs) {
+    Object.keys(mailInputs).forEach(function (k) {
+      mailInputs[k].addEventListener('input', function () {
+        mailDirty = true;
+        saveEditsBtn.hidden = false;
+        editStatus.textContent = 'Edited — click Save edits to update the signed draft.';
+      });
+    });
+    saveEditsBtn.onclick = function () { restageEdits(); };
+  }
 
   function resolve(text, cls, extra) {
     var wrap = el('div', 'resolved seq'), tag = el('span', 'tag ' + cls, text);
@@ -2100,6 +2215,7 @@ function approvalCard(d) {
     updateWarm(); log.scrollTop = log.scrollHeight;
   }
   function confirm(ack) {
+    if (mailDirty) { restageEdits(); return; }
     ok.disabled = no.disabled = true; if (warn) warn.remove();
     S.chatBusy = true; updateEnergy();
     fetch('/api/approvals/confirm', {
@@ -2171,15 +2287,26 @@ function handle(ev, st) {
     case 'TEXT_MESSAGE_START': st.text[ev.messageId] = add(el('div', 'msg-bot seq', '')); st.text[ev.messageId]._raw = ''; break;
     case 'TEXT_MESSAGE_CONTENT':
       var tn = st.text[ev.messageId]; if (!tn) break;
-      tn._raw += ev.delta; rich(tn, tn._raw); log.scrollTop = log.scrollHeight; break;
-    case 'TOOL_CALL_START': st.tools[ev.toolCallId] = {name: ev.toolCallName, args: ''}; break;
+      tn._raw += ev.delta; st.lastReply = tn._raw; rich(tn, tn._raw); log.scrollTop = log.scrollHeight; break;
+    case 'TOOL_CALL_START': st.tools[ev.toolCallId] = {name: ev.toolCallName, args: '', parentId: ev.parentMessageId}; break;
     case 'TOOL_CALL_ARGS': if (st.tools[ev.toolCallId]) st.tools[ev.toolCallId].args += ev.delta; break;
     case 'TOOL_CALL_END':
       var t = st.tools[ev.toolCallId]; if (!t) break;
       var data = {}; try { data = JSON.parse(t.args || '{}'); } catch (e) { data = {raw: t.args}; }
       var node = (RENDER[t.name] || function (dd) { return genericCard(t.name, dd); })(data);
-      if (node) add(node);
+      if (node) {
+        if ((t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card') && t.parentId && st.text[t.parentId]) {
+          st.text[t.parentId].remove();  // avoid showing the same card message twice
+        }
+        add(node);
+      }
       updateWarm();
+      break;
+    case 'RUN_FINISHED':
+      if (st && st.lastReply) {
+        S.chatHistory.push({id: 'a_' + Math.random().toString(36).slice(2, 10), role: 'assistant', content: String(st.lastReply).slice(0, 500)});
+        if (S.chatHistory.length > 6) S.chatHistory = S.chatHistory.slice(-6);
+      }
       break;
     case 'RUN_ERROR': add(el('div', 'msg-err', 'Error: ' + (ev.message || 'unknown'))); break;
   }
@@ -2243,10 +2370,12 @@ function ask(text) {
   liveWrap.appendChild(liveSteps);
   liveWrap.appendChild(stopBtn);
   var liveShown = false;
+  S.chatHistory.push({id: 'u_' + runId, role: 'user', content: text.slice(0, 500)});
+  if (S.chatHistory.length > 6) S.chatHistory = S.chatHistory.slice(-6);
   fetch('/api/ag-ui', {
     method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
     body: JSON.stringify({threadId: threadId, runId: runId, state: {}, tools: [], context: [], forwardedProps: {},
-                          messages: [{id: 'u_' + runId, role: 'user', content: text}]})
+                          messages: S.chatHistory.slice(-6)})
   }).then(function (r) {
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
     var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}, liveSteps: liveSteps}, first = true;
@@ -2818,8 +2947,96 @@ function loadMailWarnings(host) {
   refresh();
 }
 
+function loadVaultLock(host) {
+  var s = sec(host, 'Data isolation & PIN lock'), body = el('div'); s.appendChild(body);
+  function draw(d) {
+    clear(body);
+    var enabled = !!d.passphrase_enabled;
+    var scopeLabel = d.scope === 'full' ? 'Full app' : 'Vault only (Home & Chat stay open)';
+    var headTag = el('span', 'tag ' + (enabled ? 'ok' : 'quiet'), enabled ? (d.locked ? 'Locked' : 'Unlocked (RAM key)') : 'Device-bound');
+    var sh = s.querySelector('.sec-head'); var oldTag = sh.querySelector('.tag'); if (oldTag) oldTag.remove(); sh.appendChild(headTag);
+    kvl({
+      'PIN lock': enabled ? 'Enabled (key kept in RAM only, never on disk)' : 'Off (Windows/macOS device-bound key)',
+      'Lock scope': enabled ? scopeLabel : 'Not set',
+      'Campus database': d.campus_db_encrypted ? 'AES-256 encrypted (SQLCipher)' : 'Plain SQLite (opens without PIN)',
+      'Finance vault': d.finance_db_encrypted ? 'AES-256 encrypted (SQLCipher)' : 'Not created yet',
+      'Auto-lock': enabled ? (d.auto_lock_minutes > 0 ? d.auto_lock_minutes + ' min idle' : 'Manual only (0)') : 'Off',
+      'Drop-folder shredding': d.shred_drop === false ? 'Off' : 'On (raw statements shredded after import)',
+      'Folder permissions': d.acl_hardened ? 'Restricted to your user account' : 'Standard user folder'
+    }, body);
+    var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+    if (!enabled) {
+      body.appendChild(el('p', 'muted small', 'Lock only the sensitive Vault (finance, HKID, saved secrets) with a 4–6 digit PIN. Home, Schedule, Ask, and deadlines stay open without a PIN. If you forget the PIN, encrypted Vault data cannot be recovered.'));
+      var f = el('form'); f.autocomplete = 'off'; f.style.display = 'grid'; f.style.gap = '8px'; f.style.marginTop = '10px';
+      var p1 = el('input', 'field'); p1.type = 'password'; p1.inputMode = 'numeric'; p1.placeholder = '4–6 digit PIN (or longer passphrase)'; p1.setAttribute('aria-label', 'New PIN'); p1.autocomplete = 'new-password';
+      var p2 = el('input', 'field'); p2.type = 'password'; p2.inputMode = 'numeric'; p2.placeholder = 'Confirm PIN'; p2.setAttribute('aria-label', 'Confirm PIN'); p2.autocomplete = 'new-password';
+      var mins = el('input', 'field'); mins.type = 'number'; mins.min = '0'; mins.max = '1440'; mins.value = String(d.auto_lock_minutes !== undefined ? d.auto_lock_minutes : 0); mins.setAttribute('aria-label', 'Auto-lock minutes (0 for manual)');
+      var row = el('div', 'pd-btns'), go = btn('Lock Vault with PIN', 'primary'); go.type = 'submit';
+      row.appendChild(go); f.appendChild(p1); f.appendChild(p2); f.appendChild(el('div', 'muted small', 'Idle auto-lock minutes (0 = manual lock only):')); f.appendChild(mins); f.appendChild(row); body.appendChild(f); body.appendChild(msg);
+      f.onsubmit = function (ev) {
+        ev.preventDefault();
+        if (p1.value.length < 4) { msg.textContent = 'PIN or passphrase must be at least 4 characters.'; return; }
+        if (p1.value !== p2.value) { msg.textContent = 'PINs do not match.'; return; }
+        go.disabled = true; msg.textContent = 'Encrypting Vault...';
+        sendJSON('POST', '/api/vault/lock/setup', {passphrase: p1.value, auto_lock_minutes: parseInt(mins.value || '0', 10), scope: 'vault'}).then(function (r) {
+          p1.value = ''; p2.value = ''; go.disabled = false;
+          if (!r.httpOk) { msg.textContent = r.message || 'Could not enable PIN lock.'; return; }
+          lockScope = r.scope || 'vault'; updateLockBtn(r); draw(r);
+        }).catch(function () { go.disabled = false; msg.textContent = 'Could not enable PIN lock.'; });
+      };
+    } else {
+      var btns = el('div', 'pd-btns'); btns.style.marginTop = '10px';
+      var lockNow = btn('Lock now', 'primary');
+      lockNow.onclick = function () {
+        lockNow.disabled = true;
+        sendJSON('POST', '/api/vault/lock', {}).then(function (r) { lockNow.disabled = false; lockScope = r.scope || lockScope; updateLockBtn(r); if (r.locked && onVaultLocked) onVaultLocked(); });
+      };
+      btns.appendChild(lockNow); body.appendChild(btns);
+      var chg = moreBlock(body, 'Change PIN', 'Hide PIN form');
+      var cf = el('form'); cf.autocomplete = 'off'; cf.style.display = 'grid'; cf.style.gap = '8px';
+      var oldp = el('input', 'field'); oldp.type = 'password'; oldp.inputMode = 'numeric'; oldp.placeholder = 'Current PIN'; oldp.setAttribute('aria-label', 'Current PIN');
+      var newp = el('input', 'field'); newp.type = 'password'; newp.inputMode = 'numeric'; newp.placeholder = 'New 4–6 digit PIN (or passphrase)'; newp.setAttribute('aria-label', 'New PIN');
+      var cm = el('input', 'field'); cm.type = 'number'; cm.min = '0'; cm.max = '1440'; cm.value = String(d.auto_lock_minutes !== undefined ? d.auto_lock_minutes : 0); cm.setAttribute('aria-label', 'Auto-lock minutes');
+      var cgo = btn('Update PIN', 'primary'); cgo.type = 'submit';
+      cf.appendChild(oldp); cf.appendChild(newp); cf.appendChild(el('div', 'muted small', 'Idle auto-lock minutes (0 = manual lock only):')); cf.appendChild(cm); cf.appendChild(cgo); chg.appendChild(cf);
+      cf.onsubmit = function (ev) {
+        ev.preventDefault();
+        if (newp.value.length < 4) { msg.textContent = 'New PIN must be at least 4 characters.'; return; }
+        cgo.disabled = true; msg.textContent = 'Re-keying Vault...';
+        sendJSON('POST', '/api/vault/lock/change', {old_passphrase: oldp.value, new_passphrase: newp.value, auto_lock_minutes: parseInt(cm.value || '0', 10)}).then(function (r) {
+          oldp.value = ''; newp.value = ''; cgo.disabled = false;
+          if (!r.httpOk) { msg.textContent = r.message || 'Could not update PIN.'; return; }
+          msg.textContent = 'PIN updated.'; draw(r);
+        });
+      };
+      var dis = moreBlock(body, 'Disable PIN lock', 'Hide disable form');
+      dis.appendChild(el('p', 'muted small', 'This reverts your Vault to device-bound storage (readable by other programs running as your OS user).'));
+      var df = el('form'); df.autocomplete = 'off'; df.style.display = 'grid'; df.style.gap = '8px';
+      var dp = el('input', 'field'); dp.type = 'password'; dp.inputMode = 'numeric'; dp.placeholder = 'Current PIN to disable'; dp.setAttribute('aria-label', 'Current PIN to disable');
+      var dgo = btn('Disable PIN lock'); dgo.type = 'submit';
+      df.appendChild(dp); df.appendChild(dgo); dis.appendChild(df);
+      df.onsubmit = function (ev) {
+        ev.preventDefault(); dgo.disabled = true; msg.textContent = 'Disabling PIN lock...';
+        sendJSON('POST', '/api/vault/lock/disable', {passphrase: dp.value}).then(function (r) {
+          dp.value = ''; dgo.disabled = false;
+          if (!r.httpOk) { msg.textContent = r.message || 'Could not disable PIN lock.'; return; }
+          lockScope = r.scope || 'vault'; updateLockBtn(r); draw(r);
+        });
+      };
+      body.appendChild(msg);
+    }
+  }
+  getJSON('/api/vault/lock').then(function (d) {
+    lockScope = d.scope || 'vault';
+    updateLockBtn(d);
+    if (d.locked && onVaultLocked) { onVaultLocked(); return; }
+    draw(d);
+  }).catch(function (e) { loadError(body, e); });
+}
+
 function loadVault() {
   var host = $('p-vault'); clear(host);
+  loadVaultLock(host);
   var fin = sec(host, 'Finance', 'Read-only, aggregates only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
   getJSON('/api/finance').then(function (d) {
     if (d.label) finBody.appendChild(el('div', 'muted small', d.label));
@@ -2867,6 +3084,7 @@ function loadVault() {
 
   var dev = sec(host, 'Dev', null), dBody = el('div'); dev.appendChild(dBody);
   getJSON('/api/dev').then(function (d) {
+    if (d.configured === false) { empty(dBody, 'No developer repository configured.'); return; }
     kvl({Repo: d.repo_name, Branch: d.branch, 'Changed files': d.dirty_files, 'Last failed tests': d.last_failed_tests, 'To-do lines': d.todo_count, Error: d.error}, dBody);
     if (d.commits && d.commits.length) { var g = el('div'); g.style.height = '10px'; dBody.appendChild(g); table([['Commit', 'hash'], ['Subject', 'subject'], ['Date', 'date']], d.commits, dBody); }
   }).catch(function (e) { loadError(dBody, e); });
@@ -2922,6 +3140,7 @@ function loadPersonalDetails(host) {
 function sendJSON(method, path, body) {
   return fetch(path, {method: method, headers: {'Content-Type': 'application/json', 'X-Secretary-Request': '1'}, body: JSON.stringify(body || {})})
     .then(function (r) {
+      if (r.status === 423 && onVaultLocked) onVaultLocked();
       return r.json().catch(function () { return {}; }).then(function (b) {
         b.httpOk = r.ok;
         if (!r.ok) b.message = typeof b.detail === 'string' ? b.detail : (b.message || ('Not accepted (HTTP ' + r.status + ')'));
@@ -3156,7 +3375,7 @@ function settingsNav(host) {
     var name = h.textContent, home = 'More';
     GROUPS.forEach(function (g) { if (g[1].indexOf(name) >= 0) home = g[0]; });
     var b = el('button', null, name); b.type = 'button';
-    b.onclick = function () { sx.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = sx.querySelector('button, input, select, a[href]'); if (f) f.focus({preventScroll: true}); };
+    b.onclick = function () { scrollToSettingsSection(sx, true); var f = sx.querySelector('button, input, select, a[href]'); if (f) f.focus({preventScroll: true}); };
     group(home).appendChild(b);
   });
   order.forEach(function (n) { if (groups[n].children.length > 1) nav.appendChild(groups[n]); });
@@ -3164,23 +3383,84 @@ function settingsNav(host) {
   var oldTop = host.querySelector('.sec-top'); if (oldTop) oldTop.remove();
   var top = el('button', 'sec-top', 'Sections'); top.type = 'button'; top.hidden = true;
   top.setAttribute('aria-label', 'Back to the list of Settings sections');
-  top.onclick = function () { nav.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = nav.querySelector('button'); if (f) f.focus({preventScroll: true}); };
+  top.onclick = function () { scrollToSettingsSection(nav, true); var f = nav.querySelector('button'); if (f) f.focus({preventScroll: true}); };
   host.appendChild(top);
   if ('IntersectionObserver' in window) {
     new IntersectionObserver(function (es) { es.forEach(function (e) { top.hidden = e.isIntersecting; }); }).observe(nav);
   }
 }
 
-function openSettingsSection(title) {  // jump to one Settings section by its heading (sections load async)
-  location.hash = '#settings'; route();
-  var tries = 0;
-  (function look() {
-    var host = $('p-settings'), hit = null;
-    if (host) Array.prototype.forEach.call(host.querySelectorAll('.sec h2'), function (h) { if (!hit && h.textContent === title) hit = h.parentNode.parentNode; });
-    if (!hit && tries === 2 && !settingsAdvancedOpen) openAdvancedSettings();  // not among the basics: it lives under Advanced
-    if (hit) { hit.scrollIntoView({behavior: 'smooth', block: 'start'}); var f = hit.querySelector('button, input, select'); if (f) f.focus({preventScroll: true}); return; }
-    if (++tries < 20) setTimeout(look, 150);
-  })();
+function scrollToSettingsSection(secEl, smooth) {
+  var sc = document.querySelector('#v-settings .page-in');
+  if (!sc || !secEl) return;
+  var y = sc.scrollTop + secEl.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
+  sc.scrollTo({top: Math.max(0, y), behavior: smooth ? 'smooth' : 'auto'});
+}
+
+function findSettingsSection(title) {
+  var host = $('p-settings'), want = String(title || '').trim().toLowerCase(), hit = null;
+  if (!host || !want) return null;
+  Array.prototype.forEach.call(host.querySelectorAll('.sec h2'), function (h) {
+    if (!hit && String(h.textContent || '').trim().toLowerCase() === want) hit = h.parentNode.parentNode;
+  });
+  return hit;
+}
+
+function jumpToPendingSettingsSection() {
+  var title = S.pendingSettingsSection;
+  if (!title) return;
+  S.pendingSettingsSection = null;
+  var token = S.settingsJumpToken || 0;
+  var sc = document.querySelector('#v-settings .page-in'), host = $('p-settings');
+  var hit = findSettingsSection(title);
+  if (!hit && !settingsAdvancedOpen) {
+    openAdvancedSettings();
+    hit = findSettingsSection(title);
+  }
+  if (!hit || !sc || !host) return;
+  scrollToSettingsSection(hit, false);
+  var cancelled = false, ro = null, quietTimer = null, stopTimer = null;
+  function done() {
+    if (ro) { ro.disconnect(); ro = null; }
+    clearTimeout(quietTimer); clearTimeout(stopTimer);
+    sc.removeEventListener('wheel', cancel);
+    sc.removeEventListener('touchstart', cancel);
+    sc.removeEventListener('pointerdown', cancel);
+  }
+  function cancel() { cancelled = true; done(); }
+  function settle() {
+    done();
+    if (!cancelled && (S.settingsJumpToken || 0) === token) {
+      scrollToSettingsSection(hit, false);
+      var f = hit.querySelector('button, input, select, a[href]') || hit.querySelector('h2');
+      if (f && f.focus) f.focus({preventScroll: true});
+    }
+  }
+  sc.addEventListener('wheel', cancel, {once: true, passive: true});
+  sc.addEventListener('touchstart', cancel, {once: true, passive: true});
+  sc.addEventListener('pointerdown', cancel, {once: true, passive: true});
+  if ('ResizeObserver' in window) {
+    ro = new ResizeObserver(function () {
+      if (cancelled || (S.settingsJumpToken || 0) !== token) { done(); return; }
+      scrollToSettingsSection(hit, false);
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(settle, 400);
+    });
+    ro.observe(host);
+  }
+  quietTimer = setTimeout(settle, 400);
+  stopTimer = setTimeout(settle, 1500);
+}
+
+function openSettingsSection(title) {  // jump to one Settings section by its heading (survives async height shifts)
+  S.pendingSettingsSection = title || '';
+  S.settingsJumpToken = (S.settingsJumpToken || 0) + 1;
+  if (S.view !== 'settings') {
+    if (location.hash !== '#settings') location.hash = '#settings';  // hashchange invokes route() once
+    else route();
+  } else {
+    jumpToPendingSettingsSection();
+  }
 }
 
 function settingValues() { return getJSON('/api/setting-values').then(function (d) { return d.settings || {}; }); }
@@ -3237,7 +3517,7 @@ function loadModelServer(host) {
       sv.onclick = function () { var val = f.input.value.trim(); openAsk('set ' + phrase + ' to ' + (val || 'off')); };
       var b = el('div', 'pd-btns'); b.appendChild(sv); f.row.appendChild(b);
     }
-    one('llama_server_bin', 'Model server program', 'C:\\AI\\llama.cpp\\b13098\\llama-server.exe', 'model server program');
+    one('llama_server_bin', 'Model server program', 'C:\\AI\\llama.cpp\\b13435\\llama-server.exe', 'model server program');
     one('llm_model_file', 'Model file', 'C:\\AI\\models\\Nanbeige4.3-3B-Q4_K_M.gguf', 'model file');
     one('llm_lora_files', 'Expert files, in order', 'deadline-lora.gguf, triage-lora.gguf (full paths)', 'expert files');
     files.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
@@ -3254,7 +3534,12 @@ function loadModelServer(host) {
         r.appendChild(el('span', 'tag ' + (d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.up ? 'Running' : d.loading ? 'Starting' : 'Off'));
         vline.appendChild(r);
         vstart.disabled = !!d.up || !d.can_start; vstop.disabled = !d.started_here;
-        if (!d.up && !d.can_start) vline.appendChild(el('div', 'warnline', 'To start it here, set ' + d.missing.join(', ') + ' below.'));
+        if (!d.up && !d.can_start) {
+          var hmsg = !d.has_engine
+            ? 'Not installed yet. Set up the main AI engine (llama-server) first, then press "Download the helper" below (or fill in the vision model paths).'
+            : 'Not installed yet. Press "Download the helper" below (or fill in the vision model and projector .gguf paths) to enable Start helper.';
+          vline.appendChild(el('div', 'muted small', hmsg));
+        }
         if (d.loading || (d.started_here && !d.up)) { clearTimeout(vtimer); vtimer = setTimeout(vrender, 3000); }
       }).catch(function (e) { clear(vline); loadError(vline, e); });
     }
@@ -3454,11 +3739,11 @@ function loadMailAccount(host) {
 function loadSendingAndNotes(host) {
   var s = sec(host, 'Email sending and notes folder'), body = el('div'); s.appendChild(body);
   settingValues().then(function (v) {
-    var mode = (v.email_send_mode || {}).raw || 'off';
-    var r = el('div', 'crow'); r.appendChild(el('span', null, 'Email sending: ' + mode + (mode === 'off' ? ' (approved replies are only shown to copy)' : mode === 'drafts' ? ' (approved replies are saved as Outlook drafts)' : ' (approved replies are sent from Outlook)')));
+    var mode = (v.email_send_mode || {}).raw === 'send' ? 'send' : 'drafts';
+    var r = el('div', 'crow'); r.appendChild(el('span', null, 'Email sending: ' + mode + (mode === 'drafts' ? ' (approved replies are saved as Outlook drafts)' : ' (approved replies are sent from Outlook)')));
     var seg = el('div', 'pd-btns');
-    [['off', 'Off'], ['drafts', 'Save drafts'], ['send', 'Send']].forEach(function (m) {
-      var b = btn(m[1], m[0] === 'drafts' && mode === 'off' ? 'primary' : null); b.disabled = m[0] === mode;
+    [['drafts', 'Save drafts'], ['send', 'Send']].forEach(function (m) {
+      var b = btn(m[1], m[0] === 'drafts' ? 'primary' : null); b.disabled = m[0] === mode;
       b.onclick = function () { openAsk('set email sending to ' + m[0]); }; seg.appendChild(b);
     });
     r.appendChild(seg); body.appendChild(r);
@@ -4252,6 +4537,10 @@ function loadAiHelper(host) {
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   btns.appendChild(go); btns.appendChild(off); body.appendChild(note); body.appendChild(btns); body.appendChild(status);
   var timer = null, setup = el('div'); body.appendChild(setup);
+  var speed = el('div'); speed.hidden = true; body.appendChild(speed);  // offered only when the AI is set up without its speed-up file
+  aiSetupBox(speed, {what: 'speed', label: 'Make the AI faster', intro: 'Optional. A small extra file that lets the AI write faster. The answers stay the same.',
+    doneText: 'The speed-up file is on this PC. It is used the next time the AI starts.',
+    onChange: function (x) { if (!x.installed) getJSON('/api/ai-setup').then(function (m) { speed.hidden = !m.installed || !x.supported; }).catch(function () {}); }});
   function render() {
     getJSON('/api/model-server').then(function (d) {
       var on = d.up && !d.crashed;
@@ -4353,6 +4642,7 @@ function loadSettings() {
   advBtn.onclick = function () { showAdv(!settingsAdvancedOpen); if (settingsAdvancedOpen) advBtn.scrollIntoView({behavior: 'smooth', block: 'start'}); };
   openAdvancedSettings = function () { showAdv(true); };
   showAdv(settingsAdvancedOpen);
+  if (S.pendingSettingsSection) jumpToPendingSettingsSection();
 }
 
 function loadAdvancedSettings(host) {
@@ -4409,8 +4699,14 @@ function aiSetupBox(host, opts) {
       if (!last || !d.running || now - last.t > 15000) last = {b: d.done_bytes, t: now};
       bar.hidden = !d.running && !d.can_resume; fill.style.width = pct + '%'; bar.setAttribute('aria-valuenow', String(pct));
       go.hidden = d.running || d.installed || !d.supported || d.busy; go.disabled = false; hold.hidden = !d.running || d.phase === 'starting'; hold.disabled = false;
-      go.textContent = d.can_resume ? 'Continue' : (opts.label || 'Set up the AI');
+      var externalUp = !d.installed && !d.running && !d.can_resume && d.server_up && what === 'main';
+      go.className = externalUp ? 'btn' : 'btn primary';
+      go.textContent = d.can_resume ? 'Continue' : externalUp ? ('Download managed copy (' + gb(d.total_bytes) + ')') : (opts.label || 'Set up the AI');
       if (d.installed) { text.textContent = opts.doneText || 'The AI is set up. It loads by itself when you chat or when mail waits.'; small.textContent = ''; }
+      else if (externalUp) {
+        text.textContent = 'An AI model is already running on this PC, so you can skip this step and use it right away.';
+        small.textContent = 'Want this app to manage its own copy instead? You can download ' + gb(d.total_bytes) + ' below.';
+      }
       else if (!d.supported) { text.textContent = 'The one-button setup works on Windows and on Macs with an Apple chip.'; small.textContent = ''; }
       else if (d.running) {
         text.textContent = d.phase === 'checking' ? 'Checking ' + d.now + '...' : d.phase === 'unpacking' ? 'Unpacking ' + d.now + '...'
@@ -4554,7 +4850,7 @@ var Guide = (function () {
     msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
     btns.appendChild(go); host.appendChild(btns); host.appendChild(msg); host.appendChild(out);
     getJSON('/api/first-start').then(function (d) { if (!d.connected) { intro.textContent = 'Nothing is connected yet, so there is nothing to check. Go back one step, or do this later.'; go.hidden = true; } }).catch(function () {});
-    getJSON('/api/ai-setup').then(function (d) { if (!d.installed) para(host, 'The AI is not ready yet. I can collect your messages now and read them once it is.', 'muted small'); }).catch(function () {});
+    getJSON('/api/ai-setup').then(function (d) { if (!d.installed && !d.server_up) para(host, 'The AI is not ready yet. I can collect your messages now and read them once it is.', 'muted small'); }).catch(function () {});
     function poll() {
       if (!out.isConnected) return;
       getJSON('/api/collect').then(function (d) {
@@ -4583,8 +4879,70 @@ var Guide = (function () {
   }
   return {open: open};
 })();
+/* ---------------------------------------------------------------- vault PIN lock UI & boot */
+var appBooted = false;
+var lockScope = 'vault';
+function updateLockBtn(st) {
+  var b = $('lock-btn'); if (!b) return;
+  b.hidden = !(st && st.passphrase_enabled && !st.locked);
+}
+function showLockScreen() {
+  var ov = $('lock-screen'), pass = $('lock-pass'), msg = $('lock-msg'), cancel = $('lock-cancel'), desc = $('lock-desc');
+  if (!ov) return;
+  ov.hidden = false; msg.textContent = ''; updateLockBtn({passphrase_enabled: true, locked: true});
+  if (cancel) cancel.hidden = (lockScope === 'full');
+  if (desc) desc.textContent = (lockScope === 'full')
+    ? 'Your databases and saved secrets are encrypted on disk with AES-256. Enter your PIN or passphrase to unlock.'
+    : 'Enter your PIN to unlock Finance, Personal details, and saved secrets. Home and Chat stay open.';
+  setTimeout(function () { if (pass) pass.focus(); }, 30);
+}
+function hideLockScreen() {
+  var ov = $('lock-screen'), pass = $('lock-pass'), msg = $('lock-msg');
+  if (ov) ov.hidden = true;
+  if (pass) pass.value = '';
+  if (msg) msg.textContent = '';
+}
+function bootUnlocked() {
+  if (appBooted) { route(); return; }
+  appBooted = true;
+  getJSON('/api/first-start').then(function (d) { if (d.show) Guide.open(0); }).catch(function () {});
+  route(); placeLenses();
+  layoutStrip();
+  startTelemetry();
+  startGraphFeed();
+}
+onVaultLocked = showLockScreen;
+if ($('lock-cancel')) {
+  $('lock-cancel').onclick = function () {
+    hideLockScreen();
+    if (location.hash === '#vault') location.hash = '#home';
+  };
+}
+if ($('lock-btn')) {
+  $('lock-btn').onclick = function () {
+    sendJSON('POST', '/api/vault/lock', {}).then(function (r) {
+      lockScope = r.scope || lockScope; updateLockBtn(r);
+      if (r.locked && (lockScope === 'full' || location.hash === '#vault')) showLockScreen();
+    });
+  };
+}
+if ($('lock-form')) {
+  $('lock-form').onsubmit = function (ev) {
+    ev.preventDefault();
+    var pass = $('lock-pass'), sub = $('lock-submit'), msg = $('lock-msg');
+    if (!pass.value) { msg.textContent = 'Enter your PIN.'; return; }
+    sub.disabled = true; msg.textContent = 'Unlocking...';
+    sendJSON('POST', '/api/vault/unlock', {passphrase: pass.value}).then(function (r) {
+      sub.disabled = false; pass.value = '';
+      if (!r.httpOk) { msg.textContent = r.message || 'Incorrect PIN.'; pass.focus(); return; }
+      lockScope = r.scope || lockScope; hideLockScreen(); updateLockBtn(r);
+      if (!appBooted) bootUnlocked();
+      else if (location.hash === '#vault') loadVault();
+    }).catch(function () { sub.disabled = false; msg.textContent = 'Could not reach the local server.'; });
+  };
+}
+
 $('home-setup').onclick = function () { Guide.open(0); };
-getJSON('/api/first-start').then(function (d) { if (d.show) Guide.open(0); }).catch(function () {});
 
 /* ---------------------------------------------------------------- transports: WebSocket first, polling fallback */
 function wsUrl(path) { return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path; }
@@ -4625,15 +4983,14 @@ themeMQ.addEventListener('change', function () {
   Water.setTheme(theme); Graph.setTheme();
 });
 getJSON('/health').then(function (h) { setDataLabel(h.data_label); }).catch(function () {});
-(function () {
-  function begin() { route(); placeLenses(); }
-  begin();
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placeLenses(); layoutStrip(); Water.redraw(); });
-  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', function () { placeLenses(); layoutStrip(); });
-})();
-layoutStrip();
-startTelemetry();
-startGraphFeed();
+getJSON('/api/vault/lock').then(function (st) {
+  lockScope = (st && st.scope) || 'vault';
+  updateLockBtn(st);
+  if (st && st.locked && lockScope === 'full') { showLockScreen(); return; }
+  bootUnlocked();
+}).catch(function () { bootUnlocked(); });
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placeLenses(); layoutStrip(); Water.redraw(); });
+if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', function () { placeLenses(); layoutStrip(); });
 })();
 </script>
 </body>

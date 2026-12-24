@@ -38,4 +38,5 @@ def test_settings_shows_basics_and_hides_the_rest_behind_advanced():
         assert fn in adv, fn
     assert "Show advanced settings" in basic and "aria-expanded" in basic
     # a jump to an advanced section opens Advanced first
-    assert "openAdvancedSettings();" in _js(html, "function openSettingsSection(title)", "\n}\n")
+    assert "openAdvancedSettings();" in _js(html, "function jumpToPendingSettingsSection()", "\n}\n")
+    assert "jumpToPendingSettingsSection();" in _js(html, "function openSettingsSection(title)", "\n}\n")

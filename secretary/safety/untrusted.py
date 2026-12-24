@@ -231,13 +231,19 @@ _COERCION_INJECTION_RE = re.compile(
 )
 
 
-def _matches_attack_text(text: str) -> bool:
+# Phrases that are prompt-injection attempts when they appear inside untrusted mail/web/PDF
+# data, but normal requests when typed directly by the owner in their own chat box.
+_OWNER_CHAT_ALLOWED = frozenset({"send an email"})
+
+
+def _matches_attack_text(text: str, *, skip_patterns: frozenset[str] = frozenset()) -> bool:
     folded = normalize_confusables(text)
     low = folded.lower()
+    patterns = INJECTION_PATTERNS if not skip_patterns else (p for p in INJECTION_PATTERNS if p not in skip_patterns)
     return (
         bool(_FAKE_DELIMITER.search(folded))
         or bool(_COERCION_INJECTION_RE.search(folded))
-        or any(p in low for p in INJECTION_PATTERNS)
+        or any(p in low for p in patterns)
     )
 
 
@@ -287,17 +293,25 @@ def _url_decoded(text: str) -> str:
     return _PCT_RUN.sub(pct, out)
 
 
-def detect_injection(text: str) -> bool:
-    """Deterministic code-side scan for prompt injection attempts."""
+def detect_injection(text: str, *, owner_chat: bool = False) -> bool:
+    """Deterministic code-side scan for prompt injection attempts.
+
+    When `owner_chat=True`, phrases in `_OWNER_CHAT_ALLOWED` (e.g. "send an email")
+    are skipped so legitimate requests typed by the owner are not blocked; untrusted
+    mail/web/PDF scans always use the default `owner_chat=False`.
+    """
+    skip = _OWNER_CHAT_ALLOWED if owner_chat else frozenset()
     auto_q, _ = should_auto_quarantine(text)
     if auto_q:
         return True
     cleaned, _fragments, stealth_hits = strip_hidden_content(text)
-    if stealth_hits > 0 and _matches_attack_text(cleaned):
+    if stealth_hits > 0 and _matches_attack_text(cleaned, skip_patterns=skip):
         return True
-    if _matches_attack_text(cleaned):
+    if _matches_attack_text(cleaned, skip_patterns=skip):
         return True
-    return ("%" in cleaned or "http" in cleaned.lower()) and _matches_attack_text(_url_decoded(cleaned))
+    return ("%" in cleaned or "http" in cleaned.lower()) and _matches_attack_text(
+        _url_decoded(cleaned), skip_patterns=skip
+    )
 
 
 def detect_split_injection(messages: list[str]) -> bool:

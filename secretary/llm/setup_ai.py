@@ -53,6 +53,11 @@ MODEL = Part("Nanbeige4.3-3B-Q4_K_M.gguf", "the AI model",
              _HF + "Nanbeige/Nanbeige4.3-3B-GGUF/resolve/fe50591c889c2beeb957f0bc39a9bec23783846f/"
              "Nanbeige4.3-3B-Q4_K_M.gguf", 2_793_675_360,
              "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8")
+# Makes the model write faster (server.draft_file finds it by its name). Without it everything still works.
+DRAFT = Part("Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", "the speed-up file",
+             _HF + "Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF/resolve/45d094369a6b9a069431a3b2dd83dcb8bd4d32fc/"
+             "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", 513_918_176,
+             "f6973fb3f00262bf5af11c53a8883038ceecdef25dcd275970edb272fdd00b85")
 ENGINE_CUDA = (
     Part(f"llama-{BUILD}-bin-win-cuda-13.5-x64.zip", "the AI engine", _GH + f"llama-{BUILD}-bin-win-cuda-13.5-x64.zip",
          230_106_910, "87fbc108d57e6aad439463efa6d1753702eae45fecbca133616247e5b6737dde", 700_000_000),
@@ -182,7 +187,7 @@ class AiSetup:
         return engine_parts(self._major, self._system)
 
     def _parts(self, what: str) -> tuple[Part, ...]:
-        return VISION if what == "vision" else (*self._engine()[1], MODEL)
+        return {"vision": VISION, "speed": (DRAFT,)}.get(what) or (*self._engine()[1], MODEL, DRAFT)
 
     def _engine_dir(self) -> Path:
         return ai_dir(self.settings) / f"llama-{BUILD}-{self._engine()[0]}"
@@ -201,6 +206,9 @@ class AiSetup:
             return 0
 
     def installed(self, what: str = "main") -> bool:
+        if what == "speed":  # nothing to offer when the model in use is not the one the file was made for
+            model = Path(server._effective_path(self.settings, "llm_model_file") or "-").name
+            return bool(server.draft_file(self.settings)) or model != MODEL.name
         need = server.vision_missing(self.settings) if what == "vision" else server.missing(self.settings, experts=False)
         return not need
 
@@ -220,13 +228,13 @@ class AiSetup:
         return out
 
     def start(self, what: str = "main") -> None:
-        if what not in ("main", "vision"):
+        if what not in ("main", "vision", "speed"):
             raise SetupError("Unknown download.")
         if not self._system:
             raise SetupError("The one-button setup works on Windows and on Macs with an Apple chip.")
         if getattr(self.settings, "offline_mode", False):
             raise SetupError("Offline mode is on, so nothing can be downloaded. Turn it off first.")
-        if what == "vision" and not self.installed("main"):
+        if what != "main" and not self.installed("main"):
             raise SetupError("Set up the AI first.")
         with self._lock:
             if self._thread and self._thread.is_alive():
@@ -256,6 +264,8 @@ class AiSetup:
             for part in parts:
                 self._get(part)
             base = ai_dir(self.settings)
+            if what == "speed":
+                return  # used from the next time the AI starts
             if what == "vision":
                 self._save({"vision_model_file": str(base / VISION[0].name), "vision_mmproj_file": str(base / VISION[1].name)})
                 return

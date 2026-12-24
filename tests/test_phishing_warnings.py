@@ -178,6 +178,39 @@ def test_id_and_bank_requests_from_a_campus_sender_are_only_medium():
     assert [(w.code, w.severity) for w in ws] == [("credential_request", "high")]
 
 
+@pytest.mark.parametrize("sender,reply,host", [
+    ("instructure.com", "notifications.canvaslms.com", "canvas.polyu.edu.hk"),
+    ("blackboard.com", "polyu.edu.hk", "learn.polyu.edu.hk"),
+])
+def test_delegated_delivery_needs_a_matching_destination_and_reply_route(sender, reply, host):
+    def codes(destination, reply_to, body="New lecture notes"):
+        meta = {"reply_to_domain": reply_to, "links": [{"host": destination, "scheme": "https"}]}
+        return {w.code for w in phishing.assess_message(f"PolyU <course@{sender}>", "Lecture", body, meta)}
+
+    assert not codes(host, reply)
+    assert "reply_to_differs" in codes(host, "unrelated.example")
+    assert "brand_mismatch" in codes(host + ".other.example", reply)
+    assert "credential_request" in codes(host, reply, "Please send your password.")
+
+
+def test_pressure_requires_related_evidence():
+    def pressure(body):
+        return any(w.code == "urgent_threat" for w in phishing.assess_message("a@example.org", "", body))
+
+    assert not pressure("Report unauthorised access. " + "Campus news. " * 30 + "Classes start immediately.")
+    assert pressure("Act immediately! Your account will be suspended.")
+
+
+def test_reassessment_removes_stale_evidence_not_independent_holds(conn, settings):
+    ingest(conn, CannedLLM(), settings, [page_from(LEGIT[0])], now=NOW)
+    rid = conn.execute("SELECT id FROM raw_item WHERE title=?", (LEGIT[0]["subject"],)).fetchone()[0]
+    repo.add_mail_warnings(conn, rid, [("urgent_threat", "medium")], now=NOW)
+    repo.mark_items_suspicious_for_raw(conn, rid)
+    mail_warn.refresh_assessments(settings.db_path, now=NOW)
+    assert not repo.mail_warning_rows(conn, rid)
+    assert conn.execute("SELECT suspicious FROM item WHERE raw_item_id=?", (rid,)).fetchone()[0]
+
+
 def test_forwarded_message_uses_the_original_sender():
     body = "---------- Forwarded message ----------\nFrom: PolyU IT <help@polyu-edu.hk>\n\nPlease verify."
     ws = phishing.assess_message("Bosco <bosco@connect.polyu.hk>", "FW: Notice", body)

@@ -63,7 +63,20 @@ class Collector:
         self.bus = bus
         self._doctor_fn = doctor_fn
         self._gpu_fn = gpu_fn
-        self.dev_repo = Path(dev_repo or os.environ.get("DASHBOARD_DEV_REPO") or PROJECT_ROOT)
+        from secretary.procutil import frozen
+
+        env_dev = os.environ.get("DASHBOARD_DEV_REPO")
+        cfg_dev = getattr(settings, "dev_repo_path", None)
+        if dev_repo is not None:
+            self.dev_repo: Path | None = Path(dev_repo)
+        elif env_dev:
+            self.dev_repo = Path(env_dev)
+        elif cfg_dev:
+            self.dev_repo = Path(cfg_dev)
+        elif not frozen() and (PROJECT_ROOT / ".git").exists():
+            self.dev_repo = PROJECT_ROOT
+        else:
+            self.dev_repo = None
         self._connect = connect_fn
         self._lock = threading.Lock()
         self._doctor_cache: tuple[float, dict] | None = None
@@ -240,12 +253,16 @@ class Collector:
         return {"stages": stages, "dead_letters": dead, "run_log": [dict(r) for r in run_log]}
 
     def panel_dev(self) -> dict[str, Any]:
+        if self.dev_repo is None:
+            return {"configured": False, "repo_name": None, "branch": None, "dirty_files": 0,
+                    "last_failed_tests": None, "todo_count": 0, "todos": [], "commits": [], "error": None}
         with self._lock:
             if self._dev_cache and time.monotonic() - self._dev_cache[0] < DEV_TTL_S:
                 return self._dev_cache[1]
         from secretary.collectors.dev_cortex import scan_repo
         snap = scan_repo(self.dev_repo, max_commits=8)
         data = snap.model_dump()
+        data["configured"] = True
         data["todo_count"] = len(data["todos"])
         data["todos"] = data["todos"][:10]
         data["repo_name"] = Path(data["path"]).name

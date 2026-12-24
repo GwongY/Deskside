@@ -275,18 +275,17 @@ def test_executor_refuses_recipients_that_did_not_come_from_the_owner(tmp_path: 
 
 # --- settings, limits, fallback -----------------------------------------------------------------
 
-def test_off_by_default_and_never_in_the_public_sandbox(env, tmp_path: Path):
+def test_drafts_by_default_and_never_in_the_public_sandbox(env, tmp_path: Path):
     db, lab, fake, make = env
-    assert Settings(_env_file=None).email_send_mode == "off"
-    reply, cards = _chat(make(email_send_mode="off"), f"email tutor.wong@polyu.edu.hk about #{lab}: hi there")
-    assert not cards and "EMAIL_SEND_MODE=off" in reply
+    assert Settings(_env_file=None).email_send_mode == "drafts"
+    assert Settings(_env_file=None, email_send_mode="off").email_send_mode == "drafts"
     reply, cards = _chat(make(outlook_send_account=""), f"email tutor.wong@polyu.edu.hk about #{lab}: hi there")
     assert not cards and "OUTLOOK_SEND_ACCOUNT" in reply
 
     svc = UnifiedChatService(db, _settings(db, tmp_path), allow_network=False, mail_client=fake)
     env_ = asyncio.run(svc.parse_intent(f"email tutor.wong@polyu.edu.hk about #{lab}: hi there"))
     assert "public sandbox" in asyncio.run(svc.prepare_send_email(env_.parsed, str(lab), "email x@y.hk: hi"))
-    with pytest.raises(RuntimeError, match="email sending must be off"):
+    with pytest.raises(RuntimeError, match="email sending"):
         create_dashboard_app(tmp_path / "pub.db", settings=_settings(tmp_path / "pub.db", tmp_path),
                              sandbox_public=True)
     assert not fake.sent
@@ -406,3 +405,105 @@ def test_only_the_chat_executor_can_reach_the_sender():
         str(p.relative_to(root)).replace("\\", "/") for p in root.rglob("*.py")
         if p.name != "send_mail.py" and re.search(r"(?:from|import)\s+[\w.]*(?:send_mail|win32com)", p.read_text(encoding="utf-8")))
     assert importers == ["chat/service.py"]
+
+
+def test_send_email_to_myself_standalone_and_compliance(env):
+    db, _lab, fake, make = env
+    client = make(email_send_mode="send")
+    reply, cards = _chat(client, "send an email to myself: test note")
+    assert len(cards) == 1, reply
+    card = cards[0]
+    assert card["target"] == "0"
+    assert card["email"]["to"] == [ACCOUNT]
+    assert card["arguments"]["recipient_sources"] == {ACCOUNT: "typed"}
+    assert "test note" in card["email"]["body"]
+
+    r = _confirm(client, card)
+    assert r.status_code == 200 and r.json()["result"]["sent"] is True
+    assert len(fake.sent) == 1 and fake.sent[0].to == (ACCOUNT,)
+
+    conn = connect(db)
+    try:
+        rule = next(c for c in build_compliance_report(conn, _settings(db, db.parent))["checks"]
+                    if c["id"] == "RULE-OF-TWO")
+        assert rule["passed"] is True, rule["evidence"]
+    finally:
+        conn.close()
+
+
+def test_auto_detects_outlook_send_account_from_agent_chrome(env, monkeypatch):
+    from secretary.collectors import cdp
+
+    db, _lab, fake, make = env
+    monkeypatch.setattr(cdp, "outlook_signed_in_email", lambda _url: ACCOUNT)
+    client = make(outlook_send_account="", email_send_mode="drafts")
+    reply, cards = _chat(client, "send an email to myself: hello draft")
+    assert len(cards) == 1, reply
+    assert cards[0]["email"]["from"] == ACCOUNT
+    assert cards[0]["email"]["to"] == [ACCOUNT]
+    r = _confirm(client, cards[0])
+    assert r.status_code == 200 and r.json()["result"]["saved_to_drafts"] is True
+    assert len(fake.drafts) == 1
+
+
+def test_auto_heals_corrupted_olk_outlook_send_account(env, monkeypatch):
+    from secretary.collectors import cdp
+
+    db, _lab, fake, make = env
+    monkeypatch.setattr(cdp, "outlook_signed_in_email", lambda _url: ACCOUNT)
+    corrupted = "olk-reportdialogstringsinformation-tai-man.chan@connect.polyu.hk"
+    client = make(outlook_send_account=corrupted, email_send_mode="drafts")
+    reply, cards = _chat(client, "send an email to myself: healed draft")
+    assert len(cards) == 1, reply
+    assert cards[0]["email"]["from"] == ACCOUNT
+    assert cards[0]["email"]["to"] == [ACCOUNT]
+
+
+def test_restage_email_approval_updates_signed_token_and_revokes_old(env):
+    db, _lab, fake, make = env
+    client = make(email_send_mode="send")
+    _reply, cards = _chat(client, "send an email to myself: initial body")
+    old_card = cards[0]
+
+    r = client.post(
+        "/api/approvals/restage-email",
+        json={
+            "token_id": old_card["token_id"],
+            "to": "tutor.wong@polyu.edu.hk",
+            "cc": "ta.lee@polyu.edu.hk",
+            "subject": "Edited Subject",
+            "body": "Edited body text",
+        },
+        headers={"X-Secretary-Request": "1"},
+    )
+    assert r.status_code == 200, r.text
+    new_card = r.json()["card"]
+    assert new_card["token_id"] != old_card["token_id"]
+    assert new_card["email"]["to"] == ["tutor.wong@polyu.edu.hk"]
+    assert new_card["email"]["cc"] == ["ta.lee@polyu.edu.hk"]
+    assert new_card["email"]["subject"] == "Edited Subject"
+    assert new_card["email"]["body"] == "Edited body text"
+
+    # Old token is revoked and cannot be replayed.
+    assert _confirm(client, old_card).status_code == 403
+    # New token confirms and sends edited content.
+    assert _confirm(client, new_card).status_code == 200
+    assert len(fake.sent) == 1
+    assert fake.sent[0].subject == "Edited Subject"
+    assert fake.sent[0].body == "Edited body text"
+    assert fake.sent[0].to == ("tutor.wong@polyu.edu.hk",)
+    assert fake.sent[0].cc == ("ta.lee@polyu.edu.hk",)
+
+
+def test_bare_punctuation_and_edit_draft_do_not_dead_end(env):
+    from secretary.chat.intents import GeneralHelpIntent, IntentEnvelope
+    from secretary.chat.service import UnifiedChatService
+
+    db, _lab, fake, make = env
+    svc = UnifiedChatService(db, _settings(db, db.parent), llm=None, mail_client=fake)
+    assert svc.should_use_agent_loop("?", IntentEnvelope(parsed=GeneralHelpIntent(), confidence=0.5)) is False
+    assert svc.should_use_agent_loop("...", IntentEnvelope(parsed=GeneralHelpIntent(), confidence=0.5)) is False
+
+    reply, cards = _chat(make(email_send_mode="drafts"), "edit the draft")
+    assert not any("token_id" in c for c in cards)
+    assert "edit To, Cc, Subject, and Body directly inside the email card" in reply

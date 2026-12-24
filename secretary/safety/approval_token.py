@@ -140,6 +140,19 @@ class ApprovalBroker:
         self._pending[token_id] = proposal
         return proposal
 
+    def peek(self, token_id: str) -> ApprovalProposal | None:
+        """Return a pending, unexpired proposal without consuming it (or None)."""
+        self._prune(self.clock())
+        return self._pending.get(token_id)
+
+    def revoke(self, token_id: str) -> bool:
+        """Invalidate a pending proposal so it can never be confirmed after re-staging."""
+        proposal = self._pending.pop(token_id, None)
+        if proposal is None:
+            return False
+        self._consumed[token_id] = proposal.expires_at
+        return True
+
     def verify_and_consume(
         self,
         *,

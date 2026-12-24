@@ -111,6 +111,16 @@ def _no_live_agent_chrome(monkeypatch):
         return real_new_tab(cdp_url, target, transport=transport)
 
     monkeypatch.setattr(cdp, "open_new_tab", open_new_tab)
+    real_site_tabs = cdp.open_site_tabs
+
+    def open_site_tabs(cdp_url, targets, *, transport=None):
+        if transport is None:
+            raise cdp.CDPConnectionError("tests never open live sites")
+        return real_site_tabs(cdp_url, targets, transport=transport)
+
+    monkeypatch.setattr(cdp, "open_site_tabs", open_site_tabs)
+    from secretary.chat.service import UnifiedChatService
+    monkeypatch.setattr(UnifiedChatService, "_start_agent_chrome", lambda self: (1, "Offline test"))
 
 
 # Two sites a student added (PolyU Canvas, then PolyU Blackboard). The app seeds no site for a new student any

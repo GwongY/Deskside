@@ -81,6 +81,9 @@ _EMAIL_OR_PHONE_RE = re.compile(r"\b(?:\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}|[A
 _HTML_HINT_RE = re.compile(r"<(?:div|span|p|style|script|html|body|table|meta|comment)\b|<!--", re.IGNORECASE)
 _URL_HOST_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _UNATTENDED_BLOCK_TOOLS = frozenset({"click", "type", "choose", "press_key"})
+_CALENDAR_REQ_RE = re.compile(r"\bcalendar\b|\b\.?ics\b|日曆|行事曆", re.IGNORECASE)
+_REMINDER_WORD_RE = re.compile(r"\bremind(?:er|ers|ing|s)?\b|提醒", re.IGNORECASE)
+_COURSE_PREFIX_RE = re.compile(r"^\[[A-Za-z0-9_-]{2,12}\]\s*")
 _DENIED_DESKTOP_NAMES = frozenset({
     "settings", "windows settings", "system settings", "control panel",
     "cmd", "powershell", "pwsh", "terminal", "windows terminal",
@@ -109,6 +112,7 @@ class GateVerdict:
     unattended_stop: bool = False
     stale_snapshot: bool = False
     guide_hint: str = ""
+    off_host_skip: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,7 +205,9 @@ def _check_t3(tool: str, args: BaseModel) -> str | None:
         return None
     # Deterministic T3 checks across structured arguments (never trusting planner `reason`).
     blob = _args_blob(args)
-    if _GOV_OR_IRREVERSIBLE_RE.search(blob):
+    # A reminder is a local note. Words such as "submit the form" in its title are not the action itself.
+    reminder_note = tool == "schedule" and isinstance(args, ScheduleArgs) and args.kind == "reminder"
+    if _GOV_OR_IRREVERSIBLE_RE.search(blob) and not reminder_note:
         return T3_STOP_MESSAGE
     if tool in ("browse", "fill_form", "schedule", "download"):
         # For fill_form, allow field keys like "hkid" only when paired with vault:hkid; block password/OTP/submit.
@@ -251,6 +257,45 @@ def _owner_grounds_value(value: str, owner_request: str) -> bool:
     if not v or not o:
         return False
     return v in o
+
+
+def _norm_title_for_dedupe(title: str) -> str:
+    cleaned = _COURSE_PREFIX_RE.sub("", str(title or "").strip())
+    return " ".join(re.findall(r"[a-z0-9\u4e00-\u9fff]+", cleaned.casefold()))
+
+
+def _duplicates_saved_item(ctx: GateContext, title: str, due_at: str) -> bool:
+    """True if `title` + `due_at` already matches an active saved deadline/event in SQLite."""
+    norm = _norm_title_for_dedupe(title)
+    if not norm or not ctx.db_path:
+        return False
+    try:
+        from datetime import datetime
+        from secretary.agent_loop.tools import _parse_due
+        from secretary.pipeline.deadlines import due_times_agree
+        from secretary.store.db import connect
+
+        tz = getattr(ctx.settings, "tz", None)
+        now = datetime.now(tz) if tz is not None else datetime.now().astimezone()
+        due, time_known = _parse_due(due_at, now, tz or now.tzinfo)
+        if due is None:
+            return False
+        due_iso = due.isoformat()
+        conn = connect(ctx.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT title, due_at, time_known FROM item WHERE status = 'active' AND due_at IS NOT NULL"
+            ).fetchall()
+        finally:
+            conn.close()
+        for r in rows:
+            if _norm_title_for_dedupe(r["title"]) == norm and due_times_agree(
+                due_iso, time_known, str(r["due_at"]), bool(r["time_known"]), tz=tz or now.tzinfo
+            ):
+                return True
+    except Exception:  # noqa: BLE001 - fail open for genuine reminders if DB/parse unavailable
+        return False
+    return False
 
 
 def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
@@ -408,6 +453,23 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                     decision="block",
                     reason="A reminder needs both a title and a due date.",
                 )
+            if _CALENDAR_REQ_RE.search(ctx.owner_request or "") and not _REMINDER_WORD_RE.search(ctx.owner_request or ""):
+                return GateVerdict(
+                    tier="T1",
+                    decision="block",
+                    reason=(
+                        "Calendar setup uses calendar export (.ics) for one item at a time with an approval card — "
+                        "nothing was written. Tell me which item (#number or title) to export to your calendar."
+                    ),
+                    target=args.title[:80],
+                )
+            if _duplicates_saved_item(ctx, args.title, args.due_at):
+                return GateVerdict(
+                    tier="T1",
+                    decision="block",
+                    reason="That obligation is already saved in your deadlines — not creating a duplicate reminder row.",
+                    target=args.title[:80],
+                )
             return GateVerdict(tier="T1", decision="allow", reason="personal reminder (source=You)",
                                target=args.title[:80])
         # watch
@@ -522,6 +584,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 decision="block",
                 reason="That link is not on one of your approved Sites. I only open hosts in your Sites list.",
                 target=args.url[:120],
+                off_host_skip=True,
             )
         if not is_site_url_allowed(args.url, _site_allowed_hosts(site)):
             return GateVerdict(
@@ -529,6 +592,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 decision="block",
                 reason="That link is outside the site's allowed hosts.",
                 target=args.url[:120],
+                off_host_skip=True,
             )
         return GateVerdict(tier="T0", decision="allow", reason="open allowed site URL", target=str(site["name"]))
 
@@ -627,14 +691,17 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
         allow_fg = (target_kind == "desktop") and bool(getattr(args, "allow_foreground", False))
         if ctrl.tier == "T2" or allow_fg:
             if tool == "click":
-                summary = f"Click [{ctrl.n}] '{ctrl.label}' on {target_kind}."
+                if target_kind == "desktop":
+                    summary = f"Click '{ctrl.label}' in {obs.title[:40]}."
+                else:
+                    summary = f"Click '{ctrl.label}'."
             elif tool == "type":
                 assert isinstance(args, TypeArgs)
                 shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
-                summary = f"Type {shown} into [{ctrl.n}] '{ctrl.label}' (no Enter) on {target_kind}."
+                summary = f"Type {shown} into '{ctrl.label}' (no Enter)."
             else:
                 assert isinstance(args, ChooseArgs)
-                summary = f"Choose '{args.option}' in [{ctrl.n}] '{ctrl.label}' on {target_kind}."
+                summary = f"Choose '{args.option}' in '{ctrl.label}'."
             if allow_fg and target_kind == "desktop":
                 summary += " (Brings window to the front briefly.)"
             return _apply_unattended(

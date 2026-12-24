@@ -533,6 +533,42 @@ def _claims(display: str, subject: str) -> list[str]:
     return found
 
 
+def _campus_delivery(sender: str, reply: str, links: list[dict]) -> bool:
+    """Corroborate a delegated LMS notice using the sender, reply channel AND course destination.
+
+    This explains the two address differences only. A password request, deceptive anchor,
+    attachment or any other independent signal still gets its own assessment.
+    """
+    if not sender or not reply:
+        return False
+    for vendor, label, relay in (("instructure.com", "canvas", "notifications.canvaslms.com"),
+                                 ("blackboard.com", "learn", "")):
+        if not _under(sender, vendor):
+            continue
+        for link in links:
+            host = link["host"]
+            if (link["scheme"] != "https" or not host.startswith(label + ".")
+                    or not is_polyu_host(host)):
+                continue
+            if (relay and reply == relay) or registrable(reply) == registrable(host):
+                return True
+    return False
+
+
+def _pressure_evidence(text: str) -> str:
+    """Require the time pressure and adverse consequence to occur together, not in distant notices."""
+    for threat in _THREAT.finditer(text):
+        start = max(0, threat.start() - 160)
+        end = min(len(text), threat.end() + 160)
+        nearby = text[start:end]
+        urgent = _URGENCY.search(nearby)
+        if urgent:
+            left = min(threat.start(), start + urgent.start())
+            right = max(threat.end(), start + urgent.end())
+            return _line(text[left:right])
+    return ""
+
+
 _FWD_FROM = re.compile(r"^\s*(?:from|寄件人|發件人)\s*[:：]\s*(.+)$", re.I)
 
 
@@ -641,6 +677,8 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
     if not sender_domain and not inner:
         sender_domain = clean_host(meta.get("from_domain"))
     links = _links(meta)
+    reply_dom = clean_host(meta.get("reply_to_domain"))
+    delegated = not inner and _campus_delivery(sender_domain, reply_dom, links)
 
     # 1. instructions aimed at an AI assistant (generic IT wording alone is not one; see _injection_signal)
     sig = _injection_signal(text)
@@ -650,6 +688,8 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
     # 2. claims to be PolyU / a bank / a courier, but the sender's domain is not theirs
     if sender_domain:
         for brand in _claims(display, subject):
+            if brand == "PolyU" and delegated:
+                continue
             if not _host_belongs_to(sender_domain, brand):
                 add(_mk("brand_mismatch",
                         f"It says it is from {brand}, but the sender's address ({sender_domain}) is not {brand}'s.",
@@ -701,8 +741,7 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
 
     # 5. asks to log in / verify / reset through a link that is not official
     claimed = bool(_claims(display, subject)) or bool(_ACCOUNT_CLAIM.search(text))
-    urgent = bool(_URGENCY.search(text))
-    threat = bool(_THREAT.search(text))
+    pressure = _pressure_evidence(text)
     own_site_ok = bool(sender_domain) and lookalike_brand(sender_domain) is None  # links to the sender's own site
     foreign = [lk for lk in links if lk["scheme"] in ("http", "https") and not is_trusted_host(lk["host"])
                and not is_neutral_host(lk["host"])
@@ -710,7 +749,7 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
     strong, weak = _STRONG_LOGIN.search(text), _WEAK_LOGIN.search(text)
     if foreign and (strong or weak):
         only_trackers = all(is_tracker_host(lk["host"]) for lk in foreign)
-        hot = claimed or (urgent and threat)
+        hot = claimed or bool(pressure)
         phrase = _first_line_matching(text, _STRONG_LOGIN if strong else _WEAK_LOGIN)
         host = foreign[0]["host"]
         if (strong and not only_trackers) or (hot and (strong or weak)):
@@ -742,14 +781,12 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
                     CODES["credential_request_soft"][2], ident_ev))
 
     # 7. urgency together with a payment or account threat
-    if urgent and threat:
-        ev = _first_line_matching(text, _URGENCY) or _first_line_matching(text, _THREAT)
-        add(_mk("urgent_threat", CODES["urgent_threat"][1], CODES["urgent_threat"][2], ev))
+    if pressure:
+        add(_mk("urgent_threat", CODES["urgent_threat"][1], CODES["urgent_threat"][2], pressure))
 
     # 8. Reply-To on a different domain
-    reply_dom = clean_host(meta.get("reply_to_domain"))
     from_dom = sender_domain or clean_host(meta.get("from_domain"))
-    if reply_dom and from_dom and registrable(reply_dom) != registrable(from_dom):
+    if reply_dom and from_dom and registrable(reply_dom) != registrable(from_dom) and not delegated:
         add(_mk("reply_to_differs",
                 f"Replies would go to {reply_dom}, not to {from_dom}.",
                 f"回覆會寄去 {reply_dom}，唔係 {from_dom}。", f"Reply-To: {reply_dom}", (reply_dom, from_dom)))

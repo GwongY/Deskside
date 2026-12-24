@@ -64,23 +64,36 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
     # gmail
     gmail_ok = bool(settings.gmail_address.strip() and settings.gmail_app_password.strip())
     try:  # Outlook on the web, read in Agent Chrome, counts as mail set up too
-        outlook_ok = any(x.enabled and x.kind == "outlook" for x in repo.list_sites(conn))
+        outlook_sites = [x for x in repo.list_sites(conn) if x.enabled and x.kind == "outlook"]
     except sqlite3.Error:
-        outlook_ok = False
-    mail_ok = gmail_ok or outlook_ok
-    checks.append(_check("gmail", "Mail", "ok" if mail_ok else "warn",
-                         ("Outlook is read in Agent Chrome" if outlook_ok else "Address and app password are set")
-                         if mail_ok else "Not set up",
-                         "" if mail_ok else "Settings -> Mail account: press Use Outlook"))
+        outlook_sites = []
+    if gmail_ok:
+        checks.append(_check("gmail", "Mail", "ok", "Address and app password are set"))
+    elif outlook_sites:
+        if any(x.last_status == "signed_out" for x in outlook_sites):
+            checks.append(_check("gmail", "Mail", "warn", "Outlook needs you to sign in in Agent Chrome",
+                                 "Settings -> Agent Chrome: open Outlook and sign in"))
+        elif any(x.last_status in ("chrome_closed", "error") for x in outlook_sites):
+            checks.append(_check("gmail", "Mail", "warn", "Outlook could not be read on the last check",
+                                 "Settings -> Agent Chrome: start Agent Chrome and check again"))
+        else:
+            checks.append(_check("gmail", "Mail", "ok", "Outlook is read in Agent Chrome"))
+    else:
+        checks.append(_check("gmail", "Mail", "warn", "Not set up",
+                             "Settings -> Mail account: press Use Outlook"))
 
     # school: a course site to read
     try:
-        course = [x.name for x in repo.list_sites(conn) if x.enabled and x.kind != "outlook"]
+        course_sites = [x for x in repo.list_sites(conn) if x.enabled and x.kind != "outlook"]
     except sqlite3.Error:
-        course = []
-    checks.append(_check("school", "Course site", "ok" if course else "warn",
-                         f"{len(course)} added" if course else "No course site yet",
-                         "" if course else "Open the setup guide and choose your university"))
+        course_sites = []
+    if course_sites and all(x.last_status == "signed_out" for x in course_sites):
+        checks.append(_check("school", "Course site", "warn", "Sign in needed in Agent Chrome",
+                             "Settings -> Agent Chrome: open your course site and sign in"))
+    else:
+        checks.append(_check("school", "Course site", "ok" if course_sites else "warn",
+                             f"{len(course_sites)} added" if course_sites else "No course site yet",
+                             "" if course_sites else "Open the setup guide and choose your university"))
 
     # lms
     if sandbox_public:
@@ -92,14 +105,10 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                              "Chrome is reachable" if up else "Chrome is not reachable",
                              "" if up else "Settings -> Agent Chrome: press Start Agent Chrome"))
 
-    # email_send
+    # email_send (drafts is the preset default; no off option)
     mode = settings.email_send_mode
-    if mode == "off":
-        checks.append(_check("email_send", "Send questions by email", "off", "Off",
-                             "Settings -> Email sending and notes folder: press Save drafts or Send"))
-    else:
-        checks.append(_check("email_send", "Send questions by email", "ok",
-                             "Drafts only" if mode == "drafts" else "Sends after your approval"))
+    checks.append(_check("email_send", "Send questions by email", "ok",
+                         "Drafts only" if mode == "drafts" else "Sends after your approval"))
 
     # discord
     token = bool(settings.discord_bot_token.strip())

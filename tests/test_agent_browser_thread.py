@@ -18,8 +18,14 @@ class _World:
     def __init__(self, monkeypatch) -> None:
         self.threads: set[int] = set()
         self.connected, self.closed, self.boom = True, False, False
-        page = SimpleNamespace(is_closed=lambda: self.closed)
-        browser = SimpleNamespace(contexts=[SimpleNamespace(new_page=lambda: page)], is_connected=lambda: self.connected)
+        self.pages = []
+
+        def new_page():
+            page = SimpleNamespace(is_closed=lambda: self.closed, url="about:blank", detached=False)
+            self.pages.append(page)
+            return page
+
+        browser = SimpleNamespace(contexts=[SimpleNamespace(new_page=new_page)], is_connected=lambda: self.connected)
         world = self
 
         @contextmanager
@@ -30,9 +36,13 @@ class _World:
 
         class Surface:
             def __init__(self, _page, **_kw) -> None:
-                pass
+                self.page = _page
+
+            def detach(self):
+                self.page.detached = True
 
             def goto(self, _url) -> None:
+                self.page.url = _url
                 world.threads.add(threading.get_ident())
 
             def observe(self):
@@ -43,8 +53,18 @@ class _World:
 
         monkeypatch.setattr(svc_mod, "connect_cdp", connect)
         monkeypatch.setattr(svc_mod, "PlaywrightBrowserSurface", Surface)
-        self.ctrl = svc_mod._LazyBrowserStepController(
-            SimpleNamespace(settings=SimpleNamespace(chrome_cdp_url="http://127.0.0.1:9333", portal_danger_words="")))
+        settings = SimpleNamespace(chrome_cdp_url="http://127.0.0.1:9333", portal_danger_words="")
+        self.ctrl = svc_mod._LazyBrowserStepController(svc_mod.UnifiedChatService(":memory:", settings))
+
+
+def test_cross_site_open_keeps_the_previous_tab_even_with_shared_hosts(monkeypatch):
+    w = _World(monkeypatch)
+    hosts = [HOST, "learn.polyu.edu.hk"]
+    w.ctrl.open_url(f"https://{HOST}/", hosts)
+    w.ctrl.open_url("https://learn.polyu.edu.hk/", hosts)
+    assert [p.url for p in w.pages] == [f"https://{HOST}/", "https://learn.polyu.edu.hk/"]
+    assert w.pages[0].detached and not w.pages[1].detached
+    w.ctrl.close()
 
 
 def test_every_browser_call_runs_in_one_thread_of_its_own(monkeypatch):

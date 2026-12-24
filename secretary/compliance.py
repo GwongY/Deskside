@@ -76,9 +76,11 @@ def _send_violations(conn: sqlite3.Connection, max_per_day: int, tz) -> list[str
         recipients = list(p.get("to") or []) + list(p.get("cc") or [])
         if not recipients or any(sources.get(a) not in ("typed", "contact") for a in recipients):
             bad.append(f"#{r['id']}:recipient_not_owner_sourced")
-        item = conn.execute("SELECT suspicious FROM item WHERE id = ?", (p.get("item_id"),)).fetchone()
-        if (item is None and not owner_deleted_data) or (item is not None and item["suspicious"]):
-            bad.append(f"#{r['id']}:untrusted_source_item")
+        item_id = p.get("item_id")
+        if item_id not in (None, 0, "0"):  # 0 = standalone owner-direct email with no untrusted source item
+            item = conn.execute("SELECT suspicious FROM item WHERE id = ?", (item_id,)).fetchone()
+            if (item is None and not owner_deleted_data) or (item is not None and item["suspicious"]):
+                bad.append(f"#{r['id']}:untrusted_source_item")
         if r["executed_at"]:
             day = datetime.fromisoformat(r["executed_at"]).astimezone(tz).date().isoformat()
             per_day[day] = per_day.get(day, 0) + 1
@@ -143,7 +145,7 @@ def build_compliance_report(
         "AND source_id NOT IN (SELECT id FROM source WHERE kind = 'decoy')",
         (cutoff, RETENTION_PLACEHOLDER)).fetchone()[0])
     vault_ok = (not vstatus["db_present"]) or (
-        vstatus["encrypted_at_rest"] and vstatus["key_protection"] in ("dpapi", "macos_keychain", "env"))
+        vstatus["encrypted_at_rest"] and vstatus["key_protection"] in ("passphrase", "dpapi", "macos_keychain", "env"))
     rule2_ok, rule2_evidence = _rule_of_two_check(conn, settings)
 
     checks = [
@@ -171,6 +173,8 @@ def build_compliance_report(
             "passed": bool(vault_ok),
             "evidence": (
                 f"db_present={vstatus['db_present']}, encrypted_at_rest={vstatus['encrypted_at_rest']}, "
+                f"campus_db_encrypted={vstatus.get('campus_db_encrypted')}, "
+                f"passphrase_lock={vstatus.get('passphrase_lock')}, "
                 f"key_protection={vstatus['key_protection']}, dpapi_evidence={vstatus['evidence_sealed_dpapi']}, "
                 f"personal_details_saved={vstatus['personal_details']}"  # a count only
             ),
@@ -291,11 +295,14 @@ def decommission_wipe(
     blank forms (`form_upload`).
     The receipt digest makes the receipt tamper-evident; it is not a signature.
     """
+    from secretary.store import vault_lock
+
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
     wiped: list[str] = []
     skipped: list[str] = []
     targets: list[Path] = []
     keychain_removed: list[str] = []
+    dirs_to_lock: set[Path] = set()
     for p in paths:
         targets.append(p)
         targets.extend(p.with_name(p.name + s) for s in _SQLITE_SIDECARS)
@@ -304,8 +311,14 @@ def decommission_wipe(
             key_file = finance_db.key_file_for(p)
             if key_file not in paths:
                 targets.append(key_file)
+            mp = vault_lock.meta_path(p.parent)
+            if mp not in targets:
+                targets.append(mp)
+            dirs_to_lock.add(p.parent)
             if finance_db.delete_keychain_key(p):
                 keychain_removed.append(str(p))
+    for d in dirs_to_lock:
+        vault_lock.lock(d)
     for p in targets:
         if not p.is_file():
             if p in paths:

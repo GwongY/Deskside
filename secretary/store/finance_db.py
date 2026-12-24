@@ -46,7 +46,7 @@ DEFAULT_FINANCE_DB = Path("data/finance.db")
 _DPAPI_PREFIX = "dpapi1:"
 _SQLITE_PLAIN_HEADER = b"SQLite format 3\x00"
 _KEY_SALT = b"campus-secretary/finance-db/v1"
-KeyProtection = Literal["dpapi", "macos_keychain", "env", "plain_file", "none"]
+KeyProtection = Literal["passphrase", "dpapi", "macos_keychain", "env", "plain_file", "none"]
 # macOS: the key lives in the login Keychain; finance.key then only holds this marker.
 _KEYCHAIN_SERVICE = "campus-secretary.finance-vault"
 _KEYCHAIN_MARKER = "keychain1:"
@@ -155,8 +155,23 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
         ctypes.windll.kernel32.LocalFree(blob_out.pbData)
 
 
-def seal(text: str) -> str:
-    """Wrap sensitive text for storage (DPAPI on Windows, identity elsewhere)."""
+def _conn_dir(conn: Any) -> Path | None:
+    try:
+        for r in conn.execute("PRAGMA database_list"):
+            if r[1] == "main" and r[2]:
+                return Path(r[2]).parent
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def seal(text: str, *, data_dir: Path | None = None) -> str:
+    """Wrap sensitive text for storage (AES-GCM under passphrase lock, else DPAPI on Windows)."""
+    if data_dir is not None:
+        from secretary.store import vault_lock
+
+        if vault_lock.is_passphrase_mode(data_dir):
+            return vault_lock.seal_text(data_dir, text)
     if not dpapi_available():
         return text
     try:
@@ -165,7 +180,13 @@ def seal(text: str) -> str:
         return text  # honest fallback: stored plain rather than failing the whole ingest
 
 
-def unseal(stored: str) -> str:
+def unseal(stored: str, *, data_dir: Path | None = None) -> str:
+    from secretary.store import vault_lock
+
+    if stored.startswith(vault_lock.VLOCK_PREFIX):
+        if data_dir is None:
+            raise vault_lock.VaultLockedError("Vault directory is required to decrypt passphrase-sealed data.")
+        return vault_lock.unseal_text(data_dir, stored)
     if not stored.startswith(_DPAPI_PREFIX):
         return stored
     return _dpapi(base64.b64decode(stored[len(_DPAPI_PREFIX):]), protect=False).decode("utf-8")
@@ -282,6 +303,10 @@ def _load_or_create_key(db_path: Path) -> str:
 
 
 def key_protection(db_path: Path) -> KeyProtection:
+    from secretary.store import vault_lock
+
+    if vault_lock.is_passphrase_mode(db_path.parent):
+        return "passphrase"
     if os.environ.get("FINANCE_DB_KEY", "").strip():
         return "env"
     key_file = key_file_for(db_path)
@@ -325,6 +350,21 @@ def connect(path: Path | str | None = None) -> Any:
     if not in_memory:
         p.parent.mkdir(parents=True, exist_ok=True)
 
+    if not in_memory:
+        from secretary.store import vault_lock
+
+        if vault_lock.is_passphrase_mode(p.parent):
+            if _sqlcipher is None:
+                raise vault_lock.VaultLockError("SQLCipher is not installed, so this encrypted vault cannot be opened.")
+            key_hex = vault_lock.require_finance_db_key(p.parent)
+            conn = _sqlcipher.connect(str(p), timeout=30)
+            conn.row_factory = _sqlcipher.Row
+            _apply_key(conn, key_hex)
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # wrong key fails loudly here
+            conn.executescript(SCHEMA)
+            conn.commit()
+            return conn
+
     if sqlcipher_available():
         key_hex = secrets.token_hex(32) if in_memory else _load_or_create_key(p)
         if not in_memory and is_plaintext_sqlite(p):
@@ -363,6 +403,7 @@ def mark_ingested(conn: sqlite3.Connection, sha256: str, *, kind: str, status: s
 
 
 def add_transactions(conn: sqlite3.Connection, sha256: str, records: list[TransactionRecord]) -> int:
+    ddir = _conn_dir(conn)
     added = 0
     for i, r in enumerate(records):
         cur = conn.execute(
@@ -370,19 +411,20 @@ def add_transactions(conn: sqlite3.Connection, sha256: str, records: list[Transa
                currency, category, account_masked, is_recurring, evidence_quote)
                VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (sha256, i, r.tx_date, r.merchant, r.amount_hkd, r.currency, r.category,
-             r.account_masked, int(r.is_recurring), seal(r.evidence_quote)))
+             r.account_masked, int(r.is_recurring), seal(r.evidence_quote, data_dir=ddir)))
         added += cur.rowcount
     conn.commit()
     return added
 
 
 def add_bills(conn: sqlite3.Connection, sha256: str, bills: list[BillDue]) -> int:
+    ddir = _conn_dir(conn)
     added = 0
     for i, b in enumerate(bills):
         cur = conn.execute(
             """INSERT OR IGNORE INTO bills(source_sha, line_no, biller, amount_hkd, due_date,
                account_masked, evidence_quote) VALUES (?,?,?,?,?,?,?)""",
-            (sha256, i, b.biller, b.amount_hkd, b.due_date, b.account_masked, seal(b.evidence_quote)))
+            (sha256, i, b.biller, b.amount_hkd, b.due_date, b.account_masked, seal(b.evidence_quote, data_dir=ddir)))
         added += cur.rowcount
     conn.commit()
     return added
@@ -390,12 +432,13 @@ def add_bills(conn: sqlite3.Connection, sha256: str, bills: list[BillDue]) -> in
 
 def add_anomalies(conn: sqlite3.Connection, flags: list[AnomalyFlag], *, source_sha: str = "",
                   now: datetime | None = None) -> int:
+    ddir = _conn_dir(conn)
     added = 0
     for f in flags:
         cur = conn.execute(
             """INSERT OR IGNORE INTO anomalies(flag_type, severity, summary, evidence_quote,
                source_sha, created_at, dedupe_key) VALUES (?,?,?,?,?,?,?)""",
-            (f.flag_type, f.severity, f.summary, seal(f.evidence_quote), source_sha, _now_iso(now),
+            (f.flag_type, f.severity, f.summary, seal(f.evidence_quote, data_dir=ddir), source_sha, _now_iso(now),
              hashlib.sha256(f"{f.flag_type}|{f.summary}|{f.evidence_quote}".encode("utf-8")).hexdigest()))
         added += cur.rowcount
     conn.commit()
@@ -421,7 +464,7 @@ def set_personal_detail(conn: sqlite3.Connection, key: str, value: str, now: dat
     conn.execute(
         "INSERT INTO personal_detail(key, value, updated_at) VALUES (?,?,?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        (key, seal(clean), _now_iso(now)))
+        (key, seal(clean, data_dir=_conn_dir(conn)), _now_iso(now)))
     conn.commit()
     return mask(key, clean)
 
@@ -437,31 +480,34 @@ def delete_personal_detail(conn: sqlite3.Connection, key: str) -> bool:
 def get_personal_details(conn: sqlite3.Connection) -> dict[str, str]:
     """RAW values, for form_fill's code path only. Everything that leaves the process uses
     `masked_personal_details`."""
-    return {r["key"]: unseal(r["value"]) for r in conn.execute("SELECT key, value FROM personal_detail")
+    ddir = _conn_dir(conn)
+    return {r["key"]: unseal(r["value"], data_dir=ddir) for r in conn.execute("SELECT key, value FROM personal_detail")
             if r["key"] in personal_detail.KEYS}
 
 
 def masked_personal_details(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
     """key -> {"masked", "updated_at"} for the keys that are saved. Safe for API responses."""
+    ddir = _conn_dir(conn)
     out: dict[str, dict[str, str]] = {}
     for r in conn.execute("SELECT key, value, updated_at FROM personal_detail"):
         if r["key"] in personal_detail.KEYS:
-            out[r["key"]] = {"masked": mask(r["key"], unseal(r["value"])), "updated_at": r["updated_at"]}
+            out[r["key"]] = {"masked": mask(r["key"], unseal(r["value"], data_dir=ddir)), "updated_at": r["updated_at"]}
     return out
 
 
-def _tx_from_row(r: sqlite3.Row) -> TransactionRecord:
+def _tx_from_row(r: sqlite3.Row, *, data_dir: Path | None = None) -> TransactionRecord:
     return TransactionRecord(
         tx_date=r["tx_date"], merchant=r["merchant"], amount_hkd=r["amount_hkd"], currency=r["currency"],
         category=r["category"], account_masked=r["account_masked"], is_recurring=bool(r["is_recurring"]),
-        evidence_quote=unseal(r["evidence_quote"]))
+        evidence_quote=unseal(r["evidence_quote"], data_dir=data_dir))
 
 
 def list_transactions(conn: sqlite3.Connection, *, month: str | None = None) -> list[TransactionRecord]:
+    ddir = _conn_dir(conn)
     sql, args = "SELECT * FROM transactions", ()
     if month:
         sql, args = sql + " WHERE tx_date LIKE ?", (month + "-%",)
-    return [_tx_from_row(r) for r in conn.execute(sql + " ORDER BY tx_date, id", args)]
+    return [_tx_from_row(r, data_dir=ddir) for r in conn.execute(sql + " ORDER BY tx_date, id", args)]
 
 
 def list_transaction_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -469,14 +515,16 @@ def list_transaction_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def list_bills(conn: sqlite3.Connection) -> list[BillDue]:
+    ddir = _conn_dir(conn)
     return [BillDue(biller=r["biller"], amount_hkd=r["amount_hkd"], due_date=r["due_date"],
-                    account_masked=r["account_masked"], evidence_quote=unseal(r["evidence_quote"]))
+                    account_masked=r["account_masked"], evidence_quote=unseal(r["evidence_quote"], data_dir=ddir))
             for r in conn.execute("SELECT * FROM bills ORDER BY due_date, id")]
 
 
 def list_anomalies(conn: sqlite3.Connection) -> list[AnomalyFlag]:
+    ddir = _conn_dir(conn)
     return [AnomalyFlag(flag_type=r["flag_type"], severity=r["severity"], summary=r["summary"],
-                        evidence_quote=unseal(r["evidence_quote"]))
+                        evidence_quote=unseal(r["evidence_quote"], data_dir=ddir))
             for r in conn.execute("SELECT * FROM anomalies ORDER BY id")]
 
 
@@ -500,22 +548,33 @@ def _db_path_from(settings: object | None) -> Path:
 
 def vault_status(settings: object | None = None) -> dict:
     """Non-sensitive status for the dashboard: file presence, protection level, file counts."""
+    from secretary.store import db as campus_db, vault_lock
+
     path = _db_path_from(settings)
     drop = Path(getattr(settings, "vault_drop_dir", None) or "data/vault_drop")
+    campus_path = Path(getattr(settings, "db_path", None) or path.parent / "secretary.db")
     db_present = path.exists()
+    locked = vault_lock.is_locked(path.parent)
+    passphrase_mode = vault_lock.is_passphrase_mode(path.parent)
     status = {
         "db_present": db_present,
         # read from the file itself, not from whether the module imports
         "encrypted_at_rest": bool(db_present and path.stat().st_size >= 16 and not is_plaintext_sqlite(path)),
+        "campus_db_encrypted": campus_db.is_encrypted_db(campus_path),
         "sqlcipher_installed": sqlcipher_available(),
         "key_protection": key_protection(path),
-        "evidence_sealed_dpapi": dpapi_available(),
+        "passphrase_lock": passphrase_mode,
+        "locked": locked,
+        "evidence_sealed_dpapi": dpapi_available() and not passphrase_mode,
         "drop_files_waiting": (sum(1 for p in drop.iterdir() if p.is_file() and p.suffix.lower() in (".pdf", ".csv"))
                                if drop.is_dir() else 0),
         "files_ingested": 0, "files_quarantined": 0, "personal_details": 0,
-        "recovery_note": RECOVERY_NOTE,
+        "recovery_note": ("Passphrase-locked with a RAM-only key; if you forget the passphrase, data cannot be recovered."
+                          if passphrase_mode else RECOVERY_NOTE),
     }
-    if db_present and status["encrypted_at_rest"] and not status["sqlcipher_installed"]:
+    if locked:
+        status["unreadable_reason"] = "vault is locked"
+    elif db_present and status["encrypted_at_rest"] and not status["sqlcipher_installed"]:
         status["unreadable_reason"] = "encrypted vault but SQLCipher is not installed or is disabled"
     elif db_present:
         conn = connect(path)

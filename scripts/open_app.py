@@ -107,8 +107,26 @@ def main() -> int:
     settings_edit.apply_overrides_from_db(settings)
     start_model(settings)
     started, code = time.monotonic(), 0
+    child_env = {**os.environ, "SECRETARY_PROJECT_ROOT": str(ROOT)}
+    # Hand valid local AI file paths to the frozen desktop app when not already set in its environment.
+    for env_key, attr in (
+        ("LLAMA_SERVER_BIN", "llama_server_bin"),
+        ("LLM_MODEL_FILE", "llm_model_file"),
+        ("LLM_LORA_FILES", "llm_lora_files"),
+        ("VISION_MODEL_FILE", "vision_model_file"),
+        ("VISION_MMPROJ_FILE", "vision_mmproj_file"),
+    ):
+        val = str(getattr(settings, attr, "") or "").strip()
+        if not val or child_env.get(env_key):
+            continue
+        if attr == "llm_lora_files":
+            parts = [p.strip() for p in val.split(",") if p.strip()]
+            if parts and all(Path(p).is_file() for p in parts):
+                child_env[env_key] = val
+        elif Path(val).is_file():
+            child_env[env_key] = val
     try:
-        code = subprocess.Popen([str(app)], cwd=ROOT, env={**os.environ, "SECRETARY_PROJECT_ROOT": str(ROOT)}).wait()
+        code = subprocess.Popen([str(app)], cwd=ROOT, env=child_env).wait()
     finally:
         if on_demand.read_state(settings).get("reason") != on_demand.READ:  # else a background read still needs it
             on_demand.stop(settings)

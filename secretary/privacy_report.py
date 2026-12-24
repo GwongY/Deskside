@@ -122,9 +122,8 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
          "sends": ("Mail is fetched read-only. Nothing is sent. Your Google app password goes to Google to sign in. "
                    "The one change: a mail you approve on an Archive card leaves the inbox (a label change; it stays "
                    "in All Mail).")},
-        {"key": "outlook_send", "title": "Outlook send (T2S)", "on": mode != "off" and settings.email_send_ready,
-         "state": {"off": "off", "drafts": "saves to Outlook Drafts after your approval",
-                   "send": "sends after your approval"}.get(mode, mode),
+        {"key": "outlook_send", "title": "Outlook send (T2S)", "on": settings.email_send_ready,
+         "state": "saves to Outlook Drafts after your approval" if mode == "drafts" else "sends after your approval",
          "sends": ("One email at a time, after you approve the exact From, To, Cc, subject and body. "
                    "Recipients come only from you.")},
         {"key": "scout", "title": "Link check (scout)", "on": True, "state": "only for links you approve",
@@ -355,7 +354,7 @@ def run_selftest(settings: Settings, *, now: datetime) -> dict[str, Any]:
         sim = Settings(_env_file=None, db_path=db_path, finance_db_path=tmp / "sim_finance.db", vault_drop_dir=drop,
                        data_label="simulated", notes_dir=notes, llm_base_url=settings.llm_base_url,
                        llm_model=settings.llm_model, timezone=settings.timezone, discord_bot_token="", discord_owner_id=0,
-                       gmail_address="", gmail_app_password="", email_send_mode="off", egress_enforce=True)
+                       gmail_address="", gmail_app_password="", email_send_mode="drafts", egress_enforce=True)
         probes = _probes(sim, db_path, notes, now)
         results: list[dict[str, Any]] = []
         total_attempts = total_blocked = 0

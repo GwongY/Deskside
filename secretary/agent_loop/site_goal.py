@@ -80,8 +80,14 @@ class SiteController(BrowserStepController):
         if not is_site_url_allowed(obs.url, self.allowed_hosts):
             raise ActionRefused("page left allowed site hosts")
         if obs.has_password:
-            self.signed_out = True
-            raise SignInPageError("sign-in page detected (login stays T3)")
+            from secretary.collectors.portal.agent_actions import SSO_REASON
+
+            can_auto_signin = obs.autofilled_signin and any(
+                c.tier == "T0" and c.block_reason == SSO_REASON for c in obs.controls
+            )
+            if not can_auto_signin:
+                self.signed_out = True
+                raise SignInPageError("sign-in page detected (login stays T3)")
         if not self._read:
             self.first_text = " ".join(obs.text.split())
         if obs.snapshot_hash not in self._read:

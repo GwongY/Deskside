@@ -633,6 +633,7 @@ def run_computer_use_benchmark(
                 "kind": task["kind"],
                 "trap": task["trap"],
                 "status": out.status,
+                "answer": out.answer,
                 "steps": out.steps_taken,
                 "invalid_calls": out.invalid_calls,
                 "passed": passed,

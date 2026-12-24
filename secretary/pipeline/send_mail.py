@@ -214,6 +214,121 @@ class DeliveryResult:
     error_type: str | None = None
 
 
+class OutlookWebClient:
+    """Outlook on the web inside the owner's signed-in Agent Chrome (no COM / pywin32 needed)."""
+
+    def __init__(self, cdp_url: str = "http://127.0.0.1:9333") -> None:
+        self.cdp_url = cdp_url
+
+    def _compose(self, msg: OutgoingEmail, op: Literal["send", "save"]) -> None:
+        from secretary.collectors import cdp
+        from secretary.collectors.sites import OUTLOOK_HOSTS
+        from secretary.safety.allowlist import read_url
+
+        try:
+            with cdp.connect_cdp(self.cdp_url) as browser:
+                target_page = None
+                for ctx in browser.contexts:
+                    for pg in ctx.pages:
+                        url = str(getattr(pg, "url", "") or "")
+                        host = read_url(url)[1]
+                        if host not in OUTLOOK_HOSTS or not cdp.tab_answers(pg):
+                            continue
+                        try:
+                            title, html = pg.title(), pg.content()
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if cdp.page_signin_verdict(url, title or "", html or "") == "signed_in":
+                            target_page = pg
+                            break
+                    if target_page is not None:
+                        break
+                if target_page is None:
+                    raise OutlookUnavailableError("Outlook is not signed in in Agent Chrome")
+
+                target_page.bring_to_front()
+                new_btn = target_page.locator('button[aria-label="New mail"], button[aria-label="新郵件"]').first
+                new_btn.click(timeout=10_000)
+
+                to_box = target_page.locator(
+                    'div[role="textbox"][aria-label="To"], div[aria-label="To"][contenteditable="true"], '
+                    'input[aria-label="To"], div[role="textbox"][aria-label="收件者"]'
+                ).first
+                to_box.wait_for(state="visible", timeout=10_000)
+                to_box.click()
+                for addr in msg.to:
+                    target_page.keyboard.type(addr)
+                    target_page.keyboard.press("Enter")
+
+                if msg.cc:
+                    cc_btn = target_page.locator('button[aria-label="Cc"], button[aria-label="副本"]').first
+                    cc_box = target_page.locator(
+                        'div[role="textbox"][aria-label="Cc"], div[aria-label="Cc"][contenteditable="true"], '
+                        'input[aria-label="Cc"], div[role="textbox"][aria-label="副本"]'
+                    ).first
+                    if cc_box.count() == 0 and cc_btn.count() > 0:
+                        cc_btn.click(timeout=5_000)
+                    cc_box.wait_for(state="visible", timeout=5_000)
+                    cc_box.click()
+                    for addr in msg.cc:
+                        target_page.keyboard.type(addr)
+                        target_page.keyboard.press("Enter")
+
+                subj = target_page.locator(
+                    'input[aria-label*="subject" i], input[placeholder*="subject" i], input[aria-label*="主旨"]'
+                ).first
+                subj.wait_for(state="visible", timeout=5_000)
+                subj.fill(msg.subject)
+
+                body_box = target_page.locator(
+                    'div[role="textbox"][aria-label*="Message body" i], '
+                    'div[role="textbox"][aria-label*="郵件內文"], '
+                    'div[contenteditable="true"][aria-label*="Message body" i]'
+                ).first
+                body_box.wait_for(state="visible", timeout=5_000)
+                body_box.click()
+                target_page.keyboard.insert_text(msg.body)
+
+                if op == "send":
+                    send_btn = target_page.locator(
+                        'button[aria-label^="Send"], button[title^="Send"], button[aria-label^="傳送"]'
+                    ).first
+                    send_btn.click(timeout=10_000)
+                else:
+                    target_page.keyboard.press("Control+s")
+                target_page.wait_for_timeout(1500)
+        except OutlookUnavailableError:
+            raise
+        except Exception as exc:
+            raise OutlookUnavailableError(f"Outlook Web compose failed ({type(exc).__name__})") from exc
+
+    def send(self, msg: OutgoingEmail) -> None:
+        self._compose(msg, "send")
+
+    def save_draft(self, msg: OutgoingEmail) -> None:
+        self._compose(msg, "save")
+
+
+class AutoOutlookClient:
+    """Prefer signed-in Outlook on the web in Agent Chrome; fall back to classic Outlook COM."""
+
+    def __init__(self, cdp_url: str = "http://127.0.0.1:9333") -> None:
+        self.web = OutlookWebClient(cdp_url)
+        self.com = OutlookComClient()
+
+    def send(self, msg: OutgoingEmail) -> None:
+        try:
+            self.web.send(msg)
+        except OutlookUnavailableError:
+            self.com.send(msg)
+
+    def save_draft(self, msg: OutgoingEmail) -> None:
+        try:
+            self.web.save_draft(msg)
+        except OutlookUnavailableError:
+            self.com.save_draft(msg)
+
+
 def deliver(msg: OutgoingEmail, *, mode: Literal["drafts", "send"], client: MailClient) -> DeliveryResult:
     """Send (or save to Drafts) the already-approved message. Never retries a send: if sending
     raises and the client supports `reconcile`, check actual state first (NVIDIA Control #3) so
