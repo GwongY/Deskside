@@ -95,7 +95,17 @@ def make_service(folder: Path, cdp_url: str, llm: Any) -> UnifiedChatService:
                                               allowed_hosts=[HOST]), now=datetime.now(timezone.utc))
     finally:
         conn.close()
-    return UnifiedChatService(settings.db_path, settings, llm=llm)
+    svc = UnifiedChatService(settings.db_path, settings, llm=llm)
+    # The app starts Agent Chrome when none answers. That is the owner's own signed-in browser: a check must never open it.
+    svc._start_agent_chrome = lambda: (1, "Agent Chrome is not running (a check never starts it).")
+    return svc
+
+
+def closed_port() -> int:
+    """A port nothing listens on."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 async def ask(svc: UnifiedChatService, text: str) -> tuple[Any, list[Any]]:
@@ -131,7 +141,7 @@ def main() -> None:
     with local_site() as (port, posts), chromium(port) as cdp, downloads_stay_here(port):
         for name, text, want in checks:
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
-                svc = make_service(Path(td), "http://127.0.0.1:9" if name == "no browser" else cdp, llm)
+                svc = make_service(Path(td), f"http://127.0.0.1:{closed_port()}" if name == "no browser" else cdp, llm)
                 t0 = time.time()
                 answer, cards = asyncio.run(ask(svc, text))
                 files = [p.name for p in (Path(td) / "notes").rglob("*.pdf")]

@@ -40,6 +40,7 @@ from secretary.collectors.portal.agent_actions import (
     control_from_point,
     observe_parts,
 )
+from secretary.collectors.cdp import tab_answers
 from secretary.collectors.portal.outlook_web import message_rows, owa_read_post, reading_pane
 from secretary.collectors.portal.readonly import READ_METHODS, decide_request
 from secretary.collectors.sites import OUTLOOK_HOSTS
@@ -438,7 +439,16 @@ class PlaywrightBrowserSurface:
         self._spa_reads = True  # the start page of a single-page app reads its data with same-site POST calls
         self._sso_nav = bool(self._sso_auto)
         try:
-            self._page.goto(url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+            try:
+                self._page.goto(url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+            except Exception as exc:  # noqa: BLE001 - only a page that is too slow is handled here
+                if "timeout" not in type(exc).__name__.lower():
+                    raise
+                self._stop_loading()
+                now_url = str(getattr(self._page, "url", "") or "")
+                if now_url.startswith("about:") or now_url.split("#", 1)[0] == cur_url.split("#", 1)[0]:
+                    raise  # nothing of the new page arrived
+                # the page is there and only its last parts were slow: read what arrived
             if target_host in OUTLOOK_HOSTS:
                 try:
                     self._page.locator(
@@ -494,7 +504,21 @@ class PlaywrightBrowserSurface:
                 return
             self.click(btn)
 
+    def _stop_loading(self) -> None:
+        """Give up a page that is still loading (the browser's own Stop button). Without it the tab keeps waiting for
+        that page, and the next read or open of the tab hangs with it."""
+        try:
+            cdp = self._page.context.new_cdp_session(self._page)
+            try:
+                cdp.send("Page.stopLoading")
+            finally:
+                cdp.detach()
+        except Exception:  # noqa: BLE001 - a fake page, or the tab is gone
+            pass
+
     def _assert_host(self, url: str) -> None:
+        if url.startswith("about:"):
+            raise SiteLoadError("No page is open in this tab yet. Call open with the site's address first.")
         if url.startswith("chrome-error:"):
             raise SiteLoadError("Agent Chrome couldn't load the site. Check the connection and retry the page.")
         if not is_site_url_allowed(url, self._allowed):
@@ -563,6 +587,8 @@ class PlaywrightBrowserSurface:
 
     def observe(self) -> PageObservation:
         self._wait_loaded()
+        if not tab_answers(self._page, self._timeout_ms):  # still waiting for a page that does not come
+            self._stop_loading()
         url = str(getattr(self._page, "url", "") or "")
         self._assert_host(url)
         html = self._page.content()

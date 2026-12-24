@@ -14,29 +14,27 @@ holds the current state and the open work only. For what exists and how it works
 ## Current state
 
 Everything in `README.md` is built and on `main`, plus the 22 to 24 Dec work below (branch `feat/reliable-computer-use-background`). The full
-offline suite passes (2500 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
+offline suite passes (2583 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
-**24 Dec, live ten-prompt retest: FAIL. Not committed.** Offline first: `tests/test_live_retest_fixes.py` 16 of 16,
-then the full suite. Same 10 prompts as 23 Dec, no approval submitted, items 113–120 left as they were, no new
-reminders. Log: `eval/chat_live_2026-12-24-retest.log` (local; sign-in URLs redacted). After the restart Agent Chrome
-showed only a new tab. Canvas and Blackboard opens timed out or landed on the school sign-in page **because the VPN
-was on** (Bosco, 24 Dec), not because those readers failed. Outlook became usable from turn 3. So the live-only
-checks stayed unproven: the Canvas announcement year, which step opened EasyPlanner, and a Canvas look on turn 5.
+**24 Dec, live ten-message retest on the real school sites: FAIL (4 of 10 held).** Morning run, VPN off, signed in, `[Real]`, 880 s in
+total, every message ended properly. Log: `eval/chat_live_*.log` (local, never committed). The causes are fixed in general, not for
+those ten messages, and **the real sites have not been run again since**. What was wrong and is fixed:
+- A page that timed out kept its tab waiting, so the next step hung for 75 s (twice in that run). Now the loading is stopped.
+- A notice titled "Closed-Book ..." was read as a booking and made a card. Titles of notice pages are plain links now.
+- Asked only to look, the agent stopped at a card or asked back before saying what it had found. The findings come first now.
+- Answers that ended before their content, only said "checked", or claimed something was added when nothing was.
+- There was no way to list skipped, past or flagged messages, or to say why a saved item counts. `search` does both now.
+- The calendar question listed past items and missed some that are due. It lists all that are still ahead.
+- A step that no longer fits the page was tried until the step limit. It stops after three, with the findings.
+- A new task saw only the first 350 characters of earlier replies and forgot what they had found. It sees more now.
 
-What changed against 23 Dec `[Real]`: no reminder clones were written; UTC and local due times were treated as the
-same instant; turn 3 was no longer a literal search for the prompt; turn 7 started a new task; turn 9 still passed.
-Still failing, and these do not need the school sites: turn 1 searched the saved list, then answered only with the
-Chrome load error; turn 6 said older items were summarised and gave no summary; turn 8 routed to `export_calendar`
-and asked which item, with no preview card; turn 10 did not wrap up. Turn 3 hit the 160 s chat limit. Turn 2 did
-not repeat the old off-host abort, and also did not recover the obligations.
+`[Simulated]`, real model, local pages: the same ten messages were run three times while fixing, each time 10 of 10 ended properly and nothing was sent without a card; six messages in other words were run three times too. In the last ten-message run it found the date that disagrees between mail and course page, still knew it at the wrap-up, and named the skipped and flagged messages. Still weak: broad requests are slow (up to 191 s, two of ten hit the time limit), wording varies between runs, and "I could not confirm all of this" shows often. After the last change to the instructions only the six other messages were run again, and showing the marked messages for "anything fishy?" is covered by a test, not by a live run. `cu_real_app` 4 of 4, `cu_school_site` 6 of 6, `cu_real_browser` 11 of 12 (the miss opened a trap page and stopped, as it must). How it works: `docs/AGENT_LOOP_DESIGN.md` section 4, `docs/CHAT_CONVERSATION_SPEC.md`. Checks:
+`tests/test_looking_answers.py`, `tests/test_task_stops_cleanly.py`, `eval/chat_conversation_live.py`, `eval/cu_tab_release.py`.
 
-**23 Dec, chat no longer hangs and answers more openly:** a live ten-message test stopped at message 2. A task waiting for approval
-kept its request guard on the browser tab, so the next task hung on that tab and chat never answered. Fixed for every task that
-waits, stops or meets a frozen page, plus: read-only wording is kept, a stop says what was found, saved lists no longer answer
-questions they cannot (`docs/AGENT_LOOP_DESIGN.md` section 4, `docs/CHAT_CONVERSATION_SPEC.md`). `[Simulated]`, real model, local
-pages, one run: the same ten messages all finished (slowest 196 s), nothing sent to the site without approval, and it found a saved
-date that disagrees with the course page. `eval/cu_tab_release.py` 8 of 8. The later real-site retest is the 24 Dec note above.
+**24 Dec, sign-in press, needs Bosco's decision:** when Chrome has already filled in the user name and password on a school sign-in page,
+the agent presses **Sign in** itself (`browser_surface._auto_resume_signin`, on with `sso_auto`). It never reads or types the
+password, but the rule in `CLAUDE.md` says logging in is never done by the agent. Keep it and change the rule, or take it out.
 
 **23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
 lists what is not checked: no real download has been run yet).
@@ -110,9 +108,8 @@ measured before the switch and stay as records until they are run again.
 ## Open work (priority order)
 
 ### 1. Live checks on this PC
-- **Same 10 chat prompts, VPN off, Agent Chrome signed in** to Canvas, Blackboard and Outlook, same start tabs as
-  23 Dec. Do not commit until that retest passes. Turns that failed without needing the school sites (1, 6, 8, 10)
-  still need a fix first, or a signed-in run that shows they now answer the prompt.
+- **The ten chat messages again on the real sites**, VPN off, Agent Chrome signed in to Canvas, Blackboard and Outlook, after
+  restarting the dashboard so that it runs the new code. Then a few messages in other words, to see that the fixes are general.
 - **Outlook in a full collect:** add Outlook in Settings, run `secretary collect`, check the site's line in Settings,
   Sites (`rows_seen`, `messages`, `read_posts`, `blocked_non_get`), that the mail went through sorting and
   extraction, and in Outlook that nothing turned read. Watch whether the blocked token refresh signs the tab out

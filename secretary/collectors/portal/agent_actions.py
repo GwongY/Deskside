@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any, Iterable, Literal
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 
 from secretary.collectors.portal.capture import capture_html
@@ -65,7 +65,7 @@ _T3_ACTION_RE = re.compile(
 # Never automatic, whatever kind of control or other words it has: these change something on the site
 # (sign up, add a course, accept an offer, send a form). They pause for an exact-call owner approval (T2).
 _T2_FORCE_RE = re.compile(
-    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|book|reserve|"
+    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|(?<!-)book|reserve|"
     r"upload|send|save)\b|"
     r"提交|確認|确认|註冊|注册|報名|报名|選課|选课|加入|預約|预约|申請|申请|上載|上传",
     re.I,
@@ -164,6 +164,19 @@ _VIEW_BUTTON_RE = re.compile(
     r"|\s*(?:今天|今日|日|週|周|星期|月|年|議程|议程|清單|列表)(?:視圖|视图|檢視)?\s*", re.I)
 
 
+# Pages that only show something. A link to one is named after its text ("Reminder: register for the talk by Friday").
+_READING_PATH_RE = re.compile(
+    r"/(?:announcements?|discussion_topics|news|notices?|events?|articles?|messages?|calendar_events)/[^?#]*\d[^?#]*$", re.I)
+
+
+def _is_title_of_a_page(kind: str, label: str, url: str | None, in_form: bool) -> bool:
+    """A plain link to one announcement or event whose long label is that page's title, not the name of a step.
+    A label that starts with the action word is still treated as the step."""
+    if kind != "link" or in_form or not url or len(label.split()) < 5 or urlsplit(url).query:
+        return False
+    return _READING_PATH_RE.search(url) is not None and _T2_FORCE_RE.match(label.strip()) is None
+
+
 def classify_control(
     *,
     kind: ControlKind,
@@ -185,14 +198,15 @@ def classify_control(
     if _T3_ACTION_RE.search(combined):
         if _AUTH_WORD_RE.search(combined):
             return "T3", "authentication action (sign-in or sign-out is yours to do)"
-        return "T3", "irreversible action"
+        return "T3", "This cannot be undone."
     if label and detect_injection(label):
         return "T3", "label reads like an instruction to an AI"
-    if kind not in ("input", "select") and _T2_FORCE_RE.search(f"{label} {name}"):
+    title = _is_title_of_a_page(kind, label, url, in_form)
+    if kind not in ("input", "select") and not title and _T2_FORCE_RE.search(f"{label} {name}"):
         return "T2", "changes something on the site (submit/register/add), so it needs your approval"
 
     if kind in ("link", "tab", "menuitem", "treeitem"):
-        if danger_hit(label, (url or "").replace("/", " "), extra=extra_danger):
+        if danger_hit("" if title else label, (url or "").replace("/", " "), extra=extra_danger):
             return "T2", "risky link label (requires approval)"
         return "T0", ""
 

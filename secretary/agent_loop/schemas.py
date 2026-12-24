@@ -25,7 +25,8 @@ class SearchArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=1, max_length=240)
-    scope: Literal["all", "mail", "deadlines", "notes", "opportunities", "grades", "finance"] = "all"
+    scope: Literal["all", "mail", "deadlines", "notes", "opportunities", "grades", "finance",
+                   "skipped", "past", "flagged"] = "all"
     limit: int = Field(default=8, ge=1, le=20)
 
 
@@ -325,7 +326,10 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
 }
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
-    "search": "Search local mail, deadlines, notes, opportunities, grades, or aggregate finance summary (T0).",
+    "search": "Search local mail, deadlines, notes, opportunities, grades, or aggregate finance summary (T0). Each saved item "
+              "comes with its source and the words it was taken from: that is why it counts. Three more scopes list what is "
+              "usually not shown: skipped (mail left out as unimportant), past (saved items whose date has gone by), flagged "
+              "(messages that looked suspicious or tried to give instructions).",
     "browse": "Read or act on one of the owner's configured Sites; changes pause for approval (T0 read / T2 change).",
     "download": "Save allowed files (.pdf/.pptx/.docx/.txt/.md/.csv/.ics) from an approved Site into notes_dir (T1). First open the page that lists the file; then set file_hint to the link's exact name.",
     "read": "Read a file inside notes_dir (or photo if a local OCR server is configured) to answer a question (T0).",

@@ -55,13 +55,19 @@ answers). Code then checks the choice and hands the question to the agent loop w
 
 A question of the owner's own ("and when does it start?") is a new request, even while a task waits for an answer.
 
-## Live ten-prompt retest (24 Dec)
+## A useful answer (24 Dec)
 
-Same 10 prompts as the 23 Dec real-site run. Offline suite green first (2500 passed). The live retest **failed**.
-Canvas and Blackboard did not open **because the VPN was on**, so the Canvas date, EasyPlanner tab and turn-5 Canvas
-look are unproven. Independent of that: a read-only "what matters today" still has to answer from what was already
-found, not only from a site-load error; "show me first" has to preview the confirmed items; a wrap-up has to say
-what matters, what was skipped and what is waiting. Detail: `docs/HANDOFF.md`.
+What the real-site retest of 24 Dec taught, for any wording:
+
+- **Look first, ask later.** When the owner asks a question or names nothing to do, the reply starts with what was found. A
+  card or a question back comes after that, and only if it is still needed.
+- **Say the thing, not that it was checked.** "Everything was reviewed" and a heading with nothing under it are sent back.
+- **Never claim a change no step made.**
+- **Answer the newest message.** A task sees the last ten messages (up to 1,200 characters each) as background, so it still knows that
+  two dates disagreed, and is told not to give an earlier answer again. The router needs less and sees the last four.
+- **"Why?" has an answer:** where a saved item comes from and the sentence it rests on.
+- **What is usually left out can be asked for:** skipped mail, items whose date has gone by, flagged messages.
+- **"Put them in my calendar"** lists every saved item still ahead. One is then chosen, and each export has its own card.
 
 ## Direction
 

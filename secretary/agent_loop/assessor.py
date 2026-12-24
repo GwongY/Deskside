@@ -224,7 +224,7 @@ def _extract_day_month_years(text: str) -> set[tuple[int, str, int]]:
 
 
 _SUMMARY_BELOW_RE = re.compile(
-    r"\b(?:summari[sz]ed|listed|shown|outlined|detailed|included|reported|broken\s+down|noted)\s+below\b"
+    r"\b(?:summari[sz]ed|listed|shown|outlined|detailed|included|reported|broken\s+down|noted|proposed)\s+below\b"
     r"|\b(?:summary|findings|details|results|items)\s+(?:are\s+)?below\b",
     re.I,
 )
@@ -232,9 +232,21 @@ _LIST_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.M)
 _SUBSTANTIVE_DETAIL_RE = re.compile(r"(?:#\d+|\b20\d{2}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}\b)")
 
 
+_OPEN_END_RE = re.compile(r"(?:^#{1,4} [^\n]*|[:\uff1a][\s*_]*)\Z", re.M)
+
+
+def is_cut_off(answer: str) -> bool:
+    """True when a reply stops inside a bracket or bold text. The planner writes JSON, and a double quotation mark in the
+    middle of the answer ends it there."""
+    ans = (answer or "").rstrip()
+    return (ans.count("**") % 2 == 1 or ans.count("(") > ans.count(")")) and not ans.endswith((".", "!", "?", "\u3002", "(", ")"))
+
+
 def has_missing_summary_below(answer: str) -> bool:
-    """True when the reply claims findings are summarized/listed/shown below but includes no actual summary below."""
+    """True when the reply promises findings ("listed below", or it ends with a heading or a colon) and none follow."""
     ans = (answer or "").strip()
+    if _OPEN_END_RE.search(ans):
+        return True
     m = _SUMMARY_BELOW_RE.search(ans)
     if not m:
         return False
@@ -253,11 +265,74 @@ def has_missing_summary_below(answer: str) -> bool:
     return len(below) < 40
 
 
+_SAYS_CHECKED_RE = re.compile(
+    r"\b(?:check(?:ed|s)?|reviewed|verified|inspected|scanned|examined|completed|looked\s+(?:at|through|around|into)|went\s+through)\b"
+    r"|\u6aa2\u67e5\u5497|\u67e5\u5497|\u7747\u5497|\u7747\u904e|\u6aa2\u67e5\u904e|\u5df2\u6aa2\u67e5", re.I)
+_SAYS_NONE_RE = re.compile(r"\b(?:no|not|none|nothing|never|neither|cannot|without)\b|n['\u2019]t\b|\u5187|\u6c92\u6709|\u672a|\u4e0d|\u5514", re.I)
+READING_TOOLS = frozenset({"open", "look", "click", "back", "switch_tab", "scroll", "search", "read", "browse"})
+
+
+def only_says_it_checked(answer: str, ledger: TaskLedger, owner_request: str = "") -> bool:
+    """True for "Everything was checked." and nothing else: a task that only read things, whose steps did find
+    something, and a reply that names no number and no phrase of what they showed, nor says that nothing was found."""
+    ans = re.sub(r"\bsteps?\s+\d+(?:\s*(?:,|and|-)\s*\d+)*", " ", answer or "", flags=re.I)
+    done = [e for e in ledger.entries if e.status == "ok" and e.tool not in ("finish", "tell_user")]
+    shown = [e.observation for e in done if not e.observation.lower().startswith(("no matches found", "nothing saved here"))]
+    if not shown or any(e.tool not in READING_TOOLS or e.tier not in ("T0", "T1") for e in done):
+        return False
+    if not _SAYS_CHECKED_RE.search(ans) or _SAYS_NONE_RE.search(ans) or re.search(r"\d", ans):
+        return False
+
+    def runs(text: str) -> set[tuple[str, ...]]:
+        words = re.findall(r"[a-z]+|[\u4e00-\u9fff]", text.lower())
+        return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
+
+    return not (runs(ans) & runs("\n".join(shown)) - runs(owner_request))
+
+
+_NOTHING_CHANGED_BY = READING_TOOLS | {"vault", "tell_user", "finish"}
+_DID_IT_RE = re.compile(
+    r"\bI(?:['\u2019]ve|\s+have)?\s+(?:now\s+|already\s+|just\s+|also\s+)*(?:added|saved|created|scheduled|exported|sent|submitted|"
+    r"registered|booked|deleted|removed)\b"
+    r"|\b(?:added|saved|exported|scheduled|put|set)\b.{0,60}\b(?:(?:to|in|into|on)\s+your\s+calendar|as\s+a\s+reminder|to\s+your\s+reminders)\b",
+    re.I)
+_NOT_DONE_YET_RE = re.compile(r"\b(?:can|could|may|might|would|will|should|if|before|earlier|previously|once|when|want|ready|to\s+be)\b|\?", re.I)
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _only_read(ledger: TaskLedger) -> bool:
+    """No step of this task changed anything, or is waiting to."""
+    # a click the owner approved (T2) is a click too, but it did change something
+    return all(e.tool in _NOTHING_CHANGED_BY and e.tier in ("T0", "T1") for e in ledger.entries if e.status in ("ok", "uncertain", "waiting_approval"))
+
+
+def changes_never_made(answer: str, ledger: TaskLedger) -> list[str]:
+    """Sentences saying something was added, saved or sent, in a task whose steps only read."""
+    if not _only_read(ledger):
+        return []
+    return [s for s in _SENTENCE_RE.split(answer or "")
+            if _DID_IT_RE.search(s) and not _SAYS_NONE_RE.search(s) and not _NOT_DONE_YET_RE.search(s)]
+
+
+_RESTRAINT_RE = re.compile(
+    r"^\W*(?:(?:the\s+)?(?:owner|agent|assistant|I|you|just|only|tell\s+me|asked|said|to)\b\W*)*"
+    r"(?:(?:do(?:es)?|did)(?:\s+not|n['\u2019]?t)\s+(?:act|follow|change|click|submit|write|send|do|touch|edit|modify|press)"
+    r"|nothing\s+(?:was|is|were|has\s+been)\s+(?:changed|done|written|sent|submitted|acted|modified|clicked|added)"
+    r"|no\s+(?:actions?|changes?|steps?|submissions?|clicks?|writes?|edits?)\s+(?:(?:was|were|is|are|has\s+been)\s+)?(?:taken|made|performed|done|run)"
+    r"|(?:stop(?:ped)?|pause[ds]?)\s+(?:at|before|for|when)\b|read[\s-]only\b|without\s+(?:acting|changing|clicking|following|touching)\b)", re.I)
+
+
+def _is_restraint(requirement: str) -> bool:
+    """"Don't act on it", "stop at anything that needs me": no page can show this; the list of steps does."""
+    return _RESTRAINT_RE.search(requirement or "") is not None
+
+
 def _unsupported_answer_claims(
     answer: str,
     ledger: TaskLedger,
     *,
     prior_context: str = "",
+    owner_request: str = "",
 ) -> list[EvidenceCheck]:
     """Deterministic checks for claims the finish text must never fabricate."""
     extra: list[EvidenceCheck] = []
@@ -317,6 +392,27 @@ def _unsupported_answer_claims(
             verified=False,
             reason="The reply claimed findings were summarized or shown below, but included no summary. Include the actual findings in the reply.",
         ))
+    if is_cut_off(ans):
+        extra.append(EvidenceCheck(
+            requirement="Reply complete",
+            step=None,
+            verified=False,
+            reason="The reply stops in the middle of a sentence, at a double quotation mark. Write it again without double quotation marks.",
+        ))
+    if changes_never_made(ans, ledger):
+        extra.append(EvidenceCheck(
+            requirement="Change really made",
+            step=None,
+            verified=False,
+            reason="The reply says something was added, saved or sent, but no step did that. Leave that sentence out.",
+        ))
+    if not has_missing_summary_below(ans) and only_says_it_checked(ans, ledger, owner_request):
+        extra.append(EvidenceCheck(
+            requirement="Findings named in reply",
+            step=None,
+            verified=False,
+            reason="The reply only says that things were checked. Name what the steps showed (titles, dates), or say plainly that nothing was found.",
+        ))
     return extra
 
 
@@ -334,7 +430,8 @@ def assess_completion(
     """Verify every claimed evidence pointer against real `status == 'ok'` steps in this task's ledger."""
     by_step: dict[int, LedgerEntry] = {e.step: e for e in ledger.entries}
     items = list(finish_args.evidence or ())
-    extra_checks = _unsupported_answer_claims(finish_args.answer, ledger, prior_context=prior_context)
+    extra_checks = _unsupported_answer_claims(finish_args.answer, ledger, prior_context=prior_context,
+                                              owner_request=owner_request)
 
     if not items:
         ok_steps = [e for e in ledger.entries if e.status in ("ok", "dry_run", "guide")]
@@ -372,6 +469,10 @@ def assess_completion(
     for item in items:
         req = (item.requirement or "").strip()
         step_num = item.step
+        if _is_restraint(req) and _only_read(ledger):
+            checks.append(EvidenceCheck(requirement=req, step=step_num, verified=True,
+                                        reason="The steps of this task only read; none changed anything."))
+            continue
         if step_num is None or step_num not in by_step:
             reason = f"Step {step_num} does not exist in this task." if step_num is not None else "No step number cited."
             checks.append(EvidenceCheck(requirement=req, step=step_num, verified=False, reason=reason))

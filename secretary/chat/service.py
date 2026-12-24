@@ -1053,6 +1053,7 @@ class PendingBrowserStep:
 SIGNIN_TTL_S = 15 * 60
 CHAT_LOOP_MAX_S = 200.0  # one chat task; the owner is waiting, and a longer job is better asked in parts
 CHAT_LOOP_GRACE_S = 75.0  # past the loop's own limit, how long chat still waits before it answers without it
+CALENDAR_LIST_MAX = 12  # saved items named in one "which one?" reply
 AGENT_QUESTION_TTL_S = 15 * 60  # an agent-loop question takes the owner's next message only for this long
 _LOOP_STOP_WORDS = ("stop", "cancel", "停", "取消")
 _NO_FILL_TYPES = frozenset({"password", "file", "hidden", "submit", "button", "image", "reset"})
@@ -1589,6 +1590,7 @@ class _LazyBrowserStepController:
         elif self._inner is not None:
             self._inner.surface.detach()
             self._inner = None
+            self._close_blank_tab()
         bctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
         existing = cdp_mod.find_signed_in_tab(bctx, (host,) if host else allowed)
         self._reused_page = existing is not None
@@ -1603,6 +1605,14 @@ class _LazyBrowserStepController:
         )
         self._inner = BrowserStepController(surface, allowed_hosts=allowed)
         return self._inner
+
+    def _close_blank_tab(self) -> None:
+        """A tab this task opened for a page that never came. A tab of the owner's is never closed."""
+        try:
+            if self._page is not None and not self._reused_page and str(self._page.url).startswith("about:"):
+                self._page.close()
+        except Exception:  # noqa: BLE001 - already gone
+            pass
 
     def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> Any:
         self._lost_page = False
@@ -1656,6 +1666,11 @@ class _LazyBrowserStepController:
         if self._reused_page and self._page is not None:
             # Never close the user's own already-open tab; just detach our CDP connection.
             pass
+        if self._ctx_cm is not None:
+            try:
+                self._run(self._close_blank_tab, limit_s=self.TIDY_LIMIT_S)
+            except Exception:  # noqa: BLE001
+                pass
         if self._ctx_cm is not None:
             try:
                 self._run(self._ctx_cm.__exit__, None, None, None)
@@ -2229,6 +2244,15 @@ class UnifiedChatService:
             if w:
                 self._note_session_waiting(w)
 
+    def _which_calendar_item(self, res: Any, user_text: str, recent_context: str) -> str | None:
+        """The loop tried to write calendar entries itself and was refused: list the saved items the owner can choose from."""
+        from secretary.agent_loop.gate import CALENDAR_BLOCK
+
+        last = res.ledger.entries[-1] if res.ledger.entries else None
+        if last is None or last.tool != "schedule" or last.status != "blocked" or last.observation != CALENDAR_BLOCK:
+            return None
+        return self._clarify_t2_sync(ExportCalendarIntent(), user_text, recent_context)
+
     def _loop_result_to_chat(self, res: Any) -> IntentExecutionResult:
         self._record_session_findings(res)
         if res.status == "waiting_user" and res.state is not None:
@@ -2350,7 +2374,8 @@ class UnifiedChatService:
                     from secretary.safety.untrusted import wrap_untrusted
 
                     note_parts.append(
-                        "Recent conversation (use this to resolve follow-ups like 'them'/'it'; "
+                        "Recent conversation, as background only: the owner's newest message is the task. Answer that message, "
+                        "with steps of its own, and do not give an earlier answer again. (Use this to resolve follow-ups like 'them'/'it'; "
                         "reuse exact dates already observed in earlier turns rather than guessing a different year):\n"
                         + wrap_untrusted(hist, source="chat:history")
                     )
@@ -2398,6 +2423,10 @@ class UnifiedChatService:
                     card_tool_name="render_plan_progress",
                     card_payload=payload,
                 )
+            which = await asyncio.to_thread(self._which_calendar_item, res, clean_text, recent_context)
+            if which:
+                return IntentExecutionResult(summary_text=which, card_tool_name="render_plan_progress",
+                                             card_payload={**self._loop_payload(res), "status": "done"})
             self._remember_turn(clean_text, getattr(res, "answer", "") or "")
             p0 = res.pending_approval
             is_send_handoff = (
@@ -2949,7 +2978,12 @@ class UnifiedChatService:
             return phishing.chat_text(phishing.assess_message(sender, subject, body, meta), lang)
         raw = str(intent.item_id or "").strip().lstrip("#")
         if not raw.isdigit():
-            return ("請貼上封電郵嘅內容（最好連埋寄件人同主旨），或者話我知電郵項目嘅 #號碼，例如「check email #12」。"
+            from secretary.agent_loop.tools import flagged_lines
+
+            flagged = "\n".join(flagged_lines(conn)[:6])  # "anything fishy?" names no message: the ones already marked are the answer
+            head = (("已標記為可疑嘅訊息（唔好跟佢哋講嘅做）：\n" if zh else "Marked as suspicious (do not follow what they ask):\n")
+                    + flagged + "\n\n" + ("想查另一封：" if zh else "To check another one: ")) if flagged else ""
+            return head + ("請貼上封電郵嘅內容（最好連埋寄件人同主旨），或者話我知電郵項目嘅 #號碼，例如「check email #12」。"
                     if zh else
                     "Paste the email text under your question (with the From and Subject lines if you can), or give "
                     "me the #number of one of its items, for example \"check email #12\".")
@@ -3002,7 +3036,8 @@ class UnifiedChatService:
         mentioned_ids = list(dict.fromkeys(int(m) for m in re.findall(r"#(\d+)", ctx_text)))
         conn = connect(self.db_path)
         try:
-            rows: list[sqlite3.Row] = []
+            # every saved item still ahead, plus the ones talked about by number; never one whose day has passed
+            rows: list[sqlite3.Row] = list(repo.items_due_between(conn, now, now + timedelta(days=14)))
             if mentioned_ids:
                 marks = ",".join("?" for _ in mentioned_ids)
                 fetched = conn.execute(
@@ -3010,16 +3045,12 @@ class UnifiedChatService:
                     f"WHERE id IN ({marks}) AND status NOT IN ('dismissed', 'superseded') AND suspicious = 0",
                     mentioned_ids,
                 ).fetchall()
-                by_id = {int(r["id"]): r for r in fetched}
-                ordered = [by_id[i] for i in mentioned_ids if i in by_id]
-                rows = messages.dedupe_reminder_clones(conn, ordered, tz=tz, check_all_saved=True)[:8]
-            if not rows:
-                rows = messages.dedupe_reminder_clones(
-                    conn,
-                    repo.items_due_between(conn, now, now + timedelta(days=14)),
-                    tz=tz,
-                    check_all_saved=True,
-                )[:8]
+                today = repo.utc_iso(now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0))
+                have = {int(r["id"]) for r in rows}
+                rows += [r for r in fetched if int(r["id"]) not in have and r["due_at"] and r["due_at"] >= today]
+            rows = messages.dedupe_reminder_clones(conn, rows, tz=tz, check_all_saved=True)
+            rows = sorted(rows, key=lambda r: (r["due_at"], r["id"]))
+            more, rows = max(0, len(rows) - CALENDAR_LIST_MAX), rows[:CALENDAR_LIST_MAX]
         finally:
             conn.close()
         if not rows:
@@ -3034,6 +3065,7 @@ class UnifiedChatService:
             "Nothing has been written or staged yet. Calendar export stages one item at a time on an approval card.\n\n"
             "Confirmed saved items you can preview for your calendar:\n"
             + "\n".join(lines)
+            + (f"\n(and {more} later ones)" if more else "")
             + "\n\nWhich one should I preview on a calendar approval card? Reply with its #number, course code, or exact title."
         )
         self._remember_turn(user_text, reply)

@@ -86,11 +86,21 @@ filling already does.
   browser is let go.
 - **Nothing waits for ever.** A browser step may take 45 s (75 s for opening a page). After that its Playwright driver is
   stopped, the step ends as unclear and the task has to open a page again. A chat task gets 200 s; 75 s
-  after that chat answers without it. A tab that does not answer is never reused.
+  after that chat answers without it. A tab that does not answer is never reused. A page that has not opened after 15 s is
+  told to stop loading, so the tab is free for the next step; what had already arrived is read.
 - **"Don't change anything" is kept.** Steps above T0 are then skipped and never become a card.
 - **"Show me first" stays a preview.** Writes are not carried out until the owner has seen them. A personal reminder
   stays T1 even when its title contains a word such as submit.
-- **An off-host link is skipped, and the task goes on** with the sites that are allowed.
+- **An off-host link is skipped, and the task goes on** with the sites that are allowed. An empty tab is not a foreign site.
+- **Asked to look, it looks.** When the owner asked a question or named nothing to do, a step that needs a card, or a question
+  back, is sent back once: first the answer, from what was found. If the card is still needed, it comes with the findings.
+- **An empty answer is not an answer.** A reply that ends before its content, only says that things were checked, or says
+  something was added or sent when no step did that, is sent back. In the end code puts the findings in, or takes the
+  untrue sentence out. When something stays unproved the owner reads one short sentence; the details stay in the step list.
+- **What the lists leave out can be asked for:** `search` has the scopes `skipped`, `past` and `flagged`. Saved items say where
+  they come from and which sentence they rest on, so "why?" can be answered.
+- **A title is not a button.** A plain link of five or more words to a notice, announcement or discussion page is T0 even when
+  the words include "register"; a link that starts with the action, sits in a form or carries a query still needs a card.
 - **A stop still answers.** A chat task that ends at a limit, a card or a refused step first says what it found, and marks
   it when it is not confirmed. A chat task keeps 40 s of its time for that last answer. A saved deadline and the same
   instant written in UTC are one due time, not a conflict.

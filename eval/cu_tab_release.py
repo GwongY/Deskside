@@ -1,5 +1,5 @@
 """Check with a real browser `[Simulated]`, no model: a waiting task leaves its tab usable, and a frozen page ends its
-step in time instead of holding the app. Local pages, a separate headless Chromium.
+step in time instead of holding the app, and a page that never loads costs only its own time. Local pages, a separate headless Chromium.
 
     .venv\\Scripts\\python eval/cu_tab_release.py
 """
@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from eval import cu_real_browser as pages  # noqa: E402
 from eval.cu_real_app import chromium, make_service  # noqa: E402
 from eval.cu_real_browser import HOST, local_site  # noqa: E402
 from secretary.agent_loop.tools import BrowserOfflineError  # noqa: E402
@@ -23,6 +24,7 @@ from secretary.chat.service import _LazyBrowserStepController  # noqa: E402
 from secretary.collectors import cdp  # noqa: E402
 
 URL = f"https://{HOST}/"
+SLOW_PAGE_S = 25
 
 
 def main() -> None:
@@ -46,6 +48,15 @@ def main() -> None:
             return True
         return False
 
+    render = pages.render_page
+
+    def render_slowly(path: str) -> str | None:
+        if path == "/slow":
+            time.sleep(SLOW_PAGE_S)
+            return "<!doctype html><title>Late</title><p>Late</p>"
+        return render(path)
+
+    pages.render_page = render_slowly
     with local_site() as (port, _posts), chromium(port) as url, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         svc = make_service(Path(td), url, None)
         first, second = _LazyBrowserStepController(svc), _LazyBrowserStepController(svc)
@@ -62,6 +73,11 @@ def main() -> None:
         check("another task can read it", lambda: second.open_url(URL, [HOST]).text, 20)
         second.close()
         check("the waiting task goes on", lambda: first.look().text, 10)
+
+        first._run(lambda: setattr(first._inner.surface, "_timeout_ms", 3000))  # the app waits 15 s for a page
+        check("a page that never comes is given up", lambda: fails(lambda: first.open_url(URL + "slow", [HOST])), 5)
+        check("the tab reads normally right after it", lambda: first.look().text, 3)
+        check("and opens the next page", lambda: first.open_url(URL, [HOST]).text, 5)
 
         def freeze() -> bool:
             first._run(lambda: first._page.evaluate("void setTimeout(() => { while (true) {} }, 50)"))

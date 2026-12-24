@@ -102,6 +102,10 @@ class GateContext:
     session: Any = None
 
 
+CALENDAR_BLOCK = ("Calendar setup uses calendar export (.ics) for one item at a time with an approval card — "
+                  "nothing was written. Tell me which item (#number or title) to export to your calendar.")
+
+
 @dataclass(frozen=True)
 class GateVerdict:
     tier: Tier
@@ -457,10 +461,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 return GateVerdict(
                     tier="T1",
                     decision="block",
-                    reason=(
-                        "Calendar setup uses calendar export (.ics) for one item at a time with an approval card — "
-                        "nothing was written. Tell me which item (#number or title) to export to your calendar."
-                    ),
+                    reason=CALENDAR_BLOCK,
                     target=args.title[:80],
                 )
             if _duplicates_saved_item(ctx, args.title, args.due_at):

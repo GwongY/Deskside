@@ -22,7 +22,13 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from secretary.agent_loop.assessor import assess_completion, has_missing_summary_below
+from secretary.agent_loop.assessor import (
+    assess_completion,
+    changes_never_made,
+    has_missing_summary_below,
+    is_cut_off,
+    only_says_it_checked,
+)
 from secretary.agent_loop.browser_steps import (
     ComputerUseSession,
     StaleSnapshotError,
@@ -123,7 +129,11 @@ COMPUTER_USE_PLANNER_SYSTEM = (
     "When filling a form, act on the visible fields you already have (using vault:<key> for saved vault keys or visible "
     "dropdown options) rather than running repeated empty searches; sensitive fields pause safely for owner approval before Submit. "
     "When look already shows the requested answer (file name, notice text, blank field), call finish directly with 1-2 "
-    "concise positive evidence items pointing to that observation step.\n\n"
+    "concise positive evidence items pointing to that observation step. "
+    "The answer goes straight to the student: start with what was found, in plain words. Do not write about steps, "
+    "tools, evidence, approvals or the safety gate, and never say something was added, saved or sent unless a step did it. "
+    "Do not use double quotation marks inside the answer. A deadline or task from a saved message still counts when a school site does "
+    "not list it: say where it comes from and that the site does not show it, and never tell the student to ignore it.\n\n"
     + tools_prompt_block(computer_use=True)
 )
 
@@ -171,9 +181,11 @@ class AgentTaskState:
     look_further_asks: int = 0
     slow_pages: int = 0
     asked_if_step_needed: bool = False
+    asked_if_question_needed: bool = False
     read_only: bool = False  # the owner said not to change anything (read_only.py)
     preview_first: bool = False  # the owner asked to see a preview before anything is written
     answer_on_stop: bool = False  # tell the owner what was found when the task stops or pauses before a finish
+    stale_in_row: int = 0  # stale steps since the last one that worked (looks do not count)
     next_look: dict[str, Any] | None = None  # a look fixed code takes itself after a stale or unclear step
     resumed_count: int = 0  # number of times this task was resumed after pausing
     skipped_off_host: list[str] = field(default_factory=list)  # off-host URLs/reasons skipped while browsing
@@ -421,6 +433,17 @@ def _look_args_after(args: Any, session: ComputerUseSession) -> dict[str, Any] |
     return {"target": "browser"} if session.last_browser_obs is not None else None
 
 
+def _stale_words(state: AgentTaskState, target: str) -> str:
+    """What the planner is told after a stale step. The first time a new look is enough. The second time the step itself is
+    the mistake (a number or hash that is not in the look), and one more of the same would go on until the step limit."""
+    if state.stale_in_row < 2:
+        return "A new look follows." if state.next_look else "Call look again."
+    obs = state.session.last_desktop_obs if target == "desktop" else state.session.last_browser_obs
+    known = f" with snapshot_hash {obs.snapshot_hash}" if obs is not None else ""
+    return (f"This is the second time, so another look will not help. Use only a number listed in the latest look{known}. If what you want is "
+            "not listed there, open its address, or call finish with what the steps already show.")
+
+
 _NOT_FOUND_RE = re.compile(
     r"\b(?:(?:is|are|was|were|does|do|did|could|can|has|have)(?: not|n[\u2019']t)\b.{0,40}?"
     r"\b(?:shown?|listed|find|found|appear|visible|available|locate|posted|determined?|identif(?:y|ied)|confirm(?:ed)?|retrieved?|contain)"
@@ -439,7 +462,8 @@ _ASKS_RE = re.compile(
 _DOES_RE = re.compile(
     r"^\W*(?:(?:please|then|and|also|can you|could you)\b\W*)*(?:add|book|buy|cancel|choose|click|create|delete|download|draft|"
     r"email|enrol?l?|fill|join|make|mark|move|order|press|register|remind|remove|reply|reserve|save|send|set|sign|submit|type|"
-    r"update|upload|write)\b", re.I)
+    r"update|upload|write)\b"
+    r"|\u5831\u540d|\u62a5\u540d|\u767b\u8a18|\u767b\u8bb0|\u9810\u7d04|\u9884\u7ea6|\u63d0\u4ea4|\u5e6b\u6211(?:\u52a0|\u4ea4|\u8a02|\u5bc4|\u767c|\u6574|\u586b|\u6539|set)", re.I)
 _CLAUSE_RE = re.compile(r"[.!?;:,\n\u2013\u2014\u3002\uff01\uff0c]+|\s-\s|\b(?:and|then)\b", re.I)
 _RELATED_PLACES = (  # words in the request -> pages where such an answer usually is
     (re.compile(r"quiz|test|mark|score|result|grade|\u5206|\u6210\u7e3e", re.I), re.compile(r"grade|mark|quiz|result|\u6210\u7e3e", re.I)),
@@ -460,6 +484,11 @@ def _is_question(request: str) -> bool:
     # "Good morning, have a look and tell me ...": asked in a later clause, with nothing to be done in any of them
     clauses = [c for c in _CLAUSE_RE.split(text) if c.strip()]
     return any(_ASKS_RE.search(c) for c in clauses) and not any(_DOES_RE.search(c) for c in clauses)
+
+
+def _only_looking(request: str) -> bool:
+    """Nothing in the request asks for something to be done: a question, or "go through the usual places again"."""
+    return _is_question(request) or not any(_DOES_RE.search(c) for c in _CLAUSE_RE.split(request or ""))
 
 
 def _shares_a_word(label: str, request: str) -> bool:
@@ -564,6 +593,19 @@ def _is_site_load_error(reason: str) -> bool:
     return _SITE_LOAD_ERROR_RE.search(reason or "") is not None
 
 
+_PAGE_OBS_RE = re.compile(r"\bhash=\S+ .*?\btitle=(?P<title>.*?)(?: text: (?P<text>.*?))?(?: controls: .*)?$", re.S)
+_LIST_ITEM_RE = re.compile(r"\s+- (?=#\d|Note |Opportunity #|Grade |Skipped mail|Flagged )")
+
+
+def _readable_finding(obs: str) -> str:
+    """One step's result as the owner may read it: a page's title and first text, or the list with a line per item."""
+    page = _PAGE_OBS_RE.search(obs)
+    if page is not None:
+        text = " ".join(x for x in (p.strip() for p in (page["text"] or "").split("|")) if x)
+        return f"{page['title'].strip() or 'Page'}: {text[:300]}".rstrip(": ") + ("\u2026" if len(text) > 300 else "")
+    return _LIST_ITEM_RE.sub("\n- ", obs)
+
+
 def _deterministic_findings_summary(ledger: TaskLedger) -> str:
     """Fallback summary from ok ledger observations when the planner cannot write a stop answer."""
     found: list[str] = []
@@ -576,7 +618,9 @@ def _deterministic_findings_summary(ledger: TaskLedger) -> str:
             low = obs.lower()
             if low.startswith("no matches found") or low.startswith("no page of the owner's sites is open"):
                 continue
-            found.append(obs[:800])
+            text = _readable_finding(obs)[:800]
+            if text not in found:
+                found.append(text)
         elif e.tool == "open" and e.status in ("error", "uncertain", "blocked"):
             url = str((e.args_summary or {}).get("url") or (e.args_summary or {}).get("site") or "").strip()
             label = url or obs[:120]
@@ -591,8 +635,16 @@ def _deterministic_findings_summary(ledger: TaskLedger) -> str:
 
 
 def _rewrite_missing_summary(answer: str, ledger: TaskLedger) -> str:
-    """Replace or fill in a reply that claims findings are summarized/shown below without including them."""
-    if not has_missing_summary_below(answer):
+    """Replace or fill in a reply that claims findings are summarized/shown below without including them, and take out
+    a sentence that says something was added, saved or sent when no step did that."""
+    for untrue in changes_never_made(answer, ledger):
+        answer = answer.replace(untrue, "").strip()
+    if is_cut_off(answer):  # keep what is whole
+        ends = [m.end() for m in re.finditer(r"[.!?\u3002](?=\s|\*|$)|\n", answer)]
+        answer = answer[:ends[-1]].rstrip() if ends else ""
+    if not answer:
+        return _deterministic_findings_summary(ledger) or "Nothing was changed."
+    if not (has_missing_summary_below(answer) or only_says_it_checked(answer, ledger)):
         return answer
     fallback = _deterministic_findings_summary(ledger)
     if fallback:
@@ -636,7 +688,8 @@ def _answer_so_far(state: AgentTaskState, ctx: ToolContext, plan_fn: PlannerFn) 
             e.status == "ok" and e.tool in _FOUND_BY for e in state.ledger.entries):
         return ""
     try:
-        out, _ = plan_fn(_messages_for_planner([*state.messages, {"role": "user", "content": _STOP_NOW}]), state.steps_taken + 1)
+        out, _ = plan_fn(_messages_for_planner([*state.messages, {"role": "user", "content": (
+            f"{_STOP_NOW}\nThe owner's message to answer: {state.owner_request[:600]}")}]), state.steps_taken + 1)
         tool, args = validate_planner_call(out if isinstance(out, PlannerCall) else parse_planner_output(str(out)))
         if tool != "finish" or not isinstance(args, FinishArgs):
             return _deterministic_findings_summary(state.ledger)
@@ -743,7 +796,7 @@ def _pause_for_approval(
     ))
     _emit(on_event, {"type": "paused", "status": "waiting_approval", "step": step_num,
                      "tool": tool_name, "steps": state.ledger.to_dicts()})
-    found = findings() if _is_question(state.owner_request) else ""
+    found = findings() if _only_looking(state.owner_request) else ""
     return _make_result(state, "waiting_approval", _with_findings(found, f"Waiting for your approval: {diff_summary}"),
                         pending_approval=pending)
 
@@ -781,6 +834,12 @@ def _run_loop(
 
     def _findings() -> str:
         return _answer_so_far(state, ctx, plan_fn)
+
+    def _stop_stale() -> AgentRunResult:
+        state.status = "stopped_no_progress"
+        msg = _with_findings(_findings(), "I stopped because my next step did not fit the page any more.")
+        _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
+        return _make_result(state, "stopped_no_progress", msg)
 
     def _refuse_change(step: int, tool: str, args: Any, tier: str, timing: dict[str, float]) -> None:
         """The owner asked for no changes: the step is not offered as a card, and the planner goes on reading."""
@@ -1064,10 +1123,9 @@ def _run_loop(
                 continue
             if not assessment.all_verified:
                 state.status = "not_checked"
-                note = assessment.summary
                 base_ans = _rewrite_missing_summary(valid_args.answer, state.ledger)
                 base_ans = _with_skipped_off_host(base_ans, state.skipped_off_host)
-                ans = base_ans if note.lower() in base_ans.lower() else f"{base_ans}\n{note}"
+                ans = f"{base_ans}\n\n{_NOT_CONFIRMED}"  # which item and why is in evidence_checks, not in the reply
                 _emit(on_event, {
                     "type": "stopped", "status": "not_checked", "step": step_num,
                     "message": ans, "steps": state.ledger.to_dicts(),
@@ -1088,6 +1146,16 @@ def _run_loop(
         # Control action: ask_user
         if tool_name == "ask_user":
             assert isinstance(valid_args, AskUserArgs)
+            if (state.answer_on_stop and state.mode == "live" and not state.asked_if_question_needed and step_num < max_steps
+                    and _only_looking(state.owner_request) and _deterministic_findings_summary(state.ledger)):
+                # The owner asked to be told something and the steps found something: that comes first, then the question.
+                state.asked_if_question_needed = True
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": (
+                    "Not asked yet: the owner is waiting for an answer and the steps already found something. Call finish with what "
+                    "was found for everything the owner asked, and end the answer with your question if it still matters. Call "
+                    "ask_user again only if nothing at all can be answered without the owner's reply.")})
+                continue
             state.steps_taken = step_num
             state.status = "waiting_user"
             state.pending_question = valid_args.question
@@ -1155,12 +1223,28 @@ def _run_loop(
             state.ledger.append(entry)
             state.last_call_sig = None
             state.next_look = _look_args_after(valid_args, state.session)
+            state.stale_in_row += 1
+            if state.stale_in_row >= MAX_NO_PROGRESS:
+                return _stop_stale()
             state.messages.append({
                 "role": "user",
                 "content": f"Step {step_num} stale ({tool_name}): {verdict.reason}\n"
-                           f"{_ledger_block(state.ledger)}\n\n"
-                           + ("A new look follows." if state.next_look else "Call look again."),
+                           f"{_ledger_block(state.ledger)}\n\n" + _stale_words(state, getattr(valid_args, "target", "browser")),
             })
+            continue
+
+        if tool_name == "open" and valid_args.url.strip().lower().startswith("about:"):
+            # An empty tab, not somebody else's website: nothing is skipped and there is nothing to tell the owner.
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.no_progress_streak += 1
+            entry = LedgerEntry(step=step_num, tool=tool_name, args_summary=sanitize_args_for_ledger(valid_args.model_dump()),
+                                tier="T0", status="error", observation="That is an empty tab, not a page.", timing_ms=timing_ms)
+            state.ledger.append(entry)
+            _audit_step(ctx, state.task_id, entry)
+            state.messages.append({"role": "user", "content": (
+                f"Step {step_num} (open): {entry.observation} Use the full address of one of the Configured Sites, "
+                "or call finish with what the steps already show.")})
             continue
 
         if verdict.decision == "block":
@@ -1192,7 +1276,7 @@ def _run_loop(
             final_status: RunStatus = "stopped_unattended" if verdict.unattended_stop else "blocked"
             state.status = final_status
             msg = _partial_summary(state.ledger, verdict.reason)
-            if _is_question(state.owner_request):  # the step is refused all the same; what was read still answers something
+            if _only_looking(state.owner_request):  # the step is refused all the same; what was read still answers something
                 msg = _with_findings(_findings(), msg)
             _emit(on_event, {"type": "stopped", "status": final_status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, final_status, msg)
@@ -1208,13 +1292,13 @@ def _run_loop(
             continue
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
-                and not state.asked_if_step_needed and _is_question(state.owner_request)
+                and not state.asked_if_step_needed and _only_looking(state.owner_request)
                 and not _shares_a_word(verdict.target, state.owner_request) and verdict.reason != SSO_REASON):
-            # A question seldom needs a step that changes something: one reminder before the owner gets a card.
+            # Looking seldom needs a step that changes something: one reminder before the owner gets a card.
             state.asked_if_step_needed = True
             state.last_call_sig = None
             state.messages.append({"role": "user", "content": (
-                f"Not done yet: '{tool_name}' there would need the owner's approval, and the owner only asked a question. If the "
+                f"Not done yet: '{tool_name}' there would need the owner's approval, and the owner only asked you to look. If the "
                 "pages or windows you already read answer it, call finish. If a plain link leads to the answer, use that. "
                 "Make the same call again only if nothing else can answer it.")})
             continue
@@ -1265,10 +1349,13 @@ def _run_loop(
             ))
             state.last_call_sig = None
             state.next_look = _look_args_after(valid_args, state.session)
+            state.stale_in_row += 1
+            if state.stale_in_row >= MAX_NO_PROGRESS:
+                return _stop_stale()
             state.messages.append({
                 "role": "user",
                 "content": f"Step {step_num} stale ({tool_name}): {exc}\n"
-                           + ("A new look follows." if state.next_look else "Call look again."),
+                           + _stale_words(state, getattr(valid_args, "target", "browser")),
             })
             continue
         except UncertainActionError as exc:
@@ -1285,7 +1372,9 @@ def _run_loop(
                 state.ledger.append(entry)
                 _audit_step(ctx, state.task_id, entry)
                 state.messages.append({"role": "user", "content": (
-                    f"Step {step_num} (open): the page was too slow. Opening a page changes nothing, so call open again.")})
+                    f"Step {step_num} (open): the page was too slow, so it was given up. Opening a page changes nothing: call open "
+                    "again if the answer needs this page. If other pages or a search can answer, use them and tell the owner in "
+                    "one line which page did not open.")})
                 continue
             state.session.uncertain_actions.add(sig)
             state.session.needs_reconcile = True
@@ -1418,6 +1507,8 @@ def _run_loop(
         # No-progress rule: 3 consecutive errors or empty/no-match results stop the loop
         no_prog = (status_lbl == "error") or (cleaned.summary.lower().startswith("no matches found"))
         state.no_progress_streak = (state.no_progress_streak + 1) if no_prog else 0
+        if tool_name != "look" and not no_prog:
+            state.stale_in_row = 0
         if state.no_progress_streak >= MAX_NO_PROGRESS:
             state.status = "stopped_no_progress"
             found = _findings()
@@ -1507,6 +1598,8 @@ def run_agent_loop(
     if wants_preview_first(owner_request):
         user_content += ("\n\nThe owner asked to see a preview first: do not write, add, or change anything yet. "
                          "Show the proposed items first and ask the owner to confirm or pick one.")
+    if note:  # what stands last weighs most with a small model: without this it went on answering the earlier messages
+        user_content += f"\n\nThe owner's newest message, and the one to answer now: {owner_request.strip()[:2000]}"
     state = AgentTaskState(
         task_id=task_id or f"task_{secrets.token_hex(6)}",
         owner_request=owner_request.strip()[:2000],

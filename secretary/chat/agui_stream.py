@@ -111,7 +111,8 @@ def _extract_last_user_text(input_data: RunAgentInput) -> str:
     return ""
 
 
-def _extract_recent_context(input_data: RunAgentInput, *, max_messages: int = 4, max_chars: int = 1200) -> str:
+def _extract_recent_context(input_data: RunAgentInput, *, max_messages: int = 4, max_chars: int = 1200,
+                            per_message: int = 350) -> str:
     """Format up to the last `max_messages` messages before the final user message."""
     msgs = list(input_data.messages or [])
     last_user = -1
@@ -129,7 +130,7 @@ def _extract_recent_context(input_data: RunAgentInput, *, max_messages: int = 4,
         if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
             continue
         label = "User" if role == "user" else "Assistant"
-        clean = " ".join(content.split())[:350]
+        clean = " ".join(content.split())[:per_message]
         lines.append(f"{label}: {clean}")
     text = "\n".join(lines)
     return text[-max_chars:]
@@ -339,7 +340,8 @@ def create_agui_router(
 
                 # Branch C: General agent loop (for open multi-step prompts that fast paths can't answer)
                 elif should_use_agent_loop is not None and run_agent_loop is not None and should_use_agent_loop(user_text, envelope):
-                    recent_ctx = _extract_recent_context(input_data)
+                    # A task gets more than the router: what an earlier reply found (two dates that disagree) comes late in it.
+                    recent_ctx = _extract_recent_context(input_data, max_messages=10, max_chars=6000, per_message=1200)
                     accepts_ctx = "recent_context" in inspect.signature(run_agent_loop).parameters
                     loop = asyncio.get_running_loop()
                     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()

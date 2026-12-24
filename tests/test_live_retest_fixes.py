@@ -357,7 +357,7 @@ def test_turn2_off_host_refusal_skips_and_continues_while_t3_stays_hard_stop(tmp
         PlannerCall(tool="open", args={"url": f"{allowed_site}notice"}, reason="Open allowed URL that redirects off-host"),
         PlannerCall(
             tool="finish",
-            args={"answer": "Checked Canvas and saved items.", "sources": ["item:#1"],
+            args={"answer": "Checked Canvas and saved items: Quiz 1 is due next week.", "sources": ["item:#1"],
                   "evidence": [{"step": 1, "requirement": "Quiz 1 is in the saved deadlines"}]},
             reason="Finish",
         ),
