@@ -257,9 +257,6 @@ def _correction_hint(e: Explanation, zh: bool) -> str:
         ("You can say " if sure else "If that's wrong, say ") + " or ".join(f'"{en}"' for en, _ in ex) + ".")
 
 
-def minimal_text(e: Explanation, *, lang: str = "en") -> str:
-    return explanation_text(e, lang=lang, minimal=True)
-
 
 # --------------------------------------------------------------------------------------------------
 # skipped mail

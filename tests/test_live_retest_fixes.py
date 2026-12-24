@@ -885,3 +885,207 @@ def test_24dec_fix5_keyword_search_hides_reminder_clone_and_keeps_personal_remin
     sr_personal = run_search(SearchArgs(query="Octopus", scope="deadlines"), ctx)
     assert f"#{personal_id}" in sr_personal.text
     assert "Renew Octopus card" in sr_personal.text
+
+
+# ---------------------------------------------------------------------------
+# 24 Dec PM retest fix: Turn 1 "look around" must not finish with zero open
+# ---------------------------------------------------------------------------
+
+def test_24dec_turn1_look_around_rejects_zero_open_finish_then_accepts_after_open(tmp_path: Path, monkeypatch):
+    """Look-around request finishing with zero opens is rejected once, sends reason to planner, and accepts after open."""
+    from secretary.agent_loop.tools import ToolResult
+
+    allowed_site = urlunsplit(("https", "example.com", "/", "", ""))
+    prompt = "Morning—look around and tell me what actually matters today. Don’t change anything."
+
+    decisions = [
+        PlannerCall(tool="search", args={"query": "upcoming", "scope": "deadlines"}, reason="Check saved items first"),
+        PlannerCall(
+            tool="finish",
+            args={
+                "answer": "From saved items, ELC2020 Reflective Essay is due 2026-12-31.",
+                "sources": ["item:#1"],
+                "evidence": [{"step": 1, "requirement": "Checked saved deadlines"}],
+            },
+            reason="Try finishing before opening any site",
+        ),
+        PlannerCall(tool="open", args={"site": "Canvas", "url": allowed_site}, reason="Open Canvas after rejection"),
+        PlannerCall(
+            tool="finish",
+            args={
+                "answer": "Checked Canvas and saved items: ELC2020 Reflective Essay is due 2026-12-31; no new Canvas announcements.",
+                "sources": ["item:#1", "site:Canvas"],
+                "evidence": [
+                    {"step": 1, "requirement": "Checked saved deadlines"},
+                    {"step": 3, "requirement": "Opened Canvas"},
+                ],
+            },
+            reason="Finish after opening a site",
+        ),
+    ]
+    ctx, base_planner = _loop_ctx(tmp_path / "t1_pos", prompt, decisions)
+    seen_user_messages: list[str] = []
+
+    def _recording_planner(msgs, step):
+        for m in msgs:
+            if m.get("role") == "user":
+                seen_user_messages.append(str(m.get("content") or ""))
+        return base_planner(msgs, step)
+
+    conn = connect(ctx.db_path)
+    try:
+        _insert_source_and_item(
+            conn,
+            source_name="canvas:elc",
+            title="ELC2020 Reflective Essay",
+            due_at="2026-12-30T16:00:00+00:00",
+            time_known=0,
+        )
+        repo.add_site(
+            conn,
+            site_mod.new_site(name="Canvas", kind="canvas", start_url=allowed_site, allowed_hosts=["example.com"]),
+            now=datetime(2026, 12, 23, 23, 0, tzinfo=HK),
+        )
+    finally:
+        conn.close()
+
+    def _fake_open(_args, _ctx):
+        return ToolResult(
+            text="Canvas dashboard: no new announcements today.",
+            sources=["site:Canvas"],
+            data={"snapshot_hash": "snap-1", "url": allowed_site},
+        )
+
+    monkeypatch.setattr("secretary.agent_loop.tools.run_open", _fake_open)
+    res = run_agent_loop(prompt, ctx, planner=_recording_planner, computer_use=True)
+    assert res.status == "done"
+    assert res.evidence_verified is True
+    assert res.state is not None and res.state.finish_retries == 1
+    assert any(
+        "you have not opened any of the owner's sites yet; open one before answering" in msg
+        for msg in seen_user_messages
+    )
+    assert any(e.tool == "finish" and e.status == "not_checked" for e in res.ledger.entries)
+    assert any(e.tool == "open" and e.status == "ok" for e in res.ledger.entries)
+
+
+def test_24dec_turn1_look_around_zero_open_rejection_happens_once_only(tmp_path: Path):
+    """If the planner still opens nothing after the single rejection, the second finish is accepted (not not_checked)."""
+    prompt = "Morning—look around and tell me what actually matters today. Don’t change anything."
+    finish_call = PlannerCall(
+        tool="finish",
+        args={
+            "answer": "From saved items, ELC2020 Reflective Essay is due 2026-12-31.",
+            "sources": ["item:#1"],
+            "evidence": [{"step": 1, "requirement": "Checked saved deadlines"}],
+        },
+        reason="Finish from saved items only",
+    )
+    decisions = [
+        PlannerCall(tool="search", args={"query": "upcoming", "scope": "deadlines"}, reason="Check saved items"),
+        finish_call,
+        finish_call,
+    ]
+    ctx, planner = _loop_ctx(tmp_path / "t1_once", prompt, decisions)
+    conn = connect(ctx.db_path)
+    try:
+        _insert_source_and_item(
+            conn,
+            source_name="canvas:elc",
+            title="ELC2020 Reflective Essay",
+            due_at="2026-12-30T16:00:00+00:00",
+            time_known=0,
+        )
+    finally:
+        conn.close()
+
+    res = run_agent_loop(prompt, ctx, planner=planner, computer_use=True)
+    assert res.status == "done"
+    assert res.evidence_verified is True
+    assert res.state is not None and res.state.finish_retries == 1
+    assert not any(e.tool == "open" for e in res.ledger.entries)
+    assert sum(1 for e in res.ledger.entries if e.tool == "finish" and e.status == "not_checked") == 1
+
+
+def test_24dec_turn1_look_around_failed_site_load_open_does_not_reject_finish(tmp_path: Path, monkeypatch):
+    """An attempted open that fails with SiteLoadError does not trigger the missing-open finish rejection."""
+    from secretary.collectors.portal.browser_surface import SiteLoadError
+
+    allowed_site = urlunsplit(("https", "example.com", "/", "", ""))
+    prompt = "Morning—look around and tell me what actually matters today. Don’t change anything."
+    decisions = [
+        PlannerCall(tool="search", args={"query": "upcoming", "scope": "deadlines"}, reason="Check saved items"),
+        PlannerCall(tool="open", args={"site": "Canvas", "url": allowed_site}, reason="Try opening Canvas"),
+        PlannerCall(
+            tool="finish",
+            args={
+                "answer": "Canvas could not load right now. From saved items, ELC2020 Reflective Essay is due 2026-12-31.",
+                "sources": ["item:#1"],
+                "evidence": [{"step": 1, "requirement": "Checked saved deadlines"}],
+            },
+            reason="Finish from saved items after site-load failure",
+        ),
+    ]
+    ctx, planner = _loop_ctx(tmp_path / "t1_load_err", prompt, decisions)
+    conn = connect(ctx.db_path)
+    try:
+        _insert_source_and_item(
+            conn,
+            source_name="canvas:elc",
+            title="ELC2020 Reflective Essay",
+            due_at="2026-12-30T16:00:00+00:00",
+            time_known=0,
+        )
+        repo.add_site(
+            conn,
+            site_mod.new_site(name="Canvas", kind="canvas", start_url=allowed_site, allowed_hosts=["example.com"]),
+            now=datetime(2026, 12, 23, 23, 0, tzinfo=HK),
+        )
+    finally:
+        conn.close()
+
+    def _fail_site_load(_args, _ctx):
+        raise SiteLoadError("Agent Chrome couldn't load the site. Check the connection and retry the page.")
+
+    monkeypatch.setattr("secretary.agent_loop.tools.run_open", _fail_site_load)
+    res = run_agent_loop(prompt, ctx, planner=planner, computer_use=True)
+    assert res.status == "done"
+    assert res.evidence_verified is True
+    assert res.state is not None and res.state.finish_retries == 0
+    assert any(e.tool == "open" and e.status == "error" for e in res.ledger.entries)
+
+
+def test_24dec_pure_list_question_without_look_around_finishes_without_open(tmp_path: Path):
+    """Pure list prompts without a look-around cue finish from saved items without requiring an open."""
+    for idx, prompt in enumerate(("What actually matters today?", "show my deadlines")):
+        decisions = [
+            PlannerCall(tool="search", args={"query": "upcoming", "scope": "deadlines"}, reason="Check saved items"),
+            PlannerCall(
+                tool="finish",
+                args={
+                    "answer": "ELC2020 Reflective Essay is due 2026-12-31.",
+                    "sources": ["item:#1"],
+                    "evidence": [{"step": 1, "requirement": "Checked saved deadlines"}],
+                },
+                reason="Finish directly from saved items",
+            ),
+        ]
+        ctx, planner = _loop_ctx(tmp_path / f"pure_list_{idx}", prompt, decisions)
+        conn = connect(ctx.db_path)
+        try:
+            _insert_source_and_item(
+                conn,
+                source_name="canvas:elc",
+                title="ELC2020 Reflective Essay",
+                due_at="2026-12-30T16:00:00+00:00",
+                time_known=0,
+            )
+        finally:
+            conn.close()
+
+        res = run_agent_loop(prompt, ctx, planner=planner, computer_use=True)
+        assert res.status == "done"
+        assert res.evidence_verified is True
+        assert res.state is not None and res.state.finish_retries == 0
+        assert not any(e.tool == "open" for e in res.ledger.entries)
+

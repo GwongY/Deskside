@@ -126,11 +126,6 @@ def triage_outcome(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, int
     return True, decision.reason
 
 
-def triage_skips(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
-                 profile: dict[str, str], *, now: datetime) -> bool:
-    """True when the model calls the mail a mass promo. Any error keeps the mail (fail open)."""
-    return triage_outcome(conn, llm, row, interests, profile, now=now)[0]
-
 
 def requeue_after_prefs_change(conn: sqlite3.Connection, *, now: datetime, use_model: bool = False) -> int:
     """Re-check skipped mail after the lists change; mail it brings back is handled next collect.

@@ -112,8 +112,3 @@ def _moved_by_lower(conn: sqlite3.Connection, row: sqlite3.Row, new_auth: int) -
                 and deadlines.classify_source_authority(old["kind"], old["name"]) > new_auth:
             return True
     return False
-
-
-def check_ids(conn: sqlite3.Connection, item_ids: list[int], *, tz: ZoneInfo | None = None) -> set[int]:
-    """The ids among `item_ids` the agent is unsure about."""
-    return {i for i in item_ids if assess(conn, i, tz=tz).level == "check"}

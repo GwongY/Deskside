@@ -22,7 +22,7 @@ from typing import Any
 
 from secretary.agents.state import ProposedAction
 from secretary.collectors import finance_drop
-from secretary.domain import UNKNOWN_ACCOUNT, AnomalyFlag, BillDue, TransactionRecord, TxCategory, mask_text
+from secretary.domain import AnomalyFlag, BillDue, TransactionRecord, TxCategory, mask_text
 from secretary.llm.client import JsonLLM
 from secretary.pipeline.actions import _ics_text
 from secretary.store import finance_db
@@ -339,16 +339,6 @@ def upcoming_bills(conn: sqlite3.Connection, today: date, days: int = 7) -> list
 def anomalies(conn: sqlite3.Connection) -> list[AnomalyFlag]:
     return finance_db.list_anomalies(conn)
 
-
-def finance_summary(conn: sqlite3.Connection, *, month: str, today: date) -> dict[str, Any]:
-    spend = monthly_spend(conn, month)
-    return {
-        "month": month,
-        "spend_by_category": spend,
-        "total_spend_hkd": round(sum(spend.values()), 2),
-        "upcoming_bills": [b.model_dump() for b in upcoming_bills(conn, today)],
-        "anomalies": [a.model_dump() for a in anomalies(conn)],
-    }
 
 
 # --- T2 helpers: staged, text/file only, never sent ---------------------------------------------

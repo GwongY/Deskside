@@ -59,10 +59,6 @@ def normalize_confusables(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(_CONFUSABLES_TABLE)
 
 
-def strip_stealth_unicode(text: str) -> tuple[str, int]:
-    """Strip zero-width and directional stealth characters, returning (cleaned, removed_count)."""
-    return _ZERO_WIDTH_RE.subn("", text)
-
 
 def _style_is_hidden(style: str) -> bool:
     """True when an inline style hides its element from a human reader."""

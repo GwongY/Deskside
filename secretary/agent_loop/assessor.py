@@ -327,6 +327,30 @@ def _is_restraint(requirement: str) -> bool:
     return _RESTRAINT_RE.search(requirement or "") is not None
 
 
+_LOOK_AROUND_OPEN_RE = re.compile(
+    r"\b(?:look\s+around|check\s+around|go\s+(?:a\s+bit\s+)?further|usual\s+places|(?:check|look\s+at)\s+my\s+sites)\b",
+    re.I,
+)
+_SITE_LOAD_FAILURE_RE = re.compile(
+    r"couldn['\u2019]t\s+load\s+the\s+site|could\s+not\s+load\s+the\s+site|chrome-error:|err_(?:name_not_resolved|connection|timed_out|network)",
+    re.I,
+)
+_MISSING_SITE_OPEN_REASON = "you have not opened any of the owner's sites yet; open one before answering"
+
+
+def _needs_site_open_first(owner_request: str, ledger: TaskLedger) -> bool:
+    """True once when a look-around request finishes without any open attempt or site-load failure."""
+    if not _LOOK_AROUND_OPEN_RE.search(owner_request or ""):
+        return False
+    if any(e.tool == "open" for e in ledger.entries):
+        return False
+    if any(_SITE_LOAD_FAILURE_RE.search(e.observation or "") for e in ledger.entries):
+        return False
+    if any(e.tool == "finish" for e in ledger.entries):
+        return False
+    return True
+
+
 def _unsupported_answer_claims(
     answer: str,
     ledger: TaskLedger,
@@ -412,6 +436,13 @@ def _unsupported_answer_claims(
             step=None,
             verified=False,
             reason="The reply only says that things were checked. Name what the steps showed (titles, dates), or say plainly that nothing was found.",
+        ))
+    if _needs_site_open_first(owner_request, ledger):
+        extra.append(EvidenceCheck(
+            requirement="Site opened before answering",
+            step=None,
+            verified=False,
+            reason=_MISSING_SITE_OPEN_REASON,
         ))
     return extra
 
