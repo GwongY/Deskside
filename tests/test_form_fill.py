@@ -18,6 +18,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 from secretary.bot import natural
 from secretary.chat.service import UnifiedChatService
 from secretary.compliance import (
@@ -771,8 +772,7 @@ def test_the_bot_cannot_stage_a_form_fill(tmp_path):
 
 
 def test_index_page_wires_the_upload_and_settings(tmp_path):
-    html = (Path(__file__).resolve().parents[1] / "secretary" / "dashboard" / "static" / "index.html").read_text(
-        encoding="utf-8")
+    html = page_html()
     for needle in ("chat-attach", "/api/forms", "/api/personal-details", "application/pdf", "X-Filename"):
         assert needle in html
 

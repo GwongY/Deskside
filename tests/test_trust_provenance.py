@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers import NOW, TZ
+from secretary.dashboard.page import page_html
 from secretary.bot import commands, messages
 from secretary.chat.intents import (
     IntentTier,
@@ -380,7 +381,7 @@ def test_home_rows_carry_the_source_line_and_conflict_count(settings):
 def test_page_wires_the_source_line_with_textcontent_only():
     from secretary.dashboard.app import STATIC_DIR
 
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     for needle in ("/api/items/", "/provenance", "resolve-conflict", "' disagree'", "Use this date", "from: "):
         assert needle in html, needle
     for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML"):

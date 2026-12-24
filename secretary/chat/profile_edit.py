@@ -61,7 +61,7 @@ def normalize(edit: Edit, user_text: str | None, *, email_ok: Callable[[str], bo
     """The edit with a clean value, or ProfileEditError. user_text None skips only the
     'appears in the owner's words' check (the executor re-checks the rest).
 
-    `email_ok` is the plain-address check (`send_mail.is_plain_address`); chat/service.py passes it,
+    `email_ok` is the plain-address check (`email_address.is_plain_address`); chat/service.py passes it,
     because only that module may import the mail sender. Without it an email edit is refused."""
     field = canonical_field(edit.field)
     if field is None:

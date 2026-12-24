@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from chat_patch import patch_chat
 from secretary.agent_loop import runner
 from secretary.agent_loop.browser_steps import ComputerUseSession, UncertainActionError
 from secretary.agent_loop.read_only import wants_read_only
@@ -136,7 +137,7 @@ def controller(monkeypatch):
             raise RuntimeError("connection closed")
         return SimpleNamespace(snapshot_hash="h", guarded=len(self._page.routes))
 
-    monkeypatch.setattr(svc_mod, "connect_cdp", connect_cdp)
+    patch_chat(monkeypatch, "connect_cdp", connect_cdp)
     monkeypatch.setattr(PlaywrightBrowserSurface, "goto", goto)
     monkeypatch.setattr(PlaywrightBrowserSurface, "observe", observe)
     settings = SimpleNamespace(chrome_cdp_url="http://127.0.0.1:9333", portal_danger_words="")
@@ -274,8 +275,8 @@ def test_searching_for_what_is_upcoming_lists_saved_deadlines(tmp_path, monkeypa
 
 
 def test_chat_answers_when_a_step_never_ends(monkeypatch):
-    monkeypatch.setattr(svc_mod, "CHAT_LOOP_MAX_S", 0.05)
-    monkeypatch.setattr(svc_mod, "CHAT_LOOP_GRACE_S", 0.05)
+    patch_chat(monkeypatch, "CHAT_LOOP_MAX_S", 0.05)
+    patch_chat(monkeypatch, "CHAT_LOOP_GRACE_S", 0.05)
     release, aborted, token = threading.Event(), [], CancellationToken()
 
     def stuck(**_kw):

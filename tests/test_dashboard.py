@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 from secretary.agents.graph import AgentGraph, NodeSpec
 from secretary.agents.state import AgentStage, AgentState, RawDocument, SourceKind
 from secretary.config import Settings
@@ -341,7 +342,7 @@ def test_finance_endpoint_degrades_gracefully(client):
 # ---------------------------------------------------------------- static page
 
 def test_index_has_no_external_resources_and_escapes_data(client):
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     assert not re.search(r"""(?:src|href|action)\s*=\s*["']\s*(?:https?:)?//""", html, re.I)
     assert not re.search(r"https?://", html)  # no network URL of any kind
     for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
@@ -365,7 +366,7 @@ def test_index_has_no_external_resources_and_escapes_data(client):
 
 
 def test_index_follows_the_design_rules():
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     css = html.split("<style>", 1)[1].split("</style>", 1)[0]
     sizes = [int(n) for n in re.findall(r"font-size:\s*(\d+)px", css)]
     assert sizes and min(sizes) >= 16  # 16 px is the floor for any text
@@ -381,7 +382,7 @@ def test_index_follows_the_design_rules():
 
 
 def test_home_and_sandbox_endpoints_are_wired_in_the_page():
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     for path in ("/api/home", "/api/sandbox/test-attack", "/api/ag-ui", "/api/approvals/confirm", "/ws/telemetry",
                  "/ws/graph", "/api/graph/events", "/api/telemetry"):
         assert path in html, path

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from chat_patch import patch_chat
 from secretary.agent_loop.runner import AgentRunResult, AgentTaskState
 from secretary.agent_loop.schemas import BrowseArgs, DownloadArgs, LedgerEntry, PlannerCall, TaskLedger
 from secretary.agent_loop.tools import ToolContext, ToolExecutionError, run_browse
@@ -135,13 +136,13 @@ def test_download_follows_redirects_only_on_the_site(tmp_path: Path, monkeypatch
                                                                 "content-disposition": 'attachment; filename="W3.pdf"'},
                                                           b"%PDF-1.4"),
     })
-    monkeypatch.setattr(service_mod, "connect_cdp", cdp)
+    patch_chat(monkeypatch, "connect_cdp", cdp)
     name, data = svc._loop_download_fetcher(site, DownloadArgs(site="Canvas", url=ok))
     assert (name, data) == ("W3.pdf", b"%PDF-1.4") and len(calls) == 2
 
     away = "https://canvas.polyu.edu.hk/files/2/download"
     cdp2, calls2 = _fake_cdp({away: _Resp(302, {"location": "https://evil.example/x.pdf"})})
-    monkeypatch.setattr(service_mod, "connect_cdp", cdp2)
+    patch_chat(monkeypatch, "connect_cdp", cdp2)
     with pytest.raises(ToolExecutionError, match="outside the site"):
         svc._loop_download_fetcher(site, DownloadArgs(site="Canvas", url=away))
     assert calls2 == [away]  # the off-site address was never requested
@@ -152,7 +153,7 @@ def test_download_refuses_a_sign_in_page_and_asks_for_the_link(tmp_path: Path, m
     site = {"name": "Canvas", "start_url": "https://canvas.polyu.edu.hk/", "allowed_hosts": ["canvas.polyu.edu.hk"]}
     url = "https://canvas.polyu.edu.hk/files/3/download"
     cdp, _ = _fake_cdp({url: _Resp(200, {"content-type": "text/html; charset=utf-8"}, b"<html>")})
-    monkeypatch.setattr(service_mod, "connect_cdp", cdp)
+    patch_chat(monkeypatch, "connect_cdp", cdp)
     with pytest.raises(ToolExecutionError, match="web page"):
         svc._loop_download_fetcher(site, DownloadArgs(site="Canvas", url=url))
     with pytest.raises(ToolExecutionError, match="copy its address"):

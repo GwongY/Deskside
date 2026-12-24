@@ -1,0 +1,254 @@
+/* ---------------------------------------------------------------- Home (today) from /api/home */
+var ND = null;
+function setQuarantineCount(n) {
+  if (typeof n !== 'number') return;
+  var changed = S.quarantined !== null && n > S.quarantined;
+  S.quarantined = n;
+  $('qcount').textContent = n;
+  setCounter('c-q', n, changed);
+  $('foot-q').hidden = n < 1;
+  $('foot-q-text').textContent = n === 1 ? '1 suspicious email held in quarantine' : n + ' suspicious emails held in quarantine';
+  if (changed && !reduce) { var q = $('qnode'); q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump'); }
+}
+function setDataLabel(label) {
+  if (!label) return;
+  label = String(label).toLowerCase();
+  S.dataLabel = label; S.simulated = label === 'simulated';
+  var t = $('data-tag'); t.hidden = false; t.textContent = S.simulated ? 'Simulated data' : 'Real data';
+  $$('[data-attack]').forEach(function (b) { b.hidden = !S.simulated; });
+}
+/* ---------------------------------------------------------------- where a date came from (U1) */
+function fmtShortDay(iso) {
+  var d = new Date(iso); if (isNaN(d)) return '';
+  return d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'});
+}
+function refreshDeadlineViews() { loadHome(); if (S.view === 'schedule') loadSchedule(); }
+/* Everything below comes from mail or LMS pages: only textContent, never markup. */
+function renderProvenance(host, data, afterResolve) {
+  clear(host);
+  var p = data.provenance, kv = el('dl', 'kvl');
+  function row(k, v) { if (v === null || v === undefined || v === '') return; kv.appendChild(el('dt', null, k)); kv.appendChild(el('dd', null, v)); }
+  row('Source', p.source_label);
+  row('Standing', p.authority_name);
+  if (p.source_group !== 'lms') row('Subject', p.subject);
+  row('Received', p.received_at ? fmtWhen(p.received_at) : '');
+  row('Page', p.url);
+  host.appendChild(kv);
+  var un = data.uncertainty;
+  if (un && un.level === 'check' && un.reasons && un.reasons.length) {
+    host.appendChild(el('div', 'why', 'Check this: I am not sure about it.'));
+    var ul0 = el('ul', 'unsure');
+    un.reasons.forEach(function (r) { ul0.appendChild(el('li', null, r)); });
+    host.appendChild(ul0);
+  }
+  var qd = el('div', null, 'It says: '); qd.appendChild(el('q', null, p.evidence_quote || '(no quote kept)')); host.appendChild(qd);
+  if (p.cleaning) host.appendChild(el('div', 'muted small', p.cleaning));
+  if (p.revisions && p.revisions.length) {
+    host.appendChild(el('div', 'muted', 'Date history'));
+    var ul = el('ul', 'hist');
+    p.revisions.forEach(function (r) {
+      ul.appendChild(el('li', null, 'Moved from ' + [r.prev_due_date, r.prev_due_time].join(' ').trim() + ' to ' + [r.new_due_date, r.new_due_time].join(' ').trim() + ' (' + r.authority_name + ' source)'));
+    });
+    host.appendChild(ul);
+  }
+  (data.conflicts || []).forEach(function (c) {
+    var box = el('div', 'conf'), msg = el('div', 'muted small');
+    box.appendChild(el('div', 'why', '\u26A0 ' + plural(2, 'source', 'sources') + ' disagree'));
+    var sides = el('div', 'sides');
+    [[c.item_id, c.this_due_at, c.this_time_known, c.this_source_label, c.this_quote],
+     [c.other_item_id, c.other_due_at, c.other_time_known, c.other_source_label, c.other_quote]].forEach(function (s) {
+      var side = el('div', 'side');
+      side.appendChild(el('b', null, c.this_time_known || c.other_time_known ? fmtWhen(s[1]) : fmtDay(s[1])));
+      side.appendChild(el('div', null, s[3]));
+      var q = el('div', 'muted small'); q.appendChild(el('q', null, s[4] || '(no quote kept)')); side.appendChild(q);
+      var use = btn('Use this date');
+      use.onclick = function () {
+        sides.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+        postJSON('/api/student/items/' + encodeURIComponent(s[0]) + '/resolve-conflict', {keep_item_id: s[0]}).then(function (r) {
+          msg.textContent = (r && r.message) || 'Could not change it.';
+          if (r && r.ok) afterResolve(); else sides.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+        }).catch(function (e) { msg.textContent = 'Could not change it: ' + e.message; sides.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); });
+      };
+      side.appendChild(use); sides.appendChild(side);
+    });
+    box.appendChild(sides);
+    box.appendChild(el('div', 'why', c.sentence));
+    box.appendChild(el('div', 'muted small', 'Nothing is deleted. The other date stays in your log.'));
+    box.appendChild(msg);
+    host.appendChild(box);
+  });
+  host.appendChild(whyBox('item_id', p.item_id));
+  host.appendChild(modelSaw(p.item_id));
+}
+/* "Why?": the stored facts behind one decision, in fixed sentences from /api/explain (no model). The sentences are
+   code; the title and every quote come from mail or from a model that read mail, so textContent only, and each
+   quote is labelled as a quote. */
+function renderExplanation(out, d) {
+  clear(out);
+  (d.sentences || []).forEach(function (t) { out.appendChild(el('div', 'why', t)); });
+  (d.quoted || []).forEach(function (q) {
+    var line = el('div', 'muted small', q.label + ': ');
+    line.appendChild(el('q', null, q.text)); out.appendChild(line);
+  });
+}
+function whyBox(param, id) {
+  var box = el('div', 'seen'), b = el('button', 'srcbtn', 'Why?'), out = el('div'), loaded = false;
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); out.hidden = true; out.setAttribute('aria-live', 'polite');
+  b.onclick = function () {
+    var open = out.hidden; out.hidden = !open; b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open || loaded) return;
+    out.textContent = 'Loading...';
+    getJSON('/api/explain?' + param + '=' + encodeURIComponent(id)).then(function (d) { loaded = true; renderExplanation(out, d); })
+      .catch(function (e) { out.textContent = 'Could not load this (' + e.message + ').'; });
+  };
+  box.appendChild(b); box.appendChild(out);
+  return box;
+}
+/* "What the model saw": the prompts rebuilt from the stored message. Mail text goes in with textContent only. */
+function modelSaw(itemId) {
+  var box = el('div', 'seen'), b = el('button', 'srcbtn', 'What the model saw'), out = el('div'), loaded = false;
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); out.hidden = true; out.setAttribute('aria-live', 'polite');
+  function block(label, text) {
+    out.appendChild(el('div', 'muted small', label));
+    var pre = el('pre', 'seen-text'); pre.textContent = text; pre.tabIndex = 0; out.appendChild(pre);
+  }
+  b.onclick = function () {
+    var open = out.hidden; out.hidden = !open; b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open || loaded) return;
+    out.textContent = 'Loading...';
+    getJSON('/api/items/' + encodeURIComponent(itemId) + '/model-input').then(function (d) {
+      loaded = true; clear(out);
+      if (!d.available) { out.appendChild(el('div', 'muted', d.reason || 'Not available.')); return; }
+      out.appendChild(el('div', 'muted small', d.note));
+      if (d.triage) { block('Sorting step: instructions', d.triage.system); block('Sorting step: the message it was given', d.triage.user); }
+      if (d.system) block('Reading step: instructions', d.system);
+      (d.user_parts || []).forEach(function (u, i) { block('Reading step: the message it was given' + (d.user_parts.length > 1 ? ' (part ' + (i + 1) + ')' : ''), u); });
+    }).catch(function (e) { out.textContent = 'Could not load this (' + e.message + ').'; });
+  };
+  box.appendChild(b); box.appendChild(out);
+  return box;
+}
+/* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
+function sourceBlock(rec) {
+  if (!rec || !rec.source_label || !rec.item_id) return [];
+  var line = el('div', 'srcline'), panel = el('div', 'prov'), loaded = false;
+  panel.hidden = true; panel.setAttribute('aria-live', 'polite');
+  var b = el('button', 'srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
+  b.type = 'button'; b.setAttribute('aria-expanded', 'false');
+  var tags = [b];
+  if (rec.conflict_count > 0) {
+    var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
+    warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
+  }
+  if (rec.uncertainty && rec.uncertainty.level === 'check') {
+    var chk = el('button', 'tag notice', 'Check this');
+    chk.type = 'button'; chk.setAttribute('aria-expanded', 'false');
+    chk.title = (rec.uncertainty.reasons || []).join(' '); tags.push(chk);
+  }
+  function toggle() {
+    var open = panel.hidden;
+    panel.hidden = !open;
+    tags.forEach(function (t) { t.setAttribute('aria-expanded', open ? 'true' : 'false'); });
+    if (open && !loaded) {
+      panel.textContent = 'Loading...';
+      getJSON('/api/items/' + encodeURIComponent(rec.item_id) + '/provenance').then(function (d) { loaded = true; renderProvenance(panel, d, refreshDeadlineViews); })
+        .catch(function (e) { panel.textContent = 'Could not load where this date came from (' + e.message + ').'; });
+    }
+  }
+  tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
+  return [line, panel];
+}
+function renderHome(h) {
+  var off = $('offline-tag'); if (off) off.hidden = !(h && h.offline_mode);
+  var cw = h && h.cleaned_week, cl = $('h-cleaned');
+  if (cl) {
+    var bits = [];
+    if (cw && cw.trackers) bits.push(plural(cw.trackers, 'tracker', 'trackers'));
+    if (cw && cw.scripts) bits.push(plural(cw.scripts, 'script', 'scripts'));
+    if (cw && cw.hidden_instructions) bits.push(plural(cw.hidden_instructions, 'hidden instruction', 'hidden instructions'));
+    cl.textContent = bits.length ? 'This week I removed ' + bits.join(', ') + ' from your mail before reading it.' : '';
+    cl.hidden = !bits.length;
+  }
+  var now = h && h.now ? Date.parse(h.now) : NaN;
+  if (!isNaN(now)) S.skew = now - Date.now();
+  var nowMs = Date.now() + S.skew;
+  $('h-date').textContent = new Date(nowMs).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'long', day: 'numeric', month: 'long'});
+  var brief = $('h-brief');
+  if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
+  var nd = h && h.next_deadline, title = $('nd-title');
+  if (nd && nd.title) {
+    title.className = ''; title.textContent = withCourse(nd.course, nd.title);
+    $('nd-date').textContent = fmtWhen(nd.due_at); $('nd-when').hidden = false;
+    ND = {due: Date.parse(nd.due_at)};
+    var q = $('nd-quote'); clear(q);
+    if (nd.quote) {
+      q.appendChild(el('q', null, nd.quote));
+      if (nd.source) q.appendChild(document.createTextNode(' ' + nd.source));
+      q.hidden = false;
+    } else q.hidden = true;
+    var ns = $('nd-src'); clear(ns);
+    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
+  } else {
+    clear($('nd-src'));
+    ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? 'Connect your school to see deadlines' : 'Nothing due soon';
+    $('nd-when').hidden = true; $('nd-quote').hidden = true;
+  }
+  $('home-setup').hidden = !(h && h.connected === false);
+  tick();
+  var rows = $('wk-rows'); clear(rows);
+  var week = (h && h.week) || [];
+  $('wk-count').textContent = week.length ? plural(week.length, 'item', 'items') : '';
+  if (!week.length) rows.appendChild(el('div', 'empty', 'Nothing planned this week.'));
+  week.forEach(function (w) {
+    var row = el('div', 'row');
+    var day = el('div', 'day num'); day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
+    day.appendChild(el('b', 'num', new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
+    row.appendChild(day);
+    row.appendChild(el('div', 'title', w.title));
+    row.appendChild(el('div', 'meta', cap(w.kind)));
+    row.appendChild(el('div', 'time', fmtTime(w.start)));
+    if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
+    if (w.kind === 'deadline') sourceBlock(w).forEach(function (n) { row.appendChild(n); });
+    rows.appendChild(row);
+  });
+  if (h) {
+    if (h.data_label) setDataLabel(h.data_label);
+    if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
+    var SEND_MODE = {drafts: 'To Outlook Drafts only', send: 'Only after you approve'};
+    if (SEND_MODE[h.email_send_mode]) $('sendMode').textContent = SEND_MODE[h.email_send_mode];
+  }
+}
+function tick() {
+  var tag = $('countdown');
+  if (!ND || isNaN(ND.due)) return;
+  var ms = ND.due - (Date.now() + S.skew), m = Math.round(ms / 60000);
+  if (m < 0) { tag.textContent = 'Past due'; tag.className = 'tag notice num'; return; }
+  var d = Math.floor(m / 1440); m -= d * 1440; var h = Math.floor(m / 60); m -= h * 60;
+  tag.textContent = (d ? plural(d, 'day', 'days') + ' ' : '') + h + ' h ' + m + ' min left';
+  tag.className = 'tag num ' + (ms < 48 * 3600e3 ? 'notice' : 'quiet');
+}
+var homeTimer = 0;
+/* Collect now: read new mail (read-only) and your sites, the same run the bot does on its timer. */
+(function () {
+  var b = $('collect-now'), m = $('collect-msg'), timer = null;
+  if (!b) return;
+  function poll() {
+    getJSON('/api/collect').then(function (d) {
+      if (d.message) m.textContent = d.message;
+      b.disabled = d.running;
+      if (d.running) { clearTimeout(timer); timer = setTimeout(poll, 3000); } else if (S.view === 'home') loadHome();
+    }).catch(function () { b.disabled = false; });
+  }
+  b.onclick = function () {
+    b.disabled = true; m.textContent = 'Checking your mail and school sites...';
+    sendJSON('POST', '/api/collect', {}).then(function (x) { m.textContent = x.message || ''; if (x.httpOk) poll(); else b.disabled = false; });
+  };
+})();
+function loadHome() {
+  clearTimeout(homeTimer);
+  getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); });
+}
+setInterval(tick, 30000);
+setInterval(function () { if (S.view === 'home' && !document.hidden) loadHome(); }, 60000);
+function refreshHomeSoon() { clearTimeout(homeTimer); homeTimer = setTimeout(function () { if (S.view === 'home') loadHome(); }, 1500); }
+

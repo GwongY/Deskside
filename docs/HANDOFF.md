@@ -13,8 +13,8 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-Everything in `README.md` is built and on `main`, plus the 22 to 24 Dec work below (branch `feat/reliable-computer-use-background`). The full
-offline suite passes (2583 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
+Everything in `README.md` is built and on `main`, including the 22 to 24 Dec work below. The full
+offline suite passes (2587 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
 **24 Dec, live ten-message retest on the real school sites: FAIL (4 of 10 held).** Morning run, VPN off, signed in, `[Real]`, 880 s in
@@ -180,7 +180,10 @@ measured before the switch and stay as records until they are run again.
 - Fara's pointing is not measured (the benchmark uses a stand-in). Decide on the step LoRA after that.
 
 ### 6. Housekeeping
-- Optionally delete `C:\AI\models\Nanbeige4.3-3B-Q6_K.gguf` (3.7 GB, unused). Keep `proactive_kit/` untracked.
+- Optionally delete `C:\AI\models\Nanbeige4.3-3B-Q6_K.gguf` (3.7 GB, unused). `proactive_kit/` is ignored by git
+  since 24 Dec and stays on Bosco's PC only.
+- 24 Dec: `chat/service.py`, `dashboard/app.py` and the page were split into smaller files with no change in behaviour
+  (same routes, byte-identical page; map in `CLAUDE.md` section 4). The desktop app and installer were not rebuilt since.
 - After each batch: rewrite this file, refresh README / CLAUDE / AGENTS, and remove specs and plans that are fully
   built and no longer cited.
 

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 from secretary.agent_loop import (
     BrowserStepController,
     CancellationToken,
@@ -264,6 +265,6 @@ def test_pause_resume_endpoints_and_double_esc_ui(tmp_path: Path):
     assert r_pause.status_code == 200 and r_pause.json() == {"ok": True, "paused": False}
     assert r_resume.status_code == 200 and r_resume.json() == {"ok": True, "resumed": False}
 
-    html = (Path(__file__).resolve().parents[1] / "secretary" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     assert "e.key !== 'Escape'" in html and "Stopped (Esc" in html
     assert "Evidence checks:" in html and "Your steps:" in html

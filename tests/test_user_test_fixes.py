@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 from secretary.collectors.cdp import site_signin_states
 from secretary.collectors.sites import Site
 from secretary.config import Settings
@@ -24,7 +25,6 @@ from secretary.store.db import connect
 
 NOW = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
 HDR = {"X-Secretary-Request": "1"}
-STATIC = Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html"
 
 
 def _settings(tmp_path, **extra) -> Settings:
@@ -83,7 +83,7 @@ def test_decoy_check_is_not_a_failure_before_any_start(tmp_path):
 # ---------------------------------------------------------------- 3. the Sites line says what the agent can do
 
 def test_sites_subtitle_is_current():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert "It only reads: it never signs in, types, submits or clicks anything that changes a page." not in html
     assert "waits for your approval card" in html and "never signs in, types passwords, pays" in html
 
@@ -99,7 +99,7 @@ def test_capabilities_card_does_not_repeat_the_reply(tmp_path):
     events = [json.loads(ln[6:]) for ln in r.text.splitlines() if ln.startswith("data: ")]
     args = "".join(e.get("delta", "") for e in events if e.get("type") == "TOOL_CALL_ARGS")
     assert "render_help_card" in r.text and '"same_as_reply": true' in args
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert "d.same_as_reply === true) return null" in html and "if (node)" in html and "add(node);" in html
 
 
@@ -251,7 +251,7 @@ def test_model_server_endpoints(tmp_path, monkeypatch):
 
 
 def test_model_offline_note_in_ask():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert "function modelNote()" in html and "understand you by keywords only" in html
 
 
@@ -320,7 +320,7 @@ def test_setting_values_endpoint(tmp_path):
 # ---------------------------------------------------------------- 7. Settings has jump links; sections exist
 
 def test_settings_page_has_jump_links_and_the_new_sections():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert "function settingsNav(host)" in html and "sec-nav" in html
     for fn in ("loadModelServer(host)", "loadAgentChrome(host)", "loadSendingAndNotes(host)"):
         assert fn in html, fn

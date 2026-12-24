@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary import secret_store
 from secretary.config import Settings
 from secretary.store import repo
@@ -24,7 +25,6 @@ NOW = datetime(2026, 12, 21, 9, 0, tzinfo=HKT)
 HDR = {"X-Secretary-Request": "1"}
 TOKEN = "MTA5ODc2NTQzMjEwOTg3NjU0Mw.GaBcDe.abcdefghijklmnopqrstuvwxyz0123456789AB"
 PW = "abcdefghijklmnop"
-STATIC = Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html"
 
 
 # ---------------------------------------------------------------- 1. Remove really clears (even with a .env value)
@@ -210,7 +210,7 @@ def test_collect_now_button_runs_a_collect(tmp_path, monkeypatch):
             break
         __import__("time").sleep(0.05)
     assert "Read 5 messages and pages (2 new); found 3" in d["message"] and "Blackboard" in d["message"]
-    assert 'id="collect-now"' in STATIC.read_text(encoding="utf-8")
+    assert 'id="collect-now"' in page_html()
 
 
 # ---------------------------------------------------------------- 5. timetable times, secret replies, jump bar
@@ -234,7 +234,7 @@ def test_secret_questions_point_to_the_settings_box():
 
 
 def test_settings_jump_bar_is_a_grouped_glass_panel():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert ".sec-nav .grp-label" in html and "background: var(--glass)" in html.split(".sec-nav {", 1)[1][:600]
     assert "['Set up', [" in html and "['Discord', [" in html and "['Your data', [" in html
 
@@ -242,9 +242,9 @@ def test_settings_jump_bar_is_a_grouped_glass_panel():
 # ---------------------------------------------------------------- 6. Gmail: guide, more accounts, approved archive
 
 def test_mail_guide_opens_googles_app_password_page():
-    from secretary.dashboard.app import GMAIL_APP_PASSWORD_URL
+    from secretary.dashboard.routes.setup import GMAIL_APP_PASSWORD_URL
 
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert GMAIL_APP_PASSWORD_URL == "https://myaccount.google.com/apppasswords"
     assert "guideLink.href = d.guide_url" in html and "guideLink.rel = 'noopener noreferrer'" in html
 

@@ -31,7 +31,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from secretary.config import Settings
-from secretary.dashboard.app import STATIC_DIR, create_dashboard_app
+from secretary.dashboard.app import create_dashboard_app
+from secretary.dashboard.page import page_html
 from secretary.safety.cross_site import make_guards
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -176,8 +177,7 @@ def create_sandbox_app(
         dev_repo=base_dir / "no_dev_repo", llm=None, sandbox_public=True,
     )
 
-    page = STATIC_DIR / "index.html"
-    workspace_html = page.read_text(encoding="utf-8")
+    workspace_html = page_html() or ""
     if _LOCAL_CONNECT_SRC not in workspace_html:
         raise RuntimeError("static/index.html CSP changed; update sandbox/hosted.py _LOCAL_CONNECT_SRC")
     app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != "/"]

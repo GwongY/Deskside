@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-STATIC = Path(__file__).resolve().parents[1] / "secretary" / "dashboard" / "static" / "index.html"
+from secretary.dashboard.page import page_html
 
 
 def _js(html: str, start: str, end: str) -> str:
@@ -11,7 +11,7 @@ def _js(html: str, start: str, end: str) -> str:
 
 
 def test_ai_replies_are_formatted_without_innerhtml():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     body = _js(html, "function richInline(", "function card(title)")
     # paragraphs, lists, bold and code are built from elements; the model's text never becomes HTML
     assert "innerHTML" not in body and "insertAdjacentHTML" not in body
@@ -21,13 +21,13 @@ def test_ai_replies_are_formatted_without_innerhtml():
 
 
 def test_first_message_offers_tap_to_ask_examples():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert 'class="chip" data-ask="What\'s due this week?"' in html
     assert "closest('.chip[data-ask]')" in html
 
 
 def test_settings_shows_basics_and_hides_the_rest_behind_advanced():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     basic = _js(html, "function loadSettings() {", "function loadAdvancedSettings(host)")
     for fn in ("loadAiHelper(host)", "loadSetupChecklist(host)", "loadMailAccount(host)", "'Moving background'"):
         assert fn in basic, fn

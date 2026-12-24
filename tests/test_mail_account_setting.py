@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary import secret_store
 from secretary.collectors import gmail
 from secretary.config import Settings
@@ -125,8 +126,7 @@ def test_no_setup_step_points_to_env_any_more(tmp_path):
     assert settings_edit.find_spec("chrome program").key == "chrome_path"
     assert settings_edit.find_spec("speech model folder").key == "whisper_model_dir"
     assert detect_settings_guide("how do I set up my gmail?").section == "Mail account"
-    html = (Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html").read_text(
-        encoding="utf-8")
+    html = page_html()
     assert "function loadMailAccount" in html and "pw.input.type = 'password'" in html
     assert "settingPathRow(body, 'chrome_path'" in html and "settingPathRow(body, 'whisper_model_dir'" in html
     src = Path(__file__).resolve().parent.parent / "secretary"

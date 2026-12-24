@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 import secretary.__main__ as cli
 from secretary.chat.intents import (
     PlanStudyIntent,
@@ -31,7 +32,6 @@ from secretary.store import repo
 from secretary.store.db import connect
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
-STATIC = Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html"
 
 
 class _MisroutingLLM:
@@ -291,7 +291,7 @@ def test_model_server_discovers_files_in_data_ai(tmp_path: Path):
 # --- 6. Dashboard static UI checks ---------------------------------------------------------------
 
 def test_index_html_walkthrough_fixes():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     assert "render_status_pill: function () { return null; }" in html
     assert "render_preferences_diff: function () { return null; }" in html
     assert "b13435" in html and "b13098" not in html

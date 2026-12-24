@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary.config import Settings
 from secretary.store.db import connect
 
@@ -167,7 +168,7 @@ def test_restart_endpoint_and_buttons(tmp_path, monkeypatch):
     assert client.post("/api/model-server/restart", json={}).status_code == 403
     r = client.post("/api/model-server/restart", json={}, headers=HDR)
     assert r.json().get("ok") is True, r.text
-    html = (Path(__file__).resolve().parent.parent / "secretary/dashboard/static/index.html").read_text(encoding="utf-8")
+    html = page_html()
     assert "btn('Restart', 'primary')" in html and "btn('Restart the model', 'primary')" in html
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 from secretary.chat.admin_intents import CAPABILITIES_EN, CAPABILITIES_ZH, detect_admin_request
 from secretary.collectors.portal import fixtures
 from secretary.config import Settings
@@ -148,7 +149,7 @@ def test_transcribe_button_reports_missing_setup(tmp_path):
 
 
 def test_dashboard_has_the_new_sections():
-    html = Path(__file__).resolve().parents[1].joinpath("secretary/dashboard/static/index.html").read_text("utf-8")
+    html = page_html()
     for text in ("Preview the move", "Move old mail", "Put back", "Mail sorting expert", "Use these experts",
                  "Save the open Agent Chrome page", "Transcribe new recordings"):
         assert text in html

@@ -25,6 +25,7 @@ from typing import Any
 
 from secretary import mydata
 from secretary.config import Settings
+from secretary.dashboard.page import page_html
 from secretary.llm.client import is_local
 from secretary.safety import egress, outbound
 from secretary.store import finance_db
@@ -32,7 +33,6 @@ from secretary.store import finance_db
 REAL = "[Real]"
 SIMULATED = "[Simulated]"
 NO_DATA = "No data yet: the ledger starts when the app runs."
-STATIC_DIR = Path(__file__).resolve().parent / "dashboard" / "static"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CATEGORY_TITLES = {
@@ -186,12 +186,14 @@ def static_checks(conn: sqlite3.Connection, settings: Settings, *, index_html: P
     except ValueError:
         checks.append(_check("dashboard-loopback", "The dashboard only binds to this PC", False,
                              "The bind guard refused 127.0.0.1."))
-    page = index_html or (STATIC_DIR / "index.html")
     try:
-        remote = remote_resources(page.read_text(encoding="utf-8"))
+        page = index_html.read_text(encoding="utf-8") if index_html else page_html()  # with its css and js files
+        if page is None:
+            raise FileNotFoundError("index.html")
+        remote = remote_resources(page)
         checks.append(_check("no-remote-resource", "The dashboard page loads nothing from the internet", not remote,
-                             "No remote src, href, url(), @import or fetch() in index.html." if not remote
-                             else "index.html references: " + ", ".join(remote[:5])))
+                             "No remote src, href, url(), @import or fetch() in the page, its css or its js." if not remote
+                             else "The page references: " + ", ".join(remote[:5])))
     except OSError:
         checks.append(_check("no-remote-resource", "The dashboard page loads nothing from the internet", False,
                              "index.html could not be read."))

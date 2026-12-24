@@ -11,9 +11,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from secretary.dashboard.page import page_html
 import pytest
 
-HTML = (Path(__file__).resolve().parents[1] / "secretary" / "dashboard" / "static" / "index.html").read_text("utf-8")
+HTML = page_html()
 
 
 def test_shader_reads_an_accumulated_phase_not_time_times_speed():

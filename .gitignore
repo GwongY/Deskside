@@ -41,3 +41,6 @@ build/
 
 # live chat test logs quote real course pages, mail and grades: keep on this PC
 eval/chat_live_*.log
+
+# an old proposal kept on this PC only (docs/HANDOFF.md)
+proactive_kit/

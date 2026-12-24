@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers import NOW
+from secretary.dashboard.page import page_html
 from secretary import corrections, explain, lessons, mydata, prefs, timeline, undo
 from secretary.chat.intents import (
     CorrectionIntent,
@@ -605,7 +606,7 @@ def test_lessons_endpoints(settings, client):
 
 
 def test_page_shows_lessons_only_through_textcontent():
-    src = open(explain.__file__.replace("explain.py", "dashboard/static/index.html"), encoding="utf-8").read()
+    src = page_html()
     block = src[src.index("function loadLessons"):src.index("function notesCard")]
     assert "innerHTML" not in block and "textContent" in block and "/remove" in block
     assert "Yes, remember" in src and "Just this once" in src

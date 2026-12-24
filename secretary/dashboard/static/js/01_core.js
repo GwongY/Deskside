@@ -1,0 +1,108 @@
+(function () {
+'use strict';
+/* One fetch wrapper (docs/HARDENING_BATCH2_SPEC.md D1): every same-origin POST/PUT/PATCH/DELETE carries
+   X-Secretary-Request: 1, which a page on another origin cannot send without a CORS preflight that the
+   server never answers. The server refuses a mutating call without it. */
+(function () {
+  var nativeFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    var local = url.charAt(0) === '/' || url.indexOf(location.origin + '/') === 0;
+    if (local && method !== 'GET' && method !== 'HEAD') {
+      init = Object.assign({}, init || {});
+      var h = new Headers(init.headers || (input && input.headers) || {});
+      h.set('X-Secretary-Request', '1');
+      init.headers = h;
+    }
+    return nativeFetch(input, init);
+  };
+})();
+var root = document.documentElement;
+var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+var HKT = 'Asia/Hong_Kong';
+var SVGNS = 'http:' + '//www.w3.org/2000/svg';
+
+/* ---------------------------------------------------------------- helpers: data only ever enters the DOM through textContent */
+function el(tag, cls, text) {
+  var n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}
+function $(id) { return document.getElementById(id); }
+function $$(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var onVaultLocked = null;
+function getJSON(path) {
+  return fetch(path, {cache: 'no-store'}).then(function (r) {
+    if (r.status === 423 && onVaultLocked) onVaultLocked();
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  });
+}
+function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' '); }
+function withCourse(c, t) { t = String(t || ''); return c && t.indexOf(c) !== 0 ? c + ' ' + t : t; }
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+var ICONS = {
+  'shield-check': [['p', 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'], ['p', 'm9 12 2 2 4-4']],
+  'shield-alert': [['p', 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'], ['p', 'M12 8v4'], ['p', 'M12 16h.01']],
+  'clock': [['c', 12, 12, 10], ['pl', '12 6 12 12 16 14']],
+  'ban': [['c', 12, 12, 10], ['p', 'm4.9 4.9 14.2 14.2']],
+  'check': [['p', 'M20 6 9 17l-5-5']],
+  'arrow-up': [['p', 'm5 12 7-7 7 7'], ['p', 'M12 19V5']],
+  'send': [['p', 'm22 2-7 20-4-9-9-4Z'], ['p', 'M22 2 11 13']],
+  'x': [['p', 'M18 6 6 18'], ['p', 'm6 6 12 12']],
+  'maximize-2': [['pl', '15 3 21 3 21 9'], ['pl', '9 21 3 21 3 15'], ['l', 21, 3, 14, 10], ['l', 3, 21, 10, 14]],
+  'flask-conical': [['p', 'M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2'], ['p', 'M6.453 15h11.094'], ['p', 'M8.5 2h7']],
+  'copy': [['r', 8, 8, 14, 14, 2], ['p', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2']],
+  'paperclip': [['p', 'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48']],
+  'file-text': [['p', 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'], ['p', 'M14 2v4a2 2 0 0 0 2 2h4'], ['p', 'M10 13H8'], ['p', 'M16 17H8']],
+  'calendar': [['p', 'M8 2v4'], ['p', 'M16 2v4'], ['r', 3, 4, 18, 18, 2], ['p', 'M3 10h18']]
+};
+function icon(name) {
+  var s = document.createElementNS(SVGNS, 'svg');
+  s.setAttribute('class', 'i'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true');
+  (ICONS[name] || []).forEach(function (d) {
+    var n;
+    if (d[0] === 'p') { n = document.createElementNS(SVGNS, 'path'); n.setAttribute('d', d[1]); }
+    else if (d[0] === 'c') { n = document.createElementNS(SVGNS, 'circle'); n.setAttribute('cx', d[1]); n.setAttribute('cy', d[2]); n.setAttribute('r', d[3]); }
+    else if (d[0] === 'pl') { n = document.createElementNS(SVGNS, 'polyline'); n.setAttribute('points', d[1]); }
+    else if (d[0] === 'l') { n = document.createElementNS(SVGNS, 'line'); n.setAttribute('x1', d[1]); n.setAttribute('y1', d[2]); n.setAttribute('x2', d[3]); n.setAttribute('y2', d[4]); }
+    else { n = document.createElementNS(SVGNS, 'rect'); n.setAttribute('x', d[1]); n.setAttribute('y', d[2]); n.setAttribute('width', d[3]); n.setAttribute('height', d[4]); n.setAttribute('rx', d[5]); }
+    s.appendChild(n);
+  });
+  return s;
+}
+$$('[data-icon]').forEach(function (n) {
+  var i = icon(n.getAttribute('data-icon'));
+  if (n.className === 'shield-slot') i.setAttribute('class', 'i shield');
+  n.parentNode.replaceChild(i, n);
+});
+
+function fmtTime(iso, secs) {
+  var d = new Date(iso); if (isNaN(d)) return '';
+  var o = {timeZone: HKT, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
+  if (secs) o.second = '2-digit';
+  return d.toLocaleTimeString('en-GB', o);
+}
+function fmtDay(iso) {
+  var d = new Date(iso); if (isNaN(d)) return String(iso || '');
+  return d.toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short', day: 'numeric', month: 'short'});
+}
+function fmtWhen(iso) {
+  if (!iso) return 'no date';
+  var d = new Date(iso); if (isNaN(d)) return String(iso);
+  return fmtDay(iso) + ', ' + fmtTime(iso);
+}
+
+/* ---------------------------------------------------------------- settings: theme, moving background */
+function storeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function storeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode: keep going */ } }
+var themeMQ = matchMedia('(prefers-color-scheme: light)');
+var theme = themeMQ.matches ? 'light' : 'dark';
+root.dataset.theme = theme;
+var motionOn = storeGet('cs.motion') !== 'off';
+

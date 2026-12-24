@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from chat_patch import patch_chat
 from secretary.agent_loop.tools import BrowserOfflineError, ToolExecutionError
 from secretary.chat import service as svc_mod
 from secretary.collectors.cdp import CDPConnectionError
@@ -51,8 +52,8 @@ class _World:
                     raise RuntimeError("Target closed")
                 return SimpleNamespace(snapshot_hash="h")
 
-        monkeypatch.setattr(svc_mod, "connect_cdp", connect)
-        monkeypatch.setattr(svc_mod, "PlaywrightBrowserSurface", Surface)
+        patch_chat(monkeypatch, "connect_cdp", connect)
+        patch_chat(monkeypatch, "PlaywrightBrowserSurface", Surface)
         settings = SimpleNamespace(chrome_cdp_url="http://127.0.0.1:9333", portal_danger_words="")
         self.ctrl = svc_mod._LazyBrowserStepController(svc_mod.UnifiedChatService(":memory:", settings))
 
@@ -99,7 +100,7 @@ def test_before_any_page_is_open_and_when_chrome_is_not_running(monkeypatch):
         raise CDPConnectionError("refused")
         yield
 
-    monkeypatch.setattr(svc_mod, "connect_cdp", refuse)
+    patch_chat(monkeypatch, "connect_cdp", refuse)
     for _ in range(2):  # a failed start leaves nothing half open
         with pytest.raises(BrowserOfflineError, match="Start it in Settings"):
             w.ctrl.open_url(f"https://{HOST}/", [HOST])

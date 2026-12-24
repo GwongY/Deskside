@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary.chat.admin_intents import TAB_PRESET, CAPABILITIES_EN, detect_admin_request
 from secretary.chat.intents import (AddSiteIntent, GeneralHelpIntent, RunPortalGoalIntent, SettingsGuideIntent,
                                     detect_settings_guide)
@@ -181,7 +182,7 @@ def test_how_do_i_points_to_settings_not_env(tmp_path):
     assert res.card_tool_name == "render_settings_link" and ".env" not in res.summary_text
     assert "Settings → Email sending and notes folder" in res.summary_text and "set email sending to drafts" in res.summary_text
     from pathlib import Path
-    html = (Path(__file__).parents[1] / "secretary" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     assert "render_settings_link" in html and "function openSettingsSection(title)" in html
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary.collectors.portal.agent_actions import (ApprovalRequest, allow_sso_resume, compute_stable_signature,
                                                        observe_html)
 from secretary.collectors.portal.browser_surface import execute_approved_action
@@ -15,7 +16,6 @@ from secretary.config import Settings
 from secretary.store.db import connect
 
 ESTUDENT = "https://www38.polyu.edu.hk/eStudent/"
-STATIC = Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html"
 
 
 def _login_page():
@@ -90,7 +90,7 @@ def test_timetable_without_estudent_says_how_to_add_it(tmp_path):
 # ---------------------------------------------------------------- 3. the jump bar never covers a section
 
 def test_jump_bar_is_not_sticky_and_the_return_button_is_solid():
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     nav_css = html.split(".sec-nav {", 1)[1].split("}", 1)[0]
     assert "position: static" in nav_css and "sticky" not in nav_css
     top_css = html.split(".sec-top {", 1)[1].split("}", 1)[0]
@@ -271,7 +271,7 @@ def test_setting_and_activity_log(tmp_path):
     conn.commit()
     lines = [e.text for e in timeline.timeline_events(conn, timezone.utc, now=now, days=1)]
     assert any("pressed PolyU's Login to resume your sign-in on www38.polyu.edu.hk" in x for x in lines)
-    html = STATIC.read_text(encoding="utf-8")
+    html = page_html()
     # shown as "school" (other students are not at PolyU); the old PolyU phrase still finds the setting
     assert "Resume my school sign-in automatically" in html and "set resume my school sign-in automatically to" in html
     assert "PolyU" not in spec.label and "resume my polyu sign-in automatically" in spec.aliases

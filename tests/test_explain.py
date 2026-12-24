@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers import NOW, TZ
+from secretary.dashboard.page import page_html
 from secretary import explain, mydata
 from secretary.chat.intents import (
     ExplainDecisionIntent,
@@ -549,8 +550,7 @@ def test_skipped_review_api_carries_the_model_reason(client):
 
 
 def test_page_shows_model_text_only_through_textcontent():
-    html = (explain.__file__.replace("explain.py", "dashboard/static/index.html"))
-    src = open(html, encoding="utf-8").read()
+    src = page_html()
     start = src.index("function renderExplanation")
     block = src[start:src.index("/* \"What the model saw\"")]
     assert "innerHTML" not in block and "insertAdjacentHTML" not in block and "textContent" in block

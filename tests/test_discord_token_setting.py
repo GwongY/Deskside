@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary import secret_store
 from secretary.config import Settings
 from secretary.store.db import connect
@@ -71,7 +72,6 @@ def test_chat_never_takes_the_token_and_points_to_settings(tmp_path):
     from secretary import settings_edit
 
     assert "Settings -> Discord bot" in settings_edit.SECRET_REPLY
-    html = (Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html").read_text(
-        encoding="utf-8")
+    html = page_html()
     assert "/api/discord-bot/token" in html and "tok.input.type = 'password'" in html
     assert "Save this token?" in html  # confirmed on the page before it is saved

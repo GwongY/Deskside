@@ -232,7 +232,7 @@ def test_non_owner_cannot_tap_approve(settings, item_id):
 
 def test_send_email_is_redirected_and_never_sent(settings, item_id, monkeypatch):
     import secretary.chat.service as service
-    monkeypatch.setattr(service, "OutlookComClient", lambda *a, **k: pytest.fail("mail client touched"))
+    monkeypatch.setattr(service, "AutoOutlookClient", lambda *a, **k: pytest.fail("mail client touched"))
     bot = make_bot(settings)
 
     async def boom(*a, **k):

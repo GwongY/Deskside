@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from chat_patch import patch_chat
 from secretary.chat import service as service_mod
 from secretary.chat.intents import RunPortalGoalIntent, detect_browser_step_request, tier_for_intent
 from secretary.chat.service import FlatIntentCall, UnifiedChatService
@@ -136,7 +137,7 @@ def _service(tmp_path, monkeypatch, page):
     def fake_cdp(_url):
         yield _Browser(page)
 
-    monkeypatch.setattr(service_mod, "connect_cdp", fake_cdp)
+    patch_chat(monkeypatch, "connect_cdp", fake_cdp)
     monkeypatch.setattr(svc, "_vision_ready", lambda: False)
     monkeypatch.setattr(svc, "_portal_hosts", lambda conn, now: (HOST,))
     return svc, now

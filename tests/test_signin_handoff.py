@@ -11,7 +11,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from secretary.chat import service as service_mod
+from secretary.dashboard.page import page_html
+from chat_patch import patch_chat
+from secretary.chat import service as service_mod, service_portal
 from secretary.chat.intents import (RunPortalGoalIntent, SignInHandbackIntent, detect_explicit_t3_request,
                                     detect_signin_handback, tier_for_intent)
 from secretary.chat.service import SIGNIN_TTL_S, UnifiedChatService
@@ -74,8 +76,8 @@ def _svc(tmp_path, monkeypatch, outcomes):
             page.url = LOGIN
         return GoalRunResult(status=status, goal=goal, answer="", steps=[{"n": 1}])
 
-    monkeypatch.setattr(service_mod, "connect_cdp", fake_cdp)
-    monkeypatch.setattr(service_mod, "PlaywrightBrowserSurface", lambda page, **kw: type("S", (), {"goto": lambda s, u: page.goto(u)})())
+    patch_chat(monkeypatch, "connect_cdp", fake_cdp)
+    patch_chat(monkeypatch, "PlaywrightBrowserSurface", lambda page, **kw: type("S", (), {"goto": lambda s, u: page.goto(u)})())
     monkeypatch.setattr(svc, "_drive_portal", drive)
     monkeypatch.setattr(svc, "_portal_hosts", lambda conn, now: (HOST,))
     return svc, ctx, runs
@@ -88,18 +90,18 @@ def _ask(svc, text):
 
 def test_closed_browser_yes_opens_only_and_done_retries_original_goal(tmp_path, monkeypatch):
     svc, ctx, runs = _svc(tmp_path, monkeypatch, ["done"])
-    working = service_mod.connect_cdp
+    working = service_portal.connect_cdp
 
     def closed(_url):
         raise service_mod.CDPConnectionError("offline")
 
-    monkeypatch.setattr(service_mod, "connect_cdp", closed)
+    patch_chat(monkeypatch, "connect_cdp", closed)
     parsed, result = _ask(svc, f"open https://{HOST}/ultra/course and list my courses")
     assert result.card_payload["kind"] == "browser"
     assert "yes" in result.summary_text and not runs
     _, retry = _ask(svc, "done")
     assert retry.card_payload["kind"] == "browser" and "signed out" not in retry.summary_text
-    monkeypatch.setattr(service_mod, "connect_cdp", working)
+    patch_chat(monkeypatch, "connect_cdp", working)
     monkeypatch.setattr(svc, "_start_agent_chrome", lambda: (0, "started"))
     opened, _ = _ask(svc, "yes")
     assert opened.action == "open" and ctx.pages[-1].front and not runs
@@ -221,7 +223,7 @@ def test_signin_open_endpoint_and_card_in_page(tmp_path, monkeypatch):
     assert client.post("/api/signin/zz/open", json={}).status_code == 404
     r = client.post("/api/signin/0123456789ab/open", json={})
     assert r.status_code == 409 and "expired" in r.json()["detail"]
-    html = (Path(service_mod.__file__).parents[1] / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     assert "render_signin_card: signinCard" in html and "/api/signin/" in html
 
 

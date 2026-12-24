@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from secretary.dashboard.page import page_html
 from secretary.chat.intents import GeneralHelpIntent, RunPortalGoalIntent
 from secretary.chat.service import (FlatIntentCall, UnifiedChatService, _page_end_lines, _page_end_summary,
                                     _portal_findings, _table_preview)
@@ -340,8 +341,7 @@ def test_discord_bot_endpoints_and_settings_card(tmp_path):
     assert "running" in d and d["can_start"] is False  # no token in this test
     assert client.post("/api/discord-bot/start", json={}).status_code == 403  # cross-site guard
     assert client.post("/api/discord-bot/start", json={}, headers=HDR).status_code == 409
-    html = (Path(__file__).resolve().parent.parent / "secretary" / "dashboard" / "static" / "index.html").read_text(
-        encoding="utf-8")
+    html = page_html()
     assert "function loadDiscordBot" in html and "loadDiscordBot(host)" in html
     assert "does not share your everyday Chrome" in html  # Agent Chrome keeps its own saved sign-ins
     assert process.STATE_NAME == "discord-bot.json"

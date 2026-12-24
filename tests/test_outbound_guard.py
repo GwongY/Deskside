@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers import NOW, TZ
+from secretary.dashboard.page import page_html
 from secretary import mydata, privacy_report
 from secretary.bot import commands, messages
 from secretary.chat.intents import SetDiscordDetailIntent, detect_discord_detail
@@ -201,8 +202,7 @@ def test_unexpected_row_shows_in_headline(conn):
 def test_remote_resource_scan(tmp_path):
     assert privacy_report.remote_resources('<script src="https://cdn.example.com/x.js"></script>')
     assert privacy_report.remote_resources('<p>see https://example.com in text</p>') == []
-    real = Path(__file__).resolve().parents[1] / "secretary" / "dashboard" / "static" / "index.html"
-    assert privacy_report.remote_resources(real.read_text(encoding="utf-8")) == []
+    assert privacy_report.remote_resources(page_html()) == []
 
 
 def test_static_check_fails_on_remote_resource(conn, tmp_path):

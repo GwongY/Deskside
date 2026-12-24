@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
+from secretary.dashboard.page import page_html
 import secretary.__main__ as cli
 from secretary.bot import commands
 from secretary.collectors import sites as site_profiles
@@ -523,7 +524,7 @@ def test_dashboard_sites_are_off_in_the_public_sandbox(tmp_path):
 
 def test_dashboard_page_has_the_sites_section():
     from secretary.dashboard.app import STATIC_DIR
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = page_html()
     assert "function loadSites(host)" in html and "loadSites(host);" in html
     assert "'/api/sites'" in html
 
