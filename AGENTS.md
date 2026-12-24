@@ -86,6 +86,10 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      dropping or withdrawing, confirming a registration or order, final submission of a form, application or assignment,
      tax or government filings, deleting. Strictly prohibited, even with approval: the gate stops the loop and the owner
      does the step.
+     **One exception (Bosco, 24 Dec 2026):** on a sign-in page of the owner's own sites or a known school sign-in host, the agent
+     presses **Sign in** itself when Chrome has already filled in the user name and password, or when the school session is still
+     open (`browser_surface._auto_resume_signin`, setting `polyu_sso_auto`, on by default). It never reads, types or stores a
+     password, and an empty password box or a code box stays the owner's step.
 
 4. **Testing Hygiene:**
    - Tests must run completely offline without relying on the model or Discord connectivity unless explicitly marked `@pytest.mark.live`.
@@ -178,7 +182,7 @@ deadline kept only if `date_on_page`); `pipeline/weekly_review.py` + `/weekly` (
 masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregate-only `dashboard_summary`);
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`; set by `DEV_REPO_PATH` / `NOTES_DIR`, status in `secretary doctor`); AXON dashboard
 (`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
-**Agent Chrome:** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner still signs in by hand (logging in stays T3, no password is stored).
+**Agent Chrome:** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner signs in by hand the first time; later the agent may press Sign in on a page Chrome has filled in (see T3, the one exception). The app stores no password.
 **Outlook on the web + general sites:** site kind `outlook` (`collectors/portal/outlook_web.py`) reads the student's Outlook in Agent Chrome; `ReadOnlyPage(read_post=owa_read_post, open_rows=True)` lets through only Outlook read actions (`READ_ACTIONS`), everything else (send, delete, move, mark read, unknown) is aborted. Site shortcuts cover every school (`sites.find_portal`, never assumes a school); no sites are seeded for a new student (tests seed PolyU Canvas + Blackboard via `tests/conftest.py`).
 **Plan card:** class labels in the day columns wrap to two lines then an ellipsis (full text in `title` / `aria-label`); the card's **Settings** button opens the Schedule view and focuses Study settings. Skipping a block flags the item for re-plan even when it was the item's last planned block (`repo.set_study_block_status`).
 **Desktop shortcut:** `scripts/open_app.py` (`--shortcut` creates it) starts llama-server hidden if no model answers, opens the built Tauri window, and stops only a model it started once the app quits; log in `data/model-server.log`.

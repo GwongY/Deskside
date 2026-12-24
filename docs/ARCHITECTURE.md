@@ -49,7 +49,7 @@ flowchart LR
     T0["T0: Read & Parse (Auto)"] --> T1["T1: Local SQLite Write & Discord Alert (Auto)"]
     T1 --> T2["T2: Staged Action (.ics / draft text / link check, Owner Tap Required)"]
     T2 --> T2S["T2S: One Email via Owner's Outlook (signed exact message, owner-given recipients, daily limit)"]
-    T2S -. "No executor; ProposedAction schema rejects T3" .-> T3["T3: Pay / Transfer / Submit Portal / Log In / Delete (Forbidden)"]
+    T2S -. "No executor; ProposedAction schema rejects T3" .-> T3["T3: Pay / Transfer / Submit Portal / Type a password / Delete (Forbidden)"]
 ```
 
 Other actions on the ladder (11 Dec 2026):

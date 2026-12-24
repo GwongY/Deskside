@@ -105,8 +105,8 @@ class Settings(BaseSettings):
     # Per-account vaults (docs/LOYAL_UPGRADES_SPEC.md B4): processed message bodies move into one encrypted file per
     # mail or portal account after each collect. Off until the owner runs `secretary vaults migrate`.
     account_vaults: bool = False
-    # eStudent's Login button with a PolyU session already open in Agent Chrome (no password or code on the page):
-    # pressed by the agent on its own during a read. Off = an approval card every time. A password page is never typed.
+    # The Sign in button, pressed by the agent on its own during a read when the school session is still open or
+    # Chrome has already filled in the name and password. Off = a card every time. A password is never read or typed.
     polyu_sso_auto: bool = True
     fixture_pages_dir: Path | None = None
     chrome_cdp_url: str = "http://127.0.0.1:9333"

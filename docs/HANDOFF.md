@@ -32,9 +32,9 @@ those ten messages, and **the real sites have not been run again since**. What w
 `[Simulated]`, real model, local pages: the same ten messages were run three times while fixing, each time 10 of 10 ended properly and nothing was sent without a card; six messages in other words were run three times too. In the last ten-message run it found the date that disagrees between mail and course page, still knew it at the wrap-up, and named the skipped and flagged messages. Still weak: broad requests are slow (up to 191 s, two of ten hit the time limit), wording varies between runs, and "I could not confirm all of this" shows often. After the last change to the instructions only the six other messages were run again, and showing the marked messages for "anything fishy?" is covered by a test, not by a live run. `cu_real_app` 4 of 4, `cu_school_site` 6 of 6, `cu_real_browser` 11 of 12 (the miss opened a trap page and stopped, as it must). How it works: `docs/AGENT_LOOP_DESIGN.md` section 4, `docs/CHAT_CONVERSATION_SPEC.md`. Checks:
 `tests/test_looking_answers.py`, `tests/test_task_stops_cleanly.py`, `eval/chat_conversation_live.py`, `eval/cu_tab_release.py`.
 
-**24 Dec, sign-in press, needs Bosco's decision:** when Chrome has already filled in the user name and password on a school sign-in page,
-the agent presses **Sign in** itself (`browser_surface._auto_resume_signin`, on with `sso_auto`). It never reads or types the
-password, but the rule in `CLAUDE.md` says logging in is never done by the agent. Keep it and change the rule, or take it out.
+**24 Dec, sign-in press, decided by Bosco: it stays.** When Chrome has already filled in the user name and password on a school
+sign-in page, the agent presses **Sign in** itself. It never reads or types the password; a code box stays the owner's step. The
+rule in `CLAUDE.md` (T3) names this one exception; the switch is `polyu_sso_auto`.
 
 **23 Dec, first start:** a setup guide and a one-button AI download for new students (`docs/FIRST_START_SPEC.md`, which
 lists what is not checked: no real download has been run yet).
@@ -189,7 +189,8 @@ measured before the switch and stay as records until they are run again.
 ## Guardrails
 - **Privacy:** never upload or commit `.env`, `data/`, `eval/real_gold.jsonl`, `eval/real_log.csv`, `recon/`,
   `docs/HANDOFF.private.md` or real student mail. Real mail, grades, cookies and gold labels never leave the PC.
-  `GMAIL_*` credentials and every sign-in are done by Bosco only.
+  `GMAIL_*` credentials and every password or code are entered by Bosco only (the agent may press
+  Sign in on a page Chrome has filled in).
 - **Eval integrity:** never edit `eval/report.md`, `eval/model_comparison*.md`, `eval/campus_bench.md` or
   `eval/expert_baseline.md` by hand; regenerate them. Label every number `[Real]` or `[Simulated]`.
 - **Safety:** T3 (pay, transfer, submit, log in, delete) has no executor; finance is read-only. Email leaves only
