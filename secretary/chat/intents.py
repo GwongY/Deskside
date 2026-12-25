@@ -608,6 +608,17 @@ class ArchiveMailIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class UnsubscribeIntent(_StrictBase):
+    """Owner-only request to unsubscribe from one promo sender or all undecided promo senders.
+    Built ONLY by `detect_unsubscribe_request` from the owner's own newest message; NEVER in the
+    model's FlatIntentCall schema."""
+
+    intent: Literal["unsubscribe"] = "unsubscribe"
+    sender: str | None = Field(default=None, max_length=120)
+    all_promo: bool = False
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class SettingsGuideIntent(_StrictBase):
     """"how do I turn on email sending?": where in Settings it is done (with a button that jumps there), and the
     chat words that do the same. Built only by `detect_settings_guide` from the owner's own question."""
@@ -729,6 +740,7 @@ IntentUnion = Annotated[
     | SignInHandbackIntent
     | SettingsGuideIntent
     | ArchiveMailIntent
+    | UnsubscribeIntent
     | SendEmailIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
@@ -808,6 +820,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "sign_in_handback": IntentTier.T0_READ,
     "settings_guide": IntentTier.T0_READ,
     "archive_mail": IntentTier.T2_APPROVAL,
+    "unsubscribe": IntentTier.T1_STATE,
     "send_email": IntentTier.T2S_SEND,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
@@ -1901,3 +1914,81 @@ def detect_watch_list(text: str) -> WatchListIntent | None:
     if _WATCH_LIST_RE.match(raw):
         return WatchListIntent()
     return None
+
+
+# ---------------------------------------------------------------- unsubscribe (owner's own words only)
+
+_UNSUB_BLOCK_PREFIX_RE = re.compile(
+    r"^\s*(?:>|\"|'|“|「|how\b|why\b|when\b|where\b|what\b|who\b|which\b|did\b|have\b|has\b|"
+    r"is\b|are\b|was\b|were\b|should\b|do\b|does\b|don'?t\b|never\b|not\b|"
+    r"write\b|draft\b|compose\b|send\b|reply\b|forward\b|ask\b|tell\b|explain\b|teach\b|"
+    r"點樣|點解|如何|可唔可以教我|教我|唔好|不要|別|写|寫|起草|寄|覆|回覆|轉寄)",
+    re.I,
+)
+_UNSUB_BLOCK_ANY_RE = re.compile(
+    r"(?:\bdon'?t\s+(?:unsubscribe|opt\s+out)\b|\bdo\s+not\s+(?:unsubscribe|opt\s+out)\b|"
+    r"\b(?:write|draft|compose|send)\s+(?:an?\s+|the\s+)?(?:e-?mail|message)\s+to\s+(?:unsubscribe|opt\s+out)\b|"
+    r"\b(?:ask|tell)\s+(?:your\s+)?(?:assistant|ai|agent|bot)\s+to\s+(?:unsubscribe|opt\s+out)\b|"
+    r"\breply\s+unsubscribe\b|"
+    r"(?:唔好|不要|別)(?:取消訂閱|取消订阅|退訂|退订)|"
+    r"(?:寫|写|起草|寄|發|发).{0,8}(?:電郵|郵件|邮件|信).{0,8}(?:取消訂閱|取消订阅|退訂|退订)|"
+    r"(?:取消訂閱|取消订阅|退訂|退订)咗.{0,40}未[？?。!]*$|"
+    r"(?:取消訂閱|取消订阅|退訂|退订)了.{0,40}(?:嗎|吗|沒|没)[？?。!]*$|"
+    r"(?:點樣|如何|點解)(?:取消訂閱|取消订阅|退訂|退订))",
+    re.I,
+)
+_UNSUB_EN_RE = re.compile(
+    r"^\s*(?:(?:please|pls|just|ok(?:ay)?)[,!\s]+)*"
+    r"(?:(?:can|could|would)\s+you\s+(?:please\s+)?|help\s+me\s+(?:to\s+)?|i\s+(?:want|would\s+like)\s+(?:you\s+)?to\s+)?"
+    r"(?:unsubscribe(?:\s+me)?\s+from|opt(?:\s+me)?\s+out\s+(?:of|from))\s+(?P<target>.+?)\s*[.!?]*\s*$",
+    re.I,
+)
+_UNSUB_ZH_RE = re.compile(
+    r"^\s*(?:(?:唔該|請|请|麻煩|麻烦)[，,!\s]*)*"
+    r"(?:(?:幫|帮|同|替)我[，,\s]*)?"
+    r"(?:取消訂閱|取消订阅|退訂|退订)\s*(?P<target>.+?)\s*[。.!！?？]*\s*$",
+)
+_UNSUB_ALL_EN_RE = re.compile(
+    r"^(?:all\s+(?:the\s+)?(?:promo(?:tion(?:al)?)?|marketing|newsletters?|spam|junk|advertising)(?:\s+(?:e-?mails?|mails?|messages?|senders?))?|"
+    r"all\s+(?:e-?mails?|mails?|newsletters?))$",
+    re.I,
+)
+_UNSUB_ALL_ZH_RE = re.compile(
+    r"^(?:所有|全部)(?:嘅|的)?(?:推廣|宣傳|促銷|推广|宣传|促销|垃圾|商業|商业)?(?:郵件|電郵|電子報|郵件名單|邮件|电邮|电子报|信件)?$",
+)
+_UNSUB_TAIL_RE = re.compile(
+    r"(?:'s\s+(?:e-?mails?|mails?|newsletters?|messages?)|\s+(?:e-?mails?|mails?|newsletters?|messages?|promos?)|"
+    r"(?:嘅|的)?(?:電郵|郵件|電子報|邮件|电邮|电子报))$",
+    re.I,
+)
+
+
+def detect_unsubscribe_request(text: str) -> UnsubscribeIntent | None:
+    """Detect an owner's direct request to unsubscribe from a promo sender or all promo mail.
+
+    Runs only on the owner's own newest message (after injection checks). Questions, drafting
+    requests, negations, quoted text, and bare 'unsubscribe' return None.
+    """
+    raw = (text or "").strip()
+    if not raw or len(raw) > 200:
+        return None
+    if "\n" in raw or "\r" in raw:
+        return None
+    if _UNSUB_BLOCK_PREFIX_RE.search(raw) or _UNSUB_BLOCK_ANY_RE.search(raw):
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
+    m = _UNSUB_EN_RE.match(raw) or _UNSUB_ZH_RE.match(raw)
+    if not m:
+        return None
+    target = " ".join(m.group("target").split()).strip(" \"'“”「」.,!?。！?？")
+    if not target:
+        return None
+    if _UNSUB_ALL_EN_RE.match(target) or _UNSUB_ALL_ZH_RE.match(target):
+        return UnsubscribeIntent(sender=None, all_promo=True, reply_language=lang)
+    cleaned = _UNSUB_TAIL_RE.sub("", target).strip(" \"'“”「」.,!?。！?？")
+    cleaned = re.sub(r"^(?:the|my)\s+", "", cleaned, flags=re.I).strip()
+    if not cleaned or cleaned.casefold() in ("it", "this", "that", "them", "email", "emails", "mail", "newsletter"):
+        return None
+    if re.search(r"\b(?:to|by|how|email|mail)\s+(?:unsubscribe|opt\s+out)\b", cleaned, re.I):
+        return None
+    return UnsubscribeIntent(sender=cleaned[:120], all_promo=False, reply_language=lang)

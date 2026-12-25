@@ -4,10 +4,11 @@ Lists the newsletter and promo senders of the last 30 days (built by code from m
 skipped), each with Keep and Unsubscribe.
 
 - Keep: an approved `keep_sender` lesson, the same row "What I've learned" shows and removes (T1, undoable there).
-- Unsubscribe: a `skip_sender` lesson at once (T1), then shows HOW to leave the list. Leaving stays the student's
-  act: an https unsubscribe page is opened only in the student's own browser (the agent never fetches it, and a
-  link that fails the phishing checks is not offered), and a mailto address is shown for the student to send from
-  Outlook. No one-click POST is ever sent: that would be a network write to a host the mail chose.
+- Unsubscribe: saves a `skip_sender` lesson locally first (T1, undoable there), then (via `unsubscribe_sender`) opens
+  the sender's https unsubscribe link in an isolated temporary Chrome profile with no sign-ins or cookies
+  (`secretary/unsubscribe.py`), presses through it deterministically, and reports `confirmed`, `pressed`,
+  `needs_you`, `unsafe`, or `failed`. Never touches Agent Chrome, never sends a one-click POST from Python, and
+  never sends an email (mailto-only senders stay the student's step in Outlook). Never logs or stores the full URL.
 
 Sender names, subjects and links are untrusted mail text: the page shows them with textContent only.
 """
@@ -175,3 +176,109 @@ def apply(conn: sqlite3.Connection, sender: str, action: str, *, now: datetime) 
         conn.commit()
         return {"ok": True, "message": "Back to normal: the usual rules decide."}
     return {"ok": False, "message": "Unknown action."}
+
+
+def match_promo_senders(conn: sqlite3.Connection, query: str, *, now: datetime,
+                        days: int = WINDOW_DAYS) -> list[PromoSender]:
+    """Match a student's sender name/address hint against the promo list (last 30 days)."""
+    q = " ".join((query or "").strip().split()).casefold().lstrip("@")
+    if not q:
+        return []
+    listed = list_promo_senders(conn, now=now, days=days, limit=200)
+    exact = [p for p in listed if p.sender.casefold() == q or prefs.sender_key(p.sender).casefold() == q]
+    if exact:
+        return exact
+    return [p for p in listed if q in p.sender.casefold() or q in prefs.sender_key(p.sender).casefold()]
+
+
+def _last_meta_json(conn: sqlite3.Connection, sender: str, *, now: datetime, days: int = WINDOW_DAYS) -> str | None:
+    since = (now - timedelta(days=days)).isoformat()
+    row = conn.execute(
+        """SELECT r.meta_json AS meta_json FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE s.kind = 'outlook' AND s.name = ? AND r.fetched_at >= ? AND r.filtered_reason IS NOT NULL
+           ORDER BY r.id DESC LIMIT 1""",
+        (f"outlook:{sender}", since),
+    ).fetchone()
+    if row is None:
+        rows = conn.execute(
+            """SELECT s.name AS name, r.meta_json AS meta_json FROM raw_item r JOIN source s ON s.id = r.source_id
+               WHERE s.kind = 'outlook' AND r.fetched_at >= ? AND r.filtered_reason IS NOT NULL
+               ORDER BY r.id DESC LIMIT 200""",
+            (since,),
+        ).fetchall()
+        for r in rows:
+            if r["name"].split(":", 1)[-1].strip() == sender:
+                return r["meta_json"]
+        return None
+    return row["meta_json"]
+
+
+def _audit_unsubscribe(conn: sqlite3.Connection, res, *, now: datetime) -> None:  # noqa: ANN001
+    """Record sender, host, result, and time only. Never store the full link, token, or page text."""
+    repo.audit(conn, "agent", "promo_unsubscribe", res.audit_detail(), now=now)
+
+
+def unsubscribe_sender(
+    conn: sqlite3.Connection,
+    sender: str,
+    *,
+    settings,  # noqa: ANN001
+    now: datetime,
+    allow_network: bool = True,
+    browser_runner=None,  # noqa: ANN001
+    resolver=None,  # noqa: ANN001
+) -> "unsubscribe.UnsubscribeResult":
+    """Owner-requested unsubscribe for one listed promo sender.
+
+    Saves the local `skip_sender` rule BEFORE opening the page (so mail stays hidden even if the
+    page fails). Never stores or logs the full unsubscribe link.
+    """
+    from secretary import unsubscribe
+    from secretary.pipeline import live_scout
+
+    listed = {p.sender: p for p in list_promo_senders(conn, now=now, limit=200)}
+    p = listed.get(sender)
+    if p is None:
+        return unsubscribe.UnsubscribeResult(sender, unsubscribe.STATUS_FAILED, reason="not_on_list")
+    if not p.can_skip:
+        return unsubscribe.UnsubscribeResult(sender, unsubscribe.STATUS_FAILED, reason="course_sender")
+    already_skipped = p.rule == "skip"
+    if not already_skipped and not prefs.can_add_sender(conn, sender, "skip"):
+        return unsubscribe.UnsubscribeResult(sender, unsubscribe.STATUS_FAILED, reason="skip_list_full")
+
+    # Save skip_sender BEFORE opening the page.
+    if not already_skipped:
+        _sender_lesson(conn, sender, lessons.SKIP_SENDER, now=now)
+
+    if p.link_warning:
+        res = unsubscribe.UnsubscribeResult(
+            sender, unsubscribe.STATUS_UNSAFE, host=None, reason="phishing_warning",
+            skip_saved=True, link_warning=True,
+        )
+        _audit_unsubscribe(conn, res, now=now)
+        return res
+    if not p.unsubscribe_url:
+        reason = "mailto_only" if p.unsubscribe_mailto else "no_link"
+        res = unsubscribe.UnsubscribeResult(
+            sender, unsubscribe.STATUS_NEEDS_YOU, host=None, reason=reason,
+            skip_saved=True, unsubscribe_mailto=p.unsubscribe_mailto,
+        )
+        _audit_unsubscribe(conn, res, now=now)
+        return res
+
+    meta_json = _last_meta_json(conn, sender, now=now)
+    recipient = unsubscribe.resolve_recipient_email(meta_json, settings, conn=conn)
+    res = unsubscribe.run_unsubscribe(
+        url=p.unsubscribe_url,
+        sender=sender,
+        meta_json=meta_json,
+        recipient_email=recipient,
+        settings=settings,
+        allow_network=allow_network,
+        resolver=resolver or live_scout._resolve_public_ip,
+        browser_runner=browser_runner,
+        skip_saved=True,
+    )
+    # Keep mailto fallback hidden if link existed, keep safe manual URL only on needs_you.
+    _audit_unsubscribe(conn, res, now=now)
+    return res

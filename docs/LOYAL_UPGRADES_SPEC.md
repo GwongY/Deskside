@@ -99,12 +99,17 @@ A card listing promo and newsletter senders from the last 30 days, each with **K
 
 - Built by code from the promo classifier and `triage_label`: sender, count, last subject (defanged), share skipped. At most 15 senders, most frequent first. Shown on the dashboard and as a weekly Discord DM (counts and sender names only; minimal mode shows counts only).
 - **Keep** saves a `keep_sender` lesson through the existing lessons path (T1, undoable).
-- **Unsubscribe** does two things: saves a `skip_sender` lesson locally at once (T1, undoable), then shows how to leave the list, which stays the student’s act:
-  - `List-Unsubscribe` with an https link: show the host and the defanged link with an **Open in my browser** button that opens it in the student’s own browser. The agent never fetches it. Run the link through `safety/phishing.py` first; a warning hides the button.
-  - `List-Unsubscribe` with `mailto:`: a T2S email card to that address, only when `EMAIL_SEND_MODE` is on. The card says the address came from the mail, not from the student.
-  - Neither: point to the unsubscribe link found in the body anchors, same rules.
-- Read `List-Unsubscribe` and `List-Unsubscribe-Post` in `collectors/gmail.py`. Check first whether PolyU mail forwarded to Gmail keeps these headers; if forwarding drops them, the body-anchor path is the main one.
-- Never send a one-click unsubscribe POST: that is a network write to a host chosen by the mail.
+- **Unsubscribe** happens only when the student directly asks ("unsubscribe from X" / "取消訂閱 X" / "退訂 X" / "unsubscribe from all promo mail" in chat or Discord) or presses **Unsubscribe** on the promo card (no approval card: the student's own request is the approval; the model's intent list never contains it, and mail/page/file/skill text or scheduled runs never start one). It does two things:
+  1. Saves a `skip_sender` lesson locally first (T1, undoable), so the mail is hidden even if the page fails. Senders who have sent course mail (`can_skip` false) are refused.
+  2. Runs `secretary/unsubscribe.py` in a **separate Google Chrome process with a temporary empty profile** (never Agent Chrome; deleted afterwards, including after error or stop). Only https URLs are allowed (at most 5 pages, 4 presses, 45 s per sender; downloads, pop-ups and new tabs blocked). Every initial and redirected host passes the private/local IP checks (`pipeline/live_scout.py`) and phishing/look-alike checks (`safety/phishing.py`). Code chooses every control (no model); it never presses "keep me subscribed", "resubscribe", "update preferences" alone, "delete account", or account/order/payment controls, and stops on ties, login/password, captcha, or payment pages. It never types anything except the student's own mail address in an email field when confirmed to be the address that received the mail.
+  - Result is one of `confirmed`, `pressed` (never reported as "unsubscribed" without confirmation), `needs_you`, `unsafe`, or `failed`. Offline mode and the public sandbox refuse to run it.
+  - Missing Chrome: says so and shows the safe link for the student to open manually.
+  - `mailto:` only: shows the existing message telling the student to send from Outlook; no email is ever sent.
+  - Audit and "What I did" store sender, host, result and time only — never the full link, query token or page text.
+  - Replies always remind the student that leaving a list cannot be undone here, while the local hide rule can.
+- Read `List-Unsubscribe` and `List-Unsubscribe-Post` in `collectors/gmail.py` and body links in both `collectors/gmail.py` and `collectors/portal/outlook_web.py` (from links already read in the reading pane, no extra request).
+- Never send a one-click unsubscribe POST from Python: that is a network write to a host chosen by the mail.
+- The general rule stays unchanged: `_T3_ACTION_RE` in `collectors/portal/agent_actions.py` still blocks "unsubscribe" for the normal agent and in Agent Chrome.
 
 ### B2. Memory you can inspect (item 3)
 

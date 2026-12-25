@@ -242,6 +242,31 @@ def _received(text: str, now: datetime) -> tuple[datetime, bool]:
     return now, True
 
 
+_UNSUB_WORDS = ("unsubscribe", "opt out", "opt-out", "取消訂閱", "取消订阅", "退訂", "退订")
+_MAX_UNSUB_URL = 500
+
+
+def _unsubscribe_from_links(links: list[tuple[str, str]]) -> dict | None:
+    """Extract an unsubscribe link from anchors already read in the reading pane (no extra request)."""
+    url = mailto = ""
+    for text, href in links:
+        low_href = (href or "").strip().lower()
+        blob = f"{text} {href}".lower()
+        if not any(w in blob for w in _UNSUB_WORDS):
+            continue
+        if low_href.startswith("https://") and not url and len(href) <= _MAX_UNSUB_URL:
+            url = href.strip()
+        elif low_href.startswith("mailto:") and not mailto:
+            addr = href.strip()[7:].split("?", 1)[0].strip()
+            if "@" in addr and len(addr) <= 254:
+                mailto = addr
+        if url and mailto:
+            break
+    if not url and not mailto:
+        return None
+    return {"url": url or None, "mailto": mailto or None, "source": "body"}
+
+
 def page_from_pane(pane: dict, row: dict, *, now: datetime) -> FetchedPage:
     """One opened message as a FetchedPage of kind "outlook" (the mail pipeline's kind)."""
     sender = pane.get("sender") or ""
@@ -250,13 +275,15 @@ def page_from_pane(pane: dict, row: dict, *, now: datetime) -> FetchedPage:
     subject, clean_body = hide_codes(subject, pane["text"])
     links: list[dict] = []
     seen: set[tuple[str, str]] = set()
-    for text, href in pane.get("links") or []:
+    pane_links = pane.get("links") or []
+    for text, href in pane_links:
         rec = phishing.link_record(text, href)
         if rec and (rec["text"], rec["host"]) not in seen and len(links) < phishing.MAX_LINKS:
             seen.add((rec["text"], rec["host"]))
             links.append(rec)
     meta = {"from_domain": phishing.clean_host(sender.rsplit("@", 1)[-1]) if "@" in sender else "",
             "reply_to_domain": None, "links": links, "attachments": [], "read_by": "outlook_web",
+            "unsubscribe": _unsubscribe_from_links(pane_links),
             "received_estimated": estimated}
     return FetchedPage(
         kind="outlook",

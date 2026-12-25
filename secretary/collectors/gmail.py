@@ -252,6 +252,17 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
         reply_to = parseaddr(str(msg.get("Reply-To") or ""))[1].rsplit("@", 1)[-1]
     except Exception:  # noqa: BLE001
         reply_to = ""
+    to_addresses: list[str] = []
+    for hdr in ("Delivered-To", "X-Forwarded-To", "To"):
+        try:
+            raw_hdr = str(msg.get(hdr) or "")
+        except Exception:  # noqa: BLE001
+            raw_hdr = ""
+        if not raw_hdr:
+            continue
+        addr = parseaddr(raw_hdr)[1].strip().lower()
+        if "@" in addr and addr not in to_addresses and len(to_addresses) < 3:
+            to_addresses.append(addr[:254])
     from_addr = parseaddr(sender)[1]
     cleaning = None
     if html_part is not None:
@@ -265,6 +276,7 @@ def _mail_meta(msg: EmailMessage, sender: str, plain_body: str) -> dict:
     return {"v": 1,
             "cleaning": cleaning,
             "unsubscribe": _unsubscribe_info(msg, anchors),
+            "to_addresses": to_addresses,
             "from_domain": phishing.clean_host(from_addr.rsplit("@", 1)[-1]) if "@" in from_addr else "",
             "reply_to_domain": phishing.clean_host(reply_to) or None,
             "links": links, "attachments": attachments,

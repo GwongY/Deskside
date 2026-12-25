@@ -62,12 +62,13 @@ function loadSetupChecklist(host) {
 }
 
 /* Promo cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1). Sender names, subjects and links are mail text:
-   textContent only. The unsubscribe page opens in the student's own browser; the app never fetches it. */
+   textContent only. Pressing Unsubscribe hides the sender locally first, then opens its https unsubscribe page
+   in a separate temporary Chrome profile (never Agent Chrome) and reports whether the page confirmed. */
 function loadPromoSenders(host) {
   var s = sec(host, 'Newsletters and promo senders'), body = el('div'); s.appendChild(body);
   getJSON('/api/promo-senders').then(function (d) {
     var list = d.senders || []; if (!list.length) { empty(body, 'No promo senders in the last 30 days.'); return; }
-    body.appendChild(el('div', 'muted small', 'Keep: always show their mail. Unsubscribe: hide it from now on; leaving the list is your step.'));
+    body.appendChild(el('div', 'muted small', 'Keep: always show their mail. Unsubscribe: hide it locally and try to leave the list in a separate temporary browser (cannot be undone here).'));
     var w = el('div', 'items');
     list.forEach(function (p) {
       var row = el('div', 'pl-item'), msg = el('div', 'sub');

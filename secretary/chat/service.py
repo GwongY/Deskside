@@ -36,8 +36,8 @@ from secretary.chat.intents import (
     SettingsGuideIntent, ShowAuditIntent, ShowBrowserStepIntent, ShowDigestIntent, ShowGradesIntent,
     ShowLessonsIntent, ShowLogsIntent, ShowOpportunityIntent, ShowProfileIntent, ShowRecipeIntent,
     ShowSettingsIntent, ShowSkippedIntent, ShowTimelineIntent, SignInHandbackIntent, SnoozeItemIntent,
-    StudyBlockStatusIntent, TeachSiteIntent, ToggleSiteIntent, UndoLastIntent, UpdatePreferencesIntent,
-    UpdateProfileIntent, UpdateStudyPrefsIntent, WatchListIntent,
+    StudyBlockStatusIntent, TeachSiteIntent, ToggleSiteIntent, UndoLastIntent, UnsubscribeIntent,
+    UpdatePreferencesIntent, UpdateProfileIntent, UpdateStudyPrefsIntent, WatchListIntent,
 )
 from secretary.chat.local_answers import _grades_text, mail_accuracy_text
 from secretary.chat.portal_answers import PendingBrowserStep, PendingSignIn, signin_card, signin_text
@@ -88,7 +88,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
     def __init__(self, db_path: Path | str, settings: Settings, *, llm: JsonLLM | None = None,
                  allow_network: bool = True, mail_client: MailClient | None = None,
-                 approval_broker: ApprovalBroker | None = None) -> None:
+                 approval_broker: ApprovalBroker | None = None,
+                 browser_runner: Any = None, url_resolver: Any = None) -> None:
         self.db_path = Path(db_path)
         self.settings = settings
         self.llm = llm
@@ -97,6 +98,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self.allow_network = allow_network
         self._mail_client = mail_client  # tests pass a fake; None -> classic Outlook over COM
         self._approval_broker = approval_broker
+        self._unsubscribe_runner = browser_runner  # tests inject a fake isolated-browser runner
+        self._unsubscribe_resolver = url_resolver
         # browser steps that wait for the owner's signed approval: id -> PendingBrowserStep (in memory:
         # the tab they belong to lives in this run of Agent Chrome)
         self._browser_steps: dict[str, PendingBrowserStep] = {}
@@ -899,6 +902,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                                                     "Here is the step that is waiting for you.", "portal_goal"),
                                   offer=offer)
 
+            if isinstance(intent_obj, UnsubscribeIntent):
+                return self._run_unsubscribe_intent(conn, intent_obj, now)
+
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
                 text = capabilities_text(intent_obj.reply_language)
                 # the reply bubble already holds the whole list: the card only says so, so it is not shown twice
@@ -923,6 +929,76 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         if uid is None:
             return "There is nothing to undo from the last 10 minutes. Open What I did to undo an older change."
         return undo.undo(conn, uid, now=now).message
+
+    def _run_unsubscribe_intent(self, conn: sqlite3.Connection, intent_obj: UnsubscribeIntent,
+                                now: datetime) -> IntentExecutionResult:
+        """Owner-requested promo unsubscribe (no approval card; never from model output)."""
+        from secretary import promo_cleanup, unsubscribe
+        from secretary.agent_loop.runner import OWNER_STOP
+
+        lang = intent_obj.reply_language
+        zh = lang == "zh-HK"
+        if intent_obj.all_promo:
+            todo = [p for p in promo_cleanup.list_promo_senders(conn, now=now, limit=200)
+                    if p.rule is None and p.can_skip][:unsubscribe.MAX_BATCH_SENDERS]
+            results = []
+            for p in todo:
+                tok = OWNER_STOP.get()
+                if tok is not None and tok.is_cancelled():
+                    break
+                results.append(promo_cleanup.unsubscribe_sender(
+                    conn, p.sender, settings=self.settings, now=now, allow_network=self.allow_network,
+                    browser_runner=self._unsubscribe_runner, resolver=self._unsubscribe_resolver,
+                ))
+            text = unsubscribe.format_batch_reply(results, lang=lang)
+            discord_text = messages.fit_message(text)
+            minimal = (f"處理咗 {len(results)} 個推廣寄件人。請打開桌面版查看詳情。" if zh else
+                       f"Checked {len(results)} promo sender(s). Open the desktop app for details.")
+            return IntentExecutionResult(
+                summary_text=text,
+                card_tool_name="render_status_pill",
+                card_payload={"action": "unsubscribe", "message": text, "discord_message": discord_text,
+                              "minimal_message": minimal,
+                              "results": [r.audit_detail() for r in results]},
+            )
+        query = intent_obj.sender or ""
+        matches = promo_cleanup.match_promo_senders(conn, query, now=now)
+        if not matches:
+            text = (f"最近 30 日嘅推廣寄件人清單入面搵唔到「{query}」。" if zh else
+                    f"I couldn't find '{query}' on your promo senders list from the last 30 days.")
+            minimal = "搵唔到對應嘅推廣寄件人。" if zh else "No matching promo sender found."
+            return IntentExecutionResult(
+                summary_text=text, card_tool_name="render_status_pill",
+                card_payload={"action": "unsubscribe", "message": text, "discord_message": messages.esc(text),
+                              "minimal_message": minimal},
+            )
+        if len(matches) > 1:
+            names = [m.sender for m in matches[:5]]
+            listing = "\n".join(f"• {n}" for n in names)
+            safe_listing = "\n".join(f"• {messages.esc(n)}" for n in names)
+            head = (f"有 {len(matches)} 個推廣寄件人符合「{query}」，請問你想退訂邊一個？" if zh else
+                    f"More than one promo sender matches '{query}'. Which one do you mean?")
+            text = f"{head}\n{listing}"
+            discord_text = f"{messages.esc(head)}\n{safe_listing}"
+            minimal = (f"有 {len(matches)} 個推廣寄件人符合，請打開桌面版選擇。" if zh else
+                       f"{len(matches)} promo senders match. Open the desktop app to pick one.")
+            return IntentExecutionResult(
+                summary_text=text, card_tool_name="render_status_pill",
+                card_payload={"action": "unsubscribe", "message": text, "discord_message": discord_text,
+                              "minimal_message": minimal},
+            )
+        res = promo_cleanup.unsubscribe_sender(
+            conn, matches[0].sender, settings=self.settings, now=now, allow_network=self.allow_network,
+            browser_runner=self._unsubscribe_runner, resolver=self._unsubscribe_resolver,
+        )
+        text = unsubscribe.format_reply(res, lang=lang)
+        minimal = (f"推廣退訂結果：{res.status}。請打開桌面版查看詳情。" if zh else
+                   f"Promo unsubscribe result: {res.status}. Open the desktop app for details.")
+        return IntentExecutionResult(
+            summary_text=text, card_tool_name="render_status_pill",
+            card_payload={"action": "unsubscribe", "message": text, "discord_message": messages.fit_message(text),
+                          "minimal_message": minimal, **res.audit_detail()},
+        )
 
     async def execute_approved_t2(self, action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(self._execute_t2_sync, action_type, target, arguments)
