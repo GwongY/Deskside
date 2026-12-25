@@ -13,6 +13,27 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
+**25 Dec 2026 (evening) — `main` pushed at `41d1255`, offline suite `3004 passed, 2 skipped, 0 failed` (2m05s):**
+- **Merged & pushed features (Sprint 1 + Sprint 2):**
+  - Promo unsubscribe (`secretary/unsubscribe.py`, temp Chrome profile, owner-only, audit/timeline without full URLs).
+  - Proactive messages (`secretary/pipeline/proactive.py`, `proactive_sent`, daily cap, quiet hours across midnight, Home + Discord parity).
+  - Course files lookup/download (`secretary/pipeline/course_files.py`, Canvas GET-only) + read-only probe `scripts/check_blackboard.py` + weekly review new grades (`grade.first_seen_at`, `weekly_grades` off by default on Discord).
+  - Lecture recordings Parts 1–5 (`secretary/lectures/`: transcript parser, resumable verified exam tips, 3-way discovery, muted page reader with `players/{generic,panopto,stream,zoom}.py`, strict single-use recording password gate, count-only Discord notifications, read-only `GET /api/lectures` and `GET /api/lectures/{id}/tips`).
+  - Health summaries (`collectors/health_drop.py`, `pipeline/health.py`, encrypted `data/finance.db` only, streaming hardened `expat`, non-diagnostic symptom refusal, Discord refusal, optional lighter-day Home suggestion).
+  - Bug hunts merged: 17 proven bugs fixed across `live_scout.py`, `unsubscribe.py`, `proactive.py`, `discord_bot.py`, `compliance.py`, `mydata.py` (added `watch`, health restore encryption check), `health.py`, `health_drop.py`, `check_blackboard.py`, `lectures/commands.py`, `service_routing.py`, friend/group vault `personal_detail` outbound guard, and `/api/health` vault split-lock + import cancellation.
+  - Skills (`secretary/skills/`), Friends & Group chat (`secretary/friends/`), and memory-only Verification codes (`secretary/codes/`) were already on `main`.
+- **Unfinished / pending manual work:**
+  - Dashboard JS UI panel for viewing lecture tips per recording (read-only API routes are ready).
+  - Blackboard API reader (intentionally not built yet; run `scripts/check_blackboard.py` first, see `docs/LIVE_CHECKS.md`).
+  - Live checks on real sites, mail, Discord, Chrome, and exports: see `docs/LIVE_CHECKS.md` (none of the new features above have been verified live yet).
+  - Pre-existing unrelated bug noted during bug hunt: `secretary/agent_loop/tools.py:373` queries non-existent `grade` columns (`course, item, score, out_of`), silently swallowed by `except sqlite3.Error`.
+  - Minor edge cases left untouched: Chrome DNS resolution after `check_unsubscribe_url` (no `--host-resolver-rules` pinning), and `prefs.update_proactive_prefs` coercing `bool` to `int` for `daily_limit` before validation.
+  - Model training reference: see `docs/TRAINING_INPUTS.md` (changes since `26cb446`).
+
+---
+
+### Earlier 25 Dec state (kept for context)
+
 Everything in `README.md` is built and on `main`, including the 24 Dec fixes below. The full
 offline suite passes (2644 passed, 2 skipped, 25 Dec, with the uncommitted fixes below). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
