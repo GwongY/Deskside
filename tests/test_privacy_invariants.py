@@ -15,10 +15,12 @@ NETWORK_ALLOWLIST_PREFIXES = (
     "collectors/",
     "bot/",
     "pipeline/live_scout.py",
+    "friends/client.py",  # single A2A client called only by friends/send.py (loopback or .ts.net only)
 )
 URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
     "safety/allowlist.py",
     "safety/mail_clean.py",  # parses link text for tracker hosts; never fetches
+    "friends/invite.py",  # parses invite text only; never fetches
     "textutil.py",
 )
 
