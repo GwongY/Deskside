@@ -126,3 +126,11 @@ def test_the_labelling_page_reads_vault_text_too(made):
     db, gold, _sheet, _ = made
     items, _n = load_todo_items(db, gold, 50)
     assert next(i for i in items if i["raw_item_id"] == 8)["raw_text"].endswith("Text from the vault")
+
+
+def test_delete_everything_covers_the_file(made):
+    from secretary import mydata
+    from secretary.config import Settings
+
+    db, _gold, sheet, _ = made
+    assert sheet in mydata._other_data_files(Settings(_env_file=None, db_path=str(db)))

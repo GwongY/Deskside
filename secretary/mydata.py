@@ -1156,6 +1156,7 @@ def _other_data_files(settings: Settings) -> list[Path]:
     found += account_vault.vault_dir(db).glob("*.db")
     found += (db.parent / "backup").glob(f"{db.stem}-before-vaults-*.db")
     found += (db.parent / "lectures").rglob("*")
+    found.append(db.parent / "label_me.md")  # the fill-in label file holds real messages (eval/label_md.py)
     return sorted(p for p in found if p.is_file())
 
 
