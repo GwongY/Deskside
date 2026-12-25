@@ -197,6 +197,19 @@ function loadModelServer(host) {
     one('vision_model_file', 'Vision model file', 'C:\\AI\\models\\fara1.5-4b\\Fara1.5-4B-Q4_K_M.gguf', 'vision model file');
     one('vision_mmproj_file', 'Vision projector file', 'C:\\AI\\models\\fara1.5-4b\\mmproj-Fara1.5-4B-f16.gguf', 'vision projector file');
     vrender();
+    // optional helpers that run in their own model server on this PC
+    files.appendChild(el('h3', null, 'Photo reading'));
+    files.appendChild(el('div', 'muted small', 'Optional. Reads photos in your notes folder, such as a letter. It needs a text-reading model that you run on this PC. Leave it empty to turn it off.'));
+    one('ocr_base_url', 'Photo-reading address', '127.0.0.1:8093/v1', 'photo-reading address');
+    files.appendChild(el('h3', null, 'Planner model'));
+    files.appendChild(el('div', 'muted small', 'Optional. The planner decides each step of a longer task. Leave both boxes empty to use the main model.'));
+    one('llm_planner_model', 'Planner model name', 'same as the main model', 'planner model');
+    one('llm_planner_base_url', 'Planner address', 'same as the main model', 'planner address');
+    var pth = String((v.llm_planner_thinking || {}).raw || 'true').toLowerCase() !== 'false';
+    var pr = el('div', 'crow'), pw = el('div', 'pd-btns'), pb = btn(pth ? 'Turn off' : 'Turn on');
+    pr.appendChild(el('span', null, 'Think before each step: ' + (pth ? 'On. Slower, with better choices on harder tasks.' : 'Off. Faster, with weaker choices on harder tasks.')));
+    pb.onclick = function () { openAsk('set planner thinking to ' + (pth ? 'off' : 'on')); };
+    pw.appendChild(pb); pr.appendChild(pw); files.appendChild(pr);
   }).catch(function () {});
   render();
 }

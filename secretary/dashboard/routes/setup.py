@@ -37,7 +37,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     _SHOWN_SETTINGS = ("email_send_mode", "email_send_max_per_day", "outlook_send_account", "notes_dir",
                        "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model",
-                       "vision_model_file", "vision_mmproj_file", "chrome_path", "whisper_model_dir", "polyu_sso_auto")
+                       "vision_model_file", "vision_mmproj_file", "ocr_base_url", "llm_planner_model",
+                       "llm_planner_base_url", "llm_planner_thinking", "chrome_path", "whisper_model_dir", "polyu_sso_auto")
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:
@@ -52,7 +53,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                     continue
                 val = settings_edit.current_value(conn, settings, spec)
                 shown = spec.show(None if val in ("off", None) and spec.kind in ("folder", "llama_exe", "gguf",
-                                                                                "gguf_list") else val)
+                                                                                "gguf_list", "model_off", "local_url_off") else val)
                 out[key] = {"label": spec.label, "value": shown,
                             "raw": "" if val is None else str(val), "restart": spec.restart}
             return {"settings": out}

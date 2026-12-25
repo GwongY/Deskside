@@ -106,3 +106,64 @@ def test_gmail_reads_list_unsubscribe_and_body_links():
     msg2.set_content("News")
     msg2.add_alternative('<a href="https://x.example/leave">取消訂閱</a>', subtype="html")
     assert parse_email_bytes(msg2.as_bytes(), uid="2", now=NOW).meta["unsubscribe"]["source"] == "body"
+
+
+def test_weekly_summary_lists_only_undecided_senders_of_this_week(tmp_path):
+    conn = _db(tmp_path)
+    assert promo_cleanup.weekly_summary(conn, now=NOW) is None
+    for i in range(3):
+        _mail(conn, "deals@shop.example", "Secret sale", skipped=True, n=i)
+    _mail(conn, "old@shop.example", "Old", skipped=True, days_ago=12)
+    _mail(conn, "kept@club.example", "Club", skipped=True)
+    assert promo_cleanup.apply(conn, "kept@club.example", "keep", now=NOW)["ok"]
+    text = promo_cleanup.weekly_summary(conn, now=NOW)
+    assert "3 mails from 1 sender" in text and "shop.example: 3" in text
+    assert "Secret sale" not in text and "old@" not in text and "club" not in text
+    assert "@shop" not in text  # no ping
+    small = promo_cleanup.weekly_summary(conn, now=NOW, minimal=True)
+    assert "3 mails from 1 sender" in small and "shop" not in small
+
+
+def test_weekly_summary_caps_the_names(tmp_path):
+    conn = _db(tmp_path)
+    for i in range(12):
+        _mail(conn, f"s{i}@shop.example", "Sale", skipped=True)
+    text = promo_cleanup.weekly_summary(conn, now=NOW)
+    assert text.count("shop.example") == promo_cleanup.WEEKLY_SENDERS and "and 4 more" in text
+
+
+def test_bot_sends_it_once_with_the_weekly_review(tmp_path):
+    import asyncio
+    from datetime import timedelta as td
+    from zoneinfo import ZoneInfo
+
+    from test_discord_nl import FakeLLM, OWNER
+
+    from secretary.bot.discord_bot import SecretaryBot
+    from secretary.config import Settings
+
+    sunday = datetime(2026, 12, 20, 20, 5, tzinfo=ZoneInfo("Asia/Hong_Kong"))
+    s = Settings(_env_file=None, db_path=tmp_path / "s.db", data_label="simulated", discord_owner_id=OWNER)
+    conn = _db(tmp_path)
+    _mail(conn, "deals@shop.example", "Sale", skipped=True)
+    conn.close()
+    clock = {"now": sunday - td(minutes=20)}
+    sent: list[str] = []
+
+    async def go():
+        bot = SecretaryBot(s, FakeLLM(), now_fn=lambda: clock["now"])
+
+        async def dm(text, view=None):
+            sent.append(text)
+
+        bot._dm_owner = dm
+        await bot._digest_tick()
+        early = [t for t in sent if "Promo mail" in t]
+        clock["now"] = sunday
+        await bot._digest_tick()
+        await bot._digest_tick()
+        return early
+
+    assert asyncio.run(go()) == []
+    assert len([t for t in sent if "Promo mail" in t]) == 1
+    assert len([t for t in sent if "Weekly Review" in t]) == 1

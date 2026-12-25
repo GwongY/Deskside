@@ -1078,12 +1078,30 @@ def result_text(scope: str, counts: dict[str, int]) -> str:
 # 4. Delete everything
 # ---------------------------------------------------------------------------------------------------
 
+def _other_data_files(settings: Settings) -> list[Path]:
+    """What the app keeps beside the databases: who may use the Discord bot, the pasted token and mail password,
+    the mail vaults per account, and the copy of the database made before mail moved into them."""
+    from secretary import secret_store
+    from secretary.bot.pairing import PairingStore
+    from secretary.store import account_vault
+
+    db = Path(settings.db_path)
+    pairing = PairingStore.for_settings(settings)
+    found = [pairing.base / ".pairing_key", db.parent / secret_store.FILE_NAME,
+             (db.parent / secret_store.FILE_NAME).with_suffix(".tmp")]
+    found += pairing.dir.glob("*.json*")
+    found += account_vault.vault_dir(db).glob("*.db")
+    found += (db.parent / "backup").glob(f"{db.stem}-before-vaults-*.db")
+    return sorted(p for p in found if p.is_file())
+
+
 def wipe_everything(settings: Settings, *, now: datetime) -> dict[str, Any]:
     """`decommission_wipe` of both databases (and their keys), after the caller checked the typed word.
 
     The receipt is cut down to file NAMES and counts; the receipt digest is the one in the wipe itself.
     A fresh, empty campus database is then opened to record that the wipe happened (counts only)."""
-    receipt = decommission_wipe([Path(settings.db_path), Path(settings.finance_db_path)], now=now)
+    receipt = decommission_wipe([Path(settings.db_path), Path(settings.finance_db_path), *_other_data_files(settings)],
+                                now=now)
     names = sorted({base_name(p) for p in receipt["wiped_files"]})
     out = {"wiped_at": receipt["wiped_at"], "wiped_files": names,
            "not_present": sorted({base_name(p) for p in receipt["not_present"]}),

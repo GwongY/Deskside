@@ -569,9 +569,9 @@ class AgentLoopMixin:
         recent_context: str = "",
     ) -> IntentExecutionResult:
         from secretary.agent_loop.input_guard import PauseController
-        from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
+        from secretary.agent_loop.runner import OWNER_STOP, CancellationToken, resume_agent_loop, run_agent_loop
 
-        token = CancellationToken()
+        token = OWNER_STOP.get() or CancellationToken()
         pause_ctrl = PauseController()
         self._cancel_tokens[run_id] = token
         self._pause_controllers[run_id] = pause_ctrl

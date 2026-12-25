@@ -162,6 +162,7 @@ function loadMyData(host) {
     wp.onclick = function () {
       confirmBox(body, {title: 'Delete everything?', lines: [
         'This wipes every message, item, setting and audit row on this PC, and your private vault (personal details and bank statements), and destroys the vault key.',
+        'It also removes the saved Discord token and mail password, and every Discord account you approved.',
         'It cannot be undone. Your notes files and downloads are not touched.'], word: 'DELETE', label: 'Delete everything',
         onConfirm: function (typedWord) {
           return sendJSON('POST', '/api/my-data/wipe', {confirm_text: typedWord}).then(function (r) {

@@ -24,6 +24,7 @@ from secretary.store import repo
 
 WINDOW_DAYS = 30
 MAX_SENDERS = 15
+WEEKLY_SENDERS = 8  # names in the weekly Discord message
 UNSUB_WORDS = ("unsubscribe", "opt out", "opt-out", "取消訂閱", "取消订阅", "退訂", "退订", "manage preferences",
                "email preferences")
 
@@ -104,6 +105,26 @@ def list_promo_senders(conn: sqlite3.Connection, *, now: datetime, days: int = W
         if len(out) >= limit:
             break
     return out
+
+
+def weekly_summary(conn: sqlite3.Connection, *, now: datetime, minimal: bool = False) -> str | None:
+    """The Sunday Discord message: this week's promo senders the student has not decided on yet. Sender names and
+    counts only, never a subject or a link; minimal detail has no names. None when there is nothing to decide."""
+    from secretary.bot import messages
+
+    todo = [p for p in list_promo_senders(conn, now=now, days=7, limit=200) if p.rule is None]
+    if not todo:
+        return None
+    n, k = sum(p.skipped for p in todo), len(todo)
+    head = (f"**Promo mail this week**: {n} {'mail' if n == 1 else 'mails'} from {k} "
+            f"{'sender' if k == 1 else 'senders'} set aside.")
+    where = "To keep or unsubscribe, open the desktop app: Settings, Show advanced settings, Newsletters and promo senders."
+    if minimal:
+        return f"{head} {where}"
+    lines = [f"\u2022 {messages.esc(p.sender)}: {p.skipped}" for p in todo[:WEEKLY_SENDERS]]
+    if k > WEEKLY_SENDERS:
+        lines.append(f"\u2022 and {k - WEEKLY_SENDERS} more")
+    return messages.fit_message("\n".join([head, *lines, where]))
 
 
 def _sender_lesson(conn: sqlite3.Connection, sender: str, kind: str, *, now: datetime) -> int:

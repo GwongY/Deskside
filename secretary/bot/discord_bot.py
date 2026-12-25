@@ -17,12 +17,13 @@ from discord import app_commands
 from discord.ext import tasks
 
 from secretary import requestlog
+from secretary import promo_cleanup
 from secretary.bot import commands, messages, pairing
 from secretary.bot import send as out
 from secretary.bot.action_buttons import ActionButton, action_view
 from secretary.bot.buttons import FixDateModal, ItemButton, item_view
 from secretary.bot.messages import detail_level, fit_message
-from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, say
+from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, is_stop_word, say
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.llm import on_demand
@@ -501,6 +502,12 @@ class SecretaryBot(discord.Client):
         text = " ".join(text.split())[:MAX_INPUT_CHARS]
         if not text:
             return
+        # before the rate limit and the model: a stop must work while a task runs. With nothing running, "stop"
+        # is an ordinary message (it answers a task that waits for the owner).
+        if is_stop_word(text) and self.natural.stop_running():
+            await out.send(self.settings, message.channel if message.guild is None else message.author,
+                           say("stopping", "zh-HK" if any("一" <= c <= "鿿" for c in text) else "en"), fixed=True)
+            return
         if not self._rate.allow():
             if not self._rate_notified:
                 self._rate_notified = True
@@ -844,13 +851,13 @@ class SecretaryBot(discord.Client):
         if commands.owner_id(self.settings) == 0:
             return
 
-        def build() -> tuple[str | None, str | None]:
+        def build() -> tuple[str | None, str | None, str | None]:
             conn = connect(self.settings.db_path)
             try:
                 if self._reading.locked() and commands.digest_due(  # still reading new mail: a few more minutes
                         commands.prefs.load_routine(conn, self.settings), now=now + dt.timedelta(minutes=5),
                         tz=self.settings.tz, last_sent=repo.get_setting(conn, "last_digest")):
-                    return None, None
+                    return None, None, None
                 minimal = detail_level(conn, self.settings) == "minimal"
                 llm = None if minimal else self.llm  # a minimal digest has no model-written sentence
                 daily = commands.scheduled_digest(conn, self.settings, now=now, llm=llm)
@@ -859,11 +866,13 @@ class SecretaryBot(discord.Client):
                     tz = self.settings.tz
                     daily = messages.build_minimal_digest(conn, now=now, tz=tz) if daily else None
                     weekly = messages.build_minimal_weekly(conn, now=now, tz=tz) if weekly else None
-                return daily, weekly
+                # goes out with the weekly review, so it is also once a week and never while paused
+                promo = promo_cleanup.weekly_summary(conn, now=now, minimal=minimal) if weekly else None
+                return daily, weekly, promo
             finally:
                 conn.close()
 
-        daily, weekly = await asyncio.to_thread(build)
+        daily, weekly, promo = await asyncio.to_thread(build)
         if daily:
             await self._dm_owner(daily)
             if (await asyncio.to_thread(on_demand.read_state, self.settings)).get("reason") == on_demand.READ \
@@ -871,6 +880,8 @@ class SecretaryBot(discord.Client):
                 await asyncio.to_thread(on_demand.stop, self.settings)  # it was kept loaded only for this digest
         if weekly:
             await self._dm_owner(weekly)
+        if promo:
+            await self._dm_owner(promo)
 
     async def _index_notes(self) -> None:
         await asyncio.to_thread(sync_notes, self.settings)

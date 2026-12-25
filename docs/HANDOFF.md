@@ -231,7 +231,8 @@ measured before the switch and stay as records until they are run again.
   Settings, My data export/restore. A 403 "Missing X-Secretary-Request header" means a call bypasses the wrapper.
 - **Network block on Windows:** run bot, dashboard and collect with real Discord, Gmail/Outlook; `secretary
   privacy-report` should show 0 unexpected destinations.
-- **Discord:** minimal mode, plain-words DMs, Approve/Cancel cards, pairing from a second account.
+- **Discord:** minimal mode, plain-words DMs, Approve/Cancel cards, pairing from a second account, "stop" while a
+  website task runs, the Sunday promo message (20:00, with the weekly review).
 - **Email sending (T2S) has never touched a real classic Outlook:** `pip install -e ".[outlook]"`,
   `EMAIL_SEND_MODE=drafts`, send one to yourself, check the From account, then try `send`.
 - **Restore and encrypted export with a real SQLCipher vault**, a real fillable form, `NOTES_DIR` on a real notes
@@ -249,6 +250,9 @@ measured before the switch and stay as records until they are run again.
   `DATA_LABEL=simulated`). Show chat, a T3 refusal, an approval card, the email card in `drafts` mode, the graph.
 - **Deck:** at most 15 slides plus a copy of the student ID; quote only regenerated `[Real]` / `[Simulated]`
   numbers. Credit line for ideas adapted from Hermes Agent (Nous Research): see `docs/HERMES_IDEAS_SPEC.md`.
+- **Test report and IT page:** `docs/submission/TEST_REPORT.md` (`python eval/audit_report.py`) and
+  `docs/submission/SECURITY_FOR_IT.md` (`secretary it-sheet --out ...` on the simulated database). Regenerate both
+  just before sending; never edit them by hand.
 - **Disclosure:** finalise `docs/submission/RESOURCE_DISCLOSURE.md` after the numbers.
 - **Email:** Bosco sends it himself.
 
@@ -277,7 +281,7 @@ measured before the switch and stay as records until they are run again.
 
 ### 5. Campus experts on Nanbeige 4.3 3B
 - What to train, in which order and why: `docs/TRAINING_EXPERTS.md`, last section. First the real labels (section 2
-  above), then a class-or-deadline rule in code, then triage version 2.
+  above), then triage version 2. The class-or-deadline rule in code is built (`pipeline/item_rules.py`).
 - SCNet cap US$60; check the price per card-hour first. No expert ships on made-up scores alone.
 
 ### 5b. Computer use
@@ -319,7 +323,7 @@ measured before the switch and stay as records until they are run again.
 .venv\Scripts\python -m secretary collect
 .venv\Scripts\python -m secretary dashboard    # http://127.0.0.1:8765/
 .venv\Scripts\python -m uvicorn sandbox.hosted:app --port 8000   # simulated judge sandbox
-.venv\Scripts\python eval\redteam_300.py       # 340 cases [Simulated]
+.venv\Scripts\python eval\redteam_300.py       # 360 cases [Simulated]
 .venv\Scripts\python -m secretary eval         # -> eval/report.md
 ```
 

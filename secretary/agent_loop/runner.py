@@ -11,6 +11,7 @@ Repeats up to 12 steps or 5 minutes (at most 3 approval cards):
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import secrets
@@ -159,6 +160,11 @@ class CancellationToken:
 
     def is_cancelled(self) -> bool:
         return self._event.is_set()
+
+
+# The stop flag of the owner message being answered. Discord sets it around the whole reply, so one "stop" reaches
+# every loop that reply starts (chat tasks, school-site runs, the work after an approved step) without passing it on.
+OWNER_STOP: contextvars.ContextVar[CancellationToken | None] = contextvars.ContextVar("owner_stop", default=None)
 
 
 @dataclass
@@ -895,6 +901,7 @@ def _run_loop(
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentRunResult:
     _sync_ctx_session(state, ctx)
+    cancel_token = cancel_token or OWNER_STOP.get()
     plan_fn = planner or _default_planner(ctx)
     vault_vals: list[str] | None = None
     if state.answer_on_stop:
