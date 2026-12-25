@@ -128,6 +128,14 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    "Recipients come only from you.")},
         {"key": "scout", "title": "Link check (scout)", "on": True, "state": "only for links you approve",
          "sends": "This PC fetches the page you approved. That site sees your IP address and the URL, nothing else."},
+        {"key": "unsubscribe", "title": "Promo unsubscribe browser",
+         "on": not bool(getattr(settings, "offline_mode", False)),
+         "state": ("off (offline mode)" if getattr(settings, "offline_mode", False)
+                   else "only when you ask to unsubscribe"),
+         "sends": ("Opens that promo sender's https unsubscribe link in a separate temporary empty Chrome profile "
+                   "(never Agent Chrome; deleted afterwards), after phishing and private/local address checks on every host. "
+                   "Types at most your own mail address if it received the mail. Never sends a one-click POST from Python "
+                   "or an email. The sender's site sees your IP address and the browser request; the full link is never stored.")},
         {"key": "ai_download", "title": "Setting up the AI", "on": True, "state": "only when you press the button",
          "sends": ("The AI engine comes from GitHub and the AI model from Hugging Face. Those sites see your IP address "
                    "and which public file was asked for, nothing else.")},
@@ -243,6 +251,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("discord", "Discord bot and alerts", "internet", None, ""),
     ("email_send", "Approved email send (Outlook)", "internet", None, ""),
     ("link_check", "Link check (scout)", "internet", None, ""),
+    ("unsubscribe", "Unsubscribe from promo senders", "internet", None,
+     "Only when you ask; uses a temporary empty Chrome profile, never Agent Chrome."),
     ("ai_setup", "Set up the AI (one download)", "internet", None, "After it, the AI works without the internet."),
     ("read_deadline", "Read a deadline from text", "local_model", "model", ""),
     ("chat", "Ask in plain words (chat)", "local_model", None,

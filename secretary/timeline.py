@@ -305,6 +305,31 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
             out.append(_mk(ts, "you", ev, "You removed skill {name}", name=d.get("name", "?")))
         elif ev == "skill_used":
             out.append(_mk(ts, "agent", ev, "Agent used skill {name}", name=d.get("name", "?")))
+        elif ev == "promo_unsubscribe":
+            sender = str(d.get("sender") or "a sender")
+            host = str(d.get("host") or "")
+            res = str(d.get("result") or "failed")
+            if res == "confirmed":
+                out.append(_mk(ts, "agent", ev, "Agent unsubscribed from {sender}" + (" ({host})" if host else ""),
+                               sender=sender, host=host))
+            elif res == "pressed":
+                out.append(_mk(ts, "agent", ev,
+                               "Agent pressed unsubscribe for {sender}" + (" ({host})" if host else "")
+                               + ", but the page did not confirm",
+                               sender=sender, host=host))
+            elif res == "needs_you":
+                out.append(_mk(ts, "agent", ev,
+                               "Agent hid {sender}, but leaving the list needs you" + (" ({host})" if host else ""),
+                               sender=sender, host=host))
+            elif res == "unsafe":
+                out.append(_mk(ts, "agent", ev,
+                               "Agent hid {sender} and refused its unsafe unsubscribe link" + (" ({host})" if host else ""),
+                               sender=sender, host=host))
+            else:
+                out.append(_mk(ts, "agent", ev,
+                               "Agent hid {sender}, but could not finish leaving the list" + (" ({host})" if host else ""),
+                               sender=sender, host=host))
+            out[-1].why_not = "leaving a list cannot be undone here; the local hide rule can"
         elif ev == "memory_forget":
             what = {"keep_term": "an interest you wanted kept", "skip_term": "an interest you wanted skipped",
                     "profile": "a profile field"}.get(str(d.get("kind")), "a memory row")

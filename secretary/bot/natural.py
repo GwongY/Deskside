@@ -86,7 +86,7 @@ _MAIL_CARDS = {"render_deadlines_card", "render_search_card", "render_opportunit
 # status-pill replies that quote mail-derived text (titles, senders, quotes)
 _MAIL_ACTIONS = {"digest_daily", "digest_weekly", "opportunity", "interested", "skipped", "audit", "timeline", "done",
                  "snooze", "set_effort", "study_block", "profile", "portfolio", "check_message", "resolve_conflict", "status",
-                 "logs", "grades"}
+                 "logs", "grades", "unsubscribe"}
 
 # T2 cards about the owner's own settings and sites name no mail items, so minimal detail still shows them
 _ADMIN_T2 = {"change_setting", "add_site", "edit_site", "remove_site", "save_recipe", "delete_recipe"}
@@ -473,6 +473,9 @@ class NaturalChat:
                                            labels=(str(offer["approve_label"]), str(offer["cancel_label"]))))
         if pill_action == "explain":
             # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
+            key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"
+            return Reply(messages.fit_message(str(result.card_payload.get(key) or result.summary_text)))
+        if pill_action == "unsubscribe":
             key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"
             return Reply(messages.fit_message(str(result.card_payload.get(key) or result.summary_text)))
         if pill_action in ("correction", "lessons"):

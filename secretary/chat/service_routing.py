@@ -22,12 +22,13 @@ from secretary.chat.intents import (
     ForgetLessonIntent, GeneralHelpIntent, IntentEnvelope, ProfileEdit, ProhibitedT3Intent,
     ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent,
     ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
-    UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request, detect_ask_notes,
-    detect_browser_step_request, detect_check_message_request, detect_correction, detect_discord_detail,
-    detect_explain_request, detect_forget_request, detect_lesson_request, detect_mail_accuracy_request,
-    detect_personal_detail_statement, detect_portal_goal, detect_reminder_request, detect_resolve_conflict,
-    detect_save_contact, detect_send_request, detect_settings_guide, detect_setup_request,
-    detect_signin_handback, detect_undo_request, detect_watch_list, detect_watch_request,
+    UnsubscribeIntent, UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request,
+    detect_ask_notes, detect_browser_step_request, detect_check_message_request, detect_correction,
+    detect_discord_detail, detect_explain_request, detect_forget_request, detect_lesson_request,
+    detect_mail_accuracy_request, detect_personal_detail_statement, detect_portal_goal, detect_reminder_request,
+    detect_resolve_conflict, detect_save_contact, detect_send_request, detect_settings_guide, detect_setup_request,
+    detect_signin_handback, detect_undo_request, detect_unsubscribe_request, detect_watch_list,
+    detect_watch_request,
 )
 from secretary.chat.portal_answers import signin_text
 from secretary.chat.routing import (
@@ -157,6 +158,9 @@ class RoutingMixin:
                 reply_language=lang,
                 confidence=1.0,
             )
+        unsub_req = detect_unsubscribe_request(user_text)  # owner's own words only; never in the model schema
+        if unsub_req is not None:
+            return IntentEnvelope(parsed=unsub_req, reply_language=unsub_req.reply_language, confidence=1.0)
         from secretary.friends.phrases import detect_friend_phrase
         from secretary.skills.intents import detect_skill_command
         from secretary.skills.match import extract_requested_skill_name
@@ -287,8 +291,8 @@ class RoutingMixin:
             # a settings or site change the code did not read from the owner's own words: never staged
             envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=MODEL_CHANGE_REFUSAL),
                                       reply_language=lang, confidence=1.0)
-        elif isinstance(envelope.parsed, (CorrectionIntent, ForgetLessonIntent, ShowLessonsIntent)):
-            envelope = _heuristic_route(user_text)  # only the owner's own words may correct or forget
+        elif isinstance(envelope.parsed, (CorrectionIntent, ForgetLessonIntent, ShowLessonsIntent, UnsubscribeIntent)):
+            envelope = _heuristic_route(user_text)  # only the owner's own words may correct, forget or unsubscribe
         if isinstance(envelope.parsed, ResolveConflictIntent):
             envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
         if _off_topic_route(envelope.parsed, user_text):

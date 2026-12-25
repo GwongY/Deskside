@@ -25,6 +25,10 @@ NEVER = (
     "Read, type or store a school password. The student signs in to the agent's own Chrome profile; when Chrome has "
     "already filled in a sign-in page, the agent may press Sign in (the student can switch this off).",
     "Delete anything on a university system.",
+    "Unsubscribe on its own: leaving a promo mailing list happens only when the student directly asks (chat, Discord, "
+    "or the promo card button), in a separate temporary empty Chrome profile deleted afterwards (never Agent Chrome). "
+    "It checks every host against phishing and private/local address rules, types at most the student's own receiving "
+    "mail address, never sends an email or one-click POST from Python, and never stores or logs the full link.",
     "Send email on its own: each email needs the student's approval of the exact text and recipients, "
     "and by default it is only saved as a draft.",
 )
@@ -67,6 +71,8 @@ def build_it_sheet(conn: sqlite3.Connection, settings: Settings, *, now: datetim
          "until the student removes them"),
         ("Network ledger", "SQLite, counts and host names only", "90 days"),
         ("Portal sign-in cookies", "the agent's own Chrome profile (Chrome's own encryption)", "Chrome's own rules"),
+        ("Unsubscribe temporary browser profile", "fresh empty temp folder (no sign-ins or cookies)",
+         "deleted immediately after each run; audit keeps sender, host, result and time only (never the full link)"),
     ]
     return {
         "generated_at": now.isoformat(timespec="minutes"),

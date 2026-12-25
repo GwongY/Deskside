@@ -107,13 +107,30 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     def api_promo_sender_action(body: dict[str, Any]) -> dict[str, Any]:
         if sandbox_public:
             raise HTTPException(status_code=403, detail="Changes are off in the public sandbox.")
-        from secretary import promo_cleanup
+        from secretary import promo_cleanup, unsubscribe
 
         sender, action = str(body.get("sender") or ""), str(body.get("action") or "")
         if action not in ("keep", "unsubscribe", "clear") or not sender:
             raise HTTPException(status_code=400, detail="sender and action (keep, unsubscribe or clear) are needed")
         conn = connect(db_path)
         try:
+            if action == "unsubscribe":
+                res = promo_cleanup.unsubscribe_sender(
+                    conn, sender, settings=settings, now=_now(),
+                    allow_network=not sandbox_public,
+                    browser_runner=getattr(chat_service, "_unsubscribe_runner", None),
+                    resolver=getattr(chat_service, "_unsubscribe_resolver", None),
+                )
+                return {
+                    "ok": res.skip_saved,
+                    "status": res.status,
+                    "host": res.host,
+                    "reason": res.reason,
+                    "message": unsubscribe.format_reply(res),
+                    "unsubscribe_url": res.unsubscribe_url if (res.status == unsubscribe.STATUS_NEEDS_YOU and not res.link_warning) else None,
+                    "unsubscribe_mailto": res.unsubscribe_mailto,
+                    "link_warning": res.link_warning,
+                }
             return promo_cleanup.apply(conn, sender, action, now=_now())
         finally:
             conn.close()
