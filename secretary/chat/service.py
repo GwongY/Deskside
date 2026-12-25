@@ -746,10 +746,16 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
             if isinstance(intent_obj, ShowDigestIntent):
                 # the same text as /digest and /weekly; it does not mark the scheduled send as done
-                text = (commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm)
-                        if intent_obj.kind == "weekly"
-                        else commands.cmd_digest(conn, self.settings, now=now, llm=self.llm))
-                return self._text_result(text, f"digest_{intent_obj.kind}")
+                if intent_obj.kind == "weekly":
+                    text = commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm, for_discord=False)
+                    discord_text = commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm, for_discord=True)
+                    return IntentExecutionResult(
+                        summary_text=text,
+                        card_tool_name="render_status_pill",
+                        card_payload={"action": "digest_weekly", "message": text, "discord_message": discord_text},
+                    )
+                text = commands.cmd_digest(conn, self.settings, now=now, llm=self.llm)
+                return self._text_result(text, "digest_daily")
 
             if isinstance(intent_obj, (ShowOpportunityIntent, MarkInterestedIntent)):
                 oid = resolve_opp_id(conn, intent_obj.opp_id, intent_obj.title_hint)

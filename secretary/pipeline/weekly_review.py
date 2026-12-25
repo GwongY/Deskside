@@ -1,6 +1,7 @@
 """Sunday weekly review: done count, missed last 7 days, next 7 days load, and grounded local LLM recap."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import Counter
 from datetime import datetime, time, timedelta
@@ -45,6 +46,40 @@ def weekly_due(*, now: datetime, tz: ZoneInfo, last_week: str | None) -> bool:
     return scheduled <= local < scheduled + WEEKLY_GRACE
 
 
+MAX_WEEKLY_GRADES = 5
+WEEKLY_GRADES_SETTING = "override.weekly_grades"
+
+
+def weekly_grades_enabled(conn: sqlite3.Connection, settings: object) -> bool:
+    """True only when the owner turned `weekly_grades` on for Discord (off by default)."""
+    raw = repo.get_setting(conn, WEEKLY_GRADES_SETTING)
+    if raw is not None:
+        try:
+            return bool(json.loads(raw))
+        except ValueError:
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(getattr(settings, "weekly_grades", False))
+
+
+def _format_mark(row: sqlite3.Row) -> str:
+    """Show the mark as the site gave it. Never computes a GPA, average, percentage, or prediction."""
+    score = row["score"]
+    possible = row["points_possible"]
+    letter = str(row["grade"]).strip() if row["grade"] is not None else ""
+    score_part = ""
+    if score is not None:
+        s_txt = f"{float(score):g}"
+        if possible is not None:
+            score_part = f"{s_txt}/{float(possible):g}"
+        else:
+            score_part = s_txt
+        if letter and letter in (s_txt, score_part, str(score)):
+            letter = ""
+    if score_part and letter:
+        return f"{score_part} ({letter})"
+    return score_part or letter or "graded"
+
+
 def _plain_summary(done_count: int, missed_count: int, next_count: int,
                    busiest_day: str | None, busiest_count: int, skipped_count: int) -> str:
     parts = [f"Done this week: {done_count}"]
@@ -66,6 +101,7 @@ def build_weekly_review(
     now: datetime,
     tz: ZoneInfo,
     llm: JsonLLM | None = None,
+    show_grades: bool = True,
 ) -> str:
     """Build the weekly review message using UTC DB comparisons and local-time grouping."""
     week_ago = now - timedelta(days=7)
@@ -128,6 +164,18 @@ def build_weekly_review(
             lines.append(f"• `#{r['id']}` {c}{messages.esc(r['title'])} — {d}")
         if busiest_day:
             lines.append(f"• Busiest day: **{busiest_day}** ({busiest_count})")
+    if show_grades:
+        # Written strictly by code and never included in `facts` sent to the model.
+        new_grades = repo.new_grades_between(conn, week_ago, now)
+        if new_grades:
+            lines.append("\n**New grades this week**")
+            for g in new_grades[:MAX_WEEKLY_GRADES]:
+                course = messages.esc(g["course_name"])
+                title = messages.esc(g["title"])
+                mark = messages.esc(_format_mark(g))
+                lines.append(f"• [{course}] {title}: {mark}")
+            if len(new_grades) > MAX_WEEKLY_GRADES:
+                lines.append(f"• …and {len(new_grades) - MAX_WEEKLY_GRADES} more.")
     lines.append(f"\n_Done this week: {done_count} · Mail skipped: {skipped_count}_")
     return messages.fit_message("\n".join(lines))
 
@@ -144,6 +192,8 @@ def scheduled_weekly(
         return None
     if not weekly_due(now=now, tz=settings.tz, last_week=repo.get_setting(conn, "last_weekly_review")):
         return None
-    text = build_weekly_review(conn, now=now, tz=settings.tz, llm=llm)
+    text = build_weekly_review(
+        conn, now=now, tz=settings.tz, llm=llm, show_grades=weekly_grades_enabled(conn, settings)
+    )
     repo.set_setting(conn, "last_weekly_review", iso_week_key(now, settings.tz))
     return text

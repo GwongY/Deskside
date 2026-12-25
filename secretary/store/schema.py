@@ -369,6 +369,7 @@ CREATE TABLE IF NOT EXISTS grade (
   graded_at       TEXT,
   url             TEXT,
   fetched_at      TEXT NOT NULL,
+  first_seen_at   TEXT,
   UNIQUE(site_id, course_id, assignment_id)
 );
 """
@@ -547,4 +548,5 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("note_meta", "chunked", "INTEGER NOT NULL DEFAULT 0"),
     ("raw_item", "filtered_detail", "TEXT"),
     ("raw_item", "received_at", "TEXT"),
+    ("grade", "first_seen_at", "TEXT"),
 )

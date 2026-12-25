@@ -207,7 +207,15 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="weekly", description="Send the Sunday weekly review now")
         @deco
         async def weekly(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_weekly(c, s, now=now, llm=self.llm), mail="read")
+            def _weekly_for_discord(c, now):
+                from secretary.pipeline import weekly_review as _wr
+
+                show_grades = _wr.weekly_grades_enabled(c, s)
+                if detail_level(c, s) == "minimal":
+                    return messages.build_minimal_weekly(c, now=now, tz=s.tz, show_grades=show_grades)
+                return commands.cmd_weekly(c, s, now=now, llm=self.llm, for_discord=True)
+
+            await run(interaction, _weekly_for_discord, mail="read")
 
         @self.tree.command(name="done", description="Mark an item as done")
         @app_commands.describe(item_id="The #number shown next to the item")
@@ -863,9 +871,13 @@ class SecretaryBot(discord.Client):
                 daily = commands.scheduled_digest(conn, self.settings, now=now, llm=llm)
                 weekly = commands.scheduled_weekly(conn, self.settings, now=now, llm=llm)
                 if minimal:
+                    from secretary.pipeline import weekly_review as _wr
+
                     tz = self.settings.tz
                     daily = messages.build_minimal_digest(conn, now=now, tz=tz) if daily else None
-                    weekly = messages.build_minimal_weekly(conn, now=now, tz=tz) if weekly else None
+                    weekly = (messages.build_minimal_weekly(
+                        conn, now=now, tz=tz, show_grades=_wr.weekly_grades_enabled(conn, self.settings)
+                    ) if weekly else None)
                 # goes out with the weekly review, so it is also once a week and never while paused
                 promo = promo_cleanup.weekly_summary(conn, now=now, minimal=minimal) if weekly else None
                 return daily, weekly, promo

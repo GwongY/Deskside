@@ -1536,20 +1536,33 @@ def ensure_default_sites(conn: sqlite3.Connection, *, now: datetime) -> int:
 
 
 def upsert_grade(conn: sqlite3.Connection, site_id: int, g, *, now: datetime, commit: bool = True) -> None:
-    """One grade (collectors/sites.GradeRecord); the newest read wins."""
+    """One grade (collectors/sites.GradeRecord); the newest read wins, but first_seen_at stays fixed."""
+    ts = utc_iso(now)
     conn.execute(
         """INSERT INTO grade(site_id, course_id, course_name, assignment_id, title, score, points_possible, grade,
-                             graded_at, url, fetched_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             graded_at, url, fetched_at, first_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(site_id, course_id, assignment_id) DO UPDATE SET
              course_name = excluded.course_name, title = excluded.title, score = excluded.score,
              points_possible = excluded.points_possible, grade = excluded.grade, graded_at = excluded.graded_at,
              url = excluded.url, fetched_at = excluded.fetched_at""",
         (site_id, str(g.course_id), g.course_name[:200], str(g.assignment_id or ""), g.title[:300], g.score,
-         g.points_possible, (g.grade or None) and str(g.grade)[:40], g.graded_at, g.url, utc_iso(now)),
+         g.points_possible, (g.grade or None) and str(g.grade)[:40], g.graded_at, g.url, ts, ts),
     )
     if commit:
         conn.commit()
+
+
+def new_grades_between(conn: sqlite3.Connection, since: datetime, until: datetime) -> list[sqlite3.Row]:
+    """Item grades (not course totals) that first appeared within [since, until], newest first."""
+    return conn.execute(
+        """SELECT * FROM grade
+           WHERE first_seen_at IS NOT NULL AND first_seen_at != ''
+             AND first_seen_at >= ? AND first_seen_at <= ?
+             AND assignment_id != ''
+           ORDER BY first_seen_at DESC, id DESC""",
+        (utc_iso(since), utc_iso(until)),
+    ).fetchall()
 
 
 def list_grades(conn: sqlite3.Connection, *, site_id: int | None = None) -> list[sqlite3.Row]:
