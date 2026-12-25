@@ -131,7 +131,7 @@ def extract_course_id(body_text: str) -> str | None:
             continue
         for key in ("courseId", "id"):
             val = row.get(key)
-            if isinstance(val, str) and _COURSE_ID_RE.match(val):
+            if isinstance(val, str) and _COURSE_ID_RE.match(val) and ".." not in val:
                 return val
     return None
 

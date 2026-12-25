@@ -217,7 +217,7 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
-                  "proactive_sent", "lecture_course", "lecture_recording")
+                  "watch", "proactive_sent", "lecture_course", "lecture_recording")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 _VAULT_HEALTH_TABLES = ("health_daily", "health_meta")
 
@@ -258,7 +258,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "skills": {"label": "Skills", "tables": ("skill",)},
     "friends": {"label": "Friends", "tables": ("friend", "friend_rule", "friend_message", "friend_plan",
                                                "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan")},
-    "sites_grades": {"label": "Sites and grades", "tables": ("site", "grade")},
+    "sites_grades": {"label": "Sites and grades", "tables": ("site", "grade", "watch")},
     "lectures": {"label": "Lecture recordings and courses", "tables": ("lecture_course", "lecture_recording")},
     "history": {"label": "Activity history and logs",
                 "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
@@ -534,7 +534,7 @@ _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
-                  "proactive_sent", "lecture_course", "lecture_recording")
+                  "watch", "proactive_sent", "lecture_course", "lecture_recording")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
 _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
@@ -734,6 +734,23 @@ def _assert_fresh(conn: Any, vault: Any | None, prep: _Prepared) -> None:
                 raise RestoreError(RESTORE_NOT_FRESH)
 
 
+def _vault_file_path(vault: Any) -> Path | None:
+    try:
+        for r in vault.execute("PRAGMA database_list"):
+            if r[1] == "main" and r[2]:
+                return Path(str(r[2]))
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _check_health_restore_encryption(vault: Any, vault_rows: dict[str, list[dict[str, Any]]]) -> None:
+    if any(vault_rows.get(t) for t in _VAULT_HEALTH_TABLES):
+        ok, reason = finance_db.health_encryption_ok(_vault_file_path(vault))
+        if not ok:
+            raise RestoreError(reason)
+
+
 def plan_restore(conn: sqlite3.Connection, file_bytes: bytes, *, vault: Any | None = None,
                  password: str | None = None) -> RestorePlan:
     """Validate an export file (JSON, zip or password-protected) and say what restoring it would do. Writes
@@ -741,6 +758,8 @@ def plan_restore(conn: sqlite3.Connection, file_bytes: bytes, *, vault: Any | No
     (PasswordRequired when it is protected and no password was given)."""
     prep = _prepare(conn, vault, file_bytes, password)
     _assert_fresh(conn, vault, prep)
+    if vault is not None:
+        _check_health_restore_encryption(vault, prep.vault_rows)
     return prep.plan
 
 
@@ -774,6 +793,8 @@ def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: byt
         raise RestoreError("This is not the file you approved, so nothing was restored.")
     prep = _prepare(conn, vault, file_bytes, password)
     _assert_fresh(conn, vault, prep)
+    if vault is not None:
+        _check_health_restore_encryption(vault, prep.vault_rows)
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")

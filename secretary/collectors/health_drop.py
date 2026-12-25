@@ -300,9 +300,8 @@ class _LimitedStream:
             raise ImportLimitError("Import stopped: XML exceeds the 4 GB limit.")
         if (
             self._compressed_size is not None
-            and self._compressed_size > 0
             and self.bytes_read > ZIP_RATIO_MIN_BYTES
-            and (self.bytes_read / self._compressed_size) > MAX_ZIP_RATIO
+            and (self._compressed_size <= 0 or (self.bytes_read / self._compressed_size) > MAX_ZIP_RATIO)
         ):
             raise ZipBombError("Import stopped: zip compression ratio exceeds safe limits.")
         if self._on_progress is not None and (self.bytes_read - self._last_report >= 512 * 1024):
