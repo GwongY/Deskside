@@ -471,6 +471,11 @@ class NaturalChat:
             return Reply(messages.fit_message(f"{defang(result.summary_text)}\n\n{card}"),
                          view=ApprovalView(self, proposal, lang,
                                            labels=(str(offer["approve_label"]), str(offer["cancel_label"]))))
+        if pill_action == "course_file":
+            # On Discord, give only the file name and say it is on the PC (never a local path).
+            if await asyncio.to_thread(self._minimal):
+                return Reply(say("minimal", lang))
+            return Reply(messages.fit_message(defang(str(result.card_payload.get("discord_message") or result.summary_text))))
         if pill_action == "explain":
             # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
             key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"

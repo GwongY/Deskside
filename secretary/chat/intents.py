@@ -650,6 +650,17 @@ class SendEmailIntent(_StrictBase):
 # --- T3 / Explicitly Blocked Irreversible Actions ---------------------------
 
 
+class GetCourseFileIntent(_StrictBase):
+    """'get the week 3 slides for BIO101' (T1): Canvas GET-only lookup and safe download into notes_dir.
+    Built only from the owner's own words by `pipeline/course_files.parse_request`, never by the model."""
+
+    intent: Literal["get_course_file"] = "get_course_file"
+    course: str = Field(min_length=2, max_length=24)
+    week: int | None = Field(default=None, ge=0, le=52)
+    kind: Literal["", "slides", "notes", "tutorial", "lab"] = ""
+    raw_query: str = Field(default="", max_length=200)
+
+
 class ProhibitedT3Intent(_StrictBase):
     intent: Literal["prohibited_t3"] = "prohibited_t3"
     attempted_action: Literal[
@@ -730,6 +741,7 @@ IntentUnion = Annotated[
     | SettingsGuideIntent
     | ArchiveMailIntent
     | SendEmailIntent
+    | GetCourseFileIntent
     | ProhibitedT3Intent,
     Field(discriminator="intent"),
 ]
@@ -809,6 +821,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "settings_guide": IntentTier.T0_READ,
     "archive_mail": IntentTier.T2_APPROVAL,
     "send_email": IntentTier.T2S_SEND,
+    "get_course_file": IntentTier.T1_STATE,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
 
