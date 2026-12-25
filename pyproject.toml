@@ -29,7 +29,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "openai"]
+dev = ["pytest>=8", "pytest-xdist>=3.5", "openai"]
 # whole-file SQLCipher encryption for data/finance.db; on macOS the key goes in the login Keychain
 vault = ["sqlcipher3-wheels>=0.5.4", "keyring>=25; sys_platform == 'darwin'"]
 sandbox = ["fastapi", "uvicorn", "websockets"]  # hosted judge sandbox: uvicorn sandbox.hosted:app
@@ -45,7 +45,7 @@ include = ["secretary*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not live'"
+addopts = "-m 'not live' -n auto --dist loadfile"
 markers = [
   "live: needs local LLM server running at LLM_BASE_URL (run with: pytest -m live)",
   "raw_client: the test client does not add X-Secretary-Request (a test about the cross-site guard)",
