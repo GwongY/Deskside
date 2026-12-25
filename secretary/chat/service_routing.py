@@ -19,7 +19,7 @@ from secretary.chat.admin_intents import (
 )
 from secretary.chat.intents import (
     AddSiteIntent, AddTypedSiteIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
-    ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, ProfileEdit, ProhibitedT3Intent,
+    ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
     ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent,
     ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
     UnsubscribeIntent, UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request,
@@ -178,6 +178,21 @@ class RoutingMixin:
         if watch_list is not None:
             return IntentEnvelope(parsed=watch_list.model_copy(update={"reply_language": lang}), reply_language=lang,
                                   confidence=1.0)
+        from secretary.lectures.commands import detect_lecture_command
+
+        lecture_cmd = detect_lecture_command(user_text)  # owner-only: never in model's intent list
+        if lecture_cmd is not None:
+            return IntentEnvelope(
+                parsed=LectureCommandIntent(
+                    action=lecture_cmd.action,
+                    course=lecture_cmd.course,
+                    week_hint=lecture_cmd.week_hint,
+                    url=lecture_cmd.url,
+                    reply_language=lang,
+                ),
+                reply_language=lang,
+                confidence=1.0,
+            )
         watch_parts = detect_watch_request(user_text)  # "watch eStudent for a seat in COMP1011 every 30 minutes"
         if watch_parts is not None:
             watch_intent = await asyncio.to_thread(self._resolve_watch, watch_parts, lang)

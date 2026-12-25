@@ -212,7 +212,7 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
-                  "proactive_sent")
+                  "proactive_sent", "lecture_course", "lecture_recording")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -251,6 +251,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "friends": {"label": "Friends", "tables": ("friend", "friend_rule", "friend_message", "friend_plan",
                                                "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan")},
     "sites_grades": {"label": "Sites and grades", "tables": ("site", "grade")},
+    "lectures": {"label": "Lecture recordings and courses", "tables": ("lecture_course", "lecture_recording")},
     "history": {"label": "Activity history and logs",
                 "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
                            "undo_entry", "proactive_sent")},
@@ -518,7 +519,7 @@ _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
-                  "proactive_sent")
+                  "proactive_sent", "lecture_course", "lecture_recording")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
 _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
@@ -1103,6 +1104,7 @@ def _other_data_files(settings: Settings) -> list[Path]:
     found += pairing.dir.glob("*.json*")
     found += account_vault.vault_dir(db).glob("*.db")
     found += (db.parent / "backup").glob(f"{db.stem}-before-vaults-*.db")
+    found += (db.parent / "lectures").rglob("*")
     return sorted(p for p in found if p.is_file())
 
 

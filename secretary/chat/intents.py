@@ -317,6 +317,17 @@ class WatchListIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class LectureCommandIntent(_StrictBase):
+    """Owner-only lecture recording command (never in the model's FlatIntentCall schema)."""
+
+    intent: Literal["lecture_command"] = "lecture_command"
+    action: Literal["follow", "unfollow", "list", "get_transcript", "request_link", "check_course"]
+    course: str | None = Field(default=None, max_length=24)
+    week_hint: str | None = Field(default=None, max_length=24)
+    url: str | None = Field(default=None, max_length=2000)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class SnoozeItemIntent(_StrictBase):
     intent: Literal["snooze_item"] = "snooze_item"
     item_id: str | None = Field(default=None, max_length=64)
@@ -698,6 +709,7 @@ IntentUnion = Annotated[
     | WatchSiteIntent
     | WatchListIntent
     | AddReminderIntent
+    | LectureCommandIntent
     | MailAccuracyIntent
     | SnoozeItemIntent
     | UpdatePreferencesIntent
@@ -779,6 +791,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "add_reminder": IntentTier.T1_STATE,
     "watch_site": IntentTier.T2_APPROVAL,
     "watch_list": IntentTier.T1_STATE,
+    "lecture_command": IntentTier.T1_STATE,
     "mail_accuracy": IntentTier.T0_READ,
     "snooze_item": IntentTier.T1_STATE,
     "update_preferences": IntentTier.T1_STATE,
