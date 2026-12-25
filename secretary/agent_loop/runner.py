@@ -199,6 +199,7 @@ class AgentTaskState:
     prior_context: str = ""  # earlier conversation/evidence note passed to the task
     seen_search_sigs: dict[str, int] = field(default_factory=dict)  # exact search calls that already ran ok
     wrap_up_warned: bool = False  # soft time-budget wrap-up nudge sent once
+    active_skill: dict[str, Any] | None = None  # approved skill kept across approval pauses
 
 
 @dataclass(frozen=True)

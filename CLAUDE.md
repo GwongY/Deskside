@@ -234,3 +234,5 @@ The dashboard page (vanilla JS: `static/index.html`, `app.css` and `js/NN_*.js`,
 **Mail sources:** the student's Outlook is read on the web (site kind `outlook`, Agent Chrome, the student signs
 in themselves), or over read-only Gmail IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
 `.env` or sealed in Settings, filled in by Bosco, never by the agent). With neither set up, mail is skipped.
+
+**Skills (`docs/SKILLS_SPEC.md`):** owner-authored `SKILL.md` procedures (`secretary/skills/`) saved only in SQLite after a signed T2 `save_skill` card (`Stays on this PC`, full text + sha256 verified on save). A skill is advice, never permission: `agent_loop/gate.py` is unchanged, `owner_request` stays verbatim, and the skill reaches the planner only via `note` as `wrap_untrusted(..., "owner-skill")`. Drafting reads only the owner's own message (no mail/pages/files/chat). Included in My data, timeline, audit chain, and 7-day undo.

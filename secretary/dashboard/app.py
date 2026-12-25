@@ -27,7 +27,7 @@ from secretary.dashboard.guards import (LoopbackGuard, VaultLockGuard, assert_lo
                                         scope_is_loopback)  # noqa: F401 - scope_is_loopback is used from here by tests
 from secretary.dashboard.page import STATIC_DIR, page_html  # noqa: F401
 from secretary.dashboard.parts import DashboardParts
-from secretary.dashboard.routes import lock, memory, my_data, setup, sites, status, student, work
+from secretary.dashboard.routes import lock, memory, my_data, setup, sites, skills, status, student, work
 from secretary.pipeline import mail_warn
 from secretary.safety import egress
 from secretary.safety.approval_token import ApprovalBroker
@@ -339,7 +339,7 @@ def create_dashboard_app(
         settings=settings,
         telemetry_interval=telemetry_interval,
     )
-    for group in (lock, student, memory, setup, work, sites, my_data, status):
+    for group in (lock, student, memory, setup, work, sites, skills, my_data, status):
         group.register(app, parts)
 
     @app.exception_handler(Exception)

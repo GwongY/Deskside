@@ -118,6 +118,13 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Stays on this PC.", False, [_field("Lesson", what), _field("Remembered as", args.get("value") or "")],
                        "Nothing leaves this device. It is used only by the local model and you can remove it any time.")
 
+    if kind == "save_skill":
+        rows = [_field("Skill", args.get("name") or "SKILL.md"),
+                _field("SHA-256", str(args.get("sha256") or "")[:16]),
+                _field("SKILL.md", args.get("skill_text") or "")]
+        return _result("Stays on this PC.", False, rows,
+                       "Nothing leaves this device. A skill is advice only; it cannot add tools, sites, or permissions.")
+
     if kind in ("forget_data", "export_my_data", "restore_my_data"):
         return _result("Stays on this PC.", False, extra, _STAYS_FILE if kind == "export_my_data"
                        else "This only changes data stored on this PC. Nothing is sent anywhere.")

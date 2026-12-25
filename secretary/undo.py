@@ -31,7 +31,7 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          "mail_warning_dismiss", "effort", "study_block_status",
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
-         "setting_change", "site_change", "site_add", "reminder_add", "file_download")
+         "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -161,6 +161,15 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
             return {"path": str(ref["path"]), "exists": False, "sha256": None}
         return {"path": str(ref["path"]), "exists": True,
                 "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+    if kind == "skill_change":
+        row = conn.execute(
+            "SELECT id, name, description, body, origin, source_url, sha256, enabled, created_at, removed_at "
+            "FROM skill WHERE id = ?",
+            (int(ref["skill_id"]),),
+        ).fetchone()
+        if row is None:
+            return {"skill_id": int(ref["skill_id"]), "exists": False}
+        return {"skill_id": int(ref["skill_id"]), "exists": True, **{k: row[k] for k in row.keys() if k != "id"}}
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -279,6 +288,17 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
         p = Path(str(before["path"]))
         if p.exists() and p.is_file():
             p.unlink()
+    elif kind == "skill_change":
+        sid = int(before["skill_id"])
+        if before.get("exists") is False:
+            conn.execute("DELETE FROM skill WHERE id = ?", (sid,))
+        else:
+            conn.execute(
+                "UPDATE skill SET name = ?, description = ?, body = ?, origin = ?, source_url = ?, "
+                "sha256 = ?, enabled = ?, created_at = ?, removed_at = ? WHERE id = ?",
+                (before["name"], before["description"], before["body"], before["origin"], before["source_url"],
+                 before["sha256"], before["enabled"], before["created_at"], before["removed_at"], sid),
+            )
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -382,6 +402,8 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"item_id": before["item_id"], "raw_item_id": before.get("raw_item_id")}
     if kind == "file_download":
         return {"path": before["path"]}
+    if kind == "skill_change":
+        return {"skill_id": int(before["skill_id"])}
     raise ValueError(kind)
 
 

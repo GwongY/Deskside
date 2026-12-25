@@ -294,6 +294,17 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
             out.append(_mk(ts, "you", ev, "You told me to remember a lesson: " + what.get(str(d.get("kind")), "a lesson")))
         elif ev == "lesson_removed":
             out.append(_mk(ts, "you", ev, "You told me to forget lesson #{n}", n=d.get("lesson_id", "?")))
+        elif ev == "skill_saved":
+            out.append(_mk(ts, "you", ev, "You saved skill {name}", name=d.get("name", "?")))
+        elif ev == "skill_updated":
+            out.append(_mk(ts, "you", ev, "You updated skill {name}", name=d.get("name", "?")))
+        elif ev == "skill_toggled":
+            state_word = "on" if d.get("enabled") else "off"
+            out.append(_mk(ts, "you", ev, f"You turned skill {{name}} {state_word}", name=d.get("name", "?")))
+        elif ev == "skill_removed":
+            out.append(_mk(ts, "you", ev, "You removed skill {name}", name=d.get("name", "?")))
+        elif ev == "skill_used":
+            out.append(_mk(ts, "agent", ev, "Agent used skill {name}", name=d.get("name", "?")))
         elif ev == "memory_forget":
             what = {"keep_term": "an interest you wanted kept", "skip_term": "an interest you wanted skipped",
                     "profile": "a profile field"}.get(str(d.get("kind")), "a memory row")

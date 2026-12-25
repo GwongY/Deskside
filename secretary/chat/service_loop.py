@@ -61,6 +61,10 @@ class AgentLoopMixin:
         if self.llm is None:
             return False
         if callable(getattr(self.llm, "offline", None)) and self.llm.offline():
+            from secretary.skills.intents import detect_skill_command
+
+            if detect_skill_command(user_text) is not None:
+                return True
             return False
         parsed = envelope.parsed
         waiting = self._waiting_user_task_id
@@ -559,6 +563,115 @@ class AgentLoopMixin:
             card_payload=payload,
         )
 
+    def _handle_skill_command(self, cmd: Any, user_text: str, *, via: str) -> IntentExecutionResult:
+        from secretary.skills import draft as skill_draft
+        from secretary.skills import store as skill_store
+        from secretary.skills.format import SkillFormatError, parse_skill_md
+
+        lang = getattr(cmd, "reply_language", "en")
+        zh = lang == "zh-HK"
+        conn = connect(self.db_path)
+        try:
+            if cmd.kind == "list":
+                minimal = via == "discord" and repo.get_discord_detail(conn) == "minimal"
+                return IntentExecutionResult(summary_text=skill_store.list_text(conn, lang, minimal=minimal))
+            if via == "discord":
+                return IntentExecutionResult(
+                    summary_text=(
+                        "建立、修改同移除 skill 要喺桌面版入面做。"
+                        if zh
+                        else "Creating, editing, and removing skills are only available in the desktop app."
+                    )
+                )
+            if cmd.kind == "create":
+                try:
+                    skill_text, used_model = skill_draft.draft_skill_md(user_text, self.llm)
+                    parsed = parse_skill_md(skill_text)
+                except SkillFormatError as exc:
+                    return IntentExecutionResult(summary_text=f"Could not draft that skill: {exc}")
+                q = (
+                    f"要唔要儲存呢個 skill「{parsed.name}」？" if zh else f"Save skill '{parsed.name}'?"
+                )
+                note = (
+                    "只存喺呢部電腦，唔會傳出去。Skill 係建議，唔會改變權限。"
+                    if zh
+                    else "Stays on this PC. A skill is advice only and cannot change permissions."
+                )
+                return IntentExecutionResult(
+                    summary_text=(
+                        f"Drafted SKILL.md for '{parsed.name}' (not saved yet). Review it on the card and click Save skill."
+                        if not zh
+                        else f"已草擬「{parsed.name}」嘅 SKILL.md（未儲存）。請喺下面張卡核對再撳 Save skill。"
+                    ),
+                    offer={
+                        "action_type": "save_skill",
+                        "target": "0",
+                        "arguments": {
+                            "name": parsed.name,
+                            "skill_text": parsed.full_text,
+                            "sha256": parsed.sha256,
+                        },
+                        "diff_summary": f"{parsed.description} ({note})",
+                        "question": q,
+                        "approve_label": "Save skill",
+                        "cancel_label": "Cancel",
+                    },
+                )
+            # toggle / remove
+            target_slug = re.sub(r"[^a-z0-9]+", "-", (cmd.name or "").strip().lower()).strip("-")
+            active = skill_store.list_skills(conn)
+            hit = next(
+                (s for s in active if s["name"].lower() == target_slug or s["name"].lower() == cmd.name.lower()),
+                None,
+            )
+            if hit is None:
+                return IntentExecutionResult(
+                    summary_text=(f"搵唔到名叫「{cmd.name}」嘅 skill。" if zh else f"Could not find a skill named '{cmd.name}'.")
+                )
+            if cmd.kind == "toggle":
+                skill_store.set_enabled(conn, int(hit["id"]), bool(cmd.enabled), now=self._now())
+                state_w = ("開" if cmd.enabled else "關") if zh else ("on" if cmd.enabled else "off")
+                return IntentExecutionResult(
+                    summary_text=(f"已將 skill「{hit['name']}」設為{state_w}。" if zh else f"Turned skill '{hit['name']}' {state_w}.")
+                )
+            skill_store.remove_skill(conn, int(hit["id"]), now=self._now())
+            return IntentExecutionResult(
+                summary_text=(f"已移除 skill「{hit['name']}」（7 日內可以 Undo）。" if zh else f"Removed skill '{hit['name']}'. You can undo this for 7 days.")
+            )
+        finally:
+            conn.close()
+
+    def _match_task_skill(self, clean_text: str) -> tuple[dict[str, Any] | None, str | None]:
+        from secretary.skills import match as skill_match
+        from secretary.skills import store as skill_store
+
+        conn = connect(self.db_path)
+        try:
+            enabled = skill_store.list_skills(conn, enabled_only=True)
+        finally:
+            conn.close()
+        mr = skill_match.match_skill(clean_text, enabled)
+        if mr.ambiguous:
+            names = ", ".join(s["name"] for s in mr.ambiguous)
+            return None, f"More than one skill matches '{mr.requested_name}': {names}. Which one do you mean?"
+        if mr.skill is not None:
+            return mr.skill, None
+        return None, None
+
+    def _audit_skill_used(self, task_id: str, skill: dict[str, Any]) -> None:
+        conn = connect(self.db_path)
+        try:
+            repo.audit(
+                conn,
+                "agent",
+                "skill_used",
+                {"task_id": task_id, "skill_id": int(skill["id"]), "name": skill["name"], "sha256": skill["sha256"]},
+                now=self._now(),
+            )
+            repo.append_audit_chain(conn, run_id=task_id, node_name="skill_used", tier="T0", status="ok", now=self._now())
+        finally:
+            conn.close()
+
     async def run_agent_loop_for_chat(
         self,
         user_text: str,
@@ -570,12 +683,19 @@ class AgentLoopMixin:
     ) -> IntentExecutionResult:
         from secretary.agent_loop.input_guard import PauseController
         from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
+        from secretary.skills.format import render_prompt_block
+        from secretary.skills.intents import detect_skill_command
 
+        mode, clean_text = self._parse_cu_mode_prefix(user_text)
+        skill_cmd = detect_skill_command(clean_text)
+        if skill_cmd is not None:
+            return await asyncio.to_thread(self._handle_skill_command, skill_cmd, clean_text, via=via)
+
+        matched_skill: dict[str, Any] | None = None
         token = CancellationToken()
         pause_ctrl = PauseController()
         self._cancel_tokens[run_id] = token
         self._pause_controllers[run_id] = pause_ctrl
-        mode, clean_text = self._parse_cu_mode_prefix(user_text)
         cu_enabled = bool(getattr(self.settings, "computer_use_enabled", True))
         keep_ctrl = False
         ctx: Any = None
@@ -644,12 +764,26 @@ class AgentLoopMixin:
                         "Do not call ask_user to re-ask pending questions."
                     )
                 note = "\n\n".join(note_parts)
+                matched_skill, ask_which = await asyncio.to_thread(self._match_task_skill, clean_text)
+                if ask_which:
+                    return IntentExecutionResult(summary_text=ask_which)
+                if matched_skill is not None:
+                    skill_block = render_prompt_block(matched_skill["full_text"])
+                    note = f"{note}\n\n{skill_block}" if note else skill_block
                 ctx = self._build_loop_context(clean_text, via=via, mode=mode)
                 saved = await asyncio.to_thread(self._saved_items_note)
                 res = await self._loop_in_thread(
                     run_agent_loop, clean_text, ctx, token=token, ctx=ctx, pause_controller=pause_ctrl,
                     on_event=on_event, computer_use=cu_enabled, mode=mode, answer_on_stop=True, note="\n\n".join(x for x in (saved, note) if x),
                 )
+                if res is not None and matched_skill is not None and getattr(res, "state", None) is not None:
+                    res.state.active_skill = {
+                        "id": int(matched_skill["id"]),
+                        "name": matched_skill["name"],
+                        "sha256": matched_skill["sha256"],
+                        "full_text": matched_skill["full_text"],
+                    }
+                    await asyncio.to_thread(self._audit_skill_used, res.task_id, matched_skill)
             self._leave_page_for_owner(res, ctx)
             is_wrap_up = self._is_session_wrap_up(clean_text)
             if res is None:
@@ -696,7 +830,19 @@ class AgentLoopMixin:
             ):
                 await asyncio.to_thread(self._keep_agent_browser, res.task_id, ctx.browser_steps)
                 keep_ctrl = True
-            return self._loop_result_to_chat(res)
+            out_res = self._loop_result_to_chat(res)
+            used_skill = getattr(getattr(res, "state", None), "active_skill", None) or matched_skill
+            if used_skill is not None:
+                badge = f"Used skill: {used_skill['name']}"
+                if badge not in (out_res.summary_text or ""):
+                    out_res = IntentExecutionResult(
+                        summary_text=f"{out_res.summary_text}\n\n{badge}".strip(),
+                        card_tool_name=out_res.card_tool_name,
+                        card_payload=out_res.card_payload,
+                        state_snapshot=out_res.state_snapshot,
+                        offer=out_res.offer,
+                    )
+            return out_res
         finally:
             if not keep_ctrl and ctx is not None and getattr(ctx, "browser_steps", None) is not None:
                 if hasattr(ctx.browser_steps, "close"):

@@ -937,6 +937,22 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 return self._execute_forget(conn, str(target), arguments, self._now())
             finally:
                 conn.close()
+        if action_type == "save_skill":
+            conn = connect(self.db_path)
+            try:
+                from secretary.skills import store as skill_store
+
+                sid = int(target) if str(target).isdigit() and int(target) > 0 else None
+                ok, saved_id, msg = skill_store.save_approved_skill(
+                    conn,
+                    skill_text=str(arguments.get("skill_text") or ""),
+                    expected_sha256=str(arguments.get("sha256") or ""),
+                    now=self._now(),
+                    skill_id=sid,
+                )
+                return {"ok": ok, "skill_id": saved_id, "message": msg}
+            finally:
+                conn.close()
         if action_type in ("change_setting", "add_site", "edit_site", "remove_site", "save_recipe",
                            "delete_recipe"):  # "setting:key" / "site:id"
             conn = connect(self.db_path)

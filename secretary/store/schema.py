@@ -395,6 +395,25 @@ CREATE TABLE IF NOT EXISTS watch (
 """
 SCHEMA = SCHEMA + WATCH_DDL
 
+# Reusable skills (SKILL.md) approved by the owner on a signed T2 card. Database is the only source:
+# the app never loads skills from a folder.
+SKILL_DDL = """
+CREATE TABLE IF NOT EXISTS skill (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  origin      TEXT NOT NULL DEFAULT 'own' CHECK (origin = 'own'),
+  source_url  TEXT NOT NULL DEFAULT '',
+  sha256      TEXT NOT NULL,
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  created_at  TEXT NOT NULL,
+  removed_at  TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_skill_active_name ON skill(name) WHERE removed_at IS NULL;
+"""
+SCHEMA = SCHEMA + SKILL_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

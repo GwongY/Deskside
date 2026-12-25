@@ -1581,3 +1581,67 @@ def close_submitted_items(conn: sqlite3.Connection, *, kind: str, external_ids, 
     ).fetchall()
     closed = [int(r["id"]) for r in rows if mark_done(conn, int(r["id"]), now=now)]
     return closed
+
+
+# ---------------------------------------------------------------- skills
+
+def list_skills(conn: sqlite3.Connection, *, enabled_only: bool = False) -> list[sqlite3.Row]:
+    sql = ("SELECT id, name, description, body, origin, source_url, sha256, enabled, created_at, removed_at "
+           "FROM skill WHERE removed_at IS NULL")
+    if enabled_only:
+        sql += " AND enabled = 1"
+    sql += " ORDER BY name COLLATE NOCASE ASC"
+    return list(conn.execute(sql).fetchall())
+
+
+def get_skill(conn: sqlite3.Connection, skill_id: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT id, name, description, body, origin, source_url, sha256, enabled, created_at, removed_at "
+        "FROM skill WHERE id = ?",
+        (int(skill_id),),
+    ).fetchone()
+
+
+def get_active_skill_by_name(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT id, name, description, body, origin, source_url, sha256, enabled, created_at, removed_at "
+        "FROM skill WHERE name = ? AND removed_at IS NULL",
+        (name,),
+    ).fetchone()
+
+
+def count_active_skills(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT COUNT(*) FROM skill WHERE removed_at IS NULL").fetchone()
+    return int(row[0]) if row else 0
+
+
+def insert_skill(conn: sqlite3.Connection, *, name: str, description: str, body: str, sha256: str,
+                 now: datetime, origin: str = "own", source_url: str = "") -> int:
+    cur = conn.execute(
+        "INSERT INTO skill(name, description, body, origin, source_url, sha256, enabled, created_at, removed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL)",
+        (name, description, body, origin, source_url, sha256, utc_iso(now)),
+    )
+    return int(cur.lastrowid)
+
+
+def update_skill(conn: sqlite3.Connection, skill_id: int, *, name: str, description: str, body: str,
+                 sha256: str) -> None:
+    conn.execute(
+        "UPDATE skill SET name = ?, description = ?, body = ?, sha256 = ? WHERE id = ? AND removed_at IS NULL",
+        (name, description, body, sha256, int(skill_id)),
+    )
+
+
+def set_skill_enabled(conn: sqlite3.Connection, skill_id: int, enabled: bool) -> None:
+    conn.execute(
+        "UPDATE skill SET enabled = ? WHERE id = ? AND removed_at IS NULL",
+        (1 if enabled else 0, int(skill_id)),
+    )
+
+
+def remove_skill(conn: sqlite3.Connection, skill_id: int, *, now: datetime) -> None:
+    conn.execute(
+        "UPDATE skill SET removed_at = ?, enabled = 0 WHERE id = ? AND removed_at IS NULL",
+        (utc_iso(now), int(skill_id)),
+    )

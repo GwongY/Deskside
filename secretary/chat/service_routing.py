@@ -121,6 +121,11 @@ class RoutingMixin:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        from secretary.skills.intents import detect_skill_command
+        from secretary.skills.match import extract_requested_skill_name
+
+        if detect_skill_command(user_text) is not None or extract_requested_skill_name(user_text) is not None:
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
         undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
         if undo_req is not None:
             return IntentEnvelope(parsed=undo_req, reply_language=lang, confidence=1.0)
