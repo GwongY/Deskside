@@ -211,7 +211,8 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
-                  "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan")
+                  "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
+                  "proactive_sent")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 
 
@@ -252,7 +253,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "sites_grades": {"label": "Sites and grades", "tables": ("site", "grade")},
     "history": {"label": "Activity history and logs",
                 "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
-                           "undo_entry")},
+                           "undo_entry", "proactive_sent")},
 }
 ALL_CATEGORIES = tuple(EXPORT_CATEGORIES)
 
@@ -516,7 +517,8 @@ _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "correction", "lesson",
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
-                  "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan")
+                  "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
+                  "proactive_sent")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
 _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")

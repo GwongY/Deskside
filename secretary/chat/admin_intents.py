@@ -413,6 +413,120 @@ def _site_remove(text: str, site_names: Collection[str]) -> RemoveSiteIntent | N
     return None
 
 
+# ---- proactive messages (natural English & Cantonese -> settings_edit ChangeSettingIntent) --------------
+
+_ZH_NUM_MAP = {"零": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
+               "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12}
+
+_PROACTIVE_KIND_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    # time to start
+    ("proactive_start", "off", re.compile(
+        _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"
+        r"(?:when\s+to\s+start|to\s+start\s+early)" + _TAIL
+        + r"|(?:唔好|唔使|唔想|停止|停|唔准)(?:再)?(?:提|提醒|通知)我(?:幾時|几时|何時)(?:開始|开始)"
+        + r"|(?:唔好|停止)(?:再)?發(?:幾時開始|開始溫書)(?:嘅)?(?:提醒|訊息)", re.I)),
+    ("proactive_start", "on", re.compile(
+        _POLITE + r"(?:start|resume|keep)\s+(?:telling|reminding|alerting|notifying)\s+me\s+when\s+to\s+start" + _TAIL
+        + r"|(?:繼續|重新|恢復|開返)(?:提|提醒)我(?:幾時|何時)開始", re.I)),
+    # free gaps
+    ("proactive_gap", "off", re.compile(
+        _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"
+        r"(?:about\s+)?(?:free\s+)?gaps?(?:\s+today)?" + _TAIL
+        + r"|(?:唔好|唔使|唔想|停止)(?:再)?(?:提|提醒|通知)我(?:有)?(?:空堂|空檔|空隙)", re.I)),
+    # missed blocks
+    ("proactive_missed", "off", re.compile(
+        _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"
+        r"(?:about\s+)?missed\s+(?:study\s+)?blocks?" + _TAIL
+        + r"|(?:唔好|唔使|唔想|停止)(?:再)?(?:提|提醒|通知)我(?:漏咗|漏了|錯過|錯過咗)(?:溫書|温书|學習)?", re.I)),
+    # new grades or documents
+    ("proactive_updates", "off", re.compile(
+        _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"
+        r"(?:about\s+)?new\s+(?:grades?|documents?|docs?)(?:\s+(?:or|and)\s+(?:grades?|documents?|docs?))?" + _TAIL
+        + r"|(?:唔好|唔使|唔想|停止)(?:再)?(?:提|提醒|通知)我新(?:成績|分數|文件|資料)", re.I)),
+    # all proactive messages
+    ("proactive_enabled", "off", re.compile(
+        _POLITE + r"(?:stop|no\s+more|disable|turn\s+off|don'?t\s+send)\s+proactive\s+(?:messages?|alerts?|reminders?)" + _TAIL
+        + r"|(?:唔好|唔使|停止)(?:再)?主動(?:發|傳|send|提)(?:訊息|提醒|我)?", re.I)),
+)
+
+_QUIET_EN = re.compile(
+    _POLITE + r"(?:no|stop|don'?t\s+send)\s+(?:proactive\s+)?(?:messages?|alerts?|notifications?|dms?)\s+"
+    r"(?P<dir>after|before)\s+(?P<t>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)" + _TAIL, re.I)
+
+_QUIET_ZH = re.compile(
+    r"(?:(?P<period>朝早|早上|上午|中午|下晝|下午|晏晝|夜晚|晚上|晚|半夜)\s*)?"
+    r"(?P<h>\d{1,2}|十二|十一|十|九|八|七|六|五|四|三|兩|二|一)"
+    r"(?:(?::|點|点)(?P<m>\d{2}|半)?)?\s*(?P<ampm>am|pm)?\s*"
+    r"(?:點|点)?\s*(?P<dir>之後|後|后|之前|前)\s*"
+    r"(?:唔好|不要|別|别|唔准|停止|停)\s*(?:再)?\s*(?:發|傳|send|俾|畀|提|提醒|通知)"
+    r"(?:.*?(?:訊息|消息|通知|提醒|我))?", re.I)
+
+_LIMIT_EN = re.compile(
+    _POLITE + r"(?:at\s+most|max(?:imum)?|up\s+to|limit\s+proactive\s+(?:messages?|alerts?)\s+to)\s+"
+    r"(?P<n>\d+)\s*(?:proactive\s+)?(?:messages?|alerts?)?(?:\s+(?:a|per)\s+day)?" + _TAIL, re.I)
+
+_LIMIT_ZH = re.compile(
+    r"(?:每日|一日|每天)\s*(?:最多|至多|上限)\s*(?P<n>\d+|五|四|三|兩|二|一|零)\s*(?:條|則|個|封)?\s*"
+    r"(?:主動)?(?:訊息|提醒|通知)", re.I)
+
+
+def _normalize_quiet_clock(raw: str, *, after: bool) -> str | None:
+    t = raw.strip().casefold().replace(" ", "")
+    if m := re.fullmatch(r"(\d{1,2})(?::(\d{2}))?(am|pm)?", t):
+        h, mi, ampm = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+        if ampm:
+            if not 1 <= h <= 12:
+                return None
+            h = h % 12 + (12 if ampm == "pm" else 0)
+        elif after and 5 <= h <= 11:
+            h += 12  # "after 9" in quiet-hours context means 21:00
+        if h > 23 or mi > 59:
+            return None
+        return f"{h:02d}:{mi:02d}"
+    return None
+
+
+def _proactive_change(text: str) -> IntentUnion | None:
+    for key, val, rx in _PROACTIVE_KIND_PATTERNS:
+        if rx.search(text):
+            return ChangeSettingIntent(name=key, value=val)
+    if m := _QUIET_EN.match(text):
+        after = m.group("dir").lower() == "after"
+        clk = _normalize_quiet_clock(m.group("t"), after=after)
+        if clk is not None:
+            return ChangeSettingIntent(name="proactive_quiet_start" if after else "proactive_quiet_end", value=clk)
+    if m := _QUIET_ZH.search(text):
+        raw_h = m.group("h")
+        h = int(raw_h) if raw_h.isdigit() else _ZH_NUM_MAP.get(raw_h, -1)
+        if h < 0 or h > 23:
+            return None
+        raw_m = m.group("m") or ""
+        mi = 30 if raw_m == "半" else (int(raw_m) if raw_m.isdigit() else 0)
+        period = m.group("period") or ""
+        ampm = (m.group("ampm") or "").lower()
+        after = m.group("dir") in ("之後", "後", "后")
+        if ampm == "pm" or period in ("下晝", "下午", "晏晝", "夜晚", "晚上", "晚"):
+            if 1 <= h <= 11:
+                h += 12
+        elif ampm == "am" or period in ("朝早", "早上", "上午", "半夜"):
+            if h == 12:
+                h = 0
+        elif after and 5 <= h <= 11:
+            h += 12  # "9點後唔好發訊息" -> 21:00
+        if 0 <= h <= 23 and 0 <= mi <= 59:
+            clk = f"{h:02d}:{mi:02d}"
+            return ChangeSettingIntent(name="proactive_quiet_start" if after else "proactive_quiet_end", value=clk)
+    if m := _LIMIT_EN.match(text):
+        if "proactive" in text.casefold():
+            return ChangeSettingIntent(name="proactive_daily_limit", value=m.group("n"))
+    if m := _LIMIT_ZH.search(text):
+        raw_n = m.group("n")
+        n = int(raw_n) if raw_n.isdigit() else _ZH_NUM_MAP.get(raw_n)
+        if n is not None:
+            return ChangeSettingIntent(name="proactive_daily_limit", value=str(n))
+    return None
+
+
 def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentUnion | None:
     """One settings / logs / grades / sites request in the owner's own short message, or None."""
     t = (text or "").strip()
@@ -423,8 +537,8 @@ def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentU
         return GeneralHelpIntent(reply_language="zh-HK" if zh else "en", topic="capabilities",
                                  clarification_prompt="Here is what I can do by chat.")
     for fn in (lambda: _recipe(t, site_names), lambda: _add_site(t), lambda: _site_edit(t, site_names),
-               lambda: _site_remove(t, site_names),
-               lambda: _site_toggle(t, site_names), lambda: _setting_change(t, site_names)):
+               lambda: _site_remove(t, site_names), lambda: _site_toggle(t, site_names),
+               lambda: _proactive_change(t), lambda: _setting_change(t, site_names)):
         hit = fn()
         if hit is not None:
             return hit

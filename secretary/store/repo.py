@@ -1645,3 +1645,63 @@ def remove_skill(conn: sqlite3.Connection, skill_id: int, *, now: datetime) -> N
         "UPDATE skill SET removed_at = ?, enabled = 0 WHERE id = ? AND removed_at IS NULL",
         (utc_iso(now), int(skill_id)),
     )
+
+
+# ---------- proactive messages (pipeline/proactive.py) ----------
+
+def proactive_sent_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT key, kind, sent_at FROM proactive_sent ORDER BY sent_at").fetchall()
+
+
+def proactive_sent_keys(conn: sqlite3.Connection) -> set[str]:
+    return {str(r["key"]) for r in conn.execute("SELECT key FROM proactive_sent").fetchall()}
+
+
+def record_proactive_sent(conn: sqlite3.Connection, *, key: str, kind: str, now: datetime,
+                          commit: bool = True) -> bool:
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO proactive_sent(key, kind, sent_at) VALUES (?, ?, ?)",
+        (key, kind, utc_iso(now)),
+    )
+    if commit:
+        conn.commit()
+    return cur.rowcount == 1
+
+
+def purge_proactive_sent(conn: sqlite3.Connection, *, now: datetime, keep_days: int = 90,
+                         commit: bool = True) -> int:
+    cutoff = utc_iso(now - timedelta(days=keep_days))
+    cur = conn.execute("DELETE FROM proactive_sent WHERE sent_at < ?", (cutoff,))
+    if commit:
+        conn.commit()
+    return int(cur.rowcount or 0)
+
+
+def item_ids_with_study_block(conn: sqlite3.Connection) -> set[int]:
+    plan = approved_study_plan(conn)
+    if plan is None:
+        return set()
+    rows = conn.execute(
+        "SELECT DISTINCT item_id FROM study_block WHERE plan_id = ? AND status IN ('planned', 'done', 'stale')",
+        (int(plan["id"]),),
+    ).fetchall()
+    return {int(r["item_id"]) for r in rows}
+
+
+def recent_mark_items(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT * FROM item
+           WHERE status = 'active' AND suspicious = 0 AND type = 'mark' AND created_at >= ?
+           ORDER BY created_at DESC, id DESC""",
+        (utc_iso(since),),
+    ).fetchall()
+
+
+def recent_grades(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT * FROM grade
+           WHERE assignment_id != '' AND (score IS NOT NULL OR (grade IS NOT NULL AND grade != ''))
+             AND fetched_at >= ?
+           ORDER BY fetched_at DESC, id DESC""",
+        (utc_iso(since),),
+    ).fetchall()

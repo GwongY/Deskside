@@ -638,13 +638,21 @@ def build_minimal_weekly(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInf
 
 
 def build_minimal_alert(kind: str, count: int) -> str:
-    """One proactive alert, counts only. kind: urgent | moved | phish."""
+    """One proactive alert, counts only. kind: urgent | moved | phish | start | gap | missed | updates."""
     if kind == "urgent":
         return f"⚠️ {_count(count, 'deadline')} due in the next 48 hours. {OPEN_APP}"
     if kind == "moved":
         return f"🔄 {_count(count, 'deadline')} moved. {OPEN_APP}"
     if kind == "phish":
         return f"🛡 {_count(count, 'message warning')}. {OPEN_APP}"
+    if kind == "start":
+        return f"⏰ {_count(count, 'deadline')} may be time to start. {OPEN_APP}"
+    if kind == "gap":
+        return f"🕳 You have a free gap today for study. {OPEN_APP}"
+    if kind == "missed":
+        return f"📋 {_count(count, 'planned study block')} missed yesterday. {OPEN_APP}"
+    if kind == "updates":
+        return f"📄 {_count(count, 'new grade or document', 'new grades or documents')}. {OPEN_APP}"
     return f"{_count(count, 'update')}. {OPEN_APP}"
 
 
