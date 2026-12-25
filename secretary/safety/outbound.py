@@ -31,7 +31,7 @@ DECOY_KIND = "decoy"  # source.kind of the hidden decoy message: excluded from e
 DECOY_SOURCE_NAME = "decoy:privacy-canary"
 DECOY_EXTERNAL_ID = "decoy-1"
 DECOY_SETTING = "privacy_decoys"
-CHANNELS = ("discord", "email", "scout_url")
+CHANNELS = ("discord", "email", "scout_url", "friend")
 
 HELD_BACK_DISCORD = ("I held back a message because it contained a personal detail. "
                      "Open the desktop app to see it.")

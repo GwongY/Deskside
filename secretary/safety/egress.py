@@ -34,8 +34,9 @@ DISCORD = "discord"
 GMAIL_IMAP = "gmail_imap"
 SCOUT = "scout"
 AI_DOWNLOAD = "ai_download"
+FRIEND = "friend"
 UNEXPECTED = "unexpected"
-CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, UNEXPECTED)
+CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, FRIEND, UNEXPECTED)
 
 PROCESSES = ("collect", "bot", "dashboard", "eval", "privacy-report")
 RETENTION_DAYS = 90
