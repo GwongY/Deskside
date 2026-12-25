@@ -1442,3 +1442,217 @@ def test_25dec_the_period_in_a_notice():
     assert period(_PERIOD) == ((31, 12), (4, 1)) == period(_ELC[3][3])
     assert period("Trip on 23 \u2013 24 January 2027") == ((23, 1), (24, 1))
     assert period("Quiz on 5 December, report on 9 December") is None and period("Due 5 December") is None
+
+
+# ---------------------------------------------------------------------------
+# 25 Dec after-commit retest fixes: saved-data shortcut, repeat dates, second look, duplicate search, wrap-up nudge
+# ---------------------------------------------------------------------------
+
+def test_25dec_after_commit_with_comparison_requires_date_on_each_agreeing_item():
+    from secretary.agent_loop.repeats import with_comparison
+
+    rows = (
+        '- #44 (deadline) [ELC2020] LCR Registration Deadline \u2014 2027-01-04 (no time given) | from: Email | says: "from 31 December 2026 to 4 January 2027"\n'
+        '- #45 (deadline) [ELC2020] Complete LCR Registration \u2014 2027-01-04 (no time given) | from: Email | says: "Complete during this period."\n'
+        '- #48 (deadline) [ELC2020] Registration Period \u2014 2027-01-04 (no time given) | from: Email | says: "from 31 December 2026 to 4 January 2027"\n'
+        '- #49 (deadline) LCR Elective Registration Period \u2014 2027-01-04 (no time given) | from: Email | says: "commence on 31 December 2026 and end on 4 January 2027"'
+    )
+    ledger = _look_ledger(("search", "ok", rows))
+    undated = (
+        "All repeated notices agree: #44 and #48 state 4 January 2027; "
+        "#45 requires registration during that period, and #49 confirms the same period."
+    )
+    out_undated = with_comparison(undated, ledger)
+    assert out_undated.startswith("Saved items that appear more than once, compared by date:")
+    assert "#45" in out_undated and "#49" in out_undated and undated in out_undated
+
+    dated = "#44, #45, #48, and #49 all agree on 2027-01-04."
+    assert with_comparison(dated, ledger) == dated
+
+
+def test_25dec_after_commit_run_search_includes_repeat_comparison(tmp_path: Path):
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=HK)
+    ctx_repeat, _ = _loop_ctx(tmp_path / "r1", _ASK_AGREE, [], now=now)
+    conn = connect(ctx_repeat.db_path)
+    try:
+        _insert_source_and_item(conn, source_name="a", title="LCR Registration Deadline", due_at="2027-01-03T16:00:00+00:00", time_known=0)
+        _insert_source_and_item(conn, source_name="b", title="LCR Registration Deadline Notice", due_at="2027-01-03T16:00:00+00:00", time_known=0)
+    finally:
+        conn.close()
+
+    res_up = run_search(SearchArgs(query="upcoming", scope="deadlines"), ctx_repeat)
+    assert "Saved, due in the next 14 days" in res_up.text
+    assert "Saved items that appear more than once, compared by date:" in res_up.text
+    assert "**Dates agree:**" in res_up.text
+
+    ctx_dup, _ = _loop_ctx(tmp_path / "r2", "Check my items.", [], now=now)
+    conn = connect(ctx_dup.db_path)
+    try:
+        _insert_source_and_item(conn, source_name="a", title="LCR Registration Deadline", due_at="2027-01-03T16:00:00+00:00", time_known=0)
+        _insert_source_and_item(conn, source_name="b", title="LCR Registration Deadline Notice", due_at="2027-01-03T16:00:00+00:00", time_known=0)
+    finally:
+        conn.close()
+
+    res_dup = run_search(SearchArgs(query="duplicates", scope="all"), ctx_dup)
+    assert "Saved, due in the next 14 days" in res_dup.text
+    assert "Saved items that appear more than once, compared by date:" in res_dup.text
+
+
+def test_25dec_after_commit_second_look_allows_list_markers_today_and_prior_context():
+    from datetime import date
+    from secretary.agent_loop.assessor import AnswerVerdict, EvidenceVerdict
+    from secretary.agent_loop.schemas import EvidenceItem
+
+    class _Judge:
+        def __init__(self) -> None:
+            self.asked = 0
+            self.users: list[str] = []
+
+        def complete_planner_turn(self, *, schema, messages, **_k):
+            if schema is AnswerVerdict:
+                self.asked += 1
+                self.users.append(messages[-1]["content"])
+                return AnswerVerdict(supported=True, reason="ok"), {}
+            return EvidenceVerdict(proved=False, reason="worded oddly"), {}
+
+    ledger = _look_ledger(("search", "ok", "Saved #46 due 2026-12-31."))
+    judge = _Judge()
+    ans = "1. Today is 25 December 2026.\n(2) Item #46 is due 2026-12-31.\n3. Prior note mentioned item #44."
+    out = assess_completion(
+        "Show me why.",
+        FinishArgs(answer=ans, evidence=[EvidenceItem(requirement="reasons", step=1)]),
+        ledger,
+        require_evidence=True,
+        llm=judge,
+        prior_context="Earlier turn mentioned #44 on 2027-01-04.",
+        today=date(2026, 12, 25),
+    )
+    assert out.all_verified and judge.asked == 1
+    assert "Earlier session context:" in judge.users[0]
+
+    # Hallucinated unseen date/number must still be rejected before calling the judge.
+    bad_judge = _Judge()
+    bad = assess_completion(
+        "Show me why.",
+        FinishArgs(answer="1. Item #46 is due 2026-12-28.", evidence=[EvidenceItem(requirement="reasons", step=1)]),
+        ledger,
+        require_evidence=True,
+        llm=bad_judge,
+        today=date(2026, 12, 25),
+    )
+    assert not bad.all_verified and bad_judge.asked == 0
+
+
+def test_25dec_after_commit_empty_search_hint_respects_prior_saved_results(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from secretary.agent_loop.tools import ToolResult
+
+    seen_prompts: list[str] = []
+    calls = iter([
+        PlannerCall(tool="search", args={"query": "upcoming", "scope": "deadlines"}, reason="saved"),
+        PlannerCall(tool="search", args={"query": "missing detail", "scope": "notes"}, reason="notes"),
+        PlannerCall(tool="finish", args={"answer": "Found #46 due 2026-12-31.", "evidence": [{"step": 1, "requirement": "found"}]}, reason="done"),
+    ])
+
+    def _planner(msgs, _step):
+        seen_prompts.append(msgs[-1]["content"])
+        return next(calls), None
+
+    def _fake_search(args, _ctx):
+        if args.scope == "deadlines":
+            return ToolResult(text="- #46 (deadline) ELC notice \u2014 2026-12-31", sources=["item:#46"])
+        return ToolResult(text="No matches found for 'missing detail' in notes.", sources=[])
+
+    ctx, _ = _loop_ctx(tmp_path / "has_saved", "For anything you find, show me why.", [])
+    ctx.browser_steps = SimpleNamespace(last_obs=None)
+    monkeypatch.setattr("secretary.agent_loop.tools.run_search", _fake_search)
+    res = run_agent_loop("For anything you find, show me why.", ctx, planner=_planner, computer_use=True)
+    assert res.status == "done"
+    assert "Open the owner's Site now" not in seen_prompts[2]
+    assert "use the saved results already found above" in seen_prompts[2]
+
+    # When the first search itself found nothing, still tell the planner to open the Site.
+    seen_empty: list[str] = []
+    empty_calls = iter([
+        PlannerCall(tool="search", args={"query": "missing", "scope": "all"}, reason="search"),
+        PlannerCall(tool="finish", args={"answer": "Nothing found.", "evidence": []}, reason="done"),
+    ])
+
+    def _empty_planner(msgs, _step):
+        seen_empty.append(msgs[-1]["content"])
+        return next(empty_calls), None
+
+    ctx2, _ = _loop_ctx(tmp_path / "no_saved", "Check my quiz.", [])
+    ctx2.browser_steps = SimpleNamespace(last_obs=None)
+    monkeypatch.setattr("secretary.agent_loop.tools.run_search", lambda _a, _c: ToolResult(text="No matches found.", sources=[]))
+    run_agent_loop("Check my quiz.", ctx2, planner=_empty_planner, computer_use=True, require_evidence=False)
+    assert "Open the owner's Site now and look there." in seen_empty[1]
+
+
+def test_25dec_after_commit_non_consecutive_duplicate_search_is_caught(tmp_path: Path, monkeypatch):
+    from secretary.agent_loop.tools import ToolResult
+
+    calls_ran: list[str] = []
+
+    def _fake_search(args, _ctx):
+        calls_ran.append(args.query)
+        return ToolResult(text=f"Found for {args.query}", sources=[])
+
+    monkeypatch.setattr("secretary.agent_loop.tools.run_search", _fake_search)
+    seq = iter([
+        PlannerCall(tool="search", args={"query": "alpha", "scope": "deadlines"}, reason="1"),
+        PlannerCall(tool="search", args={"query": "beta", "scope": "deadlines"}, reason="2"),
+        PlannerCall(tool="search", args={"query": "alpha", "scope": "deadlines"}, reason="dup"),
+        PlannerCall(tool="remember", args={"kind": "note", "key": "k", "value": "prefer concise"}, reason="write"),
+        PlannerCall(tool="search", args={"query": "alpha", "scope": "deadlines"}, reason="after_write"),
+        PlannerCall(tool="finish", args={"answer": "Done.", "evidence": []}, reason="done"),
+    ])
+    seen_msgs: list[str] = []
+
+    def _planner(msgs, _step):
+        seen_msgs.append(msgs[-1]["content"])
+        return next(seq), None
+
+    ctx, _ = _loop_ctx(tmp_path / "dup", "Prefer concise notes.", [])
+    res = run_agent_loop("Prefer concise notes.", ctx, planner=_planner)
+    assert res.status == "done"
+    assert calls_ran == ["alpha", "beta", "alpha"]
+    assert any("already ran that exact search in step 1" in m for m in seen_msgs)
+
+
+def test_25dec_after_commit_saved_data_shortcut_hint_targeting():
+    from secretary.agent_loop.runner import _saved_data_hint
+
+    why_hint = _saved_data_hint("For anything you find, show me why.", "Already saved on this PC and due soon:")
+    assert "Saved-data shortcut" in why_hint and "upcoming" in why_hint
+
+    rep_hint = _saved_data_hint("If it appears more than once, check whether they agree.", "")
+    assert "Saved-data shortcut" in rep_hint and "compares repeated notices" in rep_hint
+
+    assert _saved_data_hint("Morning—look around and tell me what actually matters today.", "Already saved on this PC") == ""
+    assert _saved_data_hint("Go a bit further into the usual places.", "Recent conversation:") == ""
+    assert _saved_data_hint("Check Canvas and tell me why it changed.", "Already saved on this PC") == ""
+
+
+def test_25dec_after_commit_soft_wrap_up_nudge_fires_once(tmp_path: Path, monkeypatch):
+    from secretary.agent_loop.tools import ToolResult
+
+    monkeypatch.setattr("secretary.agent_loop.tools.run_search", lambda a, _c: ToolResult(text=f"Found {a.query}", sources=["item:#46"]))
+    seen_msgs: list[str] = []
+    now = [0.0]
+    seq = iter([
+        PlannerCall(tool="search", args={"query": "first", "scope": "deadlines"}, reason="1"),
+        PlannerCall(tool="search", args={"query": "second", "scope": "deadlines"}, reason="2"),
+        PlannerCall(tool="finish", args={"answer": "Found first and second.", "evidence": [{"step": 1, "requirement": "found"}]}, reason="done"),
+    ])
+
+    def _planner(msgs, _step):
+        seen_msgs.append(msgs[-1]["content"])
+        now[0] += 70.0
+        return next(seq), None
+
+    ctx, _ = _loop_ctx(tmp_path / "wrap", "Check upcoming.", [])
+    res = run_agent_loop("Check upcoming.", ctx, planner=_planner, answer_on_stop=True, max_seconds=200.0, clock=lambda: now[0])
+    assert res.status == "done"
+    nudges = [m for m in seen_msgs if "Time is nearly up for this task." in m]
+    assert len(nudges) == 1

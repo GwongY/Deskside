@@ -157,6 +157,12 @@ def _llm_judge_evidence(
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MONTH_RE = re.compile(r"\b(" + "|".join(_MONTHS) + r")[a-z]*\b", re.I)
+_LIST_LINE_NUM_RE = re.compile(r"(?m)^\s*(?:\*\*|__)?(?:\(\d{1,2}\)|\d{1,2}[.)])(?:\*\*|__)?\s+")
+_INLINE_LIST_NUM_RE = re.compile(r"(?<!\w)\(\d{1,2}\)(?=\s+[A-Za-z*_#])")
+
+
+def _strip_list_markers(text: str) -> str:
+    return _INLINE_LIST_NUM_RE.sub("", _LIST_LINE_NUM_RE.sub("", text or ""))
 
 
 def _numbers(text: str) -> set[str]:
@@ -165,7 +171,16 @@ def _numbers(text: str) -> set[str]:
     return nums | {str(_MONTHS.index(m.lower()) + 1) for m in _MONTH_RE.findall(text)}
 
 
-def _second_look(llm: Any, owner_request: str, answer: str, ledger: TaskLedger, *, fast_model: str = "") -> bool:
+def _second_look(
+    llm: Any,
+    owner_request: str,
+    answer: str,
+    ledger: TaskLedger,
+    *,
+    fast_model: str = "",
+    prior_context: str = "",
+    today: date | None = None,
+) -> bool:
     """Is the answer as a whole shown by the steps? Asked only after a single item was rejected.
 
     An item can be rejected because of how the planner worded it, although the page plainly shows the answer.
@@ -177,8 +192,12 @@ def _second_look(llm: Any, owner_request: str, answer: str, ledger: TaskLedger, 
     shown = [e for e in ledger.entries if e.status in ("ok", "dry_run", "guide") and e.tool not in ("tell_user", "finish")]
     if not shown:
         return False
-    corpus = owner_request + "\n" + "\n".join(e.observation for e in shown)
-    if _numbers(answer) - _numbers(corpus):
+    corpus_parts = [owner_request, *(e.observation for e in shown)]
+    if prior_context:
+        corpus_parts.append(prior_context)
+    if today is not None:
+        corpus_parts.append(f"{today.day} {today:%B %Y} {today.isoformat()}")
+    if _numbers(_strip_list_markers(answer)) - _numbers("\n".join(corpus_parts)):
         return False
     lines: list[str] = []
     room = 12_000
@@ -189,7 +208,13 @@ def _second_look(llm: Any, owner_request: str, answer: str, ledger: TaskLedger, 
         lines.insert(0, line)
         room -= len(line)
     steps = "\n".join(lines)
+    prior_block = (
+        "\n\nEarlier session context:\n" + wrap_untrusted(prior_context[:2500], source="assess:prior")
+        if prior_context
+        else ""
+    )
     user = (f"Owner asked: {owner_request[:600]}\n\nRecorded steps:\n" + wrap_untrusted(steps, source="assess:steps")
+            + prior_block
             + "\n\nAnswer to check:\n" + wrap_untrusted(answer[:1500], source="assess:answer"))
     try:
         res, _msg = llm.complete_planner_turn(
@@ -655,7 +680,7 @@ def assess_completion(
             unverified.append(f"{req}: {reason}")
 
     if unverified and not extra_checks and use_llm and assessor_fn is None and _second_look(
-        llm, owner_request, finish_args.answer, ledger, fast_model=fast_model
+        llm, owner_request, finish_args.answer, ledger, fast_model=fast_model, prior_context=prior_context, today=today
     ):
         checks = [c for c in checks if c.verified]
         checks.append(EvidenceCheck(requirement="The answer as a whole", step=None, verified=True,

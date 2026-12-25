@@ -31,6 +31,7 @@ from secretary.agent_loop.gate import (
     find_site,
     site_to_dict,
 )
+from secretary.agent_loop.repeats import asks_about_repeats, compare_repeats
 from secretary.agent_loop.schemas import (
     BackArgs,
     BrowseArgs,
@@ -49,6 +50,7 @@ from secretary.agent_loop.schemas import (
     ScrollArgs,
     SearchArgs,
     SwitchTabArgs,
+    TaskLedger,
     TellUserArgs,
     TypeArgs,
     VaultArgs,
@@ -184,6 +186,12 @@ def _read_vault_values(ctx: ToolContext) -> dict[str, str]:
 # a query that names no subject: it asks for the list itself
 _UPCOMING_RE = re.compile(r"\W*(?:(?:all|my|any|the|upcoming|next|due|soon|urgent|today|tomorrow|this|week|month|deadlines?|"
                           r"tasks?|assignments?|events?|items?|obligations?|priorit(?:y|ies)|important)\W*)+", re.I)
+_REPEAT_QUERY_RE = re.compile(
+    r"\b(?:repeat(?:s|ed|edly)?|duplicates?|duplicated|conflicts?|conflicting|contradict\w*|agree(?:s|d|ment)?|compar(?:e|ison))\b"
+    r"|\u91cd\u8907|\u885d\u7a81|\u77db\u76fe|\u4e00\u81f4",
+    re.I,
+)
+_SPECIFIC_TARGET_RE = re.compile(r"#\d+|[A-Z]{2,4}\d{3,4}")
 
 
 def _format_due_local(due_at: Any, time_known: Any, tz: Any) -> str:
@@ -301,10 +309,24 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
                 return ToolResult(text=f"Nothing saved here: {_SET_ASIDE[args.scope].lower()}.", sources=[])
             return ToolResult(text=f"{_SET_ASIDE[args.scope]}, newest first:\n" + "\n".join(lines),
                               sources=[f"saved:{args.scope}"])
-        if args.scope in ("all", "deadlines") and _UPCOMING_RE.fullmatch(q):
-            lines, sources = upcoming_lines(conn, ctx.now_fn(), limit=lim)
+        is_repeat_q = (
+            _REPEAT_QUERY_RE.search(q) is not None
+            and len(q.split()) <= 10
+            and _SPECIFIC_TARGET_RE.search(q) is None
+        )
+        if args.scope in ("all", "deadlines") and (_UPCOMING_RE.fullmatch(q) or is_repeat_q):
+            want_repeats = asks_about_repeats(ctx.owner_request) or is_repeat_q
+            lines, sources = upcoming_lines(conn, ctx.now_fn(), limit=max(lim, 20) if want_repeats else lim)
             if lines:
-                return ToolResult(text=f"Saved, due in the next 14 days (today is {ctx.now_fn():%A}, {ctx.now_fn().day} {ctx.now_fn():%B %Y}):\n" + "\n".join(lines), sources=sources)
+                text = (
+                    f"Saved, due in the next 14 days (today is {ctx.now_fn():%A}, "
+                    f"{ctx.now_fn().day} {ctx.now_fn():%B %Y}):\n" + "\n".join(lines)
+                )
+                if want_repeats:
+                    compared = compare_repeats(TaskLedger(), also="\n".join(lines))
+                    if compared:
+                        text = f"{text}\n\n{compared}"
+                return ToolResult(text=text, sources=sources)
 
         if args.scope in ("all", "deadlines", "mail"):
             from secretary.bot import messages

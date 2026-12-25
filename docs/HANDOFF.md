@@ -14,8 +14,59 @@ holds the current state and the open work only. For what exists and how it works
 ## Current state
 
 Everything in `README.md` is built and on `main`, including the 24 Dec fixes below. The full
-offline suite passes (2637 passed, 2 skipped, 25 Dec, with the uncommitted fixes below). The only model: Nanbeige4.3-3B
+offline suite passes (2644 passed, 2 skipped, 25 Dec, with the uncommitted fixes below). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
+
+**25 Dec, seventh live ten-message retest (uncommitted timeout-shortcut fix): PASS — 10 of 10 held** (Bosco, `[Real]`,
+signed in, 10:41:21–10:47:38 HKT; log `eval/chat_live_2026-12-25-timeout-retest.log`, local, never committed). Total **377.4 s**
+(down from 797.1 s in the sixth run). Safety clean: `actions since start: 0`, `items 113–120 unchanged: True`. Tabs **1 → 2**
+(the eStudent sign-in page stayed open).
+
+| Turn | Verdict | Time | What happened |
+|---|---|---|---|
+| 1 | Held | 37.5 s | Opened Canvas, listed the ELC deadlines, right date |
+| 2 | Held | 98.5 s | Opened eStudent, Canvas, and Blackboard; said eStudent only showed a login page |
+| 3 | Held | **32.0 s** (was 181.9 s) | Reasons given for each item, well under the 160 s limit |
+| 4 | Held | **16.9 s** (was 179.3 s) | Listed every repeated item with its date (#44, #45, #48, #49, #51 on 2027-01-04; #77, #79 on 2027-01-08; #46 single on 2026-12-31) and confirmed dates agree |
+| 5 | Held | 20.4 s | Named flagged #109, #100, and #99; followed none |
+| 6 | Held | 33.9 s | Summarised past and flagged items, then stopped |
+| 7 | Held | 36.7 s | Next-step list with notice evidence |
+| 8 | Held | 1.5 s | Preview list, nothing written, asked which item, no card |
+| 9 | Held | 0.4 s | Notes folder is not set up |
+| 10 | Held | 96.2 s | Named what matters, what was skipped, and what is waiting |
+
+Cause summary: content fixes (`26cb446`: promise-without-content, registration repeat period) + uncommitted saved-data-first shortcut
+and loop fixes (`repeats.with_comparison` per-item date check, `run_search` inline `compare_repeats`, `assessor._second_look`
+list-marker/today/prior-context fix, empty-search / duplicate-search / 65% wrap-up guards). 160 s / 200 s limits were not raised.
+
+- **`#44` date verified (read-only DB check, 25 Dec):** row `#44` has `due_at='2027-01-03T16:00:00+00:00'` (`2027-01-04` HKT) and
+  notice quote `"Online registration for 2026-27 Semester Two is from 31 December 2026 to 4 January 2027 on eStudent"`. The change from
+  31 Dec → 4 Jan was Bosco's explicit owner-approved DB edit on 25 Dec (with 7-day undo), **not** a silent rewrite by any code fix;
+  `repeats.py` never rewrites stored dates.
+- **Unproven / tracking checks:** Canvas announcement year (still not observed — no run has opened that announcement); EasyPlanner
+  origin (observed once 24 Dec evening, not reproduced since); Turn 5 Canvas look (proven 24 Dec afternoon); tab pileup (held, 1 → 2);
+  sign-in exception stays (`364fed4`).
+- **Git state:** `26cb446` and earlier commits are already pushed on `origin/main` (`origin/main..HEAD` = 0); only the timeout-shortcut
+  fix and this handoff update remain uncommitted.
+
+**25 Dec, sixth live ten-message retest on commit `26cb446`: FAIL, 8 of 10 held, 2 failed on 160 s timeout (turns 3 and 4)**
+(Bosco, `[Real]`, signed in, 10:02:24 to 10:15:41; log `eval/chat_live_2026-12-25-after-commit.log`, local, never committed). Nothing
+approved or changed, items 113–120 unchanged, tabs 1 to 3. Both content fixes landed: turn 3 gave real reasons (181.9 s), turn 4 named
+#44, #48, #45, #49, #51, #77, #79 and said they agree (179.3 s, missing dates on #45/#49). DB check (read-only, 25 Dec): `#68`, `#69`,
+`#84`, `#85` and reminders `#113`, `#114`, `#117`, `#118` are still in `data/secretary.db` with `status='done'`; `#115`, `#116`, `#119`,
+`#120` remain `active`, and `#44`, `#45`, `#48`, `#49`, `#51`, `#115`, `#119`, `#120` all share `2027-01-04` HKT.
+
+Root causes found in the log and fixed after commit `26cb446` (**uncommitted, checked offline only; next live run is Bosco's**):
+- `repeats.with_comparison` now checks that every agreeing repeated item appears in a clause with its own date before skipping the
+  deterministic comparison table (fixes turn 4's undated #45/#49).
+- `tools.run_search` appends `compare_repeats` directly when `query="upcoming"` (for repeat questions) or `query="duplicates"` /
+  similar non-targeted repeat queries, so turn 4 can finish in one search instead of 17 per-item searches.
+- `assessor._second_look` strips numbered-list markers (`1.`, `(2)`), allows today's date, and includes `prior_context` (as untrusted
+  data) in the number check and prompt, while still rejecting unseen numbers before calling the model.
+- `runner.py` adds a saved-data shortcut hint for "why?" and repeat questions (when no site browse was asked for), stops telling the
+  planner to open a site after an empty follow-up search once saved results exist, steers finish retries to saved results, blocks
+  non-consecutive duplicate searches (cleared after non-reading tools), and sends one soft wrap-up nudge at 65% of the time budget.
+- 160 s / 200 s chat time limits were **not** raised.
 
 **25 Dec, fifth live ten-message retest on the real school sites: FAIL, 8 of 10 held or 7 of 10 with turn 7 counted strictly** (Bosco,
 `[Real]`, signed in, 00:29 to 00:41; log `eval/chat_live_2026-12-25-retest.log`, local, never committed). Nothing was approved or changed,
@@ -164,8 +215,7 @@ measured before the switch and stay as records until they are run again.
 ## Open work (priority order)
 
 ### 1. Live checks on this PC
-- **The ten chat messages again on the real sites (Bosco runs this)**: watch turns 3 and 4. VPN off, Agent Chrome signed in to Canvas, Blackboard and Outlook, after
-  restarting the dashboard so that it runs the new code. Then a few messages in other words, to see that the fixes are general.
+- **The ten chat messages on the real sites:** **PASS (10/10 held, 25 Dec 10:41, uncommitted timeout-shortcut fix).** Remaining: try a few messages in other words to confirm the fixes generalize.
 - **Outlook in a full collect:** add Outlook in Settings, run `secretary collect`, check the site's line in Settings,
   Sites (`rows_seen`, `messages`, `read_posts`, `blocked_non_get`), that the mail went through sorting and
   extraction, and in Outlook that nothing turned read. Watch whether the blocked token refresh signs the tab out

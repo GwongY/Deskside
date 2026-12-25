@@ -125,6 +125,17 @@ filling already does.
   run, and the owner gets a message.
 - **Limits:** 12 steps, 5 minutes (200 s in chat), 3 cards per task. Every step goes into the activity log and can be undone where
   undo exists.
+- **Saved data before wandering.** For "why?" and "do repeats agree?" questions (when no site browse was asked for), the loop
+  points the planner to `search(scope="deadlines", query="upcoming")` first; `run_search` appends the deterministic
+  `compare_repeats` table on repeat/duplicate queries, and `repeats.with_comparison` prepends it whenever any agreeing item lacks
+  its own date in the reply. An empty follow-up search after saved results were already returned tells the planner to use what
+  it has rather than opening a site.
+- **Second look skips list markers and knows today/prior context.** `assessor._second_look` ignores line/inline list numbers
+  (`1.`, `(2)`), allows today's date, and accepts numbers already present in `prior_context` (passed as an untrusted block),
+  while still blocking any unseen number before asking the model.
+- **Non-consecutive duplicate search guard and 65% wrap-up nudge.** Exact `search` calls that already ran ok are reminded and
+  not re-run (cleared after a write tool). Once a chat task reaches 65% of its time with findings in hand, the loop nudges the
+  planner once to call `finish` on the next step instead of wandering into the 160 s limit.
 
 ## 5. Planning: base Nanbeige first
 

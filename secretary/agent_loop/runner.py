@@ -24,6 +24,9 @@ from pydantic import ValidationError
 
 from secretary.agent_loop.assessor import (
     PAGES_NOT_REPORTED,
+    READING_TOOLS,
+    _ASKS_WHY_RE,
+    _LOOK_AROUND_OPEN_RE,
     assess_completion,
     changes_never_made,
     has_missing_summary_below,
@@ -194,6 +197,8 @@ class AgentTaskState:
     resumed_count: int = 0  # number of times this task was resumed after pausing
     skipped_off_host: list[str] = field(default_factory=list)  # off-host URLs/reasons skipped while browsing
     prior_context: str = ""  # earlier conversation/evidence note passed to the task
+    seen_search_sigs: dict[str, int] = field(default_factory=dict)  # exact search calls that already ran ok
+    wrap_up_warned: bool = False  # soft time-budget wrap-up nudge sent once
 
 
 @dataclass(frozen=True)
@@ -576,6 +581,30 @@ _STOP_NOW = ("No more steps can be run. Call finish now. Answer the owner from t
 _NOT_CONFIRMED = "I could not confirm all of this. Check the page or message before you rely on it."
 _LAST_ANSWER_S = 40.0  # kept free at the end of a chat task for that answer
 _RETRY_UNTIL = 0.6  # past this part of a chat task's time, a reply is not sent back only because its evidence was judged weak
+_WRAP_UP_AT = 0.65  # past this part of a chat task's time, nudge the planner once to finish with what it has
+_EXPLICIT_BROWSE_RE = re.compile(
+    r"https?://|\b(?:canvas|blackboard|moodle|estudent|outlook|portal|website|web\s*page|open|click|browse|download|fill\s+(?:in|out)?\s+(?:the\s+)?form)\b",
+    re.I,
+)
+
+
+def _saved_data_hint(owner_request: str, note: str) -> str:
+    """Short hint pointing repeat/why questions to saved search data first when no site browse was asked for."""
+    if _LOOK_AROUND_OPEN_RE.search(owner_request or "") or _EXPLICIT_BROWSE_RE.search(owner_request or ""):
+        return ""
+    if asks_about_repeats(owner_request):
+        return (
+            'Saved-data shortcut: start with one search (scope "deadlines", query "upcoming") — it lists all saved '
+            "upcoming items and compares repeated notices by date. Answer directly from that step, naming each repeated "
+            "item's #number and date; do not run separate searches per item or open web pages unless a specific item is missing."
+        )
+    if _ASKS_WHY_RE.search(owner_request or "") and ("Already saved on this PC" in (note or "") or "Recent conversation" in (note or "")):
+        return (
+            'Saved-data shortcut: search (scope "deadlines", query "upcoming") already includes where each saved item '
+            "came from (from:) and the notice quote (says:). Start from saved items and call finish once they explain "
+            "why each item matters; only open a web page if an item's source or reason is missing."
+        )
+    return ""
 
 
 _OFF_HOST_REASON_RE = re.compile(
@@ -1157,17 +1186,36 @@ def _run_loop(
                 _audit_step(ctx, state.task_id, entry)
                 _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "tier": "T0",
                                  "status": "not_checked", "observation": entry.observation, "steps": state.ledger.to_dicts()})
+                saved_only = (
+                    state.session.last_browser_obs is None
+                    and not _LOOK_AROUND_OPEN_RE.search(state.owner_request)
+                    and any(
+                        e.tool == "search" and e.status == "ok"
+                        and not e.observation.lower().startswith(("no matches found", "nothing saved here"))
+                        for e in state.ledger.entries
+                    )
+                )
+                where_to_look = (
+                    "Use the saved search results already in the ledger above; do not open web pages unless a specific fact is missing from them."
+                    if saved_only
+                    else "Check that the page you read is the one the owner asked about; if not, open or click it now."
+                )
+                last_retry_note = (
+                    " This is your last retry: call finish on the next step with what the steps already show."
+                    if state.finish_retries >= MAX_FINISH_RETRIES
+                    else ""
+                )
                 state.messages.append({
                     "role": "user",
                     "content": (
                         f"{entry.observation} Steps that can be cited: {ok_steps}. Why it was not accepted:\n"
                         + wrap_untrusted("\n".join(c.reason for c in why_not)[:600],
                                          source="assess:reasons")
-                        + "\nCheck that the page you read is the one the owner asked about; if not, open or click it now. "
+                        + f"\n{where_to_look} "
                         "If the task is not complete yet, do the missing step now. If it is complete, call finish again and "
                         "cite, for each item, the one step whose own result shows it; leave out checks the owner did not ask "
                         "for. Never claim something no step shows. If the owner asked for something only they may do, propose "
-                        "that exact step so the safety gate answers it."
+                        f"that exact step so the safety gate answers it.{last_retry_note}"
                     ),
                 })
                 continue
@@ -1244,7 +1292,7 @@ def _run_loop(
             state.messages.append({"role": "user", "content": f"Step {step_num} refused: {msg}"})
             continue
 
-        # The same call twice in a row is never run again: remind the planner, and stop if it keeps repeating
+        # The same call twice in a row (or the same search again later) is never run again: remind the planner, and stop if it keeps repeating
         if sig == state.last_call_sig and tool_name not in _REPEATABLE_TOOLS:
             if state.repeat_reminders < MAX_REPEAT_REMINDERS:
                 state.repeat_reminders += 1
@@ -1256,6 +1304,20 @@ def _run_loop(
                 continue
             state.status = "stopped_duplicate_call"
             msg = _with_findings(_findings(), f"Stopped because '{tool_name}' was called twice in a row with the same arguments.")
+            _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
+            return _make_result(state, "stopped_duplicate_call", msg)
+        if tool_name == "search" and sig in state.seen_search_sigs and sig != state.last_call_sig:
+            prev_step = state.seen_search_sigs[sig]
+            if state.repeat_reminders < MAX_REPEAT_REMINDERS:
+                state.repeat_reminders += 1
+                state.messages.append({"role": "user", "content": (
+                    f"You already ran that exact search in step {prev_step}, and its result is in the ledger above. "
+                    "It was not run again. Use that result, try a different step, or call finish if it already "
+                    "answers the owner."
+                )})
+                continue
+            state.status = "stopped_duplicate_call"
+            msg = _with_findings(_findings(), f"Stopped because '{tool_name}' was called again with the same arguments.")
             _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "stopped_duplicate_call", msg)
         state.last_call_sig = sig
@@ -1541,6 +1603,10 @@ def _run_loop(
             sources=sources, undo_id=undo_id, timing_ms=timing_ms,
         )
         state.ledger.append(entry)
+        if tool_name == "search" and status_lbl == "ok":
+            state.seen_search_sigs[sig] = step_num
+        elif tool_name not in READING_TOOLS and status_lbl == "ok":
+            state.seen_search_sigs.clear()
         _audit_step(ctx, state.task_id, entry)
         _emit(on_event, {
             "type": "step_finished", "step": step_num, "tool": tool_name, "tier": verdict.tier,
@@ -1576,17 +1642,33 @@ def _run_loop(
         # Feed only cleaned, wrapped summary back to the planner (never raw page/mail text)
         hint = ""
         if no_prog and tool_name == "search":
-            hint = "\n\nNothing was found. Do not search for this again in another place: "
-            hint += ("this search only covers what is saved on this PC. Open the owner's Site now and look there."
-                     if (state.computer_use and state.session.last_browser_obs is None
-                         and state.session.last_desktop_obs is None and ctx.browser_steps is not None)
-                     else "use what is already on the page (visible fields and dropdown options), do the parts you can, "
-                          "and ask_user only for what is still missing.")
+            has_saved = any(
+                e.tool == "search" and e.status == "ok"
+                and not e.observation.lower().startswith(("no matches found", "nothing saved here"))
+                for e in state.ledger.entries
+            )
+            if has_saved and state.session.last_browser_obs is None and state.session.last_desktop_obs is None:
+                hint = ("\n\nNothing extra matched that query. Do not search for the same thing again: use the saved "
+                        "results already found above and call finish if they answer the owner, or open a configured "
+                        "Site only if the needed information is still missing.")
+            else:
+                hint = "\n\nNothing was found. Do not search for this again in another place: "
+                hint += ("this search only covers what is saved on this PC. Open the owner's Site now and look there."
+                         if (state.computer_use and state.session.last_browser_obs is None
+                             and state.session.last_desktop_obs is None and ctx.browser_steps is not None)
+                         else "use what is already on the page (visible fields and dropdown options), do the parts you can, "
+                              "and ask_user only for what is still missing.")
         elif state.computer_use and tool_name in _PAGE_TOOLS and getattr(valid_args, "target", "browser") == "browser":
             likely = _likely_pages(state.owner_request, state.session)
             if likely:
                 hint = ("\n\nIf the page above does not answer the owner yet, such an answer is usually on one of these "
                         "(use open with the address):\n" + wrap_untrusted("\n".join(likely), source="page:links"))
+        if (state.answer_on_stop and not state.wrap_up_warned
+                and (clock() - state.started_mono) >= max_seconds * _WRAP_UP_AT
+                and any(e.status == "ok" and e.tool in _FOUND_BY for e in state.ledger.entries)):
+            state.wrap_up_warned = True
+            hint += ("\n\nTime is nearly up for this task. Call finish on your next step with what the steps already "
+                     "show — do not run more searches or open more pages.")
         state.messages.append({
             "role": "user",
             "content": f"Step {step_num} result ({tool_name}, {status_lbl}):\n{cleaned.wrapped}\n\n"
@@ -1652,6 +1734,9 @@ def run_agent_loop(
     if wants_preview_first(owner_request):
         user_content += ("\n\nThe owner asked to see a preview first: do not write, add, or change anything yet. "
                          "Show the proposed items first and ask the owner to confirm or pick one.")
+    saved_hint = _saved_data_hint(owner_request, note)
+    if saved_hint:
+        user_content += f"\n\n{saved_hint}"
     if note:  # what stands last weighs most with a small model: without this it went on answering the earlier messages
         user_content += f"\n\nThe owner's newest message, and the one to answer now: {owner_request.strip()[:2000]}"
     state = AgentTaskState(

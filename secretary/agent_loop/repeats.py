@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from secretary.agent_loop.facts import period
+from secretary.agent_loop.facts import _days, period
 from secretary.agent_loop.schemas import TaskLedger
 
 _ASKS_AGREE_RE = re.compile(
@@ -54,16 +54,35 @@ def asks_about_repeats(text: str) -> bool:
     return asks_if_they_agree(text) and _REPEATED_RE.search(text or "") is not None
 
 
+def _all_dated(answer: str, ledger: TaskLedger, also: str) -> bool:
+    """True when every item in an agreeing repeat group appears in some clause together with its own day and month."""
+    clauses = re.split(r"(?<=[.!?;])\s+|\n+", answer or "")
+    clause_info = [
+        (c, {(d, mo) for d, mo, _ in _days(c)})
+        for c in clauses
+        if "#" in c
+    ]
+    groups = repeat_groups(saved_lines(ledger, also))
+    for g in groups[:MAX_GROUPS]:
+        for part in _like_with_like(g):
+            for x in part:
+                want = (int(x.day[8:10]), int(x.day[5:7]))
+                pat = re.compile(rf"#{x.id}(?!\d)")
+                if not any(pat.search(c) and want in days for c, days in clause_info):
+                    return False
+    return True
+
+
 def with_comparison(answer: str, ledger: TaskLedger, also: str = "") -> str:
     """The reply with the comparison made by code first. A reply that says things agree where dates differ is dropped, and
-    one that names every repeated item, all of them agreeing, stays as it is. `also`: further saved lines to compare."""
+    one that names every repeated item with its date, all of them agreeing, stays as it is. `also`: further saved lines to compare."""
     compared = compare_repeats(ledger, also)
     if not compared.startswith(_COMPARED):
         return answer
     differ = "**Dates differ:**" in compared
     if differ and any(_SAYS_AGREE_RE.search(s) and not _SAYS_NOT_RE.search(s) for s in re.split(r"(?<=[.!?;])\s+|\n+", answer or "")):
         return compared
-    if not differ and all(n in (answer or "") for n in re.findall(r"#\d+", compared)):
+    if not differ and all(n in (answer or "") for n in re.findall(r"#\d+", compared)) and _all_dated(answer, ledger, also):
         return answer
     return f"{compared}\n\n{answer}".strip()
 
