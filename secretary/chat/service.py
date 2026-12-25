@@ -1118,8 +1118,11 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     conn, p.sender, settings=self.settings, now=now, allow_network=self.allow_network,
                     browser_runner=self._unsubscribe_runner, resolver=self._unsubscribe_resolver,
                 ))
+            from dataclasses import replace
+
+            safe_results = [replace(r, sender=messages._plain_defanged(r.sender)) for r in results]
             text = unsubscribe.format_batch_reply(results, lang=lang)
-            discord_text = messages.fit_message(text)
+            discord_text = messages.fit_message(unsubscribe.format_batch_reply(safe_results, lang=lang))
             minimal = (f"處理咗 {len(results)} 個推廣寄件人。請打開桌面版查看詳情。" if zh else
                        f"Checked {len(results)} promo sender(s). Open the desktop app for details.")
             return IntentExecutionResult(
@@ -1159,12 +1162,17 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             conn, matches[0].sender, settings=self.settings, now=now, allow_network=self.allow_network,
             browser_runner=self._unsubscribe_runner, resolver=self._unsubscribe_resolver,
         )
+        from dataclasses import replace
+
         text = unsubscribe.format_reply(res, lang=lang)
+        discord_text = messages.fit_message(
+            unsubscribe.format_reply(replace(res, sender=messages._plain_defanged(res.sender)), lang=lang)
+        )
         minimal = (f"推廣退訂結果：{res.status}。請打開桌面版查看詳情。" if zh else
                    f"Promo unsubscribe result: {res.status}. Open the desktop app for details.")
         return IntentExecutionResult(
             summary_text=text, card_tool_name="render_status_pill",
-            card_payload={"action": "unsubscribe", "message": text, "discord_message": messages.fit_message(text),
+            card_payload={"action": "unsubscribe", "message": text, "discord_message": discord_text,
                           "minimal_message": minimal, **res.audit_detail()},
         )
 

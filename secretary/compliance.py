@@ -256,6 +256,7 @@ def prune_expired_raw_bodies(
     stamp = now or datetime.now(timezone.utc)
     requestlog.purge(conn, now=stamp)  # the owner's own words behind a change: 30 days (PRIVACY_PROOF_SPEC B1)
     undo.purge(conn, now=stamp)  # undo states (they can hold an old profile value): the 7-day window plus a day
+    repo.purge_proactive_sent(conn, now=stamp)  # proactive dedupe keys: 90 days (pipeline/proactive.py)
     return int(cur.rowcount)
 
 

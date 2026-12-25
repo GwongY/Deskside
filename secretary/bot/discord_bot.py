@@ -104,6 +104,7 @@ class SecretaryBot(discord.Client):
 
         # The AI is loaded only when there is work (secretary/llm/on_demand.py, docs/BACKGROUND_SPEC.md)
         self._reading = asyncio.Lock()  # one collect or read at a time
+        self._proactive_lock = asyncio.Lock()  # serialize proactive sends across collect & digest ticks
         self._started = time.monotonic()
         self._read_after: dt.datetime | None = None
         self._left_unread = 0  # messages the last read could not finish: not tried again until there is a new one
@@ -878,9 +879,10 @@ class SecretaryBot(discord.Client):
             finally:
                 conn.close()
 
-        for msg in await asyncio.to_thread(build):
-            await self._dm_owner(msg.text, allowed_mentions=NO_MENTIONS)
-            await asyncio.to_thread(record, msg)
+        async with self._proactive_lock:
+            for msg in await asyncio.to_thread(build):
+                await self._dm_owner(msg.text, allowed_mentions=NO_MENTIONS)
+                await asyncio.to_thread(record, msg)
 
     async def _digest_tick(self) -> None:
         now = self._now()
