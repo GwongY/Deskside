@@ -54,6 +54,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {
                 "friend": f,
                 "rules": frules.get_rules(conn, friend_id),
+                "sharing_note": frules.get_sharing_note(conn, friend_id),
                 "messages": fstore.list_messages(conn, friend_id),
                 "held": fstore.held_drafts(conn, friend_id),
                 "plans": fstore.list_plans(conn, friend_id),
@@ -141,6 +142,22 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             if not ok:
                 raise HTTPException(status_code=400, detail=msg)
             return {"ok": True, "message": msg}
+        finally:
+            conn.close()
+
+    @app.post("/api/friends/{friend_id}/sharing-note", dependencies=[Depends(guard_mutation)])
+    async def api_friend_sharing_note(friend_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = json.loads((await request.body()).decode("utf-8"))
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=400, detail="Send valid JSON.") from None
+        conn = connect(db_path)
+        try:
+            if fstore.get_friend(conn, friend_id) is None:
+                raise HTTPException(status_code=404, detail="Friend not found.")
+            ok, msg = frules.set_sharing_note(conn, friend_id, str(data.get("note") or ""), now=_now())
+            return {"ok": ok, "message": msg, "sharing_note": frules.get_sharing_note(conn, friend_id)}
         finally:
             conn.close()
 

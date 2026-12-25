@@ -81,7 +81,7 @@ _HEALTH_RE = re.compile(
     r"|(?<!next[\s-])steps|step\s+count|walk(?:ing|ed)?(?!\s+(?:(?:me\s+through|us\s+through|through|the\s+dog|away|back|out|in|route|directions?)\b|to\s+(?:campus|school|class|the\s+)))"
     r"|workout(?:s)?|(?<!homework\s)(?<!chapter\s)(?<!lab\s)(?<!math\s)exercise(?:d|s)?(?!\s*\d)"
     r"|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
-    r"|瞓覺|瞓得|睡眠|瞓咗|靜止心率|心率|心跳|步數|行路|行咗|運動|做運動|健康數據|健康摘要"
+    r"|瞓覺|瞓得|睡眠|瞓咗|訓覺|訓得|訓咗|幾點瞓|幾點訓|瞓咗幾耐|訓咗幾耐|靜止心率|心率|心跳|步數|行路|行咗|運動|做運動|健康數據|健康摘要"
     r")",
     re.IGNORECASE,
 )
@@ -89,7 +89,7 @@ _HEALTH_RE = re.compile(
 _ZH_RE = re.compile(r"[\u4e00-\u9fff]")
 
 _WEEK_HINT_RE = re.compile(r"\b(?:this\s+week|last\s+7\s+days|past\s+week|7\s+days)\b|呢個星期|呢週|最近七日|今個星期|過去七日", re.I)
-_SLEEP_HINT_RE = re.compile(r"\b(?:sleep|slept|sleeping|asleep|in\s+bed)\b|瞓覺|瞓得|睡眠|瞓咗", re.I)
+_SLEEP_HINT_RE = re.compile(r"\b(?:sleep|slept|sleeping|asleep|in\s+bed)\b|瞓覺|瞓得|睡眠|瞓咗|訓覺|訓得|訓咗|幾點瞓|幾點訓|瞓咗幾耐|訓咗幾耐", re.I)
 _STEPS_HINT_RE = re.compile(r"\b(?:steps?|walk(?:ing|ed)?)\b|步數|行路|行咗", re.I)
 _RHR_HINT_RE = re.compile(r"\b(?:resting\s+heart\s+rate|resting\s+hr)\b|靜止心率", re.I)
 _HR_HINT_RE = re.compile(r"\b(?:heart\s+rate|pulse|bpm)\b|心率|心跳", re.I)

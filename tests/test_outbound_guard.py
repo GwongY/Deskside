@@ -73,7 +73,14 @@ def test_canary_and_delimiters_block(conn):
 
 
 def test_record_block_audits_channel_and_kinds_only(conn):
+    fixed = {"student_id": "10987654D", "email": "decoy.fixed@campus-canary.invalid"}
+    conn.execute(
+        "INSERT OR REPLACE INTO setting(key, value) VALUES (?, ?)",
+        (outbound.DECOY_SETTING, json.dumps(fixed)),
+    )
+    conn.commit()
     d = outbound.ensure_decoys(conn)
+    assert d == fixed
     v = outbound.check_outbound(conn, None, d["student_id"], channel="discord")
     outbound.record_block(conn, "discord", v, now=NOW)
     row = conn.execute("SELECT detail FROM audit WHERE event = 'outbound_blocked'").fetchone()

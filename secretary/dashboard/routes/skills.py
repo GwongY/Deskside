@@ -2,7 +2,7 @@
 
 All mutations require `guard_mutation` (Origin + X-Secretary-Request: 1 + JSON).
 Creating or editing a skill returns a signed T2 `save_skill` proposal — nothing is saved
-until the owner approves it through `/api/ag-ui/approve`.
+until the owner approves it through `/api/approvals/confirm`.
 """
 from __future__ import annotations
 

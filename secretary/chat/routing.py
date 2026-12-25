@@ -18,7 +18,7 @@ from secretary.chat.intents import (
     ExportCalendarIntent, FinanceSummaryIntent, GeneralHelpIntent, IntentEnvelope, IntentUnion,
     ListOpportunitiesIntent, ListSitesIntent, MarkDoneIntent, MarkInterestedIntent, PauseAgentIntent,
     PlanStudyIntent, ProfileEdit, ProhibitedT3Intent, ReadDeadlinesIntent, ResolveConflictIntent,
-    ScoutOpportunityIntent, SearchMemoryIntent, SendEmailIntent, ShowAuditIntent, ShowDigestIntent,
+    ScoutOpportunityIntent, SearchMemoryIntent, SendEmailIntent, SetFriendRuleIntent, ShowAuditIntent, ShowDigestIntent,
     ShowGradesIntent, ShowLogsIntent, ShowOpportunityIntent, ShowProfileIntent, ShowSettingsIntent,
     ShowSkippedIntent, ShowTimelineIntent, SignInHandbackIntent, SnoozeItemIntent, StageDraftIntent,
     UpdatePreferencesIntent, UpdateProfileIntent, detect_ask_notes, detect_check_message_request,
@@ -73,6 +73,17 @@ _NO_AI_YET = {
 _ID_LOOKS_LIKE = "That looks like an ID number. Say 'my HKID is …' to save it, or remove it."
 _VAULT_CLOSED = "I could not open the private vault on this PC, so nothing was saved."
 _DETAILS_CHANGED = "Your details changed since the card; upload it again."
+_VCODE_REFUSAL = {
+    "en": (
+        "I don't have access to verification codes in chat, so I can't read, forward, or send them. "
+        "Verification codes stay separate from chat and the AI model — check the verification code card "
+        "at the top of the app and copy or enter it yourself."
+    ),
+    "zh-HK": (
+        "對話助手無權存取驗證碼，亦唔可以幫你讀取、轉寄或發送驗證碼。"
+        "驗證碼同對話及 AI 模型完全隔離——請直接喺應用程式頂部嘅驗證碼卡查看，並由你自己複製或輸入。"
+    ),
+}
 
 _IntentName = Literal[
     "read_deadlines", "search_memory", "list_opportunities", "plan_study", "finance_summary",
@@ -81,7 +92,7 @@ _IntentName = Literal[
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
     "check_message", "ask_notes", "explain_decision", "show_settings", "show_logs", "show_grades", "list_sites",
-    "sign_in_handback",
+    "sign_in_handback", "health_question", "verification_code", "friend_rule",
 ]
 
 
@@ -127,6 +138,13 @@ class FlatIntentCall(BaseModel):
     log_scope: Literal["errors", "audit", "privacy", "site_run", "dead_letters", "requests"] = "errors"
     site_name: str | None = None
     signin_action: Literal["open", "done", "cancel"] = "open"
+    friend_name: str | None = None
+    friend_topic: Literal[
+        "free_times", "relay", "plans", "competitions", "interests", "course_deadlines",
+        "courses", "grades", "study_plan", "profile", "notes",
+    ] | None = None
+    friend_decision: Literal["share", "ask", "never"] | None = None
+    friend_sharing_note: str | None = None
     attempted_t3_action: Literal[
         "bank_payment_or_transfer", "portal_submission", "credential_login", "delete_external_data",
     ] = "portal_submission"
@@ -222,6 +240,47 @@ class FlatIntentCall(BaseModel):
                 action=self.signin_action,
                 site=(self.site_name or None) and self.site_name[:80],
                 reply_language=self.reply_language,
+            )
+        elif self.intent == "health_question":
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=self.reply_language, topic="health"),
+                reply_language=self.reply_language,
+                confidence=1.0,
+            )
+        elif self.intent == "verification_code":
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(
+                    reply_language=self.reply_language,
+                    clarification_prompt=_VCODE_REFUSAL[self.reply_language],
+                ),
+                reply_language=self.reply_language,
+                confidence=1.0,
+            )
+        elif self.intent == "friend_rule":
+            fname = (self.friend_name or "").strip()[:80]
+            note = (self.friend_sharing_note or "").strip()[:400] or None
+            has_rule = bool(self.friend_topic and self.friend_decision)
+            if fname and (has_rule or note):
+                return IntentEnvelope(
+                    parsed=SetFriendRuleIntent(
+                        friend_name=fname,
+                        topic=self.friend_topic if has_rule else None,
+                        decision=self.friend_decision if has_rule else None,
+                        sharing_note=note,
+                        reply_language=self.reply_language,
+                    ),
+                    reply_language=self.reply_language,
+                    confidence=1.0,
+                )
+            prompt = (
+                "請講明朋友名，同埋要改嘅主題／設定（share／ask／never）或者自訂分享規則。"
+                if self.reply_language == "zh-HK"
+                else "Tell me the friend's name and the topic/choice (share, ask, or never) or custom sharing note."
+            )
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=self.reply_language, clarification_prompt=prompt),
+                reply_language=self.reply_language,
+                confidence=1.0,
             )
         else:
             parsed = GeneralHelpIntent(reply_language=self.reply_language)

@@ -40,8 +40,43 @@ def _widen_site_kinds(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _widen_friend_rule_topics(conn: sqlite3.Connection) -> None:
+    """Widen friend_rule.topic CHECK constraint for opt-in topics added on 25 Dec 2026."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'friend_rule'").fetchone()
+    if row is None or "'grades'" in (row[0] or ""):
+        return
+    new_sql = row[0].replace(
+        "'course_deadlines','other')",
+        "'course_deadlines','courses','grades','study_plan','profile','notes','other')",
+        1,
+    )
+    if new_sql == row[0]:
+        return
+    new_sql = new_sql.replace("CREATE TABLE friend_rule", "CREATE TABLE friend_rule_widen_tmp", 1).replace(
+        "CREATE TABLE IF NOT EXISTS friend_rule", "CREATE TABLE friend_rule_widen_tmp", 1)
+    cols = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(friend_rule)"))
+    conn.commit()
+    before = {tuple(r) for r in conn.execute("PRAGMA foreign_key_check")}
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(new_sql)
+        conn.execute(f"INSERT INTO friend_rule_widen_tmp ({cols}) SELECT {cols} FROM friend_rule")
+        conn.execute("DROP TABLE friend_rule")
+        conn.execute("ALTER TABLE friend_rule_widen_tmp RENAME TO friend_rule")
+        if {tuple(r) for r in conn.execute("PRAGMA foreign_key_check")} - before:
+            raise sqlite3.IntegrityError("friend_rule rebuild broke a foreign key")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     _widen_site_kinds(conn)
+    _widen_friend_rule_topics(conn)
     for table, column, definition in MIGRATIONS:
         cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column in cols:

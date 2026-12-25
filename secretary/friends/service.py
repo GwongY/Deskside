@@ -53,6 +53,7 @@ def process_incoming_message(
 
     # Rule 2: code reads rules BEFORE any fact is fetched
     rules = frules.get_rules(conn, friend_id)
+    sharing_note = frules.get_sharing_note(conn, friend_id)
     share_topics, ask_topics, never_topics = frules.partition_topics(rules, list(ask.topics))
 
     if never_topics and not share_topics and not ask_topics:
@@ -87,7 +88,8 @@ def process_incoming_message(
                     )
                 )
         draft_text = "" if ask_topics == ["other"] else converse.draft_reply(
-            llm, shared_messages=shared, facts=ask_facts, friend_name=str(friend["name"])
+            llm, shared_messages=shared, facts=ask_facts, friend_name=str(friend["name"]),
+            sharing_note=sharing_note,
         )
         held_id = str(uuid.uuid4())
         fstore.insert_message(
@@ -120,7 +122,10 @@ def process_incoming_message(
             else:
                 share_facts = ["No overlapping free slots found."]
 
-    reply_text = converse.draft_reply(llm, shared_messages=shared, facts=share_facts, friend_name=str(friend["name"]))
+    reply_text = converse.draft_reply(
+        llm, shared_messages=shared, facts=share_facts, friend_name=str(friend["name"]),
+        sharing_note=sharing_note,
+    )
     ok, out_id, st = fsend.send_message(
         conn, db_key=db_key, friend_id=friend_id, author="ai", text=reply_text,
         facts=share_facts, shared_chat_texts=shared_texts, now=now, vault=vault, transport=transport,
@@ -237,6 +242,8 @@ def process_incoming_group_message(
 
     # Strictest-rule intersection across ALL members: never > ask > share
     rules = frules.intersect_group_rules(conn, member_ids)
+    group_notes = [frules.get_sharing_note(conn, mid) for mid in member_ids]
+    group_sharing_note = " | ".join(n for n in group_notes if n)[:400]
     share_topics, ask_topics, never_topics = frules.partition_topics(rules, list(ask.topics))
 
     if never_topics and not share_topics and not ask_topics:
@@ -276,7 +283,8 @@ def process_incoming_group_message(
             if t != "other":
                 ask_facts.extend(_fetch_group_topic(t))
         draft_text = "" if ask_topics == ["other"] else converse.draft_reply(
-            llm, shared_messages=shared, facts=ask_facts, friend_name=group_label
+            llm, shared_messages=shared, facts=ask_facts, friend_name=group_label,
+            sharing_note=group_sharing_note,
         )
         held_id = str(uuid.uuid4())
         fstore.insert_group_message(
@@ -333,7 +341,10 @@ def process_incoming_group_message(
             else:
                 share_facts = ["No overlapping free slots found across the group."]
 
-    reply_text = converse.draft_reply(llm, shared_messages=shared, facts=share_facts, friend_name=group_label)
+    reply_text = converse.draft_reply(
+        llm, shared_messages=shared, facts=share_facts, friend_name=group_label,
+        sharing_note=group_sharing_note,
+    )
     ok, out_id, st = fsend.send_group_message(
         conn, db_key=db_key, group_id=group_id, author="ai", text=reply_text,
         facts=share_facts, shared_chat_texts=shared_texts, now=now, vault=vault, transport=transport,

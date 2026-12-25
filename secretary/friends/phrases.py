@@ -16,6 +16,7 @@ class FriendPhrase:
     text: str = ""
     topic: str = ""
     decision: str = ""
+    sharing_note: str = ""
     preview: bool = False
 
 
@@ -32,7 +33,7 @@ _STOP_SHARE_RE = re.compile(
     re.I,
 )
 _ALLOW_COMP_RE = re.compile(
-    r"^\s*([A-Za-z][A-Za-z0-9 _'-]{0,40}?)\s+can\s+see\s+(?:which\s+|my\s+)?(competitions?|free\s+times?|plans?|interests?|course\s+deadlines?)\b",
+    r"^\s*([A-Za-z][A-Za-z0-9 _'-]{0,40}?)\s+can\s+see\s+(?:which\s+|my\s+)?(competitions?|free\s+times?|plans?|interests?|course\s+deadlines?|courses?|grades?|study\s+plans?|profile|notes?)\b",
     re.I,
 )
 
@@ -66,6 +67,15 @@ _TOPIC_MAP = {
     "interests": "interests",
     "course deadline": "course_deadlines",
     "course deadlines": "course_deadlines",
+    "course": "courses",
+    "courses": "courses",
+    "grade": "grades",
+    "grades": "grades",
+    "study plan": "study_plan",
+    "study plans": "study_plan",
+    "profile": "profile",
+    "note": "notes",
+    "notes": "notes",
 }
 
 

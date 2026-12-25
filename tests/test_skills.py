@@ -475,3 +475,95 @@ def test_chat_skill_execution_audits_without_nameerror(tmp_path: Path, monkeypat
         assert chain is not None
     finally:
         conn.close()
+
+
+def test_saved_skill_invoked_by_name_without_skill_word(tmp_path: Path):
+    import asyncio
+    from secretary.chat.service import UnifiedChatService
+
+    class _HijackToTimelineLLM:
+        def offline(self):
+            return False
+
+        def complete_json(self, *, system, user, schema, **kwargs):
+            return schema(intent="show_timeline", reply_language="en", confidence=0.95)
+
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    try:
+        md = skill_fmt.format_skill_md(
+            "friday-check",
+            "List my Friday classes, then anything due that day.",
+            "1. List Friday classes.\n2. List anything due that day.",
+        )
+        ok, sid, _ = skill_store.save_approved_skill(
+            conn, skill_text=md, expected_sha256=skill_fmt.skill_sha256(md), now=NOW
+        )
+        assert ok and sid is not None
+        enabled = skill_store.list_skills(conn, enabled_only=True)
+    finally:
+        conn.close()
+
+    assert skill_match.match_skill_by_name("Do my Friday check.", enabled).skill is not None
+    assert skill_match.match_skill_by_name("What did you do on Friday?", enabled).skill is None
+    assert skill_match.match_skill_by_name("What's due this week?", enabled).skill is None
+
+    svc = UnifiedChatService(settings.db_path, settings, llm=_HijackToTimelineLLM(), allow_network=False)
+    env = asyncio.run(svc.parse_intent("Do my Friday check."))
+    assert env.parsed.intent == "general_help"
+    assert env.confidence == 0.5
+    assert svc.should_use_agent_loop("Do my Friday check.", env) is True
+
+    env_other = asyncio.run(svc.parse_intent("What did you do on Friday?"))
+    assert env_other.parsed.intent != "general_help" or env_other.confidence != 0.5
+
+
+def test_skills_ui_uses_working_approval_endpoint_and_roundtrips(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from secretary.dashboard.app import create_dashboard_app
+
+    skills_js = Path("secretary/dashboard/static/js/17c_skills.js").read_text(encoding="utf-8")
+    assert "/api/approvals/confirm" in skills_js
+    assert "/api/ag-ui/approve" not in skills_js
+    assert "btn-small" not in skills_js
+    assert "btn sm" in skills_js
+
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    try:
+        orig_md = skill_fmt.format_skill_md("edit-check", "Original desc.", "1. Original step.")
+        ok, sid, _ = skill_store.save_approved_skill(
+            conn, skill_text=orig_md, expected_sha256=skill_fmt.skill_sha256(orig_md), now=NOW
+        )
+        assert ok and sid is not None
+    finally:
+        conn.close()
+
+    app = create_dashboard_app(settings.db_path, settings=settings, sandbox_public=False)
+    client = TestClient(app)
+    hdrs = {"X-Secretary-Request": "1"}
+    new_md = skill_fmt.format_skill_md("edit-check", "Updated desc.", "1. Updated step.")
+    r_prop = client.post(f"/api/skills/{sid}/propose-edit", json={"skill_text": new_md}, headers=hdrs)
+    assert r_prop.status_code == 200
+    pb = r_prop.json()
+
+    r_ok = client.post(
+        "/api/approvals/confirm",
+        json={
+            "token_id": pb["token_id"],
+            "signature": pb["signature"],
+            "action_type": pb["action_type"],
+            "target": pb["target"],
+            "arguments": pb["arguments"],
+            "diff_acknowledged": True,
+        },
+        headers=hdrs,
+    )
+    assert r_ok.status_code == 200 and r_ok.json()["status"] == "approved"
+
+    conn = connect(settings.db_path)
+    try:
+        saved = skill_store.get_skill(conn, sid)
+        assert saved is not None and "Updated step." in saved["full_text"]
+    finally:
+        conn.close()

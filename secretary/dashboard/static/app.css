@@ -197,11 +197,12 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 .sheet-head { display: none; }
 
 .chat-log { padding: 24px 22px 12px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 18px; scrollbar-width: none; }
+.chat-log > * { flex: 0 0 auto; }
 .chat-log > :first-child { margin-top: auto; }
 .msg-user { align-self: flex-end; max-width: 86%; padding: 12px 16px; border-radius: var(--r); background: var(--user-bg); box-shadow: inset 0 0 0 1px var(--user-rim); white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.55; }
 /* AI replies: one soft bubble each, roomy lines, real paragraphs and lists (rich() below); words only break when one cannot fit */
 .msg-bot, .chat-log > .card { align-self: flex-start; min-width: 0; max-width: 100%; padding: 14px 18px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line);
-  line-height: 1.65; letter-spacing: .005em; word-spacing: .04em; white-space: normal; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; }
+  line-height: 1.65; letter-spacing: .005em; word-spacing: .04em; white-space: normal; overflow-wrap: anywhere; word-break: break-word; overflow-x: clip; }
 .chat-log > .card { width: 94%; max-width: 100%; }
 .msg-bot p { margin: 0 0 .75em; }
 .msg-bot p:last-child, .msg-bot ul:last-child, .msg-bot ol:last-child { margin-bottom: 0; }
@@ -552,3 +553,40 @@ select.field option { background: var(--bg); color: var(--text); }
 .code-notice { font-size: 16px; color: var(--text2); }
 .code-warn { padding: 8px 12px; border-radius: var(--r); background: var(--danger-bg); color: var(--danger); font-size: 16px; font-weight: 500; }
 .codes-box { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+
+/* Friends & Friend Groups */
+.btn.sm { min-height: 38px; padding: 6px 14px; font-size: 16px; }
+.friends-invite-row, .friends-send-row, .friend-group-create-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.friends-invite-row .field, .friends-send-row .field, .friend-group-create-row .field { flex: 1 1 240px; max-width: 460px; }
+.friend-invite-box { margin-top: 12px; padding: 12px 16px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 10px; }
+.friend-invite-out { margin: 0; font-family: ui-monospace, Consolas, monospace; font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--text); }
+.friends-list, .friend-groups-list { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.friend-pill { min-height: 44px; padding: 8px 16px; gap: 8px; }
+.friend-pill[aria-pressed="true"] { background: var(--user-bg); box-shadow: inset 0 0 0 1.5px var(--user-rim); color: var(--text); }
+.friends-detail, .friend-group-detail { margin-top: 14px; padding: 22px 24px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.friends-detail-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.friends-detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.friends-detail-title h3 { font-size: 22px; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
+.friends-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.friends-subsec { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.friends-subsec h4 { font-size: 18px; font-weight: 600; margin: 0 0 10px; }
+.friends-chat-box { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--r); background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fmsg { max-width: 85%; padding: 10px 14px; border-radius: var(--r); line-height: 1.45; overflow-wrap: anywhere; }
+.fmsg.in { align-self: flex-start; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.fmsg.out { align-self: flex-end; background: var(--user-bg); box-shadow: inset 0 0 0 1px var(--user-rim); }
+.fmsg-who { font-size: 16px; font-weight: 600; color: var(--text2); margin-bottom: 2px; }
+.fmsg-text { font-size: 16px; white-space: pre-wrap; }
+.friend-rule-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.friend-rule-row:last-child { border-bottom: 0; }
+.friend-rule-label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 16px; font-weight: 500; }
+.friend-rule-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.friend-rule-btns .btn.sm[aria-pressed="true"] { background: var(--action); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30); }
+.friend-held-row { padding: 14px; border-radius: var(--r); background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); margin-bottom: 10px; display: flex; flex-direction: column; gap: 10px; }
+.friend-held-row textarea.field { height: auto; min-height: 84px; padding: 10px 14px; resize: vertical; flex: none; width: 100%; }
+.friend-plan-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; min-height: 48px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 16px; }
+.friend-plan-row:last-child { border-bottom: 0; }
+.friend-group-member-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.friend-group-member-picks label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font-size: 16px; cursor: pointer; }
+.friend-group-member-picks input { width: 18px; height: 18px; accent-color: var(--action); }
+.friend-group-member-picks input:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
+.friends-summary-list { display: flex; flex-direction: column; gap: 6px; }

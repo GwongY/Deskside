@@ -278,4 +278,112 @@ def fetch_topic_facts(
                     due = str(r["due_at"])[:16]
             out.append(f"{r['course']}: {r['title']} — {due}")
         return out or [f"No active deadlines found for {code}."]
+    if topic == "courses":
+        names: list[str] = []
+        seen_c: set[str] = set()
+        for r in conn.execute(
+            """SELECT DISTINCT UPPER(TRIM(i.course)) AS c
+               FROM item i
+               JOIN raw_item r ON r.id = i.raw_item_id
+               JOIN source s ON s.id = r.source_id
+               WHERE i.status = 'active' AND i.suspicious = 0 AND s.kind != 'decoy'
+                 AND i.course IS NOT NULL AND TRIM(i.course) != ''
+               ORDER BY c ASC LIMIT 15"""
+        ).fetchall():
+            val = str(r["c"]).strip()
+            if val and val.casefold() not in seen_c:
+                seen_c.add(val.casefold())
+                names.append(val)
+        try:
+            for r in conn.execute(
+                "SELECT DISTINCT course_name FROM grade WHERE TRIM(COALESCE(course_name, '')) != '' ORDER BY course_name ASC LIMIT 15"
+            ).fetchall():
+                val = str(r["course_name"]).strip()
+                if val and val.casefold() not in seen_c and len(names) < 15:
+                    seen_c.add(val.casefold())
+                    names.append(val)
+        except sqlite3.OperationalError:
+            pass
+        return [f"Courses: {', '.join(names)}"] if names else ["No courses recorded yet."]
+    if topic == "grades":
+        q = (course or "").strip()
+        try:
+            if q:
+                like = f"%{q}%"
+                rows = conn.execute(
+                    """SELECT course_name, title, score, points_possible, grade
+                       FROM grade
+                       WHERE UPPER(course_id) LIKE UPPER(?) OR UPPER(course_name) LIKE UPPER(?)
+                       ORDER BY fetched_at DESC, id DESC LIMIT 10""",
+                    (like, like),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT course_name, title, score, points_possible, grade
+                       FROM grade ORDER BY fetched_at DESC, id DESC LIMIT 10"""
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return ["No grades stored yet."]
+        out_g: list[str] = []
+        for r in rows:
+            score_s = "?" if r["score"] is None else str(r["score"])
+            pts_s = "?" if r["points_possible"] is None else str(r["points_possible"])
+            grd_s = f" ({r['grade']})" if r["grade"] else ""
+            out_g.append(f"{r['course_name']}: {r['title']} — {score_s}/{pts_s}{grd_s}")
+        return out_g or ([f"No grades found for {q}."] if q else ["No grades stored yet."])
+    if topic == "study_plan":
+        try:
+            now_iso = now.astimezone(tz).isoformat()
+            rows = conn.execute(
+                """SELECT i.course, i.title, sb.start_at, sb.end_at
+                   FROM study_block sb
+                   JOIN item i ON i.id = sb.item_id
+                   JOIN raw_item r ON r.id = i.raw_item_id
+                   JOIN source s ON s.id = r.source_id
+                   WHERE sb.status = 'planned' AND i.suspicious = 0 AND s.kind != 'decoy'
+                     AND sb.end_at >= ?
+                   ORDER BY sb.start_at ASC LIMIT 10""",
+                (now_iso,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return ["No study plan blocks stored yet."]
+        out_sp: list[str] = []
+        for r in rows:
+            label = f"{r['course']} {r['title']}".strip() if r["course"] else str(r["title"])
+            out_sp.append(f"{label}: {str(r['start_at'])[:16]}–{str(r['end_at'])[:16]}")
+        return out_sp or ["No upcoming planned study blocks."]
+    if topic == "profile":
+        from secretary.store import repo
+
+        prof = repo.get_profile(conn)
+        safe_keys = ("name", "institution", "department", "programme", "major", "degree_level", "year", "role")
+        parts: list[str] = []
+        for k in safe_keys:
+            val = prof.get(k)
+            if val is not None and str(val).strip():
+                parts.append(f"{k}: {str(val).strip()[:80]}")
+        return parts or ["No basic profile details saved yet."]
+    if topic == "notes":
+        q = (course or "").strip()
+        try:
+            if q:
+                like = f"%{q}%"
+                rows = conn.execute(
+                    """SELECT path, heading, text FROM note_chunk
+                       WHERE heading LIKE ? OR text LIKE ? OR path LIKE ?
+                       ORDER BY id DESC LIMIT 5""",
+                    (like, like, like),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT path, heading, text FROM note_chunk ORDER BY id DESC LIMIT 5"
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return ["No indexed notes yet."]
+        out_n: list[str] = []
+        for r in rows:
+            head = str(r["heading"] or r["path"] or "Note").strip()[:60]
+            snip = " ".join(str(r["text"] or "").split())[:160]
+            out_n.append(f"{head}: {snip}")
+        return out_n or ["No matching notes found."]
     return []

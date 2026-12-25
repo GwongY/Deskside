@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS friend (
 
 CREATE TABLE IF NOT EXISTS friend_rule (
   friend_id  INTEGER NOT NULL REFERENCES friend(id) ON DELETE CASCADE,
-  topic      TEXT NOT NULL CHECK (topic IN ('free_times','relay','plans','competitions','interests','course_deadlines','other')),
+  topic      TEXT NOT NULL CHECK (topic IN ('free_times','relay','plans','competitions','interests','course_deadlines','courses','grades','study_plan','profile','notes','other')),
   decision   TEXT NOT NULL CHECK (decision IN ('share','ask','never')),
   updated_at TEXT NOT NULL,
   PRIMARY KEY (friend_id, topic)

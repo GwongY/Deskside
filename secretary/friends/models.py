@@ -24,6 +24,11 @@ TopicKey = Literal[
     "competitions",
     "interests",
     "course_deadlines",
+    "courses",
+    "grades",
+    "study_plan",
+    "profile",
+    "notes",
     "other",
 ]
 AskKind = Literal["question", "answer", "proposal", "smalltalk"]

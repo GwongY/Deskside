@@ -32,7 +32,7 @@ from secretary.chat.intents import (
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
     MarkDoneIntent, MarkInterestedIntent, OpenSitesIntent, PauseAgentIntent, PlanStudyIntent,
     ReadDeadlinesIntent, ReplayRecipeIntent, ResolveConflictIntent, RunPortalGoalIntent, SaveContactIntent,
-    SavePersonalDetailIntent, SearchMemoryIntent, SendEmailIntent, SetDiscordDetailIntent, SetEffortIntent,
+    SavePersonalDetailIntent, SearchMemoryIntent, SendEmailIntent, SetDiscordDetailIntent, SetEffortIntent, SetFriendRuleIntent,
     SettingsGuideIntent, ShowAuditIntent, ShowBrowserStepIntent, ShowDigestIntent, ShowGradesIntent,
     ShowLessonsIntent, ShowLogsIntent, ShowOpportunityIntent, ShowProfileIntent, ShowRecipeIntent,
     ShowSettingsIntent, ShowSkippedIntent, ShowTimelineIntent, SignInHandbackIntent, SnoozeItemIntent,
@@ -925,6 +925,19 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             if isinstance(intent_obj, UnsubscribeIntent):
                 return self._run_unsubscribe_intent(conn, intent_obj, now)
 
+            if isinstance(intent_obj, SetFriendRuleIntent):
+                from secretary.friends.phrases import FriendPhrase
+
+                return self._handle_friend_phrase(
+                    FriendPhrase(
+                        kind="set_rule",
+                        friend_name=intent_obj.friend_name,
+                        topic=intent_obj.topic or "",
+                        decision=intent_obj.decision or "",
+                        sharing_note=intent_obj.sharing_note or "",
+                    ),
+                    self._last_user_text,
+                )
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
                 text = capabilities_text(intent_obj.reply_language)
                 # the reply bubble already holds the whole list: the card only says so, so it is not shown twice
@@ -1198,34 +1211,56 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 from secretary.friends import rules as frules
 
                 fid = int(arguments.get("friend_id", 0))
-                topic = str(arguments.get("topic") or "")
-                decision = str(arguments.get("decision") or "")
+                topic = str(arguments.get("topic") or "").strip()
+                decision = str(arguments.get("decision") or "").strip()
+                sharing_note = arguments.get("sharing_note")
+                has_note = sharing_note is not None and str(sharing_note).strip() != ""
                 now = self._now()
                 tr = undo.begin(conn, "friend_rule_change", {"friend_id": fid, "topic": topic})
-                ok, msg = frules.set_rule(conn, fid, topic, decision, now=now)
-                if ok:
+                ok = True
+                msgs: list[str] = []
+                if topic and decision:
+                    ok_r, msg_r = frules.set_rule(conn, fid, topic, decision, now=now)
+                    ok = ok and ok_r
+                    msgs.append(msg_r)
+                if has_note:
+                    ok_n, msg_n = frules.set_sharing_note(conn, fid, str(sharing_note), now=now)
+                    ok = ok and ok_n
+                    msgs.append(msg_n)
+                if ok and msgs:
                     conn.commit()
-                    repo.audit(conn, "owner", "friend_rule_changed",
-                               {"friend_id": fid, "topic": topic, "decision": decision}, now=now)
+                    repo.audit(
+                        conn,
+                        "owner",
+                        "friend_rule_changed",
+                        {"friend_id": fid, "topic": topic, "decision": decision, "has_note": has_note},
+                        now=now,
+                    )
                     undo.finish(tr, conn, now=now)
-                return {"ok": ok, "message": msg}
+                return {"ok": ok and bool(msgs), "message": " ".join(msgs) if msgs else "Nothing changed."}
             finally:
                 conn.close()
         if action_type == "friend_send_draft":
             conn = connect(self.db_path)
             vault = self.open_vault()
             try:
-                from secretary.friends import send as fsend
+                from secretary.friends import send as fsend, service as fservice
                 from secretary.friends import store as fstore
 
                 fid = int(arguments.get("friend_id", 0))
                 held_id = str(target).split(":", 1)[1] if ":" in str(target) else str(target)
                 text = str(arguments.get("text") or "").strip()
                 author = "ai" if str(arguments.get("author") or "").lower() == "ai" else "human"
-                ok, mid, st = fsend.send_message(
-                    conn, db_key=str(self.db_path), friend_id=fid, author=author, text=text,
-                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(), vault=vault,
-                )
+                if author == "ai" and re.search(r"\bmeet\b", text, re.I):
+                    ok, mid, st = fservice.propose_meeting(
+                        conn, db_key=str(self.db_path), friend_id=fid, question=text,
+                        now=self._now(), tz=self.settings.tz, vault=vault,
+                    )
+                else:
+                    ok, mid, st = fsend.send_message(
+                        conn, db_key=str(self.db_path), friend_id=fid, author=author, text=text,
+                        facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(), vault=vault,
+                    )
                 if ok:
                     fstore.update_message_status(conn, held_id, status="approved")
                 return {"ok": ok, "message_id": mid, "status": st}

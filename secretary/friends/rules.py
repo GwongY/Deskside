@@ -19,6 +19,11 @@ TOPICS: tuple[TopicKey, ...] = (
     "competitions",
     "interests",
     "course_deadlines",
+    "courses",
+    "grades",
+    "study_plan",
+    "profile",
+    "notes",
     "other",
 )
 
@@ -29,11 +34,18 @@ DEFAULT_RULES: dict[TopicKey, RuleDecision] = {
     "competitions": "ask",
     "interests": "ask",
     "course_deadlines": "ask",
+    "courses": "never",
+    "grades": "never",
+    "study_plan": "never",
+    "profile": "never",
+    "notes": "never",
     "other": "ask",
 }
 
 FIXED_TOPICS: frozenset[str] = frozenset({"other"})
 DECISIONS: tuple[RuleDecision, ...] = ("share", "ask", "never")
+SHARING_NOTE_MAX_CHARS = 400
+_NOTE_KEY_PREFIX = "friend_sharing_note."
 
 TOPIC_LABELS: dict[str, str] = {
     "free_times": "Free times (09:00-21:00 ranges only)",
@@ -42,6 +54,11 @@ TOPIC_LABELS: dict[str, str] = {
     "competitions": "Competitions (name & status)",
     "interests": "Interests (keep list)",
     "course_deadlines": "Course deadlines",
+    "courses": "Courses I am taking",
+    "grades": "Grades (opt-in)",
+    "study_plan": "Study plan blocks (opt-in)",
+    "profile": "Basic profile (major, year, school — no IDs)",
+    "notes": "Study notes snippets (opt-in)",
     "other": "Other questions (always ask me)",
 }
 
@@ -65,6 +82,43 @@ def get_rules(conn: sqlite3.Connection, friend_id: int) -> dict[str, str]:
             out[t] = str(r["decision"])
     out["other"] = "ask"
     return out
+
+
+def _clean_note(note: str) -> str:
+    cleaned = "".join(ch if ch == "\n" or (ord(ch) >= 32 and ord(ch) != 127) else " " for ch in (note or ""))
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:SHARING_NOTE_MAX_CHARS]
+
+
+def get_sharing_note(conn: sqlite3.Connection, friend_id: int) -> str:
+    row = conn.execute(
+        "SELECT value FROM setting WHERE key = ?",
+        (f"{_NOTE_KEY_PREFIX}{int(friend_id)}",),
+    ).fetchone()
+    return _clean_note(str(row["value"])) if row and row["value"] is not None else ""
+
+
+def set_sharing_note(
+    conn: sqlite3.Connection,
+    friend_id: int,
+    note: str,
+    *,
+    now: datetime,
+) -> tuple[bool, str]:
+    del now
+    key = f"{_NOTE_KEY_PREFIX}{int(friend_id)}"
+    cleaned = _clean_note(note)
+    if not cleaned:
+        conn.execute("DELETE FROM setting WHERE key = ?", (key,))
+        conn.commit()
+        return True, "Cleared custom sharing note."
+    conn.execute(
+        "INSERT INTO setting(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, cleaned),
+    )
+    conn.commit()
+    return True, "Saved custom sharing note."
 
 
 def set_rule(
@@ -137,3 +191,40 @@ def intersect_group_rules(conn: sqlite3.Connection, friend_ids: list[int]) -> di
         out[t] = strictest
     out["other"] = "ask"
     return out
+
+
+def _clean_note(note: str) -> str:
+    cleaned = "".join(ch if ch == "\n" or (ord(ch) >= 32 and ord(ch) != 127) else " " for ch in (note or ""))
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:SHARING_NOTE_MAX_CHARS]
+
+
+def get_sharing_note(conn: sqlite3.Connection, friend_id: int) -> str:
+    row = conn.execute(
+        "SELECT value FROM setting WHERE key = ?",
+        (f"{_NOTE_KEY_PREFIX}{int(friend_id)}",),
+    ).fetchone()
+    return _clean_note(str(row["value"])) if row and row["value"] is not None else ""
+
+
+def set_sharing_note(
+    conn: sqlite3.Connection,
+    friend_id: int,
+    note: str,
+    *,
+    now: datetime,
+) -> tuple[bool, str]:
+    del now
+    key = f"{_NOTE_KEY_PREFIX}{int(friend_id)}"
+    cleaned = _clean_note(note)
+    if not cleaned:
+        conn.execute("DELETE FROM setting WHERE key = ?", (key,))
+        conn.commit()
+        return True, "Cleared custom sharing note."
+    conn.execute(
+        "INSERT INTO setting(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, cleaned),
+    )
+    conn.commit()
+    return True, "Saved custom sharing note."

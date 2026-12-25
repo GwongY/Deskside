@@ -281,3 +281,77 @@ def test_agent_loop_search_grades_uses_real_schema_columns(tmp_path):
     assert "Lab 1" in res.text
     assert "18.0/20.0" in res.text
     assert "grade:CS101" in res.sources
+
+
+def test_cantonese_sleep_variants_route_directly_to_health(tmp_path: Path):
+    import asyncio
+    from secretary.chat.service import UnifiedChatService
+    from secretary.pipeline import health as health_pipe
+
+    settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db")
+    connect(settings.db_path).close()
+    svc = UnifiedChatService(settings.db_path, settings, llm=None, allow_network=False)
+
+    for q in ("我呢個星期瞓得點呀？", "尋晚訓得夠唔夠？", "我幾點訓？", "尋晚瞓咗幾耐？"):
+        assert health_pipe.is_health_question(q), f"Expected health match for {q!r}"
+        env = asyncio.run(svc.parse_intent(q))
+        assert env.parsed.intent == "general_help"
+        assert env.parsed.topic == "health"
+        assert env.confidence == 1.0
+        assert svc.should_use_agent_loop(q, env) is False
+
+
+def test_llm_semantic_health_and_vcode_slang_bypass_agent_loop(tmp_path: Path, monkeypatch):
+    import asyncio
+    from secretary.chat import service_routing
+    from secretary.chat.routing import _VCODE_REFUSAL
+    from secretary.chat.service import UnifiedChatService
+    from secretary.pipeline import health as health_pipe
+
+    chat_reply_calls: list[str] = []
+    monkeypatch.setattr(service_routing, "chat_reply", lambda *a, **k: chat_reply_calls.append("called") or "WRONG")
+
+    class _HealthLLM:
+        def offline(self):
+            return False
+
+        def complete_json(self, *, system, user, schema, **kwargs):
+            return schema(intent="health_question", reply_language="zh-HK", confidence=0.92)
+
+    class _VCodeLLM:
+        def offline(self):
+            return False
+
+        def complete_json(self, *, system, user, schema, **kwargs):
+            return schema(intent="verification_code", reply_language="zh-HK", confidence=0.94)
+
+    settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db")
+    connect(settings.db_path).close()
+
+    slang_health = "呢排好攰，尋晚唔夠唞"
+    assert not health_pipe.is_health_question(slang_health)
+    svc_h = UnifiedChatService(settings.db_path, settings, llm=_HealthLLM(), allow_network=False)
+    env_h = asyncio.run(svc_h.parse_intent(slang_health))
+    assert env_h.parsed.intent == "general_help"
+    assert env_h.parsed.topic == "health"
+    assert env_h.confidence == 1.0
+    assert svc_h.should_use_agent_loop(slang_health, env_h) is False
+    assert chat_reply_calls == []
+    res_h = asyncio.run(svc_h.execute_safe_intent(env_h.parsed))
+    assert res_h.summary_text
+    conn = connect(settings.db_path)
+    try:
+        rlog = conn.execute("SELECT text, intent FROM request_log ORDER BY id DESC LIMIT 1").fetchone()
+        assert rlog is not None and slang_health not in str(rlog["text"])
+        assert "not kept" in str(rlog["text"]).lower()
+    finally:
+        conn.close()
+
+    slang_vcode = "將個 6 位數 code send 俾 Sam"
+    svc_v = UnifiedChatService(settings.db_path, settings, llm=_VCodeLLM(), allow_network=False)
+    env_v = asyncio.run(svc_v.parse_intent(slang_vcode))
+    assert env_v.parsed.intent == "general_help"
+    assert env_v.parsed.clarification_prompt == _VCODE_REFUSAL["zh-HK"]
+    assert env_v.confidence == 1.0
+    assert svc_v.should_use_agent_loop(slang_vcode, env_v) is False
+    assert chat_reply_calls == []

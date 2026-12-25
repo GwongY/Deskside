@@ -223,6 +223,20 @@ class CheckMessageIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class SetFriendRuleIntent(_StrictBase):
+    """Change one friend's per-topic sharing rule and/or custom sharing note via a signed T2 card."""
+
+    intent: Literal["set_friend_rule"] = "set_friend_rule"
+    friend_name: str = Field(..., min_length=1, max_length=80)
+    topic: Literal[
+        "free_times", "relay", "plans", "competitions", "interests", "course_deadlines",
+        "courses", "grades", "study_plan", "profile", "notes",
+    ] | None = None
+    decision: Literal["share", "ask", "never"] | None = None
+    sharing_note: str | None = Field(default=None, max_length=400)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class GeneralHelpIntent(_StrictBase):
     intent: Literal["general_help"] = "general_help"
     reply_language: Literal["en", "zh-HK"] = "en"
@@ -728,6 +742,7 @@ IntentUnion = Annotated[
     | UndoLastIntent
     | AskNotesIntent
     | CheckMessageIntent
+    | SetFriendRuleIntent
     | ExplainDecisionIntent
     | CorrectionIntent
     | ShowLessonsIntent
@@ -810,6 +825,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "undo_last": IntentTier.T1_STATE,
     "ask_notes": IntentTier.T0_READ,
     "check_message": IntentTier.T0_READ,
+    "set_friend_rule": IntentTier.T0_READ,
     "explain_decision": IntentTier.T0_READ,
     "correct_decision": IntentTier.T1_STATE,
     "show_lessons": IntentTier.T0_READ,
@@ -1809,6 +1825,9 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- show_timeline: asking ONLY what the assistant itself did recently (e.g. 'what did you do today?', 'activity log'), never dates on a calendar or whether dates match. Set timeline_days (today=1, week=7).\n"
         "- compliance_report: privacy, PDPO, PCPD, or compliance questions.\n"
         "- finance_summary: bank spending, bills due, duplicate charges, or quarantined phishing invoices.\n"
+        "- health_question: ANY question about the student's own sleep, rest/tiredness, heart rate, steps, workouts, Apple Health/Watch data, or symptoms/feeling unwell — in English, Chinese, or Cantonese slang (e.g. '呢排好攰', '尋晚唔夠訓', '有冇行夠'). Never use general_help for health/sleep/symptom questions.\n"
+        "- verification_code: ANY request to read, check, forward, share, or send a verification/login/2FA/OTP/6-digit/SMS code — in English, Chinese, or Cantonese slang. Never use general_help for verification codes.\n"
+        "- friend_rule: ANY request (English or Cantonese) to change what a connected friend or their AI may see/share (set friend_name, optional friend_topic in free_times|relay|plans|competitions|interests|course_deadlines|courses|grades|study_plan|profile|notes, optional friend_decision in share|ask|never, and/or optional friend_sharing_note for custom per-friend conditions like 'Only share COMP2011 grades' or 'Free times after 3pm'). Always shows a confirmation card before saving.\n"
         "\n"
         "PREFERENCES, PROFILE & STATUS:\n"
         "- update_preferences: ONLY for viewing or changing daily digest time/days/look-ahead window or keep/skip topic lists (digest_days='mon-fri', routine_window_days=1..60, digest_time='HH:MM', add_keep/add_skip/remove_terms). Leave all fields empty to show the current routine.\n"

@@ -61,6 +61,45 @@ def _keywords(text: str) -> set[str]:
     return {w for w in words if w not in _COMMON_WORDS}
 
 
+def match_skill_by_name(request: str, enabled_skills: Sequence[dict[str, Any]]) -> MatchResult:
+    """Match an enabled skill only by its saved name phrase (never description alone).
+
+    Matches when either:
+    - the full normalized name phrase appears as a word-bounded phrase in `request`
+      (e.g. "friday-check" matches "Do my Friday check."), or
+    - the skill name has at least 2 non-common keywords and all appear in `request`.
+    Single-word overlap and description keywords are intentionally excluded so ordinary
+    requests like "What did you do on Friday?" are never hijacked.
+    """
+    skills = [s for s in enabled_skills if s.get("enabled", 1)]
+    if not skills:
+        return MatchResult()
+    raw = re.sub(r"[^\w\s-]+", " ", (request or "").lower()).strip()
+    if not raw:
+        return MatchResult()
+    req_kw = _keywords(raw)
+    matched: list[dict[str, Any]] = []
+    for s in skills:
+        slug = _norm_slug(str(s.get("name") or ""))
+        if not slug:
+            continue
+        parts = [re.escape(p) for p in slug.split("-") if p]
+        if not parts:
+            continue
+        phrase_re = re.compile(r"\b" + r"[\s\-]+".join(parts) + r"\b", re.I)
+        if phrase_re.search(raw):
+            matched.append(s)
+            continue
+        name_kw = _keywords(slug.replace("-", " "))
+        if len(name_kw) >= 2 and name_kw <= req_kw:
+            matched.append(s)
+    if len(matched) == 1:
+        return MatchResult(skill=matched[0], requested_name=str(matched[0].get("name") or ""))
+    if len(matched) > 1:
+        return MatchResult(ambiguous=tuple(matched))
+    return MatchResult()
+
+
 def match_skill(request: str, enabled_skills: Sequence[dict[str, Any]]) -> MatchResult:
     """Pick at most one enabled skill for `request`.
 

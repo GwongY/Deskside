@@ -832,94 +832,66 @@ class AgentLoopMixin:
             fid = int(fr["id"])
             fname = str(fr["name"])
             if phrase.kind == "set_rule":
+                note_val = str(getattr(phrase, "sharing_note", "") or "").strip()[:400]
+                parts: list[str] = []
+                if phrase.topic and phrase.decision:
+                    parts.append(f"set {phrase.topic} to {phrase.decision}")
+                if note_val:
+                    parts.append(f"custom note: \"{note_val}\"")
+                summary_part = "; ".join(parts) or "update sharing rule"
                 return IntentExecutionResult(
                     summary_text=f"Review the sharing rule change for {fname} below (stays on this PC).",
                     card_tool_name="render_plan_progress",
                     card_payload={"status": "waiting_approval", "steps": [], "sources": []},
                     offer={
                         "action_type": "friend_set_rule",
-                        "target": f"{fid}:{phrase.topic}",
+                        "target": f"{fid}:{phrase.topic or 'note'}",
                         "arguments": {
                             "friend_id": fid,
                             "friend_name": fname,
                             "topic": phrase.topic,
                             "decision": phrase.decision,
+                            **({"sharing_note": note_val} if note_val else {}),
                         },
-                        "diff_summary": f"Set {phrase.topic} to {phrase.decision} for {fname}. Stays on this PC.",
-                        "question": f"Change sharing rule for {fname}: set {phrase.topic} to {phrase.decision}?",
+                        "diff_summary": f"For {fname}: {summary_part}. Stays on this PC.",
+                        "question": f"Update sharing rule for {fname} ({summary_part})?",
                         "approve_label": "Save rule",
                         "cancel_label": "Cancel",
                     },
                 )
-            if getattr(phrase, "preview", False) and phrase.kind in ("relay", "ask_ai"):
-                import uuid
+            # Always require a signed T2 confirmation card before sending any message to a friend from chat.
+            import uuid
 
-                clean_msg = (phrase.text or "").strip()
-                author = "human" if phrase.kind == "relay" else "ai"
-                held_id = str(uuid.uuid4())
-                fstore.insert_message(
-                    conn, msg_id=held_id, friend_id=fid, direction="held", author=author,
-                    text=clean_msg, status="held", now=self._now(),
-                )
-                self._note_session_waiting(f"Approve or cancel message to {fname}: {clean_msg[:120]}")
-                target_label = fname if phrase.kind == "relay" else f"{fname}'s AI"
-                return IntentExecutionResult(
-                    summary_text=(
-                        f"Preview for {target_label} (nothing sent yet):\n{clean_msg}\n\n"
-                        "Review the card below and click Send to send it."
-                    ),
-                    card_tool_name="render_plan_progress",
-                    card_payload={"status": "waiting_approval", "steps": [], "sources": []},
-                    offer={
-                        "action_type": "friend_send_draft",
-                        "target": f"{fid}:{held_id}",
-                        "arguments": {
-                            "friend_id": fid,
-                            "friend_name": fname,
-                            "text": clean_msg,
-                            "author": author,
-                        },
-                        "diff_summary": f"Send to {target_label}: {clean_msg}",
-                        "question": f"Send this message to {target_label}?",
-                        "approve_label": "Send",
-                        "cancel_label": "Cancel",
-                    },
-                )
-            if phrase.kind == "relay":
-                vault = self.open_vault()
-                try:
-                    ok, _mid, st = fsend.send_message(
-                        conn, db_key=str(self.db_path), friend_id=fid, author="human",
-                        text=phrase.text, now=self._now(), vault=vault,
-                    )
-                finally:
-                    if vault is not None:
-                        vault.close()
-                return IntentExecutionResult(
-                    summary_text=f"Passed on to {fname} ({st})." if ok else f"Could not send to {fname}: {st}",
-                    card_tool_name="render_plan_progress",
-                    card_payload={"status": "done", "steps": [], "sources": []},
-                )
-            # ask_ai
-            vault = self.open_vault()
-            try:
-                if re.search(r"\bmeet\b", phrase.text or "", re.I):
-                    ok, _mid, st = fservice.propose_meeting(
-                        conn, db_key=str(self.db_path), friend_id=fid, question=phrase.text,
-                        now=self._now(), tz=self.settings.tz, vault=vault,
-                    )
-                else:
-                    ok, _mid, st = fsend.send_message(
-                        conn, db_key=str(self.db_path), friend_id=fid, author="ai",
-                        text=phrase.text, facts=[], shared_chat_texts=[phrase.text], now=self._now(), vault=vault,
-                    )
-            finally:
-                if vault is not None:
-                    vault.close()
+            clean_msg = (phrase.text or "").strip()
+            author = "human" if phrase.kind == "relay" else "ai"
+            held_id = str(uuid.uuid4())
+            fstore.insert_message(
+                conn, msg_id=held_id, friend_id=fid, direction="held", author=author,
+                text=clean_msg, status="held", now=self._now(),
+            )
+            self._note_session_waiting(f"Approve or cancel message to {fname}: {clean_msg[:120]}")
+            target_label = fname if phrase.kind == "relay" else f"{fname}'s AI"
             return IntentExecutionResult(
-                summary_text=f"Sent to {fname}'s AI ({st})." if ok else f"Could not send to {fname}'s AI: {st}",
+                summary_text=(
+                    f"Preview for {target_label} (nothing sent yet):\n{clean_msg}\n\n"
+                    "Review the card below and click Send to send it."
+                ),
                 card_tool_name="render_plan_progress",
-                card_payload={"status": "done", "steps": [], "sources": []},
+                card_payload={"status": "waiting_approval", "steps": [], "sources": []},
+                offer={
+                    "action_type": "friend_send_draft",
+                    "target": f"{fid}:{held_id}",
+                    "arguments": {
+                        "friend_id": fid,
+                        "friend_name": fname,
+                        "text": clean_msg,
+                        "author": author,
+                    },
+                    "diff_summary": f"Send to {target_label}: {clean_msg}",
+                    "question": f"Send this message to {target_label}?",
+                    "approve_label": "Send",
+                    "cancel_label": "Cancel",
+                },
             )
         finally:
             conn.close()

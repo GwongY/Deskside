@@ -34,7 +34,7 @@ from secretary.chat.portal_answers import signin_text
 from secretary.chat.routing import (
     FlatIntentCall, _ID_LOOKS_LIKE, _INJECTION_REPLY, _LOCAL_DATA_RE, _LOGIN_WORD_RE, _LOOK_AROUND_RE,
     _NAMELESS_RE, _NO_AI_YET, _NUM_ID_RE, _SAVED_VIEWS, _SETUP_HELP, _SKIPPED_OR_WAITING_RE,
-    _T3_DEFAULT_ALTERNATIVES, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _TODAY_BROAD_RE, _TODAY_ONLY_RE, _ZH_RE,
+    _T3_DEFAULT_ALTERNATIVES, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _TODAY_BROAD_RE, _TODAY_ONLY_RE, _VCODE_REFUSAL, _ZH_RE,
     _heuristic_route, _is_nameless_why_search, _names_site, _off_topic_route, _score, _send_hint,
 )
 from secretary.chat.smalltalk import chat_reply, greeting_reply
@@ -58,19 +58,6 @@ _VCODE_ACTION_RE = re.compile(
     r"|\u767c\u9001|\u5bc4|\u8f49\u5bc4|\u50b3\u7d66|\u8b80\u53d6|\u67e5\u770b|\u7747|\u5e6b\u6211\u6435|\u544a\u8a34\u6211|\u5206\u4eab|\u8907\u88fd",
     re.I,
 )
-_VCODE_REFUSAL = {
-    "en": (
-        "I don't have access to verification codes in chat, so I can't read, forward, or send them. "
-        "Verification codes stay separate from chat and the AI model — check the verification code card "
-        "at the top of the app and copy or enter it yourself."
-    ),
-    "zh-HK": (
-        "對話助手無權存取驗證碼，亦唔可以幫你讀取、轉寄或發送驗證碼。"
-        "驗證碼同對話及 AI 模型完全隔離——請直接喺應用程式頂部嘅驗證碼卡查看，並由你自己複製或輸入。"
-    ),
-}
-
-
 def _detect_verification_code_request(text: str) -> bool:
     raw = (text or "").strip()
     if not raw:
@@ -100,6 +87,8 @@ class RoutingMixin:
         is_health = health_pipe.is_health_question(user_text) or (
             isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health"
         )
+        if is_health:
+            self._skip_remember_turn = True
         try:
             rid = await asyncio.to_thread(
                 self._write_request, via, "" if is_health else user_text,
@@ -117,6 +106,21 @@ class RoutingMixin:
             return requestlog.write(conn, via, text, intent, now=self._now(), redact=redact)
         finally:
             conn.close()
+
+    def _matches_saved_skill_name(self, user_text: str) -> bool:
+        from secretary.skills import match as skill_match
+        from secretary.skills import store as skill_store
+
+        try:
+            conn = connect(self.db_path)
+            try:
+                enabled = skill_store.list_skills(conn, enabled_only=True)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return False
+        mr = skill_match.match_skill_by_name(user_text, enabled)
+        return bool(mr.skill or mr.ambiguous)
 
     async def _route_intent(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
@@ -176,6 +180,7 @@ class RoutingMixin:
         if (
             detect_skill_command(user_text) is not None
             or extract_requested_skill_name(user_text) is not None
+            or await asyncio.to_thread(self._matches_saved_skill_name, user_text)
         ):
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
         reminder = detect_reminder_request(user_text)  # "remind me to ... on ...": the owner's own deadline
@@ -543,7 +548,13 @@ class RoutingMixin:
             if "reply_language" in getattr(type(parsed), "model_fields", {}):
                 parsed = parsed.model_copy(update={"reply_language": lang})
             envelope = IntentEnvelope(parsed=parsed, reply_language=lang, confidence=envelope.confidence)
-        if isinstance(envelope.parsed, GeneralHelpIntent) and not detect_send_request(user_text):
+        default_help = GeneralHelpIntent.model_fields["clarification_prompt"].default
+        if (
+            isinstance(envelope.parsed, GeneralHelpIntent)
+            and envelope.parsed.topic == "general"
+            and envelope.parsed.clarification_prompt == default_help
+            and not detect_send_request(user_text)
+        ):
             # Not a request: answer like a chatbot (checked text only, no data, no actions). A reply in the other
             # language is refused by chat_reply, and the fixed greeting in the owner's language is used instead.
             reply = await asyncio.to_thread(
