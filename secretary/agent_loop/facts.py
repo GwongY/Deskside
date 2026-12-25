@@ -50,6 +50,18 @@ def never_seen(answer: str, seen: str, today: date | None = None) -> list[str]:
     return list(dict.fromkeys(out + [f"#{n}" for n in _ITEM_RE.findall(answer or "") if n not in ids]))
 
 
+_TO_RE = re.compile(r"^(?:\s+20\d\d)?\s*(?:to|until|till|through|and\s+ends?(?:\s+on)?|-|\u2013|\u2014|\u81f3|\u5230)\s*$", re.I)
+
+
+def period(text: str) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The first "from 31 December 2026 to 4 January 2027" in the text, as two (day, month) pairs."""
+    days = list(_days(text))
+    for (d1, m1, a), (d2, m2, b) in zip(days, days[1:]):
+        if (d1, m1) != (d2, m2) and (a is b or _TO_RE.match(text[a.end():b.start()])):
+            return (d1, m1), (d2, m2)
+    return None
+
+
 def wrong_today(answer: str, today: date) -> list[date]:
     """The days the reply calls today although they are not."""
     out: list[date] = []

@@ -102,7 +102,10 @@ filling already does.
   untrue sentence out. When something stays unproved the owner reads one short sentence; the details stay in the step list.
 - **"Do they agree?" is answered by code when the model names nothing.** Repeated saved items are compared by date, each with its
   number, title and date (`repeats.py`). Asked about repeats, code compares all saved items of the next two weeks, not only
-  those the task searched for, and that comparison comes first.
+  those the task searched for, and that comparison comes first. A repeat has nearly the same title, or a fitting title and a notice
+  that gives the same period ("from 31 December to 4 January"). When only the two ends of that period differ, code says so.
+- **A promise needs its content.** "Here is why each item matters" with no reason after it is sent back, like "listed below" with no
+  list; if it stays, code adds what the steps showed.
 - **Dates and item numbers must have been seen.** One that no step showed is sent back. "Today" next to another day is sent back too, and
   code adds the right day if it stays (`facts.py`). The list of upcoming items tells the model which day it is.
 - **No extra round late in a chat task.** After 60% of its time a reply is not sent back only because its evidence was judged

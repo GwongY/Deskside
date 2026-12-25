@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from secretary.agent_loop.facts import period
 from secretary.agent_loop.schemas import TaskLedger
 
 _ASKS_AGREE_RE = re.compile(
@@ -23,7 +24,9 @@ _SAVED_RE = re.compile(  # one line of the search tool
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _COMMON = frozenset(  # words that many unrelated notices share
     "a an and at by for from in of on or the to with your complete course day days deadline due event notice opportunity period "
-    "registration registrations register reminder sem semester session student students subject submission submit year".split())
+    "registration registrations register reminder sem semester session student students subject submission submit year "
+    "one two three".split())
+_SAYS_NOTHING = frozenset("a an and at by for from in of on or the to with your deadline due event notice reminder one two three".split())
 MAX_GROUPS = 6
 
 
@@ -35,6 +38,7 @@ class SavedLine:
     title: str
     day: str
     time: str
+    quote: str = ""  # the words of the notice the item was taken from
 
     @property
     def when(self) -> str:
@@ -68,9 +72,12 @@ def saved_lines(ledger: TaskLedger, also: str = "") -> list[SavedLine]:
     """Each dated saved item the searches of this task listed, once, in id order."""
     found: dict[int, SavedLine] = {}
     for text in [*(e.observation or "" for e in ledger.entries if e.tool == "search" and e.status == "ok"), also]:
-        for m in _SAVED_RE.finditer(text):
+        lines = list(_SAVED_RE.finditer(text))
+        for m, after in zip(lines, [*lines[1:], None]):
+            rest = text[m.end():after.start() if after else len(text)]
+            quote = rest.split('says: "', 1)[1].strip().rstrip('"') if 'says: "' in rest else ""
             found.setdefault(int(m["id"]), SavedLine(int(m["id"]), m["type"], (m["course"] or "").strip(),
-                                                     " ".join(m["title"].split()), m["day"], m["time"] or ""))
+                                                     " ".join(m["title"].split()), m["day"], m["time"] or "", quote))
     return [found[k] for k in sorted(found)]
 
 
@@ -83,36 +90,63 @@ def _numbered(words: list[str]) -> dict[str, str]:
     return {a: b for a, b in zip(words, words[1:]) if b.isdigit() and not a.isdigit() and len(b) < 4 and a not in _COMMON}
 
 
-def same_notice(a: SavedLine, b: SavedLine) -> bool:
-    """Two saved items about one thing: the same course (when both name one) and at least two telling words shared."""
+def _apart(a: SavedLine, b: SavedLine) -> bool:
+    """Certainly two things: another course, another number (Quiz 1, Quiz 2) or another month in the title."""
     if a.course and b.course and a.course.casefold() != b.course.casefold():
-        return False
+        return True
     wa, wb = _words(a.title), _words(b.title)
     na, nb = _numbered(wa), _numbered(wb)
     if any(na[k] != nb[k] for k in na.keys() & nb.keys()):
-        return False
+        return True
     ma, mb = ({w[:3] for w in ws if len(w) > 2 and w[:3] in _MONTHS and re.fullmatch(
         r"(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)|(?:january|february|march|april|june|july|august|september|"
         r"october|november|december)", w)} for ws in (wa, wb))
-    if ma and mb and ma != mb:
+    return bool(ma and mb and ma != mb)
+
+
+def same_notice(a: SavedLine, b: SavedLine) -> bool:
+    """Two saved items about one thing: nearly the same title, or titles that fit and notices that give the same period.
+    Sharing a course or a subject is not enough: choosing a subject and registering for it are two tasks."""
+    if _apart(a, b):
         return False
+    wa, wb = _words(a.title), _words(b.title)
     sa, sb = ({w for w in ws if w not in _COMMON and not w.isdigit() and len(w) > 1} for ws in (wa, wb))
-    if not sa or not sb:
-        return False
     shared = len(sa & sb)
-    return sa == sb or (shared >= 2 and shared / min(len(sa), len(sb)) >= 0.5)
+    if shared and (sa == sb or (shared >= 2 and shared / len(sa | sb) >= 0.65)):
+        return True
+    when = period(a.quote)
+    return when is not None and when == period(b.quote) and bool((set(wa) & set(wb)) - _SAYS_NOTHING) and bool(
+        shared or not sa or not sb)
 
 
 def repeat_groups(items: list[SavedLine]) -> list[list[SavedLine]]:
-    """Items that belong together, two or more in each group. An item joins a group only if it fits every member."""
+    """Items that belong together, two or more in each group: each is about the same thing as another one in it, and
+    none is certainly something else."""
     groups: list[list[SavedLine]] = []
     for it in items:
-        home = next((g for g in groups if all(same_notice(it, x) for x in g)), None)
-        if home is None:
+        near = [g for g in groups if any(same_notice(it, x) for x in g) and not any(_apart(it, x) for x in g)]
+        if not near:
             groups.append([it])
-        else:
-            home.append(it)
-    return [g for g in groups if len(g) > 1]
+            continue
+        near[0].append(it)
+        for g in near[1:]:  # the new item links two groups
+            if not any(_apart(x, y) for x in near[0] for y in g):
+                near[0].extend(g)
+                groups.remove(g)
+    return [sorted(g, key=lambda x: x.id) for g in groups if len(g) > 1]
+
+
+def _more(part: list[SavedLine]) -> str:
+    """For items whose dates differ: which of them do agree, and whether they are the two ends of one period."""
+    by_day: dict[str, list[str]] = {}
+    for x in part:
+        by_day.setdefault(x.when, []).append(f"#{x.id}")
+    said = [f"{', '.join(ids[:-1])} and {ids[-1]} agree on {day}." for day, ids in by_day.items() if len(ids) > 1]
+    days = {(int(x.day[8:]), int(x.day[5:7])) for x in part}
+    if len(days) == 2 and any(set(p) == days for x in part if (p := period(x.quote))):
+        first, last = sorted({x.day for x in part})
+        said.append(f"The notice gives a period: {first} is its first day and {last} its last.")
+    return " " + " ".join(said) if said else ""
 
 
 def _agree(a: SavedLine, b: SavedLine) -> bool:
@@ -147,6 +181,8 @@ def compare_repeats(ledger: TaskLedger, also: str = "") -> str:
             else:
                 verdict = f"Different dates, for different things ({' and '.join(kinds)})"
             out.append(f"- **{verdict}:** " + "; ".join(f"#{x.id} {x.title[:90]} ({x.type}, {x.when})" for x in part))
+            if verdict == "Dates differ" and (more := _more(part)):
+                out[-1] += "." + more
     more = len(groups) - MAX_GROUPS
     if more > 0:
         out.append(f"- and {more} more")

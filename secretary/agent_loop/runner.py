@@ -655,7 +655,7 @@ def _rewrite_missing_summary(answer: str, ledger: TaskLedger, owner_request: str
         answer = answer[:ends[-1]].rstrip() if ends else ""
     if not answer:
         return _found_for(owner_request, ledger) or "Nothing was changed."
-    if not (has_missing_summary_below(answer) or only_says_it_checked(answer, ledger)):
+    if not (has_missing_summary_below(answer, owner_request) or only_says_it_checked(answer, ledger)):
         return answer
     if asks_if_they_agree(owner_request) and (compared := compare_repeats(ledger)):
         return compared  # a verdict that names no item ("two agree, two do not") is not kept: nothing shows it
@@ -684,7 +684,7 @@ def _all_upcoming(ctx: ToolContext) -> str:
             conn.close()
     except Exception:  # noqa: BLE001 - then only what the task found is compared
         return ""
-    shown = (clean_observation(ln.split(" | from:")[0], source="tool:search") for ln in lines)
+    shown = (clean_observation(ln, source="tool:search") for ln in lines)
     return "\n".join(s.summary for s in shown if not s.injection_detected)
 
 

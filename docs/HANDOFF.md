@@ -13,8 +13,8 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-Everything in `README.md` is built and on `main`; the 24 Dec fixes below are on `claude/project-thread-s0rets`. The full
-offline suite passes (2625 passed, 2 skipped, 24 Dec). The only model: Nanbeige4.3-3B
+Everything in `README.md` is built and on `main`, including the 24 Dec fixes below. The full
+offline suite passes (2637 passed, 2 skipped, 25 Dec, with the uncommitted fixes below). The only model: Nanbeige4.3-3B
 Q4_K_M on llama.cpp b13435. Hardware: RTX 4070 Ti SUPER 16 GB.
 
 **25 Dec, fifth live ten-message retest on the real school sites: FAIL, 8 of 10 held or 7 of 10 with turn 7 counted strictly** (Bosco,
@@ -34,7 +34,15 @@ items 113 to 120 as expected, tabs 1 to 3 (the eStudent sign-in page stays open)
 Earlier runs, all 24 Dec: 4 of 10 (morning), 9 (afternoon), 9 (evening), 8 (night), 7 (late).
 
 Not proven live: the year on Canvas announcements (never opened). EasyPlanner's address was seen once (evening), the turn 5 look at
-Canvas once (afternoon). After the submission: the speed of turn 3, and answers that vary between runs of the small model.
+Canvas once (afternoon). Still open: the speed of turn 3, and answers that vary between runs of the small model.
+
+Fixed after this run (**uncommitted, checked offline only; the next live run is Bosco's**):
+- Turn 3: a reply that promises reasons and gives none goes back; if it stays, code adds what the steps showed. Time limit unchanged.
+- Turn 4: #44, #45, #48 and #49 are one registration, taken from notices that give the period 31 December to 4 January. #51 (choose the
+  subjects) is another task and is left out. The reply says which dates agree and that the two dates are the ends of the period.
+- #44 and its reminder #115 were saved as due on 31 December, the day registration opens. With Bosco's yes on 25 Dec both moved to
+  4 January 2027 (undo kept 7 days), so #44, #45, #48 and #49 now agree. The next run expects 115, 116, 119, 120 active, 115 on 4 January.
+- **Open:** the reader can take the first day of a period for the deadline, as it did for #44. Not changed.
 
 What failed in the late run of 24 Dec, and what was done:
 - Turn 1 called 29 December "today". The model was never told the date; the list of upcoming items says it now. A wrong "today" goes
@@ -48,7 +56,7 @@ What failed in the late run of 24 Dec, and what was done:
   nothing else, because a mail whose text changes is read again and its items are replaced. With Bosco's yes on 24 Dec, #84 and
   its reminder #117 moved from 2 to 23 January 2027, #85 and #118 from 3 to 24 January (undo kept 7 days). Bosco then said he
   did not join and will not, so #68, #69, #84, #85 and their reminders #113, #114, #117, #118 were hidden (status done, undo kept 7 days).
-  Read from the database on 25 Dec: all eight are done; 115, 116, 119, 120 are active. They are not missing.
+  Read from the database on 25 Dec: all eight are done; 115, 116, 119, 120 are active. None is missing.
   The link scout and the portal reader also put a space there; not changed.
 - **Open, next:** an invitation is saved as if the owner had joined. It should stay "optional, not joined", with only its
   sign-up deadline as a reminder, until he says he joined. The GUR mail also got a registration deadline (#68) that it does not contain.

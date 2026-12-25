@@ -246,10 +246,33 @@ def is_cut_off(answer: str) -> bool:
     return (ans.count("**") % 2 == 1 or ans.count("(") > ans.count(")")) and not ans.endswith((".", "!", "?", "\u3002", "(", ")"))
 
 
-def has_missing_summary_below(answer: str) -> bool:
-    """True when the reply promises findings ("listed below", or it ends with a heading or a colon) and none follow."""
+# "Here is why each item matters, grounded in the notices read." with nothing after it
+_PROMISE_RE = re.compile(r"\bhere(?:\s+(?:is|are)|['\u2019]s)\s+(?:why|how|what|the\s+(?:reasons?|evidence|details|list|summary|findings|"
+                         r"explanations?))\b(?P<rest>[^.!?:\n]*)[.!]?", re.I)
+_GIVES_REASON_RE = re.compile(r"\b(?:because|since|due\s+to|so\s+that|otherwise|says?|states?|must|required?)\b|\u56e0\u70ba|\u6240\u4ee5", re.I)
+_ASKS_WHY_RE = re.compile(r"\bwhy\b|\breasons?\b|\u9ede\u89e3|\u70ba\u4ec0\u9ebc|\u539f\u56e0", re.I)
+_NO_CHANGE_RE = re.compile(r"\b(?:nothing|no\s+\w+)\s+(?:was\s+|were\s+)?changed\b", re.I)
+
+
+def _has_content(text: str) -> bool:
+    return bool(_LIST_LINE_RE.search(text) or _SUBSTANTIVE_DETAIL_RE.search(text) or _GIVES_REASON_RE.search(text))
+
+
+def _promises_only(answer: str, owner_request: str) -> bool:
+    """A promise of reasons or findings with none after it, or a short reply to "why?" that gives no reason."""
+    m = _PROMISE_RE.search(answer)
+    if m and not _has_content(answer) and not re.search(r"\s[-\u2013\u2014]\s", m["rest"]) and len(answer[m.end():].split()) < 8:
+        return not _SAYS_NONE_RE.search(m["rest"] + answer[m.end():])
+    left = _NO_CHANGE_RE.sub(" ", answer)
+    return bool(_ASKS_WHY_RE.search(owner_request) and len(left.split()) < 25 and not _has_content(left)
+                and not _SAYS_NONE_RE.search(left) and re.search(r"\bexplain(?:ed|s)?\b|\breasons?\b|\bwhy\b", left, re.I))
+
+
+def has_missing_summary_below(answer: str, owner_request: str = "") -> bool:
+    """True when the reply promises findings or reasons ("listed below", "here is why", or it ends with a heading or a
+    colon) and none follow."""
     ans = (answer or "").strip()
-    if _OPEN_END_RE.search(ans):
+    if _OPEN_END_RE.search(ans) or _promises_only(ans, owner_request):
         return True
     m = _SUMMARY_BELOW_RE.search(ans)
     if not m:
@@ -490,12 +513,13 @@ def _unsupported_answer_claims(
                 ))
 
     # 4. Never claim findings are summarized/listed/shown below without actually including them in the reply.
-    if has_missing_summary_below(ans):
+    if has_missing_summary_below(ans, owner_request):
         extra.append(EvidenceCheck(
             requirement="Summary included in reply",
             step=None,
             verified=False,
-            reason="The reply claimed findings were summarized or shown below, but included no summary. Include the actual findings in the reply.",
+            reason="The reply claimed findings were summarized or shown below, or promised reasons, but included none. "
+                   "Write each finding with its date and the reason from the notice in the reply itself.",
         ))
     if is_cut_off(ans):
         extra.append(EvidenceCheck(
@@ -511,7 +535,7 @@ def _unsupported_answer_claims(
             verified=False,
             reason="The reply says something was added, saved or sent, but no step did that. Leave that sentence out.",
         ))
-    if not has_missing_summary_below(ans) and only_says_it_checked(ans, ledger, owner_request):
+    if not has_missing_summary_below(ans, owner_request) and only_says_it_checked(ans, ledger, owner_request):
         compared = compare_repeats(ledger)[:420] if asks_if_they_agree(owner_request) else ""
         extra.append(EvidenceCheck(
             requirement="Findings named in reply",

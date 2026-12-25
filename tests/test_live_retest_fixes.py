@@ -1366,3 +1366,79 @@ def test_24dec_late_the_model_is_told_which_day_it_is(tmp_path: Path):
     finally:
         conn.close()
     assert "(today is Thursday, 24 December 2026)" in run_search(SearchArgs(query="upcoming", scope="deadlines"), ctx).text
+
+
+# ---------------------------------------------------------------------------
+# 25 Dec retest fixes: reasons promised and not given (turn 3), and what counts as a repeat (turn 4)
+# ---------------------------------------------------------------------------
+
+_WHY = "For anything you find, show me why."
+_NO_REASONS = "Found and explained \u2014 nothing changed. Here is why each item matters, grounded in the notices and pages read."
+
+
+@pytest.mark.parametrize("reply", [
+    _NO_REASONS, "Here are the reasons for each item.", "I explained every item I found. Nothing was changed."])
+def test_25dec_promised_reasons_must_be_there(reply: str):
+    from secretary.agent_loop.assessor import has_missing_summary_below
+
+    assert has_missing_summary_below(reply, _WHY)
+
+
+@pytest.mark.parametrize("reply", [
+    "Here is why each item matters:\n- #44 LCR registration, 31 December: the notice says so.",
+    "Here is why it matters. The office removes your record because you did not register.",
+    "Here is what I found \u2014 the library is closed on Friday.",
+    "I found nothing to explain, so there are no reasons to give.",
+    "The library closes early on Friday."])
+def test_25dec_replies_with_content_are_kept(reply: str):
+    from secretary.agent_loop.assessor import has_missing_summary_below
+
+    assert not has_missing_summary_below(reply, _WHY)
+
+
+def test_25dec_promised_reasons_go_back_and_code_adds_what_was_found(tmp_path: Path, monkeypatch):
+    seen = '- #44 (deadline) LCR registration \u2014 2026-12-31 | from: Email | says: "Register by 31 December or lose your place"'
+    good = "#44 LCR registration, 31 December: you lose your place otherwise."
+    res = _run_late(tmp_path, monkeypatch, _WHY, [_NO_REASONS, good], observation=seen)
+    assert res.status == "done" and res.state.finish_retries == 1 and res.answer == good
+    res = _run_late(tmp_path / "again", monkeypatch, _WHY, [_NO_REASONS] * 3, observation=seen)
+    assert res.status == "not_checked" and "lose your place" in res.answer
+
+
+_PERIOD = "Online registration for Semester Two is from 31 December 2026 to 4 January 2027 on eStudent"
+_ELC = [(44, "[ELC2020] LCR English Elective Registration Deadline", "2026-12-31", _PERIOD),
+        (45, "[ELC2020] Complete LCR English Subject Registration", "2027-01-04", "Please complete your registration during this period."),
+        (48, "[ELC2020] Registration Period for Semester Two", "2027-01-04", _PERIOD),
+        (49, "LCR Elective Subject Registration Period", "2027-01-04",
+         "The \u201cSubject Registration Period\u201d will commence on 31 December 2026 and end on 4 January 2027."),
+        (51, "Select One English and One Chinese LCR Elective Subject", "2027-01-04", "Please take one English and one Chinese LCR elective.")]
+
+
+def _compared(rows) -> str:
+    from secretary.agent_loop.repeats import compare_repeats
+
+    return compare_repeats(_look_ledger(("search", "ok", " ".join(
+        f'- #{n} (deadline) {title} \u2014 {day} (no time given) | from: Email | says: "{quote}"' for n, title, day, quote in rows))))
+
+
+def test_25dec_one_registration_is_a_repeat_and_choosing_subjects_is_not():
+    text = _compared(_ELC)
+    assert "#51" not in text and text.count("**Dates differ:**") == 1 and "says:" not in text
+    assert "#45, #48 and #49 agree on 2027-01-04." in text
+    assert "2026-12-31 is its first day and 2027-01-04 its last" in text
+
+
+def test_25dec_the_same_course_or_period_alone_is_no_repeat():
+    assert "nothing to compare" in _compared([_ELC[0], _ELC[4]])
+    assert "nothing to compare" in _compared([
+        (1, "Fitness Course Registration", "2026-12-31", _PERIOD), (2, "Yoga Class Registration", "2027-01-04", _PERIOD)])
+    assert "nothing to compare" in _compared([
+        (1, "[COMP1011] Quiz 1", "2026-12-31", _PERIOD), (2, "[COMP1011] Quiz 2", "2027-01-04", _PERIOD)])
+
+
+def test_25dec_the_period_in_a_notice():
+    from secretary.agent_loop.facts import period
+
+    assert period(_PERIOD) == ((31, 12), (4, 1)) == period(_ELC[3][3])
+    assert period("Trip on 23 \u2013 24 January 2027") == ((23, 1), (24, 1))
+    assert period("Quiz on 5 December, report on 9 December") is None and period("Due 5 December") is None

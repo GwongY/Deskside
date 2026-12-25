@@ -212,7 +212,7 @@ def _why_saved(conn: sqlite3.Connection, item_id: int) -> str:
         return ""
     label = " ".join(repo.source_display_label(row["kind"], row["name"])[0].split())[:60]
     quote = " ".join(str(row["quote"] or "").split())
-    quote = quote if len(quote) <= 110 else quote[:109].rsplit(" ", 1)[0] + "\u2026"
+    quote = quote if len(quote) <= 130 else quote[:129].rsplit(" ", 1)[0] + "\u2026"
     said = "".join([f" | from: {label}" if not detect_injection(label) else "",
                     f' | says: "{quote}"' if quote and not detect_injection(quote) else ""])
     return said
