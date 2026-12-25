@@ -1,0 +1,230 @@
+/* ---------------------------------------------------------------- Health summary card & settings (encrypted vault only, textContent only) */
+function fmtHealthMinutes(min) {
+  var total = Math.round(Math.max(0, Number(min) || 0));
+  var h = Math.floor(total / 60), m = total % 60;
+  return h ? (h + ' h ' + m + ' min') : (m + ' min');
+}
+function fmtHealthValue(val, unit, approx) {
+  var n = Number(val) || 0;
+  if (unit === 'min') return fmtHealthMinutes(n);
+  if (unit === 'count') return (approx ? 'about ' : '') + Math.round(n).toLocaleString('en-GB') + ' steps';
+  if (unit === 'bpm') return Math.round(n) + ' bpm';
+  if (unit === 'sessions') return plural(Math.round(n), 'session', 'sessions');
+  return String(val);
+}
+
+function renderHealthSuggestion(sg) {
+  var box = $('health-suggestion');
+  if (!box) return;
+  if (!sg || !sg.show) { clear(box); box.hidden = true; return; }
+  clear(box);
+  box.hidden = false;
+  var head = el('div', 'srcline');
+  head.appendChild(el('span', 'tag quiet', 'Lighter day suggestion'));
+  box.appendChild(head);
+  box.appendChild(el('div', 'small', sg.message || 'Want a lighter study day today?'));
+  var row = el('div', 'pd-btns'), msg = el('span', 'muted small');
+  var yes = btn("Move today's study blocks", 'primary'), no = btn('Not today');
+  yes.onclick = function () {
+    yes.disabled = no.disabled = true;
+    sendJSON('POST', '/api/health/lighter-day/accept', {}).then(function (r) {
+      msg.textContent = (r && r.message) || 'Updated.';
+      if (r && r.httpOk) refreshDeadlineViews();
+      else yes.disabled = no.disabled = false;
+    }).catch(function () { yes.disabled = no.disabled = false; msg.textContent = 'Could not move blocks.'; });
+  };
+  no.onclick = function () {
+    yes.disabled = no.disabled = true;
+    sendJSON('POST', '/api/health/lighter-day/dismiss', {}).then(function () {
+      box.hidden = true; clear(box);
+    }).catch(function () { yes.disabled = no.disabled = false; });
+  };
+  row.appendChild(yes); row.appendChild(no); row.appendChild(msg);
+  box.appendChild(row);
+}
+
+function loadHealthCard(host) {
+  var s = sec(host, 'Health', 'Encrypted vault only', 'quiet'), body = el('div'); s.appendChild(body);
+  var statusLine = el('div', 'pl-msg'); statusLine.setAttribute('role', 'status'); statusLine.setAttribute('aria-live', 'polite');
+  var pollTimer = null;
+
+  function pollImport() {
+    getJSON('/api/health/import-status').then(function (st) {
+      if (!document.body.contains(body)) return;
+      renderProgress(st);
+      if (st.state === 'running') {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(pollImport, 1000);
+      } else {
+        refresh();
+      }
+    }).catch(function () {});
+  }
+
+  var progWrap = el('div'); progWrap.hidden = true;
+  var progMsg = el('div', 'muted small');
+  var cancelBtn = btn('Cancel');
+  cancelBtn.onclick = function () {
+    cancelBtn.disabled = true;
+    sendJSON('POST', '/api/health/import/cancel', {}).then(function () {
+      progMsg.textContent = 'Cancelling...';
+    }).catch(function () { cancelBtn.disabled = false; });
+  };
+  progWrap.appendChild(progMsg); progWrap.appendChild(cancelBtn);
+
+  function renderProgress(st) {
+    if (!st || st.state === 'idle') { progWrap.hidden = true; return; }
+    progWrap.hidden = false;
+    if (st.state === 'running') {
+      var pct = st.total_bytes > 0 ? Math.min(100, Math.round(st.progress_bytes * 100 / st.total_bytes)) : 0;
+      progMsg.textContent = 'Importing... ' + (st.total_bytes > 0 ? (pct + '%') : (Math.round(st.progress_bytes / 1048576) + ' MB read'));
+      cancelBtn.hidden = false; cancelBtn.disabled = false;
+    } else {
+      cancelBtn.hidden = true;
+      progMsg.textContent = st.message || '';
+    }
+  }
+
+  function render(d) {
+    clear(body);
+    if (!d.encrypted_ok) {
+      empty(body, d.encrypt_reason || 'Health data is not stored because the encryption add-on is missing.');
+      return;
+    }
+    var headTag = s.querySelector('.sec-head .tag');
+    if (headTag) headTag.textContent = d.export_date ? ('Up to ' + d.export_date) : 'No data yet';
+
+    if (!d.has_data) {
+      body.appendChild(el('div', 'muted small', 'Export your data from the iPhone Health app (Apple Watch feeds the same export):'));
+      var ol = el('ol', 'small');
+      (d.export_steps || []).forEach(function (step) { ol.appendChild(el('li', null, step)); });
+      body.appendChild(ol);
+    } else {
+      body.appendChild(el('div', 'muted small', 'Last 14 days, up to ' + d.export_date + '. ' + (d.disclaimer || '')));
+      if (d.in_bed_only_days > 0) {
+        body.appendChild(el('div', 'muted small', plural(d.in_bed_only_days, 'day', 'days') + " recorded only 'in bed' (shown separately from asleep stages)."));
+      }
+      var mRows = (d.measures || []).map(function (m) {
+        return {
+          label: m.label,
+          latest: fmtHealthValue(m.latest, m.unit, m.approximate) + ' (' + m.latest_day + ')',
+          avg: fmtHealthValue(m.avg_14d, m.unit, m.approximate),
+          usual: m.usual !== null && m.usual !== undefined ? fmtHealthValue(m.usual, m.unit, m.approximate) : m.usual_status
+        };
+      });
+      table([
+        ['Measure', 'label'],
+        ['Latest', 'latest'],
+        ['14-day avg', 'avg'],
+        ['Your usual (28 d before)', 'usual']
+      ], mRows, body);
+    }
+
+    var acts = el('div', 'pd-btns'); acts.style.marginTop = '10px';
+    var pick = document.createElement('input');
+    pick.type = 'file'; pick.accept = '.zip,.xml,application/zip,text/xml,application/xml'; pick.style.display = 'none';
+    var upBtn = btn('Upload export.zip / export.xml', 'primary');
+    upBtn.onclick = function () { pick.value = ''; pick.click(); };
+    pick.onchange = function () {
+      var f = pick.files && pick.files[0]; if (!f) return;
+      statusLine.textContent = 'Uploading ' + f.name + '...';
+      fetch('/api/health/upload', {
+        method: 'POST',
+        headers: {'X-Secretary-Request': '1', 'X-Filename': encodeURIComponent(f.name), 'Content-Type': 'application/octet-stream'},
+        body: f
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) { statusLine.textContent = j.detail || 'Could not start import.'; return; }
+          statusLine.textContent = '';
+          pollImport();
+        });
+      }).catch(function () { statusLine.textContent = 'Could not upload that file.'; });
+    };
+    acts.appendChild(upBtn); acts.appendChild(pick);
+
+    if (d.drop_dir_configured) {
+      var scanBtn = btn('Scan Health folder');
+      scanBtn.onclick = function () {
+        scanBtn.disabled = true;
+        sendJSON('POST', '/api/health/scan', {}).then(function (r) {
+          scanBtn.disabled = false;
+          if (r && r.started) pollImport();
+          else statusLine.textContent = (r && r.message) || 'Nothing imported.';
+        }).catch(function () { scanBtn.disabled = false; statusLine.textContent = 'Could not scan folder.'; });
+      };
+      acts.appendChild(scanBtn);
+    }
+
+    if (d.has_data) {
+      var delBtn = btn('Delete my health data');
+      delBtn.onclick = function () {
+        confirmBox(body, {
+          title: 'Delete my health data?',
+          lines: ['Removes all stored daily health summaries from the encrypted vault on this PC.', d.file_note || ''],
+          label: 'Delete',
+          onConfirm: function () {
+            return sendJSON('POST', '/api/health/delete', {confirm: true}).then(function (r) {
+              if (r.httpOk) { statusLine.textContent = r.message || 'Deleted.'; refresh(); }
+              return r;
+            });
+          }
+        });
+      };
+      acts.appendChild(delBtn);
+    }
+    body.appendChild(acts);
+    body.appendChild(progWrap);
+    body.appendChild(statusLine);
+    body.appendChild(el('div', 'muted small', d.file_note || ''));
+    renderProgress(d.import_status);
+    if (d.import_status && d.import_status.state === 'running') {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(pollImport, 1000);
+    }
+  }
+
+  function refresh() {
+    getJSON('/api/health').then(render).catch(function (e) { clear(body); loadError(body, e); });
+  }
+  refresh();
+}
+
+function loadHealthSettings(host) {
+  var s = sec(host, 'Health export'), body = el('div'); s.appendChild(body);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+
+  function draw(d) {
+    clear(body);
+    var line = el('div', 'crow');
+    line.appendChild(el('span', null, 'Suggest a lighter study day on Home after short sleep'));
+    var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = Boolean(d.lighter_day_enabled);
+    cb.setAttribute('aria-label', 'Suggest a lighter study day on Home after short sleep');
+    cb.onchange = function () {
+      sendJSON('POST', '/api/health/settings', {lighter_day: cb.checked}).then(function (r) {
+        status.textContent = r.httpOk ? (cb.checked ? 'Lighter-day suggestion turned on.' : 'Lighter-day suggestion turned off.') : r.message;
+      });
+    };
+    line.appendChild(cb);
+    body.appendChild(line);
+    body.appendChild(el('div', 'muted small', 'Off by default. Only suggests when last night is at least 90 minutes under your usual; nothing moves until you accept.'));
+
+    var row = el('div', 'pd-row'); row.style.marginTop = '8px';
+    var inp = el('input', 'field'); inp.type = 'text'; inp.value = d.drop_dir || '';
+    inp.placeholder = 'Optional folder containing export.zip or export.xml';
+    inp.setAttribute('aria-label', 'Health export folder path');
+    var save = btn('Save folder');
+    save.onclick = function () {
+      save.disabled = true;
+      sendJSON('POST', '/api/health/settings', {drop_dir: inp.value}).then(function (r) {
+        save.disabled = false;
+        status.textContent = r.httpOk ? 'Saved.' : r.message;
+      });
+    };
+    row.appendChild(inp); row.appendChild(save);
+    body.appendChild(row);
+    body.appendChild(el('div', 'muted small', d.file_note || ''));
+    body.appendChild(status);
+  }
+
+  getJSON('/api/health').then(draw).catch(function (e) { loadError(body, e); });
+}

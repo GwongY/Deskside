@@ -379,6 +379,10 @@ class NaturalChat:
             conn.close()
 
     async def respond(self, user_text: str) -> Reply:
+        from secretary.pipeline import health as health_pipe
+
+        if health_pipe.is_health_question(user_text):
+            return Reply(health_pipe.DISCORD_HEALTH_REPLY)
         with self.stoppable():
             reply = await self._respond(user_text)
         reply.text = defang(reply.text)
@@ -390,6 +394,10 @@ class NaturalChat:
         if contains_hkid_pattern(user_text) or detect_personal_details(user_text) is not None:
             lang = "zh-HK" if any("一" <= c <= "鿿" for c in user_text) else "en"
             return Reply(say("ids", lang))
+        from secretary.pipeline import health as health_pipe
+
+        if health_pipe.is_health_question(user_text):
+            return Reply(health_pipe.DISCORD_HEALTH_REPLY)
         envelope = detect_explicit_t3_request(user_text)
         if envelope is None:
             envelope = await self.chat.parse_intent(user_text, via="discord_dm")

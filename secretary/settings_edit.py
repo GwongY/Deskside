@@ -327,6 +327,10 @@ SPECS: tuple[Spec, ...] = (
     Spec("notes_dir", "notes folder", "folder", "override",
          ("notes folder", "notes dir", "notes directory", "notes_dir", "transcripts folder", "筆記"),
          restart=True),
+    Spec("health_drop_dir", "health export folder", "folder", "override",
+         ("health folder", "health drop folder", "health export folder", "health_drop_dir")),
+    Spec("health_lighter_day", "lighter study day suggestion", "bool", "override",
+         ("lighter day", "lighter study day", "health lighter day", "health_lighter_day")),
     # --- routine (the owner's routine choices; the same values /routine changes) ---
     Spec("digest_time", "digest time", "clock", "routine", ("digest time", "daily digest time", "briefing time",
                                                              "morning digest time", "摘要時間")),
@@ -719,6 +723,7 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
                       "llm_lora_files", "vision_model_file", "vision_mmproj_file", "ocr_base_url",
                       "llm_planner_model", "llm_planner_base_url", "llm_planner_thinking")),
            ("Notes", ("notes_dir",)),
+           ("Health", ("health_drop_dir", "health_lighter_day")),
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
                         "gmail_max_messages")),
            ("Discord", ("discord_detail", "notes_in_discord", "weekly_grades")),

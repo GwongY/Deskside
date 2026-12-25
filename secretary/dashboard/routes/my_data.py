@@ -174,7 +174,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     def _my_data_delete(scope: str, key: str, confirm: bool) -> dict[str, Any]:
         _no_my_data_in_sandbox()
-        vault = chat_service.open_vault() if scope == "personal_detail" else None
+        vault = chat_service.open_vault() if scope in ("personal_detail", "health") else None
         conn = connect(db_path)
         try:
             plan = mydata.plan_delete(conn, scope, key, vault=vault)

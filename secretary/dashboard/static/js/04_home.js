@@ -227,7 +227,8 @@ function renderHome(h) {
     if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
     var SEND_MODE = {drafts: 'To Outlook Drafts only', send: 'Only after you approve'};
     if (SEND_MODE[h.email_send_mode]) $('sendMode').textContent = SEND_MODE[h.email_send_mode];
-  }
+    if (typeof renderHealthSuggestion === 'function') renderHealthSuggestion(h.health_suggestion);
+  } else if (typeof renderHealthSuggestion === 'function') renderHealthSuggestion(null);
 }
 function tick() {
   var tag = $('countdown');

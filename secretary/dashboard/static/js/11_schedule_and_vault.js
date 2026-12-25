@@ -240,6 +240,8 @@ function loadVault() {
   }).catch(function (e) { loadError(finBody, e); });
   var finTech = el('div');
 
+  if (typeof loadHealthCard === 'function') loadHealthCard(host);
+
   loadMailWarnings(host);
 
   var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);

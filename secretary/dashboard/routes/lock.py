@@ -156,7 +156,28 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     @app.get("/api/home")
     def api_home() -> dict[str, Any]:
         conn = connect(db_path)
+        vault = None
         try:
-            return build_home(conn, settings, now=_now(), quarantine_count=quarantine_count(conn))
+            health_suggestion = None
+            if (
+                not parts.sandbox_public
+                and bool(getattr(settings, "health_lighter_day", False))
+                and settings.finance_db_path.exists()
+            ):
+                from secretary.pipeline import health as health_pipe
+                from secretary.store import finance_db
+
+                enc_ok, _ = finance_db.health_encryption_ok(settings.finance_db_path)
+                if enc_ok:
+                    vault = chat_service.open_vault()
+                    health_suggestion = health_pipe.lighter_day_suggestion(
+                        conn, vault, settings, now=_now(),
+                    )
+            return build_home(
+                conn, settings, now=_now(), quarantine_count=quarantine_count(conn),
+                health_suggestion=health_suggestion,
+            )
         finally:
             conn.close()
+            if vault is not None:
+                vault.close()

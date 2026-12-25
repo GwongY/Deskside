@@ -92,6 +92,14 @@ function loadMyData(host) {
       if (h) h.scrollIntoView({block: 'start'});
     }; pr.appendChild(pdb); body.appendChild(pr);
     if (v.statements) body.appendChild(el('div', 'muted small', 'Bank statements in the vault: ' + plural(v.statements.files, 'file', 'files') + ', ' + plural(v.statements.transactions, 'transaction', 'transactions') + ' (aggregates only on screen).'));
+    if (v.health && v.health.rows) {
+      var hr = el('div', 'crow');
+      hr.appendChild(el('span', null, 'Health summaries: ' + plural(v.health.days, 'day', 'days') + ' stored in the encrypted vault.'));
+      var hb = btn('Delete my health data');
+      hb.onclick = function () { askDelete('health', 'all', 'Delete my health data?', 'This app never deletes your export file. The file is not encrypted, so you can delete it once imported.'); };
+      hr.appendChild(hb);
+      body.appendChild(hr);
+    }
     if (d.study_plans && d.study_plans.length) body.appendChild(el('div', 'muted small', 'Study plans: ' + d.study_plans.length + ' (latest is ' + d.study_plans[0].status + ').'));
 
     // notes
@@ -112,7 +120,7 @@ function loadMyData(host) {
           box.appendChild(el('p', 'small', 'Choose what goes in the file:'));
           cats.forEach(function (c) {
             var lab = el('label', 'small'), cb = document.createElement('input');
-            cb.type = 'checkbox'; cb.checked = true; boxes[c.key] = cb; lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + c.label));
+            cb.type = 'checkbox'; cb.checked = c.default_selected !== false; boxes[c.key] = cb; lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + c.label));
             lab.style.display = 'block';
             cb.onchange = function () {
               if (cb.checked) (c.requires || []).forEach(function (r) { if (boxes[r]) boxes[r].checked = true; });

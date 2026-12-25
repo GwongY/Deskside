@@ -117,6 +117,25 @@ CREATE TABLE IF NOT EXISTS personal_detail (
   value      TEXT NOT NULL,          -- sealed with DPAPI on Windows, like evidence_quote
   updated_at TEXT NOT NULL
 );
+
+-- Daily health summaries imported from Apple Health export.zip/export.xml.
+-- Stored ONLY when the vault database is encrypted (SQLCipher active). Raw records are never stored.
+CREATE TABLE IF NOT EXISTS health_daily (
+  day         TEXT NOT NULL,         -- YYYY-MM-DD in the record's own timezone offset
+  measure     TEXT NOT NULL,         -- steps | resting_hr | heart_rate | sleep_min | sleep_in_bed_min | workouts
+  value       REAL NOT NULL,
+  unit        TEXT NOT NULL,         -- count | bpm | min | sessions
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  export_date TEXT NOT NULL,         -- YYYY-MM-DD of the export that wrote this row
+  updated_at  TEXT NOT NULL,
+  PRIMARY KEY (day, measure)
+);
+CREATE INDEX IF NOT EXISTS ix_health_daily_day ON health_daily(day);
+
+CREATE TABLE IF NOT EXISTS health_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 """
 
 
@@ -196,6 +215,23 @@ def unseal(stored: str, *, data_dir: Path | None = None) -> str:
 
 def sqlcipher_available() -> bool:
     return _sqlcipher is not None and os.environ.get("FINANCE_DB_ENCRYPT", "1") != "0"
+
+
+HEALTH_ENCRYPT_INSTALL_HINT = (
+    'Health data is not stored because the encryption add-on is missing or turned off. '
+    'Install it with: pip install "sqlcipher3-wheels" (or pip install -e ".[vault]").'
+)
+
+
+def health_encryption_ok(db_path: Path | str | None = None) -> tuple[bool, str]:
+    """True only when SQLCipher encryption is active and the vault file is not plain SQLite."""
+    if not sqlcipher_available():
+        return False, HEALTH_ENCRYPT_INSTALL_HINT
+    if db_path is not None:
+        p = Path(db_path)
+        if str(p) != ":memory:" and p.exists() and is_plaintext_sqlite(p):
+            return False, HEALTH_ENCRYPT_INSTALL_HINT
+    return True, ""
 
 
 def is_plaintext_sqlite(path: Path) -> bool:

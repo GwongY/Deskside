@@ -131,9 +131,15 @@ class DiscordDetailPayload(BaseModel):
 
 class MyDataDeletePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    scope: Literal["item", "source", "contact", "personal_detail", "notes_index"]
+    scope: Literal["item", "source", "contact", "personal_detail", "notes_index", "health"]
     key: str = Field(default="all", max_length=200)
     confirm: bool = False  # False: only say what would go (the counts for the confirm dialog)
+
+
+class HealthSettingsPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lighter_day: bool | None = None
+    drop_dir: str | None = Field(default=None, max_length=260)
 
 
 class WipePayload(BaseModel):

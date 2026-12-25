@@ -95,8 +95,17 @@ class RoutingMixin:
         if isinstance(envelope.parsed, (ShowGradesIntent, RunPortalGoalIntent)):
             self._grade_context = True
         redact = personal_detail.contains_hkid_pattern(user_text)
+        from secretary.pipeline import health as health_pipe
+
+        is_health = health_pipe.is_health_question(user_text) or (
+            isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health"
+        )
         try:
-            rid = await asyncio.to_thread(self._write_request, via, user_text, envelope.parsed.intent, redact)
+            rid = await asyncio.to_thread(
+                self._write_request, via, "" if is_health else user_text,
+                "general_help" if is_health else envelope.parsed.intent,
+                redact or is_health,
+            )
             requestlog.CURRENT.set(rid)
         except sqlite3.Error:
             requestlog.CURRENT.set(None)  # a log failure never blocks the owner's request
@@ -152,6 +161,15 @@ class RoutingMixin:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        from secretary.pipeline import health as health_pipe
+
+        if health_pipe.is_health_question(user_text):
+            self._skip_remember_turn = True
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
+                reply_language=lang,
+                confidence=1.0,
+            )
         if _detect_verification_code_request(user_text):
             return IntentEnvelope(
                 parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
