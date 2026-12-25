@@ -11,6 +11,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from secretary.store import account_vault
+
 
 def load_labeled_ids(gold_path: Path) -> set[int]:
     if not gold_path.exists():
@@ -25,6 +27,14 @@ def load_labeled_ids(gold_path: Path) -> set[int]:
     return seen
 
 
+def open_readonly(db_path: Path) -> sqlite3.Connection:
+    """The app's database, read-only, with vault_body() so that text kept in the account vaults can be read."""
+    conn = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    account_vault.register(conn, db_path)
+    return conn
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Label real PolyU emails from local SQLite for honest [Real] eval")
     p.add_argument("--db", required=True)
@@ -36,10 +46,10 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     seen = load_labeled_ids(out_path)
 
-    conn = sqlite3.connect(f"file:{Path(args.db).resolve().as_posix()}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
+    conn = open_readonly(Path(args.db))
     rows = conn.execute(
-        "SELECT id, fetched_at, title, body_text FROM raw_item WHERE label = 'real' ORDER BY id DESC"
+        "SELECT id, fetched_at, title, vault_body(id, body_text) AS body_text FROM raw_item"
+        " WHERE label = 'real' ORDER BY id DESC"
     ).fetchall()
     conn.close()
 

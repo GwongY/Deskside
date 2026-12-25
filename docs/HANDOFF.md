@@ -262,7 +262,8 @@ measured before the switch and stay as records until they are run again.
   folder, a week of real mail for phishing false alarms, Explain and corrections on real skipped mail.
 
 ### 2. Make the numbers defensible (before the deck)
-- Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` until there are 40–50 gold deadlines
+- Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` (a page) or `eval.label_md make`,
+  `check`, `save` (one file to fill in, `data/label_me.md`) until there are 40–50 gold deadlines
   (13 today, so one item moves F1 by 4–8 points).
 - Re-run `secretary eval` and `eval\compare_multi.py --no-prompt` with Nanbeige: the current reports predate the switch.
 - Run `pytest -m live` with Nanbeige (the last pass was with Qwen4). Optional mail such as career talks is skipped by default; each student

@@ -10,14 +10,13 @@ import argparse
 import html
 import json
 import re
-import sqlite3
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from eval.label_real import load_labeled_ids
+from eval.label_real import load_labeled_ids, open_readonly
 
 _TRACKING_URL_RE = re.compile(r"https?://(?:t|servpage)\.edm\.polyu\.edu\.hk/[^\s)\]>\"']+")
 _GENERIC_URL_RE = re.compile(r"\((https?://[^)\s]+)\)")
@@ -39,11 +38,11 @@ def clean_email_preview(raw_text: str) -> str:
 def load_todo_items(db_path: Path, out_path: Path, limit: int) -> tuple[list[dict[str, Any]], int]:
     """Return (unlabeled_items, already_labeled_count) from SQLite read-only."""
     seen = load_labeled_ids(out_path)
-    conn = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
+    conn = open_readonly(db_path)
     try:
         rows = conn.execute(
-            "SELECT id, fetched_at, title, body_text FROM raw_item WHERE label = 'real' ORDER BY id DESC"
+            "SELECT id, fetched_at, title, vault_body(id, body_text) AS body_text FROM raw_item"
+            " WHERE label = 'real' ORDER BY id DESC"
         ).fetchall()
     finally:
         conn.close()
