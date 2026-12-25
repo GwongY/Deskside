@@ -58,7 +58,7 @@ DISCORD_HEALTH_REPLY = "Open the desktop app to see this."
 # Never diagnoses — matches questions asking about feeling unwell, symptoms, pain, or medication.
 _SYMPTOM_RE = re.compile(
     r"(?:"
-    r"\b(?:fever|headache|migraine|cough|coughing|cold|flu|sore\s+throat|chest\s+pain|shortness\s+of\s+breath"
+    r"\b(?:fever|headache|migraine|cough|coughing|cold(?!\s+(?:e-?mail|call|outreach|start|storage|boot|wallet)\b)|flu|sore\s+throat|chest\s+pain|shortness\s+of\s+breath"
     r"|breathless|dizzy|dizziness|nausea|nauseous|vomiting|vomit|diarrhoea|diarrhea|stomach\s*ache"
     r"|rash|swelling|infection|pain|ache|hurts?|sick|illness|ill|unwell|symptom|symptoms|diagnos(?:e|is)"
     r"|treatment|medicine|medication|antibiotic|dose|dosage|should\s+i\s+(?:take|see\s+a\s+doctor|go\s+to\s+(?:er|hospital|clinic))"
@@ -75,8 +75,8 @@ _SYMPTOM_RE = re.compile(
 # Deterministic health-data question detector (EN + Traditional Chinese / Cantonese).
 _HEALTH_RE = re.compile(
     r"(?:"
-    r"\b(?:my\s+)?(?:sleep|slept|sleeping|rest|resting\s+heart\s+rate|resting\s+hr|heart\s+rate|pulse|bpm"
-    r"|steps|step\s+count|walk(?:ing|ed)?|workout(?:s)?|exercise(?:d|s)?|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
+    r"\b(?:my\s+)?(?:sleep|slept|sleeping|resting\s+heart\s+rate|resting\s+hr|heart\s+rate|pulse|bpm"
+    r"|steps|step\s+count|walk(?:ing|ed)?(?!\s+(?:me\s+through|us\s+through|through|the\s+dog|away|back|out|in)\b)|workout(?:s)?|exercise(?:d|s)?|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
     r"|瞓覺|瞓得|睡眠|瞓咗|靜止心率|心率|心跳|步數|行路|行咗|運動|做運動|健康數據|健康摘要"
     r")",
     re.IGNORECASE,
