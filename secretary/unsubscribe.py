@@ -505,9 +505,9 @@ def choose_action(
     clicked_keys: set[tuple[str, str, int]] | None = None,
 ) -> PlannedAction | Literal["confirmed"]:
     """Inspect one page and return either `"confirmed"` or the single next safe `PlannedAction`."""
-    obs = observe_html(url, html, title=title)
+    obs = observe_html(url, html)
     text = visible_text if visible_text is not None else obs.text
-    combined_text = f"{title}\n{text}".strip()
+    combined_text = f"{title or obs.title}\n{text}".strip()
 
     # Check stop conditions first (password, captcha, payment, login wall).
     stop_reason = detect_stop_reason(html, combined_text, has_password=obs.has_password)
