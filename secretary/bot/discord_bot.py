@@ -881,6 +881,27 @@ class SecretaryBot(discord.Client):
         for msg in await asyncio.to_thread(build):
             await self._dm_owner(msg.text, allowed_mentions=NO_MENTIONS)
             await asyncio.to_thread(record, msg)
+        await self._guarded("lectures_notify", lambda: self._send_lecture_notifications(now))
+
+    async def _send_lecture_notifications(self, now: dt.datetime) -> None:
+        from secretary.lectures import notify as lecture_notify
+
+        if commands.owner_id(self.settings) == 0 or self._owner_chatting():
+            return
+
+        def has_pending() -> bool:
+            conn = connect(self.settings.db_path)
+            try:
+                return bool(lecture_notify.collect_pending_notifications(conn, self.settings, now=now))
+            finally:
+                conn.close()
+
+        if not await asyncio.to_thread(has_pending):
+            return
+        user = await self.fetch_user(commands.owner_id(self.settings))
+        await lecture_notify.send_ready_notifications(
+            self.settings.db_path, self.settings, user, now=now, allowed_mentions=NO_MENTIONS
+        )
 
     async def _digest_tick(self) -> None:
         now = self._now()
