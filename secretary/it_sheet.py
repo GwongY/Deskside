@@ -20,11 +20,13 @@ from secretary.config import Settings
 
 NEVER = (
     "Pay, transfer money or approve a payment.",
-    "Submit a form, assignment or application on a portal.",
-    "Sign in or type a password; the student signs in to the agent's own Chrome profile.",
+    "Make the final submission of a form, assignment or application. A smaller step on a page that changes something "
+    "(such as Save or Register) waits for the student's approval of that exact button.",
+    "Read, type or store a school password. The student signs in to the agent's own Chrome profile; when Chrome has "
+    "already filled in a sign-in page, the agent may press Sign in (the student can switch this off).",
     "Delete anything on a university system.",
     "Send email on its own: each email needs the student's approval of the exact text and recipients, "
-    "and sending is off by default.",
+    "and by default it is only saved as a draft.",
 )
 WIPE = (
     "Dashboard, Settings, My data, Delete everything (asks for the typed word DELETE), or delete the `data/` "
@@ -61,6 +63,8 @@ def build_it_sheet(conn: sqlite3.Connection, settings: Settings, *, now: datetim
          f"message bodies blanked after {rest['retention_raw_days']} days"),
         ("Finance vault and personal details", "separate SQLCipher file, key sealed with Windows DPAPI",
          "until the student deletes it"),
+        ("Discord token and Gmail app password, if the student saves them", "a file in data/, sealed with Windows DPAPI",
+         "until the student removes them"),
         ("Network ledger", "SQLite, counts and host names only", "90 days"),
         ("Portal sign-in cookies", "the agent's own Chrome profile (Chrome's own encryption)", "Chrome's own rules"),
     ]
@@ -114,7 +118,7 @@ def render_markdown(sheet: dict[str, Any]) -> str:
     lines += ["", "## What it stores", "", "| Data | Where | Kept |", "| --- | --- | --- |"]
     lines += [f"| {a} | {b} | {c} |" for a, b, c in sheet["stores"]]
     lines += ["", "## What it can never do", ""] + [f"- {x}" for x in sheet["never"]]
-    lines += ["", "These are not settings: the code has no way to do them.", "", "## How a student removes it", ""]
+    lines += ["", "No setting turns these on: the check is in the code, before every step, and approval does not lift it.", "", "## How a student removes it", ""]
     lines += [f"- {x}" for x in sheet["wipe"]]
     lines += ["", "## Models", "", "| Model | Licence |", "| --- | --- |"]
     lines += [f"| {m} | {lic} |" for m, lic in sheet["models"]]
