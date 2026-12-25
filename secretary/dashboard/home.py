@@ -123,7 +123,8 @@ def source_brief(conn: sqlite3.Connection, item_id: int, settings: Settings) -> 
 
 
 def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
-               quarantine_count: int) -> dict[str, Any]:
+               quarantine_count: int,
+               health_suggestion: dict[str, Any] | None = None) -> dict[str, Any]:
     interests = load_interests(conn)
     rows = visible(repo.items_due_between(conn, now, now + timedelta(days=WEEK_DAYS)), interests)
     upcoming = visible(repo.items_due_between(conn, now, now + timedelta(days=DEADLINE_LOOKAHEAD_DAYS)), interests)
@@ -161,4 +162,5 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "connected": connected(settings, conn),  # false: Home says what to connect, not "Nothing due soon"
         # what was removed from mail before the model read it, last 7 days (counts only)
         "cleaned_week": repo.cleaning_totals(conn, since=now - timedelta(days=7)),
+        "health_suggestion": health_suggestion,
     }

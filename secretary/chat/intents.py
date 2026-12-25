@@ -233,7 +233,8 @@ class GeneralHelpIntent(_StrictBase):
     # Fixed example prompts from chat/suggest.py (never the student's own text); data for the UI
     suggestions: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=3)
     # "capabilities": the fixed "what can you do" list (chat/admin_intents.py) replaces the prompt
-    topic: Literal["general", "capabilities"] = "general"
+    # "health": answered locally from the encrypted vault (never logged or passed to the model)
+    topic: Literal["general", "capabilities", "health"] = "general"
 
 
 class ShowSettingsIntent(_StrictBase):

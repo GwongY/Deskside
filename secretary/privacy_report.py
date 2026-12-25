@@ -262,6 +262,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
      "Off by default; uses loopback or user-managed Tailscale only."),
     ("verification_codes", "Fast verification codes (Gmail IMAP IDLE)", "internet", None,
      "Gmail only; off by default; codes stay in memory and are never written to disk."),
+    ("health", "Health summary (encrypted vault only)", "offline", None,
+     "Compares only with your own usual; never diagnoses, never leaves this PC, never sent to Discord."),
 )
 
 

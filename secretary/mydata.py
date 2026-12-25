@@ -35,7 +35,7 @@ from secretary.safety import personal_detail
 from secretary.store import finance_db, repo
 from secretary.store.db import connect
 
-SCOPES = ("item", "source", "contact", "personal_detail", "notes_index")
+SCOPES = ("item", "source", "contact", "personal_detail", "notes_index", "health")
 WIPE_WORD = "DELETE"
 EXPORT_ZIP_ABOVE_BYTES = 5 * 1024 * 1024
 DELETED_TITLE = "[deleted by owner]"
@@ -97,6 +97,10 @@ def _vault_inventory(vault: Any | None) -> dict[str, Any]:
             "files": int(row["n"]), "oldest": row["oldest"], "newest": row["newest"],
             "transactions": int(vault.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]),
             "bills": int(vault.execute("SELECT COUNT(*) FROM bills").fetchone()[0]),
+        },
+        "health": {
+            "days": int(vault.execute("SELECT COUNT(DISTINCT day) FROM health_daily").fetchone()[0]),
+            "rows": int(vault.execute("SELECT COUNT(*) FROM health_daily").fetchone()[0]),
         },
     }
 
@@ -195,7 +199,8 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
         "recent_items": recent_items,
         "vault": _vault_inventory(vault),
         "export_warning": "This file contains your personal details. Keep it safe.",
-        "export_categories": [{"key": k, "label": v["label"], "requires": list(v.get("requires", ()))}
+        "export_categories": [{"key": k, "label": v["label"], "requires": list(v.get("requires", ())),
+                               "default_selected": bool(v.get("default_selected", True))}
                               for k, v in EXPORT_CATEGORIES.items()
                               if not v.get("optional") or any(_table_exists(conn, t) for t in v["tables"])],
         "export_password_warning": LOSE_PASSWORD_WARNING,
@@ -213,6 +218,7 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
+_VAULT_HEALTH_TABLES = ("health_daily", "health_meta")
 
 
 def _plain(value: Any) -> Any:
@@ -245,6 +251,8 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "study_plans": {"label": "Study plans", "tables": ("study_plan", "study_block"), "requires": ("mail_items",)},
     "notes_index": {"label": "Notes index", "tables": (), "notes": True},
     "finance_vault": {"label": "Finance vault and personal details", "tables": (), "vault": True},
+    "health": {"label": "Health summaries (from encrypted vault)", "tables": (), "vault_health": True,
+               "default_selected": False},
     "lessons_corrections": {"label": "Lessons and corrections", "tables": ("lesson", "correction")},
     "skills": {"label": "Skills", "tables": ("skill",)},
     "friends": {"label": "Friends", "tables": ("friend", "friend_rule", "friend_message", "friend_plan",
@@ -319,20 +327,26 @@ def build_export(conn: sqlite3.Connection, settings: Settings, vault: Any | None
                               if with_notes and settings.notes_dir is not None else None),
         "vault": None,
     }
-    if vault is not None and "finance_vault" in chosen:
-        details = finance_db.get_personal_details(vault)
-        v: dict[str, Any] = {"personal_details": details}
-        for t in _VAULT_TABLES:
-            rows = _rows(vault, t)
-            if t in ("transactions", "bills", "anomalies"):
-                for r in rows:
-                    try:
-                        r["evidence_quote"] = finance_db.unseal(r["evidence_quote"])
-                    except Exception:  # noqa: BLE001 - a sealed value this PC cannot open stays as stored
-                        pass
-            v[t] = rows
+    if vault is not None and ("finance_vault" in chosen or "health" in chosen):
+        v: dict[str, Any] = {}
+        if "finance_vault" in chosen:
+            details = finance_db.get_personal_details(vault)
+            v["personal_details"] = details
+            for t in _VAULT_TABLES:
+                rows = _rows(vault, t)
+                if t in ("transactions", "bills", "anomalies"):
+                    for r in rows:
+                        try:
+                            r["evidence_quote"] = finance_db.unseal(r["evidence_quote"])
+                        except Exception:  # noqa: BLE001 - a sealed value this PC cannot open stays as stored
+                            pass
+                v[t] = rows
+            out["contains_personal_details"] = bool(details)
+        if "health" in chosen:
+            for t in _VAULT_HEALTH_TABLES:
+                if _table_exists(vault, t):
+                    v[t] = _rows(vault, t)
         out["vault"] = v
-        out["contains_personal_details"] = bool(details)
     return out
 
 
@@ -353,7 +367,8 @@ def export_row_counts(data: dict[str, Any]) -> dict[str, int]:
     counts["notes_index"] = len(data["notes_index"])
     if data["vault"] is not None:
         counts.update({f"vault_{t}": len(rows) for t, rows in data["vault"].items() if isinstance(rows, list)})
-        counts["vault_personal_details"] = len(data["vault"]["personal_details"])
+        if "personal_details" in data["vault"]:
+            counts["vault_personal_details"] = len(data["vault"]["personal_details"])
     return counts
 
 
@@ -523,7 +538,7 @@ _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
 _MERGE_TABLES = frozenset({"egress_event"})
 _DECOY_KIND = "decoy"  # safety/outbound.DECOY_KIND (the hidden privacy-canary message)  # hourly counters: the file's counts are added to this PC's
 _KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback", "site"})  # keyed rows: the file wins
-_VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files")  # must be empty before a restore
+_VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "health_daily", "health_meta")  # must be empty before a restore
 _SEALED = ("transactions", "bills", "anomalies")
 _NO_ID_REINSERT = ("audit", "run_log", "request_log")
 
@@ -663,7 +678,8 @@ def _prepare(conn: Any, vault: Any | None, file_bytes: bytes, password: str | No
     if v is not None:
         if not isinstance(v, dict):
             raise RestoreError("The file is malformed, so nothing was restored.")
-        ignored += sorted(f"vault.{str(t)[:50]}" for t in v if t not in _VAULT_TABLES and t != "personal_details")
+        allowed_vault = set(_VAULT_TABLES) | set(_VAULT_HEALTH_TABLES)
+        ignored += sorted(f"vault.{str(t)[:50]}" for t in v if t not in allowed_vault and t != "personal_details")
         pd = v.get("personal_details", {})
         if not isinstance(pd, dict):
             raise RestoreError("The file is malformed, so nothing was restored.")
@@ -676,7 +692,7 @@ def _prepare(conn: Any, vault: Any | None, file_bytes: bytes, password: str | No
             except personal_detail.PersonalDetailError as exc:
                 raise RestoreError("A personal detail in the file is not valid, so nothing was restored.") from exc
             details[k] = val
-        for t in _VAULT_TABLES:
+        for t in (*_VAULT_TABLES, *_VAULT_HEALTH_TABLES):
             if t not in v:
                 continue
             if vault is not None:
@@ -864,7 +880,8 @@ class DeletePlan:
     def counts_line(self) -> str:
         names = {"messages": "message", "items": "item", "opportunities": "opportunity",
                  "study_blocks": "study block", "revisions": "date change", "contacts": "contact",
-                 "personal_details": "personal detail", "notes": "indexed note"}
+                 "personal_details": "personal detail", "notes": "indexed note",
+                 "health_rows": "daily summary row"}
         parts = [f"{n} {names.get(k, k)}{'' if n == 1 else 's'}" for k, n in self.counts.items() if n]
         return ", ".join(parts) if parts else "nothing"
 
@@ -931,6 +948,12 @@ def plan_delete(conn: sqlite3.Connection, scope: str, key: str, *, vault: Any | 
     if scope == "notes_index":
         n = int(conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0])
         return DeletePlan("notes_index", "all", "the search index of your notes", {"notes": n}) if n else None
+    if scope == "health":
+        if vault is None:
+            return None
+        n = int(vault.execute("SELECT COUNT(*) FROM health_daily").fetchone()[0])
+        m = int(vault.execute("SELECT COUNT(*) FROM health_meta").fetchone()[0])
+        return DeletePlan("health", "all", "your stored health summaries", {"health_rows": n}) if (n or m) else None
     return None
 
 
@@ -1058,13 +1081,20 @@ def execute_delete(conn: sqlite3.Connection, vault: Any | None, args: dict[str, 
             raise DeleteError("That detail is not saved (or the private vault is closed), so nothing was deleted.")
         counts = {"personal_details": 1}
         detail["key"] = key  # the key name only, like the other personal-detail audit rows
-    else:  # notes_index
+    elif scope == "notes_index":
         n = int(conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()[0])
         conn.execute("DELETE FROM note_fts")
         conn.execute("DELETE FROM note_chunk")
         conn.execute("DELETE FROM note_meta")
         conn.commit()
         counts = {"notes": n}
+    else:  # health
+        if vault is None:
+            raise DeleteError("The encrypted vault is closed, so nothing was deleted.")
+        n = int(vault.execute("DELETE FROM health_daily").rowcount)
+        vault.execute("DELETE FROM health_meta")
+        vault.commit()
+        counts = {"health_rows": max(0, n)}
     detail["counts"] = counts
     repo.audit(conn, "owner", "my_data_delete", detail, now=now)
     repo.append_audit_chain(conn, run_id=run_ref, node_name="my_data_delete", tier=tier, status="ok", now=now)

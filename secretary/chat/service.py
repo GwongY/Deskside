@@ -128,6 +128,13 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         return not (callable(getattr(self.llm, "offline", None)) and self.llm.offline())
 
     def _remember_turn(self, user_text: str, reply_text: str) -> None:
+        if getattr(self, "_skip_remember_turn", False):
+            self._skip_remember_turn = False
+            return
+        from secretary.pipeline import health as health_pipe
+
+        if health_pipe.is_health_question(user_text or ""):
+            return
         u = " ".join((user_text or "").split())[:400]
         a = " ".join((reply_text or "").split())[:400]
         if not u or not a:
@@ -902,6 +909,25 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
                 text = capabilities_text(intent_obj.reply_language)
                 # the reply bubble already holds the whole list: the card only says so, so it is not shown twice
+                return IntentExecutionResult(summary_text=text, card_tool_name="render_help_card",
+                                             card_payload={"message": text, "suggestions": [],
+                                                           "same_as_reply": True})
+            if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "health":
+                from secretary.pipeline import health as health_pipe
+                from secretary.store import finance_db
+
+                self._skip_remember_turn = True
+                enc_ok, enc_reason = finance_db.health_encryption_ok(self.settings.finance_db_path)
+                vault = self.open_vault() if enc_ok else None
+                try:
+                    text = health_pipe.answer_health_question(
+                        vault, self._last_user_text,
+                        encrypted_ok=enc_ok, encrypt_reason=enc_reason,
+                        lang=intent_obj.reply_language,
+                    )
+                finally:
+                    if vault is not None:
+                        vault.close()
                 return IntentExecutionResult(summary_text=text, card_tool_name="render_help_card",
                                              card_payload={"message": text, "suggestions": [],
                                                            "same_as_reply": True})

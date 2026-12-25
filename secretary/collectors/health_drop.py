@@ -1,7 +1,7 @@
 """Streaming Apple Health export reader (export.zip or export.xml).
 
 Privacy and safety guarantees:
-- Streams straight from the zip entry with ElementTree.iterparse and clears elements as it goes.
+- Streams straight from the zip entry with a hardened expat parser (O(1) element memory).
   Never loads the whole XML into memory and never unpacks it to disk.
 - Accepts Apple's normal internal DTD (`<!DOCTYPE HealthData [...]>`), but refuses external DTDs,
   ALL entity declarations (general and parameter, preventing billion-laughs / XXE), and external
@@ -26,7 +26,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
-from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
 MAX_XML_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB uncompressed XML
@@ -226,12 +225,20 @@ def _group_sleep_sessions_by_wake_day(
     return by_day
 
 
-def _make_safe_xml_parser() -> ET.XMLParser:
-    """Build an ElementTree XMLParser whose underlying expat parser accepts Apple's normal internal
-    HealthData DTD but refuses external DTDs, ALL entity declarations, and external entity refs."""
-    parser = ET.XMLParser()
-    ep = parser.parser  # underlying xml.parsers.expat.XMLParserType
+def _make_expat_parser(
+    *,
+    on_start: Callable[[str, dict[str, str]], None],
+    on_end: Callable[[str], None] | None = None,
+) -> expat.XMLParserType:
+    """Build a hardened expat streaming parser.
+
+    Accepts Apple's normal internal `<!DOCTYPE HealthData [...]>` (ELEMENT/ATTLIST declarations),
+    while refusing external DTDs, ALL entity declarations (general and parameter, preventing XXE
+    and billion-laughs), unparsed entities, and external entity references.
+    """
+    ep = expat.ParserCreate()
     ep.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    ep.buffer_text = True
 
     def _refuse_entity(*_args: Any) -> None:
         raise UnsafeXmlError("XML entity declarations and entity expansion are not allowed.")
@@ -249,7 +256,10 @@ def _make_safe_xml_parser() -> ET.XMLParser:
     ep.EntityDeclHandler = _refuse_entity
     ep.UnparsedEntityDeclHandler = _refuse_entity
     ep.ExternalEntityRefHandler = _refuse_external
-    return parser
+    ep.StartElementHandler = on_start
+    if on_end is not None:
+        ep.EndElementHandler = on_end
+    return ep
 
 
 class _LimitedStream:
@@ -329,6 +339,11 @@ def _is_candidate_xml_entry(info: zipfile.ZipInfo) -> bool:
     return True
 
 
+class _RootFound(Exception):
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+
 def _has_healthdata_root(zf: zipfile.ZipFile, info: zipfile.ZipInfo, *, max_duration_s: float) -> bool:
     """Safely peek the opening XML of a zip entry to confirm its root element is HealthData."""
     _check_zip_info(info)
@@ -340,17 +355,24 @@ def _has_healthdata_root(zf: zipfile.ZipFile, info: zipfile.ZipInfo, *, max_dura
                 max_duration_s=min(max_duration_s, 30.0),
                 compressed_size=info.compress_size,
             )
-            parser = _make_safe_xml_parser()
-            ctx = ET.iterparse(stream, events=("start",), parser=parser)
-            for _event, elem in ctx:
-                return elem.tag == "HealthData"
-    except UnsafeXmlError:
-        raise
-    except ZipBombError:
+
+            def _on_start(tag: str, _attrib: dict[str, str]) -> None:
+                raise _RootFound(tag)
+
+            ep = _make_expat_parser(on_start=_on_start)
+            while True:
+                chunk = stream.read(READ_CHUNK_BYTES)
+                if not chunk:
+                    ep.Parse(b"", True)
+                    break
+                ep.Parse(chunk, False)
+    except _RootFound as found:
+        return found.tag == "HealthData"
+    except (UnsafeXmlError, ZipBombError):
         raise
     except ImportLimitError:
         return False
-    except (ET.ParseError, zipfile.BadZipFile, OSError, RuntimeError):
+    except (expat.ExpatError, zipfile.BadZipFile, OSError, RuntimeError):
         return False
     return False
 
@@ -391,8 +413,6 @@ def _parse_stream(
         on_progress=on_progress,
         total_hint=total_hint,
     )
-    parser = _make_safe_xml_parser()
-
     export_date: str | None = None
     latest_record_day: str | None = None
     records_used = 0
@@ -409,125 +429,129 @@ def _parse_stream(
     in_bed_intervals: list[tuple[datetime, datetime]] = []
     workouts: dict[str, _WorkoutBucket] = defaultdict(_WorkoutBucket)
 
-    root: ET.Element | None = None
     depth = 0
     count_since_check = 0
 
-    try:
-        for event, elem in ET.iterparse(limited, events=("start", "end"), parser=parser):
-            if event == "start":
-                depth += 1
-                if not seen_root:
-                    seen_root = True
-                    if elem.tag != "HealthData":
-                        raise HealthImportError("This XML file does not have a HealthData root element.")
-                    root = elem
-                continue
+    def _on_start(tag: str, attrib: dict[str, str]) -> None:
+        nonlocal depth, seen_root, export_date, latest_record_day
+        nonlocal records_used, records_skipped, count_since_check
 
-            # event == "end"
-            depth -= 1
-            count_since_check += 1
-            if count_since_check >= 2000:
-                count_since_check = 0
-                if cancel_event is not None and cancel_event.is_set():
-                    raise ImportCancelledError("Import cancelled.")
-                if time.monotonic() > limited._deadline:
-                    raise ImportLimitError("Import stopped: exceeded the 10-minute time limit.")
+        depth += 1
+        if not seen_root:
+            seen_root = True
+            if tag != "HealthData":
+                raise HealthImportError("This XML file does not have a HealthData root element.")
+            return
 
-            if depth == 1:
-                tag = elem.tag
-                attrib = elem.attrib
-                if tag == "ExportDate":
-                    dt = parse_apple_datetime(attrib.get("value"))
-                    if dt is not None:
-                        export_date = dt.date().isoformat()
-                elif tag == "Record":
-                    rtype = attrib.get("type")
-                    if rtype not in ALLOWED_RECORD_TYPES:
-                        records_skipped += 1
-                    elif rtype == TYPE_STEPS:
-                        dt_s = parse_apple_datetime(attrib.get("startDate"))
-                        val = _parse_float(attrib.get("value"))
-                        if dt_s is None or val is None or val < 0:
-                            records_skipped += 1
-                        else:
-                            day = dt_s.date().isoformat()
-                            if latest_record_day is None or day > latest_record_day:
-                                latest_record_day = day
-                            source = (attrib.get("sourceName") or attrib.get("device") or "unknown").strip()[:120]
-                            steps_by_hour[(day, dt_s.hour)][source] += val
-                            records_used += 1
-                    elif rtype == TYPE_RESTING_HR:
-                        dt_s = parse_apple_datetime(attrib.get("startDate"))
-                        val = _parse_float(attrib.get("value"))
-                        if dt_s is None or val is None or val <= 0:
-                            records_skipped += 1
-                        else:
-                            day = dt_s.date().isoformat()
-                            if latest_record_day is None or day > latest_record_day:
-                                latest_record_day = day
-                            resting_hr[day].add(val)
-                            records_used += 1
-                    elif rtype == TYPE_HEART_RATE:
-                        dt_s = parse_apple_datetime(attrib.get("startDate"))
-                        val = _parse_float(attrib.get("value"))
-                        if dt_s is None or val is None or val <= 0:
-                            records_skipped += 1
-                        else:
-                            day = dt_s.date().isoformat()
-                            if latest_record_day is None or day > latest_record_day:
-                                latest_record_day = day
-                            heart_rate[day].add(val)
-                            records_used += 1
-                    elif rtype == TYPE_SLEEP:
-                        stage = (attrib.get("value") or "").strip()
-                        dt_s = parse_apple_datetime(attrib.get("startDate"))
-                        dt_e = parse_apple_datetime(attrib.get("endDate"))
-                        if dt_s is None or dt_e is None or dt_e <= dt_s:
-                            records_skipped += 1
-                        elif stage in ASLEEP_VALUES:
-                            wake = dt_e.date().isoformat()
-                            if latest_record_day is None or wake > latest_record_day:
-                                latest_record_day = wake
-                            asleep_intervals.append((dt_s, dt_e))
-                            records_used += 1
-                        elif stage == IN_BED_VALUE:
-                            wake = dt_e.date().isoformat()
-                            if latest_record_day is None or wake > latest_record_day:
-                                latest_record_day = wake
-                            in_bed_intervals.append((dt_s, dt_e))
-                            records_used += 1
-                        else:
-                            # Awake or unknown sleep stage
-                            records_skipped += 1
-                elif tag == "Workout":
-                    dt_s = parse_apple_datetime(attrib.get("startDate"))
-                    dur = _parse_float(attrib.get("duration"))
-                    if dt_s is None or dur is None or dur < 0:
-                        records_skipped += 1
-                    else:
-                        day = dt_s.date().isoformat()
-                        if latest_record_day is None or day > latest_record_day:
-                            latest_record_day = day
-                        dur_min = _duration_to_minutes(dur, attrib.get("durationUnit"))
-                        wtype = _clean_workout_type(attrib.get("workoutActivityType"))
-                        workouts[day].add(dur_min, wtype)
-                        records_used += 1
-                else:
-                    # Ignore ActivitySummary, ClinicalRecord, Correlation, Me, etc.
+        if depth != 2:
+            return
+
+        count_since_check += 1
+        if count_since_check >= 2000:
+            count_since_check = 0
+            if cancel_event is not None and cancel_event.is_set():
+                raise ImportCancelledError("Import cancelled.")
+            if time.monotonic() > limited._deadline:
+                raise ImportLimitError("Import stopped: exceeded the 10-minute time limit.")
+
+        if tag == "ExportDate":
+            dt = parse_apple_datetime(attrib.get("value"))
+            if dt is not None:
+                export_date = dt.date().isoformat()
+        elif tag == "Record":
+            rtype = attrib.get("type")
+            if rtype not in ALLOWED_RECORD_TYPES:
+                records_skipped += 1
+            elif rtype == TYPE_STEPS:
+                dt_s = parse_apple_datetime(attrib.get("startDate"))
+                val = _parse_float(attrib.get("value"))
+                if dt_s is None or val is None or val < 0:
                     records_skipped += 1
+                else:
+                    day = dt_s.date().isoformat()
+                    if latest_record_day is None or day > latest_record_day:
+                        latest_record_day = day
+                    source = (attrib.get("sourceName") or attrib.get("device") or "unknown").strip()[:120]
+                    steps_by_hour[(day, dt_s.hour)][source] += val
+                    records_used += 1
+            elif rtype == TYPE_RESTING_HR:
+                dt_s = parse_apple_datetime(attrib.get("startDate"))
+                val = _parse_float(attrib.get("value"))
+                if dt_s is None or val is None or val <= 0:
+                    records_skipped += 1
+                else:
+                    day = dt_s.date().isoformat()
+                    if latest_record_day is None or day > latest_record_day:
+                        latest_record_day = day
+                    resting_hr[day].add(val)
+                    records_used += 1
+            elif rtype == TYPE_HEART_RATE:
+                dt_s = parse_apple_datetime(attrib.get("startDate"))
+                val = _parse_float(attrib.get("value"))
+                if dt_s is None or val is None or val <= 0:
+                    records_skipped += 1
+                else:
+                    day = dt_s.date().isoformat()
+                    if latest_record_day is None or day > latest_record_day:
+                        latest_record_day = day
+                    heart_rate[day].add(val)
+                    records_used += 1
+            elif rtype == TYPE_SLEEP:
+                stage = (attrib.get("value") or "").strip()
+                dt_s = parse_apple_datetime(attrib.get("startDate"))
+                dt_e = parse_apple_datetime(attrib.get("endDate"))
+                if dt_s is None or dt_e is None or dt_e <= dt_s:
+                    records_skipped += 1
+                elif stage in ASLEEP_VALUES:
+                    wake = dt_e.date().isoformat()
+                    if latest_record_day is None or wake > latest_record_day:
+                        latest_record_day = wake
+                    asleep_intervals.append((dt_s, dt_e))
+                    records_used += 1
+                elif stage == IN_BED_VALUE:
+                    wake = dt_e.date().isoformat()
+                    if latest_record_day is None or wake > latest_record_day:
+                        latest_record_day = wake
+                    in_bed_intervals.append((dt_s, dt_e))
+                    records_used += 1
+                else:
+                    records_skipped += 1
+        elif tag == "Workout":
+            dt_s = parse_apple_datetime(attrib.get("startDate"))
+            dur = _parse_float(attrib.get("duration"))
+            if dt_s is None or dur is None or dur < 0:
+                records_skipped += 1
+            else:
+                day = dt_s.date().isoformat()
+                if latest_record_day is None or day > latest_record_day:
+                    latest_record_day = day
+                dur_min = _duration_to_minutes(dur, attrib.get("durationUnit"))
+                wtype = _clean_workout_type(attrib.get("workoutActivityType"))
+                workouts[day].add(dur_min, wtype)
+                records_used += 1
+        else:
+            records_skipped += 1
 
-                elem.clear()
-                if root is not None:
-                    root.clear()
-            elif depth > 1:
-                elem.clear()
+    def _on_end(_tag: str) -> None:
+        nonlocal depth
+        depth -= 1
+
+    ep = _make_expat_parser(on_start=_on_start, on_end=_on_end)
+
+    try:
+        while True:
+            chunk = limited.read(READ_CHUNK_BYTES)
+            if not chunk:
+                ep.Parse(b"", True)
+                break
+            ep.Parse(chunk, False)
     except (UnsafeXmlError, ZipBombError, ImportCancelledError, ImportLimitError):
         raise
-    except ET.ParseError as exc:
+    except HealthImportError:
+        raise
+    except expat.ExpatError as exc:
         if not seen_root:
             raise HealthImportError("This file is not valid HealthData XML.") from exc
-        # A cut-off file: keep whatever complete records were already read and mark truncated=True.
         truncated = True
     except (zipfile.BadZipFile, OSError, EOFError, RuntimeError) as exc:
         if not seen_root:

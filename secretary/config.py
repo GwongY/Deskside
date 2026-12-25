@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     # Private Cortex (optional read-only local context; never leaves this PC)
     dev_repo_path: Path | None = None
     notes_dir: Path | None = None
+    # Health vault drop folder (optional; never deleted by the app) and Home lighter-day suggestion (off by default).
+    health_drop_dir: Path | None = None
+    health_lighter_day: bool = False
     # Lecture transcripts (docs/LOYAL_UPGRADES_SPEC.md C2): a local folder holding a CTranslate2 Whisper model,
     # e.g. faster-whisper-large-v3-turbo. Loaded from disk only; nothing is downloaded at run time.
     whisper_model_dir: Path | None = None
@@ -147,7 +150,7 @@ class Settings(BaseSettings):
     def gmail_configured(self) -> bool:
         return bool(self.gmail_address.strip() and self.gmail_app_password.strip())
 
-    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", "whisper_model_dir", mode="before")
+    @field_validator("fixture_pages_dir", "dev_repo_path", "notes_dir", "whisper_model_dir", "health_drop_dir", mode="before")
     @classmethod
     def _empty_dir_is_none(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
