@@ -376,6 +376,10 @@ def test_index_follows_the_design_rules():
     assert "--r: 14px" in css
     assert "prefers-reduced-motion" in css and "prefers-color-scheme" in html and "focus-visible" in css
     assert "max-width: 879px" in css and "max-width: 1100px" in css
+    # Full-height flex layout: hidden #codes-banner must not push <main class="view"> into an auto row.
+    assert "grid-template-rows: 80px auto minmax(0, 1fr)" not in css
+    assert ".app { position: relative; z-index: 1; height: 100vh; display: flex; flex-direction: column;" in css
+    assert ".view { flex: 1 1 0; min-height: 0; }" in css
     for hash_route in ("home", "schedule", "vault", "settings", "graph"):
         assert f'data-view="{hash_route}"' in html or hash_route == "graph"
     assert "WebGL" in html or "webgl2" in html

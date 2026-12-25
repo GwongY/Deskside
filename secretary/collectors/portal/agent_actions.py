@@ -714,7 +714,7 @@ def allow_sso_resume_control(ctrl: InteractiveControl, obs: PageObservation, *, 
         return ctrl
     target = (urlsplit(ctrl.url).hostname or "").lower() if ctrl.url else ""
     target_ok = obs.autofilled_signin or (not ctrl.url) or _polyu(target)
-    if (ctrl.tier == "T3" and ctrl.kind in ("button", "link") and _SSO_LABEL_RE.match(ctrl.label or "")
+    if (ctrl.tier in ("T2", "T3") and ctrl.kind in ("button", "link") and _SSO_LABEL_RE.match(ctrl.label or "")
             and target_ok):
         return replace(ctrl, tier="T0" if auto else "T2", block_reason=SSO_REASON)
     return ctrl

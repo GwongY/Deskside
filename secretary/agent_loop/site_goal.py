@@ -82,7 +82,7 @@ class SiteController(BrowserStepController):
         if obs.has_password:
             from secretary.collectors.portal.agent_actions import SSO_REASON
 
-            can_auto_signin = obs.autofilled_signin and any(
+            can_auto_signin = (obs.autofilled_signin or not obs.has_password) and any(
                 c.tier == "T0" and c.block_reason == SSO_REASON for c in obs.controls
             )
             if not can_auto_signin:

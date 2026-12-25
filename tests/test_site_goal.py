@@ -303,3 +303,115 @@ def test_a_filled_box_is_not_called_unchanged(ctx):
     surf = Surface({HOME: HOME_HTML})
     res = run(ctx, surf, "pick semester 2", ("choose", {"label": "Semester", "option": "Sem 2"}), DONE)
     assert surf.done == [("select", "Sem 2")] and "the box holds it now" in res.steps[1]["observation"]
+
+
+def test_allow_sso_resume_downgrades_t2_and_t3_sso_buttons_safely():
+    from dataclasses import replace as dc_replace
+    from secretary.collectors.portal.agent_actions import SSO_REASON
+
+    # Password-less PolyU SSO splash page with T2 ("Continue", "Single Sign-On") and T3 ("Sign in")
+    polyu_html = (
+        '<button type="button">Continue</button>'
+        '<button type="button">Single Sign-On</button>'
+        '<button type="button">Sign in</button>'
+        '<button type="button">Sign out</button>'
+    )
+    obs = allow_sso_resume(observe_html(f"https://{HOST}/sso", polyu_html), auto=True)
+    by_label = {c.label: c for c in obs.controls}
+    assert by_label["Continue"].tier == "T0" and by_label["Continue"].block_reason == SSO_REASON
+    assert by_label["Single Sign-On"].tier == "T0" and by_label["Single Sign-On"].block_reason == SSO_REASON
+    assert by_label["Sign in"].tier == "T0" and by_label["Sign in"].block_reason == SSO_REASON
+    assert by_label["Sign out"].tier == "T3"
+
+    # Empty password box stays blocked (T3)
+    pwd_html = '<form><input type="password" name="pw"><button type="submit">Sign in</button></form>'
+    obs_empty = allow_sso_resume(observe_html("https://login.microsoftonline.com/", pwd_html), auto=True)
+    assert next(c for c in obs_empty.controls if c.label == "Sign in").tier == "T3"
+
+    # Autofilled password box (no OTP) downgrades Sign in & Continue to T0
+    obs_auto = allow_sso_resume(
+        dc_replace(observe_html("https://login.microsoftonline.com/", pwd_html), autofilled_signin=True),
+        auto=True,
+    )
+    assert next(c for c in obs_auto.controls if c.label == "Sign in").tier == "T0"
+
+    # OTP / 2FA code box stays blocked even if autofilled_signin is True
+    otp_html = '<form><input type="password" name="pw"><input type="text" name="otp"><button type="submit">Sign in</button></form>'
+    obs_otp = allow_sso_resume(
+        dc_replace(observe_html("https://login.microsoftonline.com/", otp_html), autofilled_signin=True),
+        auto=True,
+    )
+    assert next(c for c in obs_otp.controls if c.label == "Sign in").tier == "T3"
+
+
+def test_auto_resume_signin_passwordless_autofill_and_empty_password():
+    from secretary.collectors.portal.browser_surface import ActionRefused, PlaywrightBrowserSurface
+
+    class _FakeLoc:
+        def __init__(self, page, label):
+            self._page = page
+            self._label = label
+            self.first = self
+
+        def count(self):
+            return 1
+
+        def nth(self, _i):
+            return self
+
+        def click(self, timeout=None):
+            self._page.clicks.append(self._label)
+            self._page.url = HOME
+            self._page._html = HOME_HTML
+
+    class _FakePage:
+        def __init__(self, url, html, autofill_seq):
+            self.url = url
+            self._html = html
+            self._autofill_seq = list(autofill_seq)
+            self.clicks = []
+            self.main_frame = self
+            self.frames = [self]
+
+        def content(self):
+            return self._html
+
+        def evaluate(self, _js, *_a):
+            if self._autofill_seq:
+                return self._autofill_seq.pop(0)
+            return False
+
+        def wait_for_load_state(self, *_a, **_k):
+            pass
+
+        def wait_for_timeout(self, *_a, **_k):
+            pass
+
+        def get_by_role(self, _role, name="", exact=False):
+            return _FakeLoc(self, name)
+
+        def get_by_text(self, text, exact=False):
+            return _FakeLoc(self, text)
+
+        def locator(self, _sel):
+            return _FakeLoc(self, _sel)
+
+    # 1. Password-less PolyU page -> clicks "Login" automatically without needing autofill
+    p1 = _FakePage(f"https://{HOST}/sso", '<button type="button">Login</button>', [False])
+    s1 = PlaywrightBrowserSurface(p1, allowed_hosts=(HOST,), sso_auto=True)
+    s1._auto_resume_signin()
+    assert p1.clicks == ["Login"] and s1.sso_resumed == 1
+
+    # 2. Allowed host with async Chrome autofill appearing after _settle() -> clicks "Sign in"
+    pwd_html = '<form><input type="text" name="user"><input type="password" name="pw"><button type="submit">Sign in</button></form>'
+    p2 = _FakePage(f"https://{HOST}/login", pwd_html, [False, True])
+    s2 = PlaywrightBrowserSurface(p2, allowed_hosts=(HOST,), sso_auto=True)
+    s2._auto_resume_signin()
+    assert p2.clicks == ["Sign in"] and s2.sso_resumed == 1
+
+    # 3. Sign-in host with empty password box -> raises ActionRefused
+    p3 = _FakePage("https://login.microsoftonline.com/", pwd_html, [False, False])
+    s3 = PlaywrightBrowserSurface(p3, allowed_hosts=(HOST,), sso_auto=True)
+    with pytest.raises(ActionRefused, match="password"):
+        s3._auto_resume_signin()
+    assert p3.clicks == [] and s3.signin_seen is True

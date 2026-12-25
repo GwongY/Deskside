@@ -470,31 +470,35 @@ class PlaywrightBrowserSurface:
 
     def _auto_resume_signin(self) -> None:
         """If goto() landed on a sign-in page whose credentials are already autofilled in Agent Chrome,
-        press its Sign in button automatically (up to 2 hops) so the owner is not interrupted."""
-        for _ in range(2):
+        or on a password-less PolyU SSO resume page, press its Sign in / Continue button automatically
+        (up to 3 hops) so the owner is not interrupted."""
+        from secretary.collectors.cdp import has_visible_password_field
+
+        for _ in range(3):
             cur_url = str(getattr(self._page, "url", "") or "")
             cur_host = (urlsplit(cur_url).hostname or "").lower()
             if not self._signin_hop_ok(cur_url):
                 return
             on_signin = is_signin_page_host(cur_host)
-            autofilled = self._has_autofilled_signin()
-            if not on_signin and not autofilled:
-                return
-            if on_signin and not autofilled:
-                self._settle()
-                autofilled = self._has_autofilled_signin()
-            if not autofilled:
-                if on_signin:
-                    self.signin_seen = True
-                    raise ActionRefused("the sign-in page asked for your password (the saved session has ended)")
-                return
             try:
                 html = self._page.content()
             except Exception:  # noqa: BLE001
                 return
+            has_pwd = has_visible_password_field(html)
+            autofilled = self._has_autofilled_signin()
+            if (on_signin or has_pwd) and not autofilled:
+                self._settle()
+                try:
+                    html = self._page.content()
+                except Exception:  # noqa: BLE001
+                    return
+                has_pwd = has_visible_password_field(html)
+                autofilled = self._has_autofilled_signin()
             obs = observe_parts(cur_url, html, frames=self._frames(), aria=self._aria(),
                                 extra_danger=self._extra_danger)
-            obs = allow_sso_resume(replace(obs, autofilled_signin=True), auto=True)
+            if autofilled:
+                obs = replace(obs, autofilled_signin=True)
+            obs = allow_sso_resume(obs, auto=True)
             self._last_obs = obs
             btn = next((c for c in obs.controls if c.tier == "T0" and c.block_reason == SSO_REASON), None)
             if btn is None:
