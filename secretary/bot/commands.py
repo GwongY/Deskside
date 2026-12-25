@@ -101,10 +101,11 @@ def cmd_digest(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
 
 
 def cmd_weekly(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
-               llm: JsonLLM | None = None) -> str:
-    """On-demand Sunday-style weekly review."""
+               llm: JsonLLM | None = None, for_discord: bool = False) -> str:
+    """On-demand Sunday-style weekly review. The app view always shows grades; Discord checks `weekly_grades`."""
     use_llm = llm if (llm is not None and not repo.is_paused(conn)) else None
-    return weekly_review.build_weekly_review(conn, now=now, tz=settings.tz, llm=use_llm)
+    show_grades = weekly_review.weekly_grades_enabled(conn, settings) if for_discord else True
+    return weekly_review.build_weekly_review(conn, now=now, tz=settings.tz, llm=use_llm, show_grades=show_grades)
 
 
 def scheduled_weekly(conn: sqlite3.Connection, settings: Settings, *, now: datetime,

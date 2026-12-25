@@ -471,6 +471,31 @@ class NaturalChat:
             return Reply(messages.fit_message(f"{defang(result.summary_text)}\n\n{card}"),
                          view=ApprovalView(self, proposal, lang,
                                            labels=(str(offer["approve_label"]), str(offer["cancel_label"]))))
+        if pill_action == "digest_weekly":
+            # Discord leaves grades out unless `weekly_grades` is on; minimal mode shows only the count.
+            if await asyncio.to_thread(self._minimal):
+                def _min_weekly() -> str:
+                    from secretary.pipeline import weekly_review as _wr
+                    from secretary.store.db import connect
+
+                    conn = connect(self.settings.db_path)
+                    try:
+                        return messages.build_minimal_weekly(
+                            conn,
+                            now=datetime.now(self.settings.tz),
+                            tz=self.settings.tz,
+                            show_grades=_wr.weekly_grades_enabled(conn, self.settings),
+                        )
+                    finally:
+                        conn.close()
+
+                return Reply(await asyncio.to_thread(_min_weekly))
+            return Reply(messages.fit_message(defang(str(result.card_payload.get("discord_message") or result.summary_text))))
+        if pill_action == "course_file":
+            # On Discord, give only the file name and say it is on the PC (never a local path).
+            if await asyncio.to_thread(self._minimal):
+                return Reply(say("minimal", lang))
+            return Reply(messages.fit_message(defang(str(result.card_payload.get("discord_message") or result.summary_text))))
         if pill_action == "explain":
             # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
             key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"

@@ -19,7 +19,7 @@ from secretary.chat.admin_intents import (
 )
 from secretary.chat.intents import (
     AddSiteIntent, AddTypedSiteIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
-    ForgetLessonIntent, GeneralHelpIntent, IntentEnvelope, ProfileEdit, ProhibitedT3Intent,
+    ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, ProfileEdit, ProhibitedT3Intent,
     ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent,
     ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
     UnsubscribeIntent, UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request,
@@ -210,6 +210,20 @@ class RoutingMixin:
             # An ID number the owner did not label as a save command must not reach the model
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_ID_LOOKS_LIKE),
                                   reply_language=lang, confidence=1.0)
+        from secretary.pipeline import course_files
+
+        file_req = course_files.parse_request(user_text)
+        if file_req is not None:
+            return IntentEnvelope(
+                parsed=GetCourseFileIntent(
+                    course=file_req.course,
+                    week=file_req.week,
+                    kind=file_req.kind,
+                    raw_query=file_req.raw_query,
+                ),
+                reply_language=lang,
+                confidence=1.0,
+            )
         study = detect_study_command(user_text)  # owner's own words; hours and times never model-built
         if study is not None:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)

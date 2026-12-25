@@ -630,11 +630,18 @@ def build_minimal_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInf
     return f"**Daily digest** — {now.astimezone(tz):%a %d %b %Y}\n{build_minimal_summary(conn, now=now)}"
 
 
-def build_minimal_weekly(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str:
+def build_minimal_weekly(
+    conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, show_grades: bool = False
+) -> str:
     rows = visible(repo.items_due_between(conn, now, now + timedelta(days=7)), load_interests(conn))
     n = sum(1 for r in rows if r["type"] == "deadline")
+    parts = [f"{_count(n, 'deadline')} in the next 7 days"]
+    if show_grades:
+        g_count = len(repo.new_grades_between(conn, now - timedelta(days=7), now))
+        if g_count:
+            parts.append(f"{_count(g_count, 'new grade')} this week")
     return (f"**Weekly review** — {now.astimezone(tz):%a %d %b %Y}\n"
-            f"{_count(n, 'deadline')} in the next 7 days. {OPEN_APP}")
+            f"{', '.join(parts)}. {OPEN_APP}")
 
 
 def build_minimal_alert(kind: str, count: int) -> str:

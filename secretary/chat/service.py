@@ -29,7 +29,7 @@ from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent,
-    GeneralHelpIntent, IntentUnion, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
+    GeneralHelpIntent, GetCourseFileIntent, IntentUnion, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
     MarkDoneIntent, MarkInterestedIntent, OpenSitesIntent, PauseAgentIntent, PlanStudyIntent,
     ReadDeadlinesIntent, ReplayRecipeIntent, ResolveConflictIntent, RunPortalGoalIntent, SaveContactIntent,
     SavePersonalDetailIntent, SearchMemoryIntent, SendEmailIntent, SetDiscordDetailIntent, SetEffortIntent,
@@ -50,6 +50,7 @@ from secretary.chat.service_portal import PortalMixin
 from secretary.chat.service_records import RecordsMixin
 from secretary.chat.service_routing import RoutingMixin
 from secretary.chat.service_targets import T2TargetsMixin
+from secretary.collectors.cdp import CDPConnectionError, connect_cdp
 from secretary.compliance import build_compliance_report
 from secretary.config import Settings
 from secretary.dashboard.finance_adapter import get_finance_panel
@@ -748,10 +749,16 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
             if isinstance(intent_obj, ShowDigestIntent):
                 # the same text as /digest and /weekly; it does not mark the scheduled send as done
-                text = (commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm)
-                        if intent_obj.kind == "weekly"
-                        else commands.cmd_digest(conn, self.settings, now=now, llm=self.llm))
-                return self._text_result(text, f"digest_{intent_obj.kind}")
+                if intent_obj.kind == "weekly":
+                    text = commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm, for_discord=False)
+                    discord_text = commands.cmd_weekly(conn, self.settings, now=now, llm=self.llm, for_discord=True)
+                    return IntentExecutionResult(
+                        summary_text=text,
+                        card_tool_name="render_status_pill",
+                        card_payload={"action": "digest_weekly", "message": text, "discord_message": discord_text},
+                    )
+                text = commands.cmd_digest(conn, self.settings, now=now, llm=self.llm)
+                return self._text_result(text, "digest_daily")
 
             if isinstance(intent_obj, (ShowOpportunityIntent, MarkInterestedIntent)):
                 oid = resolve_opp_id(conn, intent_obj.opp_id, intent_obj.title_hint)
@@ -767,6 +774,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 text = (commands.cmd_portfolio(conn) if intent_obj.kind == "portfolio"
                         else commands.cmd_profile(conn))
                 return self._text_result(text, intent_obj.kind)
+
+            if isinstance(intent_obj, GetCourseFileIntent):
+                return self._run_course_file(conn, intent_obj, now)
 
             if isinstance(intent_obj, ShowSkippedIntent):
                 return self._text_result(commands.cmd_skipped(conn, self.settings, now=now), "skipped")
@@ -921,6 +931,135 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:
             conn.close()
+
+    def _run_course_file(
+        self, conn: sqlite3.Connection, intent_obj: GetCourseFileIntent, now: datetime
+    ) -> IntentExecutionResult:
+        from secretary.collectors import canvas_api
+        from secretary.pipeline import course_files
+
+        query = course_files.CourseFileQuery(
+            course=intent_obj.course,
+            week=intent_obj.week,
+            kind=intent_obj.kind,
+            raw_query=intent_obj.raw_query,
+        )
+        sites = repo.list_sites(conn, enabled_only=True)
+        canvas_sites = [s for s in sites if s.kind == "canvas"]
+        other_sites = [s for s in sites if s.kind in ("blackboard", "moodle", "brightspace", "generic")]
+
+        if not self.allow_network:
+            msg = "Live course file downloads are off here."
+            return IntentExecutionResult(
+                summary_text=msg,
+                card_tool_name="render_status_pill",
+                card_payload={"action": "course_file", "message": msg, "discord_message": msg, "status": "refused"},
+            )
+
+        last_outcome: course_files.CourseFileOutcome | None = None
+        if canvas_sites:
+            try:
+                with connect_cdp(self.settings.chrome_cdp_url) as browser:
+                    bctx = browser.contexts[0] if browser.contexts else browser.new_context()
+                    fetch = canvas_api.playwright_fetcher(bctx)
+
+                    def _file_get(url: str) -> Any:
+                        return bctx.request.get(url, max_redirects=0, timeout=30_000, fail_on_status_code=False)
+
+                    for site in canvas_sites:
+                        tab = canvas_api.find_site_tab(bctx, (site.allowed_hosts or [""])[0]) if site.allowed_hosts else None
+                        fb = canvas_api.page_fetcher(tab) if tab is not None else None
+                        outcome = course_files.resolve_and_download_canvas(
+                            conn,
+                            notes_dir=self.settings.notes_dir,
+                            site_name=site.name,
+                            base_url=site.start_url,
+                            allowed_hosts=site.allowed_hosts,
+                            signin_hosts=site.signin_hosts,
+                            fetch=fetch,
+                            file_get=_file_get,
+                            query=query,
+                            now=now,
+                            page_budget=site.page_budget,
+                            time_limit_s=float(site.time_limit_s),
+                            fallback_fetch=fb,
+                        )
+                        last_outcome = outcome
+                        if not outcome.fallback_to_agent_loop:
+                            return IntentExecutionResult(
+                                summary_text=outcome.message,
+                                card_tool_name="render_status_pill",
+                                card_payload={
+                                    "action": "course_file",
+                                    "message": outcome.message,
+                                    "discord_message": outcome.discord_message,
+                                    "status": outcome.status,
+                                    "course": outcome.course,
+                                    "file_name": outcome.file_name,
+                                    "saved_rel": outcome.saved_rel,
+                                },
+                            )
+            except CDPConnectionError:
+                msg = "Could not reach Agent Chrome. Start it in Settings, then ask again."
+                return IntentExecutionResult(
+                    summary_text=msg,
+                    card_tool_name="render_status_pill",
+                    card_payload={"action": "course_file", "message": msg, "discord_message": msg, "status": "error"},
+                )
+
+        if other_sites:
+            goal = intent_obj.raw_query or f"Find the {intent_obj.kind or 'file'} for {intent_obj.course}"
+            site = other_sites[0]
+            portal_intent = RunPortalGoalIntent(
+                url=site.start_url,
+                goal=goal,
+                reply_language="en",
+            )
+            text, offer, _signin = self._run_portal_goal_full(conn, portal_intent, now)
+            if not text.strip():
+                text = course_files.format_not_found_other_site(intent_obj.course).message
+            return IntentExecutionResult(
+                summary_text=text,
+                card_tool_name="render_status_pill",
+                card_payload={
+                    "action": "course_file",
+                    "message": text,
+                    "discord_message": phishing.defang_text(text),
+                    "status": "fallback",
+                    "course": intent_obj.course,
+                },
+                offer=offer,
+            )
+
+        if last_outcome is not None:
+            return IntentExecutionResult(
+                summary_text=last_outcome.message,
+                card_tool_name="render_status_pill",
+                card_payload={
+                    "action": "course_file",
+                    "message": last_outcome.message,
+                    "discord_message": last_outcome.discord_message,
+                    "status": last_outcome.status,
+                    "course": last_outcome.course,
+                },
+            )
+        outcome = course_files.CourseFileOutcome(
+            status="no_canvas",
+            message=f"No course site is set up to look up files for {intent_obj.course}. Add your school site in Settings first.",
+            discord_message=f"No course site is set up to look up files for {intent_obj.course}.",
+            course=intent_obj.course,
+        )
+        return IntentExecutionResult(
+            summary_text=outcome.message,
+            card_tool_name="render_status_pill",
+            card_payload={
+                "action": "course_file",
+                "message": outcome.message,
+                "discord_message": outcome.discord_message,
+                "status": outcome.status,
+                "course": outcome.course,
+            },
+        )
 
     @staticmethod
     def _undo_last(conn: sqlite3.Connection, now: datetime) -> str:

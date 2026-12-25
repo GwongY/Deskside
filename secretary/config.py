@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     # Discord is a cloud service. "minimal": proactive DMs carry counts only, no mail-derived text.
     # The owner's choice in chat / dashboard Settings (setting `discord_detail`) wins over this value.
     discord_detail: Literal["full", "minimal"] = "full"
+    # Off by default: leave new grades out of Discord's weekly review unless the owner turns this on.
+    weekly_grades: bool = False
     # Network ledger: block connections to destinations the app has no reason to use (secretary/safety/egress.py).
     egress_enforce: bool = True
     # Offline switch (docs/LOYAL_UPGRADES_SPEC.md A3): loopback only. Gmail, Discord, the scout and portal reads through

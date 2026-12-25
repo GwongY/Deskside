@@ -51,6 +51,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
             # Rows that already produced items were extracted before this column existed.
             conn.execute("UPDATE raw_item SET extracted_at = fetched_at "
                          "WHERE id IN (SELECT raw_item_id FROM item)")
+        elif (table, column) == ("grade", "first_seen_at"):
+            # Grades that already existed before this update must not all count as new this week.
+            conn.execute("UPDATE grade SET first_seen_at = '1970-01-01T00:00:00+00:00' "
+                         "WHERE first_seen_at IS NULL")
     # Ensure FTS5 index matches existing items when upgrading an older database
     item_cnt = conn.execute("SELECT COUNT(*) FROM item").fetchone()[0]
     fts_cnt = conn.execute("SELECT COUNT(*) FROM item_fts").fetchone()[0]
