@@ -171,18 +171,21 @@ def create_dashboard_app(
             from secretary.friends import service as fservice
 
             conn = connect(db_path)
+            vault = chat_service.open_vault()
             try:
                 if repo.is_paused(conn):
                     return
                 owner_name = str(repo.get_profile(conn).get("name") or "Me")
                 fservice.process_incoming_message(
                     conn, db_key=str(db_path), friend_id=friend_id, msg_id=msg_id,
-                    owner_name=owner_name, llm=llm, now=_clock_now(), tz=settings.tz,
+                    owner_name=owner_name, llm=llm, now=_clock_now(), tz=settings.tz, vault=vault,
                 )
             except Exception:  # noqa: BLE001
                 pass
             finally:
                 conn.close()
+                if vault is not None:
+                    vault.close()
 
         _threading.Thread(target=_work, daemon=True, name="friends-incoming-worker").start()
 
@@ -195,18 +198,21 @@ def create_dashboard_app(
             from secretary.friends import service as fservice
 
             conn = connect(db_path)
+            vault = chat_service.open_vault()
             try:
                 if repo.is_paused(conn):
                     return
                 owner_name = str(repo.get_profile(conn).get("name") or "Me")
                 fservice.process_incoming_group_message(
                     conn, db_key=str(db_path), group_id=group_id, msg_id=msg_id,
-                    owner_name=owner_name, llm=llm, now=_clock_now(), tz=settings.tz,
+                    owner_name=owner_name, llm=llm, now=_clock_now(), tz=settings.tz, vault=vault,
                 )
             except Exception:  # noqa: BLE001
                 pass
             finally:
                 conn.close()
+                if vault is not None:
+                    vault.close()
 
         _threading.Thread(target=_work, daemon=True, name="friends-group-incoming-worker").start()
 
@@ -302,6 +308,9 @@ def create_dashboard_app(
                         codes_watcher.on_lock()
                         codes_clipboard.clear_now_if_matching()
                         notifier.clear_all()
+                        hm = getattr(_app.state, "health_import_manager", None)
+                        if hm is not None:
+                            hm.cancel()
                         _stop_friends_listener()
                 except Exception:  # noqa: BLE001
                     pass
@@ -349,6 +358,7 @@ def create_dashboard_app(
                     _start_friends_listener_if_ready()
                     await fservice.flush_and_process_tick(
                         str(db_path), now=_clock_now(), tz=settings.tz, llm=llm, last_daily=last_daily,
+                        vault_fn=chat_service.open_vault,
                     )
                 except Exception:  # noqa: BLE001
                     pass
@@ -373,6 +383,9 @@ def create_dashboard_app(
             codes_watcher.stop_all(clear_store=True, shutdown=True)
             codes_clipboard.clear_now_if_matching()
             notifier.clear_all()
+            hm = getattr(_app.state, "health_import_manager", None)
+            if hm is not None:
+                hm.cancel()
             _stop_friends_listener()
             if friends_bg is not None:
                 friends_bg.cancel()

@@ -161,15 +161,6 @@ class RoutingMixin:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
-        from secretary.pipeline import health as health_pipe
-
-        if health_pipe.is_health_question(user_text):
-            self._skip_remember_turn = True
-            return IntentEnvelope(
-                parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
-                reply_language=lang,
-                confidence=1.0,
-            )
         if _detect_verification_code_request(user_text):
             return IntentEnvelope(
                 parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
@@ -179,15 +170,29 @@ class RoutingMixin:
         unsub_req = detect_unsubscribe_request(user_text)  # owner's own words only; never in the model schema
         if unsub_req is not None:
             return IntentEnvelope(parsed=unsub_req, reply_language=unsub_req.reply_language, confidence=1.0)
-        from secretary.friends.phrases import detect_friend_phrase
         from secretary.skills.intents import detect_skill_command
         from secretary.skills.match import extract_requested_skill_name
 
         if (
             detect_skill_command(user_text) is not None
             or extract_requested_skill_name(user_text) is not None
-            or detect_friend_phrase(user_text) is not None
         ):
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
+        reminder = detect_reminder_request(user_text)  # "remind me to ... on ...": the owner's own deadline
+        if reminder is not None:
+            return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
+        from secretary.pipeline import health as health_pipe
+
+        if health_pipe.is_health_question(user_text):
+            self._skip_remember_turn = True
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
+                reply_language=lang,
+                confidence=1.0,
+            )
+        from secretary.friends.phrases import detect_friend_phrase
+
+        if detect_friend_phrase(user_text) is not None:
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
         undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
         if undo_req is not None:
@@ -216,9 +221,6 @@ class RoutingMixin:
             watch_intent = await asyncio.to_thread(self._resolve_watch, watch_parts, lang)
             if watch_intent is not None:
                 return IntentEnvelope(parsed=watch_intent, reply_language=lang, confidence=1.0)
-        reminder = detect_reminder_request(user_text)  # "remind me to ... on ...": the owner's own deadline
-        if reminder is not None:
-            return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
         accuracy = detect_mail_accuracy_request(user_text)  # "how accurate is mail sorting on my real mail?"
         if accuracy is not None:
             return IntentEnvelope(parsed=accuracy, reply_language=accuracy.reply_language, confidence=1.0)

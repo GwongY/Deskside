@@ -16,9 +16,11 @@ _URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
 _DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 
 _FOLLOW_RE = re.compile(
-    r"(?:(?:start|begin)\s+)?(?:get|grab|fetch|save|track|follow)\s+(?:the\s+)?(?:lecture\s+)?(?:transcripts?|recordings?|lectures?)\s+(?:for|of)\s+.+"
+    r"(?:start|begin)\s+(?:getting|grabbing|fetching|saving|tracking|following|get|grab|fetch|save|track|follow)\s+(?:the\s+)?(?:lecture\s+)?(?:transcripts?|recordings?|lectures?)\s+(?:for|of)\s+.+"
+    r"|(?:track|follow)\s+(?:the\s+)?(?:lecture\s+)?(?:transcripts?|recordings?|lectures?)\s+(?:for|of)\s+.+"
+    r"|(?:get|grab|fetch|save)\s+(?:the\s+)?(?:lecture\s+)?(?:transcripts|recordings|lectures)\s+(?:for|of)\s+.+"
     r"|(?:follow)\s+[A-Za-z]{2,6}[\s\-]?\d{3,4}[A-Za-z]?(?:\s+lectures?|\s+recordings?)?"
-    r"|(?:幫我跟|追蹤|追踪|開始拎|开始拿|帮我跟).{0,16}(?:錄影|錄像|录像|字幕|逐字稿|transcript|lecture)",
+    r"|(?:幫我跟|追蹤|追踪|開始拎|開始攞|开始拿|帮我跟).{0,16}(?:錄影|錄像|录像|字幕|逐字稿|transcript|lecture)",
     re.IGNORECASE,
 )
 _UNFOLLOW_RE = re.compile(
@@ -37,7 +39,7 @@ _LIST_RE = re.compile(
 _GET_TRANSCRIPT_RE = re.compile(
     r"\b(?:give|send|show|get|share|fetch)\s+(?:me\s+)?(?:the\s+)?transcript\b"
     r"|\btranscript\s+(?:of|for)\b"
-    r"|(?:俾我|給我|给我|拎|拿|發我|发我|睇|看).{0,16}(?:逐字稿|字幕|transcript)",
+    r"|(?:俾我|給我|给我|拎|拿|攞|發我|发我|睇|看).{0,16}(?:逐字稿|字幕|transcript)",
     re.IGNORECASE,
 )
 _CHECK_RECORDINGS_RE = re.compile(

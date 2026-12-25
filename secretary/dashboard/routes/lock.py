@@ -83,6 +83,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             parts.codes_watcher.on_lock()
         if parts.codes_clipboard is not None:
             parts.codes_clipboard.clear_now_if_matching()
+        hm = getattr(app.state, "health_import_manager", None)
+        if hm is not None:
+            hm.cancel()
         stop_fl = getattr(app.state, "stop_friends_listener", None)
         if callable(stop_fl):
             stop_fl()
