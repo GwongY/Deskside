@@ -769,6 +769,8 @@ def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: byt
                 if t in _MERGE_TABLES:
                     _merge_egress(conn, row)
                 else:
+                    if t == "friend":
+                        row = {**row, "status": "disconnected", "local_confirmed": 0, "peer_confirmed": 0}
                     _insert(conn, t, row, replace=t in _KEY_TABLES)
         # rows made on the fresh database (a wipe receipt, say) go after the restored history
         for t in _NO_ID_REINSERT:

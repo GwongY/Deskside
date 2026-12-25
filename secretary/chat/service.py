@@ -937,6 +937,23 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 return self._execute_forget(conn, str(target), arguments, self._now())
             finally:
                 conn.close()
+        if action_type == "friend_send_draft":
+            conn = connect(self.db_path)
+            try:
+                from secretary.friends import send as fsend
+                from secretary.friends import store as fstore
+
+                fid = int(arguments.get("friend_id", 0))
+                held_id = str(target).split(":", 1)[1] if ":" in str(target) else str(target)
+                text = str(arguments.get("text") or "").strip()
+                ok, mid, st = fsend.send_message(
+                    conn, db_key=str(self.db_path), friend_id=fid, author="human", text=text, now=self._now()
+                )
+                if ok:
+                    fstore.update_message_status(conn, held_id, status="approved")
+                return {"ok": ok, "message_id": mid, "status": st}
+            finally:
+                conn.close()
         if action_type == "save_skill":
             conn = connect(self.db_path)
             try:

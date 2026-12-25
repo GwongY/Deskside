@@ -97,7 +97,11 @@ def free_times_slots(
     """
     from secretary.pipeline import study_flow
 
-    tt = study_flow.timetable_slots(conn, start_day, end_day, tz)
+    tt = study_flow.timetable_slots(
+        conn,
+        start=datetime.combine(start_day, time(0, 0), tzinfo=tz),
+        end=datetime.combine(end_day, time(23, 59, 59), tzinfo=tz),
+    )
     if not tt:
         # Check if any timetable row exists at all
         try:
@@ -108,9 +112,15 @@ def free_times_slots(
             return False, []
 
     busy_by_day: dict[str, list[tuple[int, int]]] = {}
-    for s_dt, e_dt, _label in tt:
+    for slot in tt:
+        s_dt = slot[0] if isinstance(slot, (tuple, list)) else getattr(slot, "start", None)
+        e_dt = slot[1] if isinstance(slot, (tuple, list)) else getattr(slot, "end", None)
+        if not isinstance(s_dt, datetime) or not isinstance(e_dt, datetime):
+            continue
         s_loc = s_dt.astimezone(tz)
         e_loc = e_dt.astimezone(tz)
+        if not (start_day <= s_loc.date() <= end_day):
+            continue
         d_key = s_loc.date().isoformat()
         busy_by_day.setdefault(d_key, []).append((s_loc.hour * 60 + s_loc.minute, e_loc.hour * 60 + e_loc.minute))
 

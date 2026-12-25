@@ -234,3 +234,5 @@ The dashboard page (vanilla JS: `static/index.html`, `app.css` and `js/NN_*.js`,
 **Mail sources:** the student's Outlook is read on the web (site kind `outlook`, Agent Chrome, the student signs
 in themselves), or over read-only Gmail IMAP with an app password (`GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` in
 `.env` or sealed in Settings, filled in by Bosco, never by the agent). With neither set up, mail is skipped.
+
+**Friends (`docs/FRIENDS_SPEC.md`, `secretary/friends/`):** optional A2A friend-to-friend chat (`friends_enabled: bool = False`, port `friends_port = 8770`). A **Share rule** is a named standing approval for one allowed topic with one connected friend (`ask` creates a signed T2 held draft; `never` is refused). Never-share data (mail, event names, grades, finance, personal details, notes, files, private chat, other friends' chats) has no fetcher. All outgoing messages go through `friends/send.py` (grounding check + `check_outbound(..., channel="friend")`).

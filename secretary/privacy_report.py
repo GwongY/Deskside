@@ -137,6 +137,11 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    "The Python app only talks to Chrome on 127.0.0.1.")},
         {"key": "files", "title": "Calendar, PDF and export files", "on": True, "state": "files on this PC",
          "sends": "They are saved to this PC. They leave only if you upload or import them somewhere."},
+        {"key": "friend", "title": "Friend chat (A2A)", "on": bool(getattr(settings, "friends_enabled", False)),
+         "state": (f"on (port {getattr(settings, 'friends_port', 8770)}, loopback / Tailscale only)"
+                   if getattr(settings, "friends_enabled", False) else "off (no port open)"),
+         "sends": ("Messages to connected friends under per-topic sharing rules. Every outgoing message goes through "
+                   "friends/send.py and check_outbound(..., channel='friend').")},
     ]
 
 
@@ -253,6 +258,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("conflicts", "Deadline conflicts", "offline", "conflicts", ""),
     ("injection", "Catch a prompt-injection mail", "offline", "injection", ""),
     ("finance", "Finance vault (statements, personal details)", "offline", None, ""),
+    ("friends", "Friend-to-friend AI chat (A2A)", "internet", None,
+     "Off by default; uses loopback or user-managed Tailscale only."),
 )
 
 

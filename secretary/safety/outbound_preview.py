@@ -125,6 +125,13 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Stays on this PC.", False, rows,
                        "Nothing leaves this device. A skill is advice only; it cannot add tools, sites, or permissions.")
 
+    if kind == "friend_send_draft":
+        rows = [_field("Friend ID", args.get("friend_id") or ""),
+                _field("Reply to", args.get("reply_to") or ""),
+                _field("Message", args.get("text") or "")]
+        return _result("Sent to the connected friend's Campus Secretary over A2A.", True, rows,
+                       "Only this exact text goes out after passing the outbound privacy guard.")
+
     if kind in ("forget_data", "export_my_data", "restore_my_data"):
         return _result("Stays on this PC.", False, extra, _STAYS_FILE if kind == "export_my_data"
                        else "This only changes data stored on this PC. Nothing is sent anywhere.")
