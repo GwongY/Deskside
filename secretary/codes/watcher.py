@@ -42,7 +42,7 @@ SETTING_KEY = "codes_enabled"
 MAX_MESSAGE_BYTES = 1_048_576  # 1 MB
 CONNECT_TIMEOUT_S = 20.0
 IDLE_RENEW_S = 240.0  # 4 minutes
-IDLE_POLL_SLICE_S = 1.0
+IDLE_POLL_SLICE_S = 0.25
 INITIAL_LOOKBACK_S = 600  # 10 minutes
 SPAM_LOOKBACK_S = 900  # 15 minutes
 CHECK_NOW_COOLDOWN_S = 5.0
@@ -237,9 +237,8 @@ def _junk_folder(conn: IdleImapLike) -> str | None:
     return None
 
 
-def _all_uids(conn: IdleImapLike) -> list[int]:
-    typ, data = conn.uid("SEARCH", "ALL")
-    if typ != "OK" or not data or not data[0]:
+def _parse_uid_search(data: list[Any]) -> list[int]:
+    if not data or not data[0]:
         return []
     raw = data[0]
     tokens = raw.split() if isinstance(raw, (bytes, str)) else []
@@ -250,6 +249,26 @@ def _all_uids(conn: IdleImapLike) -> list[int]:
         except ValueError:
             continue
     return sorted(out)
+
+
+def _all_uids(conn: IdleImapLike) -> list[int]:
+    typ, data = conn.uid("SEARCH", "ALL")
+    if typ != "OK":
+        return []
+    return _parse_uid_search(data)
+
+
+def _uids_since(conn: IdleImapLike, last_uid: int) -> list[int]:
+    """Fetch UIDs strictly greater than `last_uid` using a targeted UID range search, falling back to ALL."""
+    if last_uid > 0:
+        try:
+            typ, data = conn.uid("SEARCH", "UID", f"{last_uid + 1}:*")
+            if typ == "OK":
+                # RFC 3501: `UID N:*` always includes the highest UID even if <= last_uid; filter strictly.
+                return [u for u in _parse_uid_search(data) if u > last_uid]
+        except Exception:  # noqa: BLE001 - fall back cleanly if server/fake rejects UID range search
+            pass
+    return [u for u in _all_uids(conn) if u > last_uid]
 
 
 def _fetch_size_and_date(conn: IdleImapLike, uid: int) -> tuple[int | None, datetime | None]:
@@ -482,9 +501,8 @@ class _AccountWorker:
                     if self._stop.is_set():
                         break
 
-                    # After every wake-up and every 4-minute renewal, fetch all UIDs above last_uid.
-                    cur_uids = _all_uids(conn)
-                    new_uids = [u for u in cur_uids if u > (self._last_uid or 0)]
+                    # After every wake-up and every 4-minute renewal, fetch only UIDs above last_uid.
+                    new_uids = _uids_since(conn, self._last_uid or 0)
                     if new_uids:
                         self._fetch_uids(conn, new_uids)
                         self._last_uid = max(self._last_uid or 0, new_uids[-1])

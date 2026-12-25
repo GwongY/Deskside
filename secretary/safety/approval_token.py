@@ -145,6 +145,11 @@ class ApprovalBroker:
         self._prune(self.clock())
         return self._pending.get(token_id)
 
+    def list_pending(self) -> list[ApprovalProposal]:
+        """Return all currently open, unexpired approval proposals (read-only)."""
+        self._prune(self.clock())
+        return list(self._pending.values())
+
     def revoke(self, token_id: str) -> bool:
         """Invalidate a pending proposal so it can never be confirmed after re-staging."""
         proposal = self._pending.pop(token_id, None)

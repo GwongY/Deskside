@@ -126,10 +126,17 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
                        "Nothing leaves this device. A skill is advice only; it cannot add tools, sites, or permissions.")
 
     if kind == "friend_send_draft":
-        rows = [_field("Friend ID", args.get("friend_id") or ""),
+        rows = [_field("Friend", args.get("friend_name") or args.get("friend_id") or ""),
                 _field("Reply to", args.get("reply_to") or ""),
                 _field("Message", args.get("text") or "")]
         return _result("Sent to the connected friend's Campus Secretary over A2A.", True, rows,
+                       "Only this exact text goes out after passing the outbound privacy guard.")
+
+    if kind == "friend_group_send_draft":
+        rows = [_field("Group", args.get("group_name") or args.get("group_id") or ""),
+                _field("Members", _addrs(args.get("members")) or ""),
+                _field("Message", args.get("text") or "")]
+        return _result("Sent to every active member of this friend group over A2A.", True, rows,
                        "Only this exact text goes out after passing the outbound privacy guard.")
 
     if kind == "friend_set_rule":

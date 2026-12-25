@@ -83,6 +83,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             parts.codes_watcher.on_lock()
         if parts.codes_clipboard is not None:
             parts.codes_clipboard.clear_now_if_matching()
+        stop_fl = getattr(app.state, "stop_friends_listener", None)
+        if callable(stop_fl):
+            stop_fl()
         if parts.codes_notifier is not None:
             parts.codes_notifier.clear_all()
         st = vault_lock.status(data_dir, db_path=Path(db_path), finance_db_path=Path(settings.finance_db_path))

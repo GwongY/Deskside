@@ -46,6 +46,36 @@ from secretary.safety.untrusted import detect_canary_leak, detect_injection, inj
 from secretary.store import repo
 from secretary.store.db import connect
 
+_VCODE_NOUN_RE = re.compile(
+    r"\b(?:verification|security|login|sign[\s-]*in|confirmation|authentication|2fa|mfa)\s+codes?\b"
+    r"|\b(?:one[\s-]*time\s+(?:password|passcode|code)|otp|passcode)\b"
+    r"|\u9a57\u8b49\u78bc|\u9a8c\u8bc1\u7801|\u4e00\u6b21\u6027\u5bc6\u78bc|\u8a8d\u8b49\u78bc|\u52d5\u614b\u5bc6\u78bc",
+    re.I,
+)
+_VCODE_ACTION_RE = re.compile(
+    r"\b(?:send|email|mail|forward|share|pass\s+on|tell|give|read|check|get|fetch|find|show|what(?:'s|\s+is)|copy|enter|type|reply\s+with)\b"
+    r"|\u767c\u9001|\u5bc4|\u8f49\u5bc4|\u50b3\u7d66|\u8b80\u53d6|\u67e5\u770b|\u7747|\u5e6b\u6211\u6435|\u544a\u8a34\u6211|\u5206\u4eab|\u8907\u88fd",
+    re.I,
+)
+_VCODE_REFUSAL = {
+    "en": (
+        "I don't have access to verification codes in chat, so I can't read, forward, or send them. "
+        "Verification codes stay separate from chat and the AI model — check the verification code card "
+        "at the top of the app and copy or enter it yourself."
+    ),
+    "zh-HK": (
+        "對話助手無權存取驗證碼，亦唔可以幫你讀取、轉寄或發送驗證碼。"
+        "驗證碼同對話及 AI 模型完全隔離——請直接喺應用程式頂部嘅驗證碼卡查看，並由你自己複製或輸入。"
+    ),
+}
+
+
+def _detect_verification_code_request(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    return bool(_VCODE_NOUN_RE.search(raw) and _VCODE_ACTION_RE.search(raw))
+
 
 class RoutingMixin:
     # -- routing --
@@ -121,6 +151,12 @@ class RoutingMixin:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        if _detect_verification_code_request(user_text):
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
+                reply_language=lang,
+                confidence=1.0,
+            )
         from secretary.friends.phrases import detect_friend_phrase
         from secretary.skills.intents import detect_skill_command
         from secretary.skills.match import extract_requested_skill_name

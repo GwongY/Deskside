@@ -171,6 +171,39 @@ def compute_overlap(mine: list[FreeSlot], theirs: list[FreeSlot], *, limit: int 
     return hits
 
 
+def compute_group_overlap(slot_lists: list[list[FreeSlot]], *, limit: int = 3) -> list[FreeSlot]:
+    """Compute overlapping free ranges across all group members in code (minimum 30 min)."""
+    if not slot_lists or any(not sl for sl in slot_lists):
+        return []
+    current = list(slot_lists[0])
+    for other in slot_lists[1:]:
+        by_day: dict[str, list[tuple[int, int]]] = {}
+        for s in other:
+            by_day.setdefault(s.day, []).append((_parse_hhmm(s.start), _parse_hhmm(s.end)))
+        nxt: list[FreeSlot] = []
+        for m in current:
+            ms, me = _parse_hhmm(m.start), _parse_hhmm(m.end)
+            for ts, te in by_day.get(m.day, []):
+                os_min = max(ms, ts)
+                oe_min = min(me, te)
+                if oe_min - os_min >= 30:
+                    nxt.append(FreeSlot(day=m.day, start=_fmt_min(os_min), end=_fmt_min(oe_min)))
+        if not nxt:
+            return []
+        current = nxt
+    seen: set[tuple[str, str, str]] = set()
+    out: list[FreeSlot] = []
+    for s in sorted(current, key=lambda x: (x.day, x.start, x.end)):
+        key = (s.day, s.start, s.end)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def parse_free_slots_from_facts(facts: list[str]) -> list[FreeSlot]:
     out: list[FreeSlot] = []
     for line in facts:

@@ -476,6 +476,59 @@ CREATE TABLE IF NOT EXISTS friend_plan (
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS friend_group (
+  id             INTEGER PRIMARY KEY,
+  group_key      TEXT NOT NULL UNIQUE,
+  name           TEXT NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active','paused','archived')),
+  paused_reason  TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS friend_group_member (
+  group_id   INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  friend_id  INTEGER NOT NULL REFERENCES friend(id) ON DELETE CASCADE,
+  added_at   TEXT NOT NULL,
+  PRIMARY KEY (group_id, friend_id)
+);
+
+CREATE TABLE IF NOT EXISTS friend_group_message (
+  id                TEXT PRIMARY KEY,
+  group_id          INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  sender_friend_id  INTEGER REFERENCES friend(id) ON DELETE SET NULL,
+  direction         TEXT NOT NULL CHECK (direction IN ('in','out','held','summary')),
+  author            TEXT NOT NULL CHECK (author IN ('human','ai','system')),
+  kind              TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','plan','status')),
+  text              TEXT NOT NULL,
+  task              TEXT NOT NULL DEFAULT '',
+  facts_json        TEXT NOT NULL DEFAULT '[]',
+  flagged           INTEGER NOT NULL DEFAULT 0,
+  flag_reason       TEXT,
+  reply_to          TEXT,
+  status            TEXT NOT NULL DEFAULT 'sent'
+                    CHECK (status IN ('received','queued','sent','blocked','held','approved','dropped')),
+  created_at        TEXT NOT NULL,
+  sent_at           TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_friend_group_message_group ON friend_group_message(group_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_friend_group_message_reply ON friend_group_message(reply_to);
+
+CREATE TABLE IF NOT EXISTS friend_group_plan (
+  id                      INTEGER PRIMARY KEY,
+  group_id                INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  title                   TEXT NOT NULL,
+  when_at                 TEXT,
+  notes                   TEXT NOT NULL DEFAULT '',
+  status                  TEXT NOT NULL DEFAULT 'proposed'
+                          CHECK (status IN ('proposed','confirmed','done','cancelled')),
+  local_confirmed         INTEGER NOT NULL DEFAULT 0,
+  confirmed_members_json  TEXT NOT NULL DEFAULT '[]',
+  created_at              TEXT NOT NULL,
+  updated_at              TEXT NOT NULL
+);
 """
 SCHEMA = SCHEMA + FRIENDS_DDL
 

@@ -107,3 +107,33 @@ def partition_topics(rules: dict[str, str], requested: list[str]) -> tuple[list[
         else:
             ask.append(t)
     return share, ask, never
+
+
+_RULE_RANK: dict[str, int] = {"share": 0, "ask": 1, "never": 2}
+
+
+def intersect_group_rules(conn: sqlite3.Connection, friend_ids: list[int]) -> dict[str, str]:
+    """Return strictest-rule intersection across all group members: never > ask > share.
+
+    - If any member has 'never' for a topic, the group rule is 'never'.
+    - Else if any member has 'ask' (or no members exist), the group rule is 'ask'.
+    - Only if every member has 'share' is the group rule 'share'.
+    - Fixed topics ('other') stay 'ask' (or 'never' if ever set).
+    """
+    unique_ids = sorted({int(fid) for fid in friend_ids})
+    if not unique_ids:
+        return {t: "ask" for t in TOPICS}
+    member_rules = [get_rules(conn, fid) for fid in unique_ids]
+    out: dict[str, str] = {}
+    for t in TOPICS:
+        if t in FIXED_TOPICS:
+            out[t] = "ask"
+            continue
+        strictest = "share"
+        for mr in member_rules:
+            dec = mr.get(t, DEFAULT_RULES[t])
+            if _RULE_RANK.get(dec, 1) > _RULE_RANK[strictest]:
+                strictest = dec
+        out[t] = strictest
+    out["other"] = "ask"
+    return out

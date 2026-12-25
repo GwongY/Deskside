@@ -59,10 +59,12 @@ class FriendExecutor(AgentExecutor):
         db_path: str,
         now_fn: Callable[[], datetime],
         on_message: Callable[[int, str], None] | None = None,
+        on_group_message: Callable[[int, str], None] | None = None,
     ) -> None:
         self.db_path = str(db_path)
         self.now_fn = now_fn
         self.on_message = on_message
+        self.on_group_message = on_group_message
         self.current_friend_id: int | None = None
 
     async def execute(self, ctx: Any, queue: Any) -> None:
@@ -80,33 +82,84 @@ class FriendExecutor(AgentExecutor):
 
         now = self.now_fn()
         conn = connect(self.db_path)
+        group_db_id: int | None = None
         try:
-            if fstore.message_exists(conn, meta.id):
-                await queue.enqueue_event(new_data_message({"received": meta.id, "duplicate": True}, context_id=ctx.context_id))
-                return
-            inj = detect_injection(text)
-            fstore.insert_message(
-                conn,
-                msg_id=meta.id,
-                friend_id=fid,
-                direction="in",
-                author=meta.author,
-                text=text,
-                kind=meta.kind,
-                task=meta.task,
-                facts=meta.facts,
-                flagged=inj,
-                flag_reason="prompt_injection" if inj else None,
-                status="received",
-                now=now,
-            )
-            if inj:
-                fstore.update_friend_status(conn, fid, status="paused", paused_reason="Possible prompt injection detected.", now=now)
+            if meta.group_id:
+                if fstore.group_message_exists(conn, meta.id):
+                    await queue.enqueue_event(
+                        new_data_message({"received": meta.id, "duplicate": True}, context_id=ctx.context_id)
+                    )
+                    return
+                grp = fstore.get_group_by_key(conn, meta.group_id)
+                if grp is None:
+                    grp = fstore.create_group(
+                        conn,
+                        name=(meta.group_name or "Group").strip()[:120] or "Group",
+                        member_friend_ids=[fid],
+                        now=now,
+                        group_key=meta.group_id,
+                    )
+                else:
+                    fstore.add_group_member(conn, int(grp["id"]), fid, now=now)
+                group_db_id = int(grp["id"])
+                inj = detect_injection(text)
+                fstore.insert_group_message(
+                    conn,
+                    msg_id=meta.id,
+                    group_id=group_db_id,
+                    sender_friend_id=fid,
+                    direction="in",
+                    author=meta.author,
+                    text=text,
+                    kind=meta.kind,
+                    task=meta.task,
+                    facts=meta.facts,
+                    flagged=inj,
+                    flag_reason="prompt_injection" if inj else None,
+                    status="received",
+                    now=now,
+                )
+                if inj:
+                    fstore.update_group_status(
+                        conn, group_db_id, status="paused", paused_reason="Possible prompt injection detected.", now=now
+                    )
+                    fstore.update_friend_status(
+                        conn, fid, status="paused", paused_reason="Possible prompt injection detected.", now=now
+                    )
+            else:
+                if fstore.message_exists(conn, meta.id):
+                    await queue.enqueue_event(
+                        new_data_message({"received": meta.id, "duplicate": True}, context_id=ctx.context_id)
+                    )
+                    return
+                inj = detect_injection(text)
+                fstore.insert_message(
+                    conn,
+                    msg_id=meta.id,
+                    friend_id=fid,
+                    direction="in",
+                    author=meta.author,
+                    text=text,
+                    kind=meta.kind,
+                    task=meta.task,
+                    facts=meta.facts,
+                    flagged=inj,
+                    flag_reason="prompt_injection" if inj else None,
+                    status="received",
+                    now=now,
+                )
+                if inj:
+                    fstore.update_friend_status(
+                        conn, fid, status="paused", paused_reason="Possible prompt injection detected.", now=now
+                    )
         finally:
             conn.close()
 
-        if not inj and self.on_message is not None:
-            self.on_message(fid, meta.id)
+        if not inj:
+            if group_db_id is not None and self.on_group_message is not None:
+                self.on_group_message(group_db_id, meta.id)
+            elif group_db_id is None and self.on_message is not None:
+                self.on_message(fid, meta.id)
         await queue.enqueue_event(new_data_message({"received": meta.id}, context_id=ctx.context_id))
 
     async def cancel(self, ctx: Any, queue: Any) -> None:
@@ -120,9 +173,12 @@ def build_listener_app(
     db_path: str,
     now_fn: Callable[[], datetime],
     on_message: Callable[[int, str], None] | None = None,
+    on_group_message: Callable[[int, str], None] | None = None,
 ) -> Any:
     """Create the Starlette ASGI app exposing only A2A routes with strict auth & size guards."""
-    executor = FriendExecutor(db_path=db_path, now_fn=now_fn, on_message=on_message)
+    executor = FriendExecutor(
+        db_path=db_path, now_fn=now_fn, on_message=on_message, on_group_message=on_group_message
+    )
     card = AgentCard(
         name=f"{name}'s AI",
         description="Campus Secretary",
@@ -216,11 +272,15 @@ def start_listener_thread(
     db_path: str,
     now_fn: Callable[[], datetime],
     on_message: Callable[[int, str], None] | None = None,
+    on_group_message: Callable[[int, str], None] | None = None,
 ) -> tuple[Any, threading.Thread]:
     """Start the friend A2A listener bound strictly to 127.0.0.1 in a daemon thread."""
     import uvicorn
 
-    app = build_listener_app(name=name, port=port, db_path=db_path, now_fn=now_fn, on_message=on_message)
+    app = build_listener_app(
+        name=name, port=port, db_path=db_path, now_fn=now_fn,
+        on_message=on_message, on_group_message=on_group_message,
+    )
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(port), log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True, name="friends-a2a-listener")
     thread.start()

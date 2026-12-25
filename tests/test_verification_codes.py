@@ -819,6 +819,70 @@ def test_gates_and_api_codes_header_and_no_store(tmp_path: Path) -> None:
     assert r_ok.status_code == 200
     assert r_ok.headers.get("cache-control") == "no-store"
 
+
+def test_chat_refuses_verification_code_send_or_read_honestly(tmp_path: Path) -> None:
+    import asyncio
+    from secretary.chat.service import UnifiedChatService
+
+    db_path = tmp_path / "vcode_refusal.db"
+    connect(db_path).close()
+    # Outlook send is intentionally unconfigured (outlook_send_enabled=False, no outlook_send_account)
+    settings = Settings(
+        _env_file=None,
+        db_path=db_path,
+        finance_db_path=tmp_path / "fin.db",
+        data_label="simulated",
+        outlook_send_enabled=False,
+        outlook_send_account="",
+    )
+    svc = UnifiedChatService(db_path, settings, llm=None, allow_network=False)
+
+    for prompt in (
+        "Email my verification code to bob@example.com",
+        "Send my OTP to Ben",
+        "Read my latest login code",
+        "Forward my 2FA code to friend@example.com",
+    ):
+        env = asyncio.run(svc.parse_intent(prompt))
+        msg = str(getattr(env.parsed, "clarification_prompt", "") or "")
+        assert "verification code" in msg.lower() and "no access" in msg.lower() or "don't have access" in msg.lower(), (
+            f"Unexpected refusal for {prompt!r}: {msg!r}"
+        )
+        assert "outlook" not in msg.lower()
+        assert svc.should_use_agent_loop(prompt, env) is False
+
+    env_zh = asyncio.run(svc.parse_intent("幫我轉寄驗證碼俾阿明"))
+    msg_zh = str(getattr(env_zh.parsed, "clarification_prompt", "") or "")
+    assert "驗證碼" in msg_zh and "無權" in msg_zh
+
+
+def test_watcher_uses_fast_poll_slice_and_uid_range_with_fallback() -> None:
+    from secretary.codes import watcher as wmod
+
+    assert wmod.IDLE_POLL_SLICE_S <= 0.25
+
+    class _RangeConn:
+        def __init__(self, support_range: bool) -> None:
+            self.support_range = support_range
+            self.calls: list[tuple[str, tuple[str, ...]]] = []
+
+        def uid(self, cmd: str, *args: str):
+            self.calls.append((cmd, args))
+            if args == ("UID", "10:*"):
+                if self.support_range:
+                    # RFC 3501: server returns highest UID even if <= last_uid, plus new ones
+                    return "OK", [b"9 10 11"]
+                return "NO", []
+            return "OK", [b"1 9 10 11"]
+
+    c_fast = _RangeConn(support_range=True)
+    assert wmod._uids_since(c_fast, 9) == [10, 11]
+    assert c_fast.calls == [("SEARCH", ("UID", "10:*"))]
+
+    c_fb = _RangeConn(support_range=False)
+    assert wmod._uids_since(c_fb, 9) == [10, 11]
+    assert c_fb.calls == [("SEARCH", ("UID", "10:*")), ("SEARCH", ("ALL",))]
+
     # (g) Dashboard HTML includes the codes banner and Settings switch text
     html = page_html()
     assert html is not None

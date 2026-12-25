@@ -39,6 +39,8 @@ class WireDataPart(BaseModel):
     kind: MessageKind = "chat"
     task: str = Field(default="", max_length=120)
     facts: list[str] = Field(default_factory=list, max_length=20)
+    group_id: str | None = Field(default=None, max_length=128)
+    group_name: str | None = Field(default=None, max_length=120)
 
 
 class FriendAsk(BaseModel):

@@ -115,6 +115,7 @@ def create_dashboard_app(
                 pass
         boot_state["unlocked_init_done"] = True
         codes_watcher.sync_accounts()
+        _start_friends_listener_if_ready()
 
     if sandbox_public:
         settings_edit.apply_overrides_from_db(settings)
@@ -129,7 +130,8 @@ def create_dashboard_app(
     collector = Collector(settings, bus, doctor_fn=doctor_fn, gpu_fn=gpu_fn, dev_repo=dev_repo)
     approval_broker = ApprovalBroker(policy_version=settings.policy_version)
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
-                                      allow_network=not sandbox_public, mail_client=mail_client)
+                                      allow_network=not sandbox_public, mail_client=mail_client,
+                                      approval_broker=approval_broker)
     def _clock_now() -> datetime:
         return now_fn() if now_fn is not None else datetime.now(settings.tz)
 
@@ -158,6 +160,88 @@ def create_dashboard_app(
         now_fn=_clock_now,
         require_egress=codes_require_egress,
     )
+    friends_runtime: dict[str, Any] = {"server": None, "thread": None}
+
+    def _on_friend_incoming(friend_id: int, msg_id: str) -> None:
+        if sandbox_public or vault_lock.is_locked(data_dir) or vault_lock.is_campus_locked(data_dir):
+            return
+        import threading as _threading
+
+        def _work() -> None:
+            from secretary.friends import service as fservice
+
+            conn = connect(db_path)
+            try:
+                if repo.is_paused(conn):
+                    return
+                owner_name = str(repo.get_profile(conn).get("name") or "Me")
+                fservice.process_incoming_message(
+                    conn, db_key=str(db_path), friend_id=friend_id, msg_id=msg_id,
+                    owner_name=owner_name, llm=llm, now=_clock_now(), tz=settings.tz,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                conn.close()
+
+        _threading.Thread(target=_work, daemon=True, name="friends-incoming-worker").start()
+
+    def _on_group_incoming(group_id: int, msg_id: str) -> None:
+        if sandbox_public or vault_lock.is_locked(data_dir) or vault_lock.is_campus_locked(data_dir):
+            return
+        import threading as _threading
+
+        def _work() -> None:
+            from secretary.friends import service as fservice
+
+            conn = connect(db_path)
+            try:
+                if repo.is_paused(conn):
+                    return
+                owner_name = str(repo.get_profile(conn).get("name") or "Me")
+                fservice.process_incoming_group_message(
+                    conn, db_key=str(db_path), group_id=group_id, msg_id=msg_id,
+                    owner_name=owner_name, llm=llm, now=_clock_now(), tz=settings.tz,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                conn.close()
+
+        _threading.Thread(target=_work, daemon=True, name="friends-group-incoming-worker").start()
+
+    def _start_friends_listener_if_ready() -> None:
+        if sandbox_public or not getattr(settings, "friends_enabled", False):
+            return
+        if vault_lock.is_locked(data_dir) or vault_lock.is_campus_locked(data_dir):
+            return
+        if friends_runtime["server"] is not None:
+            return
+        from secretary.friends import listener as flistener
+
+        owner_label = "Me"
+        try:
+            _c = connect(db_path)
+            try:
+                owner_label = str(repo.get_profile(_c).get("name") or "Me")
+            finally:
+                _c.close()
+        except Exception:  # noqa: BLE001
+            pass
+        srv, thr = flistener.start_listener_thread(
+            name=owner_label, port=int(getattr(settings, "friends_port", 8770)),
+            db_path=str(db_path), now_fn=_clock_now,
+            on_message=_on_friend_incoming, on_group_message=_on_group_incoming,
+        )
+        friends_runtime["server"] = srv
+        friends_runtime["thread"] = thr
+
+    def _stop_friends_listener() -> None:
+        srv = friends_runtime.get("server")
+        if srv is not None:
+            srv.should_exit = True
+            friends_runtime["server"] = None
+            friends_runtime["thread"] = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
@@ -218,6 +302,7 @@ def create_dashboard_app(
                         codes_watcher.on_lock()
                         codes_clipboard.clear_now_if_matching()
                         notifier.clear_all()
+                        _stop_friends_listener()
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -254,87 +339,23 @@ def create_dashboard_app(
                     pass
 
         async def friends_bg_loop() -> None:
-            """Retry queued friend outbox messages and run the silent daily check once per day."""
-            import uuid
-
-            from secretary.friends import client as fclient, daily as fdaily, invite as finvite, store as fstore
-            from secretary.friends.models import WireDataPart
+            """Flush due friend outbox messages, process pending incoming messages, and run daily checks."""
+            from secretary.friends import service as fservice
 
             last_daily: dict[int, str] = {}
-
-            async def _tick() -> None:
-                if vault_lock.is_campus_locked(data_dir):
-                    return
-                now = _now()
-                conn = connect(db_path)
-                try:
-                    for msg in fstore.due_outbox(conn, now=now):
-                        fid = int(msg["friend_id"])
-                        fr = fstore.get_friend(conn, fid)
-                        key = finvite.get_key(str(db_path), fid, "sends")
-                        if not fr or fr["status"] != "active" or not key:
-                            continue
-                        try:
-                            meta = WireDataPart(
-                                id=str(msg["id"]),
-                                author=str(msg["author"]),  # type: ignore[arg-type]
-                                kind=str(msg["kind"]),  # type: ignore[arg-type]
-                                task=str(msg["task"] or ""),
-                                facts=json.loads(msg.get("facts_json") or "[]"),
-                            )
-                            await fclient.send_a2a_message(
-                                stored_address=str(fr["address"]),
-                                bearer_key=key,
-                                text=str(msg["text"]),
-                                meta=meta,
-                            )
-                            fstore.update_message_status(conn, str(msg["id"]), status="sent", sent_at=repo.utc_iso(now), inc_attempt=True)
-                        except Exception:  # noqa: BLE001 - retry later with backoff
-                            fstore.update_message_status(
-                                conn, str(msg["id"]), status="queued",
-                                next_try_at=fstore.next_retry_time(int(msg.get("attempts", 0)) + 1, now=now),
-                                inc_attempt=True,
-                            )
-                    today_s = now.date().isoformat()
-                    for fr in fstore.list_friends(conn):
-                        fid = int(fr["id"])
-                        if fr["status"] != "active" or last_daily.get(fid) == today_s:
-                            continue
-                        last_daily[fid] = today_s
-                        note = fdaily.daily_check_message(conn, fid, now=now)
-                        if note:
-                            fstore.insert_message(
-                                conn, msg_id=str(uuid.uuid4()), friend_id=fid, direction="summary",
-                                author="system", text=note, kind="status", status="received", now=now,
-                            )
-                finally:
-                    conn.close()
-
             while True:
-                await asyncio.sleep(60)
+                await asyncio.sleep(15)
                 try:
-                    await _tick()
+                    _start_friends_listener_if_ready()
+                    await fservice.flush_and_process_tick(
+                        str(db_path), now=_clock_now(), tz=settings.tz, llm=llm, last_daily=last_daily,
+                    )
                 except Exception:  # noqa: BLE001
                     pass
 
-        friend_server = None
         friends_bg = None
         if not sandbox_public and getattr(settings, "friends_enabled", False):
-            from secretary.friends import listener as flistener
-
-            owner_label = "Me"
-            try:
-                _c = connect(db_path)
-                try:
-                    owner_label = str(repo.get_profile(_c).get("name") or "Me")
-                finally:
-                    _c.close()
-            except Exception:  # noqa: BLE001
-                pass
-            friend_server, _friend_thread = flistener.start_listener_thread(
-                name=owner_label, port=int(getattr(settings, "friends_port", 8770)),
-                db_path=str(db_path), now_fn=_now,
-            )
+            _start_friends_listener_if_ready()
             friends_bg = asyncio.create_task(friends_bg_loop())
 
         if not sandbox_public:
@@ -352,8 +373,7 @@ def create_dashboard_app(
             codes_watcher.stop_all(clear_store=True, shutdown=True)
             codes_clipboard.clear_now_if_matching()
             notifier.clear_all()
-            if friend_server is not None:
-                friend_server.should_exit = True
+            _stop_friends_listener()
             if friends_bg is not None:
                 friends_bg.cancel()
             if task is not None and not task.done():
@@ -380,6 +400,7 @@ def create_dashboard_app(
     app.state.codes_watcher = codes_watcher
     app.state.codes_clipboard = codes_clipboard
     app.state.codes_notifier = notifier
+    app.state.stop_friends_listener = _stop_friends_listener
 
     # One set of cross-site guards for every mutating route (docs/HARDENING_BATCH2_SPEC.md D1). A web page open
     # in the same browser can reach 127.0.0.1, so each POST/PUT/PATCH/DELETE needs the header and own Origin.

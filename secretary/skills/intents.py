@@ -83,12 +83,17 @@ _REMOVE_ZH_RE = re.compile(
 def detect_skill_command(text: str) -> SkillCommand | None:
     """Detect an owner-typed skill create/list/toggle/remove request by code."""
     raw = (text or "").strip()
-    if not raw or _NOT_SKILL_CMD_RE.search(raw):
+    if not raw:
         return None
     lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(raw) else "en"
 
+    # Check explicit list commands before _NOT_SKILL_CMD_RE so "What skills do you/I have?"
+    # routes to skills rather than general capabilities, while job/profile questions stay None.
     if _LIST_EN_RE.match(raw) or _LIST_ZH_RE.search(raw):
         return SkillCommand(kind="list", reply_language=lang)
+
+    if _NOT_SKILL_CMD_RE.search(raw):
+        return None
 
     for pat in (_TOGGLE_OFF_EN_RE, _TOGGLE_OFF_ZH_RE):
         m = pat.search(raw)

@@ -87,7 +87,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
     """Bridges AG-UI natural-language requests to secretary's SQLite stores and commands."""
 
     def __init__(self, db_path: Path | str, settings: Settings, *, llm: JsonLLM | None = None,
-                 allow_network: bool = True, mail_client: MailClient | None = None) -> None:
+                 allow_network: bool = True, mail_client: MailClient | None = None,
+                 approval_broker: ApprovalBroker | None = None) -> None:
         self.db_path = Path(db_path)
         self.settings = settings
         self.llm = llm
@@ -95,6 +96,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         # links or send email
         self.allow_network = allow_network
         self._mail_client = mail_client  # tests pass a fake; None -> classic Outlook over COM
+        self._approval_broker = approval_broker
         # browser steps that wait for the owner's signed approval: id -> PendingBrowserStep (in memory:
         # the tab they belong to lives in this run of Agent Chrome)
         self._browser_steps: dict[str, PendingBrowserStep] = {}
@@ -966,11 +968,32 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 fid = int(arguments.get("friend_id", 0))
                 held_id = str(target).split(":", 1)[1] if ":" in str(target) else str(target)
                 text = str(arguments.get("text") or "").strip()
+                author = "ai" if str(arguments.get("author") or "").lower() == "ai" else "human"
                 ok, mid, st = fsend.send_message(
-                    conn, db_key=str(self.db_path), friend_id=fid, author="human", text=text, now=self._now()
+                    conn, db_key=str(self.db_path), friend_id=fid, author=author, text=text,
+                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(),
                 )
                 if ok:
                     fstore.update_message_status(conn, held_id, status="approved")
+                return {"ok": ok, "message_id": mid, "status": st}
+            finally:
+                conn.close()
+        if action_type == "friend_group_send_draft":
+            conn = connect(self.db_path)
+            try:
+                from secretary.friends import send as fsend
+                from secretary.friends import store as fstore
+
+                gid = int(arguments.get("group_id", 0))
+                held_id = str(target).split(":", 1)[1] if ":" in str(target) else str(target)
+                text = str(arguments.get("text") or "").strip()
+                author = "ai" if str(arguments.get("author") or "").lower() == "ai" else "human"
+                ok, mid, st = fsend.send_group_message(
+                    conn, db_key=str(self.db_path), group_id=gid, author=author, text=text,
+                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(),
+                )
+                if ok:
+                    fstore.update_group_message_status(conn, held_id, status="approved")
                 return {"ok": ok, "message_id": mid, "status": st}
             finally:
                 conn.close()

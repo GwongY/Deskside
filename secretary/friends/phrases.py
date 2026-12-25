@@ -16,6 +16,7 @@ class FriendPhrase:
     text: str = ""
     topic: str = ""
     decision: str = ""
+    preview: bool = False
 
 
 _ASK_AI_RE = re.compile(
@@ -32,6 +33,25 @@ _STOP_SHARE_RE = re.compile(
 )
 _ALLOW_COMP_RE = re.compile(
     r"^\s*([A-Za-z][A-Za-z0-9 _'-]{0,40}?)\s+can\s+see\s+(?:which\s+|my\s+)?(competitions?|free\s+times?|plans?|interests?|course\s+deadlines?)\b",
+    re.I,
+)
+
+# Preview / hold-before-send cues (EN + Cantonese/Traditional Chinese)
+_PREVIEW_CLAUSE_RE = re.compile(
+    r"(?:[\(\[\uFF08]\s*)?"
+    r"(?:(?:,\s*|\s*[\-\u2013\u2014;:]\s*|\s+)(?:(?:and|but)\s+)?(?:please\s+)?)?"
+    r"(?:"
+    r"show\s+me\s+(?:it\s+)?first"
+    r"|let\s+me\s+see(?:\s+it)?\s+first"
+    r"|preview(?:\s+it)?(?:\s+first)?"
+    r"|(?:just\s+|only\s+)?(?:make|write|prepare|save|as)\s+(?:a\s+)?draft(?:\s+first)?"
+    r"|draft(?:\s+it)?(?:\s+first|\s+only)?"
+    r"|\u4ffe\u6211\u7747\u5497\u5148"
+    r"|\u5148\u4ffe\u6211\u7747"
+    r")"
+    r"(?:\s*before\s+sending)?"
+    r"(?:\s*[\)\]\uFF09])?"
+    r"\s*[.!?,\u3002\uff0c\uff01\uff1f]*",
     re.I,
 )
 
@@ -52,6 +72,19 @@ _TOPIC_MAP = {
 _NOT_FRIEND_NAMES = frozenset({"me", "us", "you", "him", "her", "them", "it", "someone", "everyone", "anyone", "nobody", "something"})
 
 
+def _strip_preview_cue(text: str) -> tuple[str, bool]:
+    """Detect and cleanly strip preview/draft cues so the outgoing message contains only the actual note."""
+    raw = (text or "").strip()
+    if not raw or not _PREVIEW_CLAUSE_RE.search(raw):
+        return raw, False
+    cleaned = _PREVIEW_CLAUSE_RE.sub(" ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    # Clean dangling trailing separators/conjunctions left after stripping the cue
+    cleaned = re.sub(r"(?:[\s,\-\u2013\u2014;:\uFF0C]+(?:and|but)?\s*)+$", "", cleaned, flags=re.I).strip()
+    cleaned = re.sub(r"^(?:[\s,\-\u2013\u2014;:\uFF0C]+)", "", cleaned).strip()
+    return cleaned or raw, True
+
+
 def detect_friend_phrase(text: str) -> FriendPhrase | None:
     raw = (text or "").strip()
     m = _STOP_SHARE_RE.match(raw)
@@ -66,10 +99,12 @@ def detect_friend_phrase(text: str) -> FriendPhrase | None:
             return FriendPhrase(kind="set_rule", friend_name=m.group(1).strip(), topic=topic, decision="share")
     m = _ASK_AI_RE.match(raw)
     if m:
-        return FriendPhrase(kind="ask_ai", friend_name=m.group(1).strip(), text=m.group(2).strip())
+        msg_text, wants_preview = _strip_preview_cue(m.group(2).strip())
+        return FriendPhrase(kind="ask_ai", friend_name=m.group(1).strip(), text=msg_text, preview=wants_preview)
     m = _RELAY_RE.match(raw)
     if m:
         name = m.group(1).strip()
         if name.lower() not in _NOT_FRIEND_NAMES:
-            return FriendPhrase(kind="relay", friend_name=name, text=m.group(2).strip())
+            msg_text, wants_preview = _strip_preview_cue(m.group(2).strip())
+            return FriendPhrase(kind="relay", friend_name=name, text=msg_text, preview=wants_preview)
     return None

@@ -403,3 +403,75 @@ def test_active_skill_survives_approval_pause_even_if_edited(tmp_path: Path):
                              planner=lambda _m, _s: (PlannerCall(tool="finish", args={"answer": "Resumed.", "evidence": []}), None))
     assert res2.state.active_skill["sha256"] == saved["sha256"]
     assert "Step one." in res2.state.active_skill["full_text"]
+
+
+def test_list_skills_questions_and_negative_guards(tmp_path: Path):
+    import asyncio
+    from secretary.chat.service import UnifiedChatService
+
+    for positive in (
+        "What skills do you have?",
+        "What skills do I have?",
+        "show my skills",
+        "list my skills",
+    ):
+        cmd = skill_intents.detect_skill_command(positive)
+        assert cmd is not None and cmd.kind == "list", f"Expected list command for {positive!r}"
+
+    for negative in (
+        "what skills does this job need?",
+        "what skills do I need for this role?",
+        "add Python to my skills",
+    ):
+        assert skill_intents.detect_skill_command(negative) is None, f"Expected None for {negative!r}"
+
+    # End-to-end routing: "What skills do you have?" must not be hijacked by capabilities
+    settings = _settings(tmp_path)
+    connect(settings.db_path).close()
+    svc = UnifiedChatService(settings.db_path, settings, llm=None, allow_network=False)
+    env = asyncio.run(svc.parse_intent("What skills do you have?"))
+    assert getattr(env.parsed, "topic", None) != "capabilities"
+    res = asyncio.run(svc.run_agent_loop_for_chat("What skills do you have?", "r-list"))
+    assert "skill" in res.summary_text.lower()
+
+
+def test_chat_skill_execution_audits_without_nameerror(tmp_path: Path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from secretary.agent_loop import runner as loop_runner
+    from secretary.agent_loop.schemas import TaskLedger
+    from secretary.chat.service import UnifiedChatService
+
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    try:
+        md = skill_fmt.format_skill_md("weekly-brief", "Summarize weekly deadlines.", "1. Check upcoming deadlines.")
+        ok, sid, _ = skill_store.save_approved_skill(
+            conn, skill_text=md, expected_sha256=skill_fmt.skill_sha256(md), now=NOW
+        )
+        assert ok and sid is not None
+    finally:
+        conn.close()
+
+    def _fake_run_agent_loop(owner_request, ctx, **kwargs):
+        ledger = TaskLedger()
+        st = SimpleNamespace(task_id="t-skill-1", owner_request=owner_request, ledger=ledger, active_skill=None, mode="live")
+        return SimpleNamespace(
+            task_id="t-skill-1", status="done", answer="Checked.", ledger=ledger, sources=[], state=st,
+            pending_approval=None,
+        )
+
+    monkeypatch.setattr(loop_runner, "run_agent_loop", _fake_run_agent_loop)
+
+    svc = UnifiedChatService(settings.db_path, settings, llm=None, allow_network=False)
+    res = asyncio.run(svc.run_agent_loop_for_chat("use weekly-brief to summarize my week", "r-skill-1"))
+    assert "Used skill: weekly-brief" in res.summary_text
+
+    conn = connect(settings.db_path)
+    try:
+        row = conn.execute("SELECT event, detail FROM audit WHERE event = 'skill_used'").fetchone()
+        assert row is not None and "weekly-brief" in str(row["detail"])
+        chain = conn.execute("SELECT node_name FROM audit_chain WHERE node_name = 'skill_used'").fetchone()
+        assert chain is not None
+    finally:
+        conn.close()
