@@ -59,15 +59,17 @@ DISCORD_HEALTH_REPLY = "Open the desktop app to see this."
 _SYMPTOM_RE = re.compile(
     r"(?:"
     r"\b(?:fever|headache|migraine|cough|coughing|cold|flu|sore\s+throat|chest\s+pain|shortness\s+of\s+breath"
-    r"|breathless|dizzy|dizziness|nausea|nauseous|vomiting|vomit|diarrhoea|diarrhea|stomach\s*ache"
+    r"|breathless|can'?t\s+breathe|trouble\s+breathing|difficulty\s+breathing"
+    r"|dizzy|dizziness|nausea|nauseous|vomiting|vomit|threw\s+up|throwing\s+up|diarrhoea|diarrhea|stomach\s*ache"
     r"|rash|swelling|infection|pain|ache|hurts?|sick|illness|ill|unwell|symptom|symptoms|diagnos(?:e|is)"
     r"|treatment|medicine|medication|antibiotic|dose|dosage|should\s+i\s+(?:take|see\s+a\s+doctor|go\s+to\s+(?:er|hospital|clinic))"
-    r"|have\s+(?:a\s+|sleep\s+)?(?:disease|condition|arrhythmia|apnea|apnoea|hypertension|asthma|covid|diabetes|depression|anxiety)"
+    r"|have\s+(?:a\s+|sleep\s+)?(?:disease|condition|arrhythmia|apnea|apnoea|hypertension|asthma|covid|diabetes|depression|anxiety"
+    r"|(?:heart|sleep|breathing|medical|health)\s+(?:problem|issue|disorder))"
     r"|\b(?:apnea|apnoea|dangerous|serious|abnormal)\b"
-    r"|is\s+(?:this|my\s+heart\s+rate|my\s+resting\s+heart\s+rate|it)\s+(?:dangerous|serious|normal|abnormal|healthy|ok|bad)"
+    r"|is\s+(?:this|that|it|\d+\s*bpm|my\s+(?:resting\s+)?heart\s+rate|my\s+pulse|my\s+sleep)\s+(?:dangerous|serious|normal|abnormal|healthy|ok|okay|bad|too\s+high|too\s+low)"
     r"|what(?:'s|\s+is)\s+wrong\s+with\s+me|am\s+i\s+(?:sick|ill|dying|having\s+a\s+heart\s+attack))\b"
     r"|發燒|頭痛|偏頭痛|咳|咳嗽|喉嚨痛|胸痛|心口痛|氣促|抖唔到氣|頭暈|作嘔|嘔吐|肚痛|肚瀉|紅疹|發炎|感染"
-    r"|唔舒服|病咗|生病|症狀|診斷|治療|食咩藥|食藥|劑量|係咪病|嚴重|危險|有咩事|心跳太快係咪有事|心臟病"
+    r"|唔舒服|病咗|生病|症狀|診斷|治療|食咩藥|食藥|劑量|係咪病|嚴重|危險|有咩事|係咪有事|窒息症|心跳太快係咪有事|心臟病"
     r")",
     re.IGNORECASE,
 )
@@ -75,8 +77,10 @@ _SYMPTOM_RE = re.compile(
 # Deterministic health-data question detector (EN + Traditional Chinese / Cantonese).
 _HEALTH_RE = re.compile(
     r"(?:"
-    r"\b(?:my\s+)?(?:sleep|slept|sleeping|rest|resting\s+heart\s+rate|resting\s+hr|heart\s+rate|pulse|bpm"
-    r"|steps|step\s+count|walk(?:ing|ed)?|workout(?:s)?|exercise(?:d|s)?|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
+    r"\b(?:my\s+)?(?:sleep|slept|sleeping|resting\s+heart\s+rate|resting\s+hr|heart\s+rate|pulse|bpm"
+    r"|(?<!next[\s-])steps|step\s+count|walk(?:ing|ed)?(?!\s+(?:route|directions?|to\s+(?:campus|school|class|the\s+)))"
+    r"|workout(?:s)?|(?<!homework\s)(?<!chapter\s)(?<!lab\s)(?<!math\s)exercise(?:d|s)?(?!\s*\d)"
+    r"|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
     r"|瞓覺|瞓得|睡眠|瞓咗|靜止心率|心率|心跳|步數|行路|行咗|運動|做運動|健康數據|健康摘要"
     r")",
     re.IGNORECASE,
@@ -183,6 +187,11 @@ def store_parsed_export(
             if prev_exp is not None and prev_exp > export_date:
                 days_kept_newer += 1
                 continue
+            if row.measure == "sleep_in_bed_min":
+                sleep_exp = existing.get((row.day, "sleep_min"))
+                if sleep_exp is not None and sleep_exp >= export_date:
+                    days_kept_newer += 1
+                    continue
             detail_json = json.dumps(row.detail, sort_keys=True, separators=(",", ":"))
             conn.execute(
                 """INSERT INTO health_daily(day, measure, value, unit, detail_json, export_date, updated_at)
