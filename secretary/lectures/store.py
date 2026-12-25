@@ -61,6 +61,8 @@ class RecordingRow:
     error: str | None
     created_at: str
     updated_at: str
+    coverage_note: str | None = None
+    notified_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,7 @@ def _course_from_row(row: sqlite3.Row) -> FollowedCourse:
 
 
 def _recording_from_row(row: sqlite3.Row) -> RecordingRow:
+    keys = row.keys()
     return RecordingRow(
         id=int(row["id"]),
         recording_key=row["recording_key"],
@@ -167,6 +170,8 @@ def _recording_from_row(row: sqlite3.Row) -> RecordingRow:
         error=row["error"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        coverage_note=row["coverage_note"] if "coverage_note" in keys else None,
+        notified_at=row["notified_at"] if "notified_at" in keys else None,
     )
 
 
@@ -348,6 +353,7 @@ def update_recording_result(
     file_name: str | None = None,
     tips_file: str | None = None,
     tip_count: int | None = None,
+    coverage_note: str | None = None,
     error: str | None = None,
     now: datetime,
 ) -> RecordingRow | None:
@@ -363,14 +369,49 @@ def update_recording_result(
                file_name = COALESCE(?, file_name),
                tips_file = COALESCE(?, tips_file),
                tip_count = COALESCE(?, tip_count),
+               coverage_note = COALESCE(?, coverage_note),
                error = ?,
                updated_at = ?
            WHERE id = ?""",
-        (status, safe_file, safe_tips, tip_count, (error or "")[:200] or None, ts, recording_id),
+        (
+            status,
+            safe_file,
+            safe_tips,
+            tip_count,
+            (coverage_note or "")[:300] or None,
+            (error or "")[:200] or None,
+            ts,
+            recording_id,
+        ),
     )
     conn.commit()
     row = conn.execute("SELECT * FROM lecture_recording WHERE id = ?", (recording_id,)).fetchone()
     return _recording_from_row(row) if row else None
+
+
+def unnotified_recordings(conn: sqlite3.Connection, *, limit: int = 20) -> list[RecordingRow]:
+    """Completed/partial recordings with a saved transcript that have not yet been sent to Discord."""
+    rows = conn.execute(
+        """SELECT * FROM lecture_recording
+           WHERE status IN ('done', 'partial')
+             AND file_name IS NOT NULL AND file_name != ''
+             AND notified_at IS NULL
+           ORDER BY updated_at ASC, id ASC
+           LIMIT ?""",
+        (max(1, min(int(limit), 100)),),
+    ).fetchall()
+    return [_recording_from_row(r) for r in rows]
+
+
+def mark_recording_notified(conn: sqlite3.Connection, recording_id: int, *, now: datetime) -> bool:
+    """Atomically mark a recording notified once Discord accepts the message. Returns True if newly marked."""
+    ts = repo.utc_iso(now)
+    cur = conn.execute(
+        "UPDATE lecture_recording SET notified_at = ? WHERE id = ? AND notified_at IS NULL",
+        (ts, recording_id),
+    )
+    conn.commit()
+    return bool(cur.rowcount)
 
 
 def get_recording(conn: sqlite3.Connection, recording_id: int) -> RecordingRow | None:

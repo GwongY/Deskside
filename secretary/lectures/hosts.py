@@ -235,6 +235,24 @@ def load_approved_hosts(conn: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+def url_host_and_path(url: str) -> tuple[str, str]:
+    """Return lowercased `(host, path)` for a URL string without fetching anything."""
+    raw = (url or "").strip()
+    if not raw:
+        return "", ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "", ""
+    return clean_host(parts.hostname or ""), parts.path or "/"
+
+
+def is_known_recording_host(url: str) -> bool:
+    """True only for safe https links on a built-in known recording host (not unknown or look-alike)."""
+    decision = check_recording_link(url, site_hosts=(), approved_hosts=())
+    return decision.verdict == "allowed" and decision.reason == "known_recording_host"
+
+
 def approve_recording_host(conn: sqlite3.Connection, host: str, *, now: datetime) -> str:
     """Save a student-approved recording host after re-checking it is safe and not a look-alike."""
     decision = check_recording_link(f"https://{(host or '').strip()}/")

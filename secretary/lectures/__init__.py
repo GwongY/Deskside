@@ -1,6 +1,33 @@
 """Lecture recordings: transcript parsing, saving, exam tips, following courses, and discovery."""
 from __future__ import annotations
 
+from secretary.lectures.notify import (
+    build_lecture_ready_message,
+    collect_pending_notifications,
+    send_ready_notifications,
+)
+from secretary.lectures.password_gate import (
+    RecordingPassword,
+    check_recording_password_allowed,
+    extract_recording_password,
+    is_password_refused,
+    is_signin_or_login_page,
+)
+from secretary.lectures.players import (
+    NO_TRANSCRIPT_MESSAGE,
+    check_coverage,
+    detect_player,
+    is_allowed_player_control,
+    parse_player_page,
+)
+from secretary.lectures.reader import (
+    PageReadResult,
+    build_recording_signin_card,
+    is_video_download_url,
+    open_muted_recording_tab,
+    process_recording_page,
+    read_recording_page,
+)
 from secretary.lectures.tips import (
     TIP_KINDS,
     ExtractedTipsResult,

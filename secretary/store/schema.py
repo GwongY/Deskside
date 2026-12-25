@@ -573,6 +573,8 @@ CREATE TABLE IF NOT EXISTS lecture_recording (
   file_name     TEXT,
   tips_file     TEXT,
   tip_count     INTEGER NOT NULL DEFAULT 0,
+  coverage_note TEXT,
+  notified_at   TEXT,
   error         TEXT,
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
@@ -598,4 +600,6 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("raw_item", "filtered_detail", "TEXT"),
     ("raw_item", "received_at", "TEXT"),
     ("grade", "first_seen_at", "TEXT"),
+    ("lecture_recording", "coverage_note", "TEXT"),
+    ("lecture_recording", "notified_at", "TEXT"),
 )
