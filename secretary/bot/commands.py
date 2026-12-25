@@ -142,6 +142,8 @@ def cmd_scout(
             )
         except live_scout.OutboundBlocked:
             return outbound.HELD_BACK_SCOUT, None
+        except live_scout.PageUnreadable as e:
+            return f"Could not read that link: {e}", None
         except Exception as e:  # noqa: BLE001
             return f"Could not read that page ({type(e).__name__}).", None
         return messages.build_opp_card(updated), None
@@ -197,6 +199,8 @@ def cmd_handle_action(
         )
     except live_scout.OutboundBlocked:
         return outbound.HELD_BACK_SCOUT
+    except live_scout.PageUnreadable as e:
+        return f"Could not read that link: {e}"
     except Exception as e:  # noqa: BLE001
         return f"Could not read that page ({type(e).__name__})."
     return messages.build_opp_card(updated)

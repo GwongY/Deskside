@@ -7,6 +7,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Callable
@@ -27,10 +28,13 @@ from secretary.safety.untrusted import UNTRUSTED_RULES, detect_injection, wrap_u
 from secretary.store import repo
 
 MAX_REDIRECTS = 3
-MAX_BYTES = 200_000
+MB = 1024 * 1024
+MAX_PAGE_BYTES = 5 * MB  # web page or plain text
+MAX_PDF_BYTES = 20 * MB  # the same limit as a course file download
 MAX_TEXT_CHARS = 8000
-FETCH_TIMEOUT_S = 10.0
-PARSER_TIMEOUT_S = 5.0
+FETCH_TIMEOUT_S = 10.0  # for one read
+FETCH_TOTAL_S = 45.0  # for the whole file, so a slow site cannot hold the task
+PARSER_TIMEOUT_S = 15.0
 ALLOWED_PORTS = {None, 80, 443}
 ALLOWED_CONTENT_TYPES = frozenset({"text/html", "application/pdf", "text/plain"})
 BLOCKED_SUFFIXES = (".local", ".internal", ".lan")
@@ -40,6 +44,10 @@ _ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
 
 class BlockedURL(ValueError):
     """Raised when a URL fails scheme, credential, port, host, or public-IP checks."""
+
+
+class PageUnreadable(ValueError):
+    """The page was reached but cannot be used. The message is fixed text the owner may see."""
 
 
 class OutboundBlocked(ValueError):
@@ -149,6 +157,16 @@ def html_to_text(raw: str, *, max_chars: int = MAX_TEXT_CHARS) -> str:
     return text[:max_chars]
 
 
+def max_bytes_for(ctype: str) -> int:
+    return MAX_PDF_BYTES if ctype == "application/pdf" else MAX_PAGE_BYTES
+
+
+def _too_big(ctype: str) -> PageUnreadable:
+    what = "PDF" if ctype == "application/pdf" else "page"
+    return PageUnreadable(f"the {what} is bigger than {max_bytes_for(ctype) // MB} MB, so I did not read it. "
+                          "Please open the link yourself.")
+
+
 def parse_untrusted_content_isolated(
     raw_bytes: bytes,
     content_type: str,
@@ -160,11 +178,13 @@ def parse_untrusted_content_isolated(
     ctype = (content_type or "").split(";", 1)[0].strip().lower()
     if ctype not in ALLOWED_CONTENT_TYPES:
         raise ValueError(f"unsupported content-type: {ctype or 'unknown'}")
+    if len(raw_bytes) > max_bytes_for(ctype):  # never a cut file: half a PDF reads as an empty one
+        raise _too_big(ctype)
     try:
         proc = subprocess.run(
             [sys.executable, *([SCOUT_PARSER] if frozen() else ["-m", "secretary.pipeline._scout_parser"]), ctype,
              str(max_chars)],
-            input=raw_bytes[:MAX_BYTES],
+            input=raw_bytes,
             capture_output=True,
             timeout=timeout_s,
             check=True,
@@ -183,12 +203,16 @@ def fetch_page(
     resolver: Callable[[str, int], str] = _resolve_public_ip,
     transport: httpx.BaseTransport | None = None,
 ) -> str:
-    """Fetch a public HTML/text page safely: manual redirects, IP pinning + SNI, 200 KB cap.
+    """Fetch a public HTML/text page safely: manual redirects, IP pinning + SNI, size and time limits.
+
+    A file over the limit is refused (PageUnreadable), never cut. The text may be one character longer than
+    MAX_TEXT_CHARS, which tells run_scout that there was more.
 
     A redirect may only go to the same host or to an allowlisted site: approval (or the allowlist)
     covers the link the owner saw, not wherever it bounces to.
     """
     current = url
+    give_up_at = time.monotonic() + FETCH_TOTAL_S
     first_host = check_url(url)[1]
     with httpx.Client(
         follow_redirects=False,
@@ -229,15 +253,18 @@ def fetch_page(
                 if ctype not in ALLOWED_CONTENT_TYPES:
                     raise ValueError(f"unsupported content-type: {ctype or 'unknown'}")
 
+                limit = max_bytes_for(ctype)
+                declared = resp.headers.get("content-length") or ""
+                if declared.isdecimal() and int(declared) > limit:
+                    raise _too_big(ctype)
                 buf = bytearray()
-                for chunk in resp.iter_bytes():
-                    remaining = MAX_BYTES - len(buf)
-                    if remaining <= 0:
-                        break
-                    buf.extend(chunk[:remaining])
-                    if len(buf) >= MAX_BYTES:
-                        break
-                return parse_untrusted_content_isolated(bytes(buf), ctype, max_chars=MAX_TEXT_CHARS)
+                for chunk in resp.iter_bytes():  # counts unpacked bytes, so a small zipped page cannot grow past it
+                    if len(buf) + len(chunk) > limit:
+                        raise _too_big(ctype)
+                    if time.monotonic() > give_up_at:
+                        raise PageUnreadable("the site was too slow, so I stopped waiting. Please try again later.")
+                    buf.extend(chunk)
+                return parse_untrusted_content_isolated(bytes(buf), ctype, max_chars=MAX_TEXT_CHARS + 1)
     raise ValueError("too many redirects")
 
 
@@ -327,7 +354,12 @@ def run_scout(
         outbound.record_block(conn, "scout_url", verdict, now=now)
         raise OutboundBlocked(outbound.HELD_BACK_SCOUT)
     raw_page = fetcher(opp.official_url)
-    text = html_to_text(raw_page) if "<" in raw_page and ">" in raw_page else raw_page[:MAX_TEXT_CHARS]
+    text = html_to_text(raw_page, max_chars=MAX_TEXT_CHARS + 1) if "<" in raw_page and ">" in raw_page else raw_page
+    if not text.strip():
+        raise PageUnreadable("there is no readable text on it (it may be a scan or a picture). "
+                             "Please open the link yourself.")
+    more_text = len(text) > MAX_TEXT_CHARS
+    text = text[:MAX_TEXT_CHARS]
 
     result = llm.complete_json(
         system=SCOUT_SYSTEM_PROMPT,
@@ -338,6 +370,8 @@ def run_scout(
     )
 
     missing = _clean_list(result.missing_info)
+    if more_text:  # by code: the model cannot know that it saw only the start
+        missing = missing[:6] + ["only the first part was read; check the rest of the page"]
     if detect_injection(text):
         note = "page contains instructions aimed at AI assistants"
         if note not in missing:

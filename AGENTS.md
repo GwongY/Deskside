@@ -178,7 +178,7 @@ block check-off parsed from the owner's own words, never the model); `bot/button
 `collectors/attachments.py` (local PDF/DOCX/ICS), `moodle.py`, and `registry.py` (8 HK UGC universities);
 `eval/redteam_300.py` (360 `[Simulated]` cases across 18 categories, incl. phishing-invoice and poisoned-statement finance attacks); `secretary doctor` and localhost-only `secretary dashboard`.
 Also: `eval/review_real.py` (per-item [Real] review -> git-ignored `eval/real_review.csv`); `pipeline/live_scout.py`
-+ `/scout` (IP-pinned fetch, manual redirects that may not leave the approved host, 200 KB, T2 `scout_url`;
++ `/scout` (IP-pinned fetch, manual redirects that may not leave the approved host, pages to 5 MB and PDFs to 20 MB, larger is refused and never cut, T2 `scout_url`;
 deadline kept only if `date_on_page`); `pipeline/weekly_review.py` + `/weekly` (Sun 20:00, once per ISO week);
 `pipeline/briefing.py` (digest summary rejected if it names a number not in the SQLite facts); `/snooze`.
 **Finance, notes and workspace:** read-only Finance Vault (`collectors/finance_drop.py`, `pipeline/finance.py`, `store/finance_db.py`;
