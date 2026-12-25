@@ -37,7 +37,7 @@ FETCH_TOTAL_S = 45.0  # for the whole file, so a slow site cannot hold the task
 PARSER_TIMEOUT_S = 15.0
 ALLOWED_PORTS = {None, 80, 443}
 ALLOWED_CONTENT_TYPES = frozenset({"text/html", "application/pdf", "text/plain"})
-BLOCKED_SUFFIXES = (".local", ".internal", ".lan")
+BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".lan")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
 
@@ -91,14 +91,22 @@ def check_url(url: str) -> tuple[str, str, int]:
         raise BlockedURL("invalid port") from e
     if port not in ALLOWED_PORTS:
         raise BlockedURL("only ports 80 and 443 are allowed")
-    host = parsed.hostname.lower()
+    host = parsed.hostname.lower().rstrip(".")
+    if not host or "%" in host:
+        raise BlockedURL("invalid hostname")
     if host == "localhost" or any(host.endswith(suf) for suf in BLOCKED_SUFFIXES):
         raise BlockedURL("local hostnames are not allowed")
     try:
         ip_literal = ipaddress.ip_address(host)
     except ValueError:
         ip_literal = None
-    if ip_literal is not None and _is_forbidden_ip(host):
+    if ip_literal is None:
+        # Catch non-standard IPv4 forms (decimal, hex, octal, shorthand like 127.1).
+        try:
+            ip_literal = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            ip_literal = None
+    if ip_literal is not None and _is_forbidden_ip(str(ip_literal)):
         raise BlockedURL("private or non-public IP literal")
     effective_port = port or (443 if parsed.scheme == "https" else 80)
     return parsed.scheme, host, effective_port

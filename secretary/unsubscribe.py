@@ -305,15 +305,16 @@ _LOGIN_WALL_TEXT_RE = re.compile(
 
 _FORBID_RE = re.compile(
     r"\b(?:keep\s+me\s+subscribed|stay\s+subscribed|remain\s+subscribed|"
-    r"don'?t\s+unsubscribe|do\s+not\s+unsubscribe|keep\s+receiving|keep\s+my\s+subscription|"
+    r"don'?t\s+unsubscribe|do\s+not\s+unsubscribe|undo\s+unsubscribe|cancel\s+unsubscribe|"
+    r"keep\s+receiving|keep\s+my\s+subscription|"
     r"resubscribe|re-subscribe|subscribe\s+again|subscribe\s+now|turn\s+on|enable\s+all|"
     r"no,?\s+thanks|never\s*mind|go\s+back|back\s+to|return\s+to|"
-    r"delete\s+(?:my\s+)?account|close\s+(?:my\s+)?account|deactivate|remove\s+(?:my\s+)?account|"
+    r"delete\s+(?:my\s+)?account|close\s+(?:my\s+)?account|cancel\s+(?:my\s+)?account|deactivate|remove\s+(?:my\s+)?account|"
     r"sign\s*in|log\s*in|login|sign\s*out|log\s*out|password|"
     r"checkout|pay\s+now|payment|billing|refund|purchase|my\s+orders?|view\s+orders?|cancel\s+(?:my\s+)?order|"
     r"account\s+settings?|manage\s+account|privacy\s+policy|terms\s+of\s+(?:use|service)|"
     r"cookie|accept\s+all|download)\b|"
-    r"保持訂閱|保持订阅|繼續訂閱|继续订阅|重新訂閱|重新订阅|不要取消|唔好取消|"
+    r"保持訂閱|保持订阅|繼續訂閱|继续订阅|重新訂閱|重新订阅|不要取消|唔好取消|取消退訂|取消退订|取消取消訂閱|取消取消订阅|撤銷|撤销|"
     r"刪除帳戶|删除账户|刪除帳號|删除账号|註銷帳戶|注销账户|"
     r"登入|登录|登出|付款|繳費|缴费|訂單|订单|密碼|密码|隱私|私隱|條款|条款|返回",
     re.I,
@@ -342,8 +343,12 @@ _SCORE_2_RE = re.compile(
     re.I,
 )
 _SCORE_1_RE = re.compile(
-    r"\b(?:confirm|yes|submit|save\s+changes|save\s+preferences|update\s+preferences|done|apply)\b|"
-    r"確認|确认|確定|确定|提交|儲存|保存|更新偏好|完成",
+    r"\b(?:confirm|yes|submit|save\s+changes|done|apply)\b|"
+    r"確認|确认|確定|确定|提交|儲存|保存|完成",
+    re.I,
+)
+_PREFS_SUBMIT_RE = re.compile(
+    r"\b(?:save\s+preferences|update\s+preferences)\b|更新偏好",
     re.I,
 )
 
@@ -479,7 +484,7 @@ def _is_forbidden(label: str) -> bool:
     return bool(_FORBID_RE.search(label or ""))
 
 
-def _button_score(c: InteractiveControl, *, allow_confirm: bool) -> int:
+def _button_score(c: InteractiveControl, *, allow_confirm: bool, allow_prefs: bool = False) -> int:
     text = f"{c.label} {c.name}".strip()
     if _is_forbidden(text):
         return 0
@@ -487,6 +492,8 @@ def _button_score(c: InteractiveControl, *, allow_confirm: bool) -> int:
         return 3
     if _SCORE_2_RE.search(text):
         return 2
+    if allow_prefs and _PREFS_SUBMIT_RE.search(text):
+        return 1
     if allow_confirm and _SCORE_1_RE.search(text):
         return 1
     return 0
@@ -574,7 +581,7 @@ def choose_action(
         key = (c.kind, c.label, c.occurrence)
         if key in clicked:
             continue
-        sc = _button_score(c, allow_confirm=allow_confirm)
+        sc = _button_score(c, allow_confirm=allow_confirm, allow_prefs=all_emails_selected)
         if sc > 0:
             scored.append((sc, c))
     if not scored:
@@ -757,6 +764,10 @@ def _stopped() -> bool:
     return token is not None and token.is_cancelled()
 
 
+def _css_attr(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _locate_control(page: Any, c: InteractiveControl) -> Any:
     """Locate one control on the live page using Playwright's accessible role/label matchers."""
     if c.kind == "button":
@@ -773,12 +784,12 @@ def _locate_control(page: Any, c: InteractiveControl) -> Any:
         role = c.kind
         loc = page.get_by_role(role, name=c.label, exact=True)
         if loc.count() == 0 and c.name:
-            loc = page.locator(f'input[type="{role}"][name="{c.name}"]')
+            loc = page.locator(f'input[type="{role}"][name="{_css_attr(c.name)}"]')
         return loc.nth(c.occurrence) if loc.count() > c.occurrence else loc.first
     # Email input
     loc = page.locator('input[type="email"]:visible')
     if loc.count() == 0 and c.name:
-        loc = page.locator(f'input[name="{c.name}"]:visible')
+        loc = page.locator(f'input[name="{_css_attr(c.name)}"]:visible')
     return loc.first
 
 

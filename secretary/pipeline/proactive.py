@@ -567,17 +567,20 @@ def _load_deadline_tasks(conn: sqlite3.Connection, settings: Settings, *, now: d
     return tasks
 
 
-def _load_block_refs(conn: sqlite3.Connection, settings: Settings) -> list[PlannedBlockRef]:
+def _load_block_refs(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> list[PlannedBlockRef]:
     plan = repo.approved_study_plan(conn)
     if plan is None:
         return []
+    interests = load_interests(conn)
     out: list[PlannedBlockRef] = []
     for b in repo.study_blocks(conn, int(plan["id"])):
         item = conn.execute(
-            "SELECT status, suspicious, snoozed_until FROM item WHERE id = ?",
+            "SELECT status, suspicious, snoozed_until, title, course, evidence_quote FROM item WHERE id = ?",
             (int(b["item_id"]),),
         ).fetchone()
-        if item is None or item["status"] != "active" or item["suspicious"]:
+        if item is None or item["status"] != "active" or item["suspicious"] or _is_snoozed(item, now):
+            continue
+        if not messages.visible([item], interests):
             continue
         out.append(PlannedBlockRef(
             block_id=int(b["id"]),
@@ -641,7 +644,7 @@ def collect_proactive(
         [(s, e) for s, e, _ in study_flow.timetable_slots(conn, start=day_start, end=day_end)]
         if has_tt else []
     )
-    block_refs = _load_block_refs(conn, settings)
+    block_refs = _load_block_refs(conn, settings, now=now)
 
     selected: list[ProactiveMessage] = []
 
