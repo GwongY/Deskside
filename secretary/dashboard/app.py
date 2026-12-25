@@ -203,6 +203,90 @@ def create_dashboard_app(
                 except Exception:  # noqa: BLE001 - a watch problem must not stop the dashboard
                     pass
 
+        async def friends_bg_loop() -> None:
+            """Retry queued friend outbox messages and run the silent daily check once per day."""
+            import uuid
+
+            from secretary.friends import client as fclient, daily as fdaily, invite as finvite, store as fstore
+            from secretary.friends.models import WireDataPart
+
+            last_daily: dict[int, str] = {}
+
+            async def _tick() -> None:
+                if vault_lock.is_campus_locked(data_dir):
+                    return
+                now = _now()
+                conn = connect(db_path)
+                try:
+                    for msg in fstore.due_outbox(conn, now=now):
+                        fid = int(msg["friend_id"])
+                        fr = fstore.get_friend(conn, fid)
+                        key = finvite.get_key(str(db_path), fid, "sends")
+                        if not fr or fr["status"] != "active" or not key:
+                            continue
+                        try:
+                            meta = WireDataPart(
+                                id=str(msg["id"]),
+                                author=str(msg["author"]),  # type: ignore[arg-type]
+                                kind=str(msg["kind"]),  # type: ignore[arg-type]
+                                task=str(msg["task"] or ""),
+                                facts=json.loads(msg.get("facts_json") or "[]"),
+                            )
+                            await fclient.send_a2a_message(
+                                stored_address=str(fr["address"]),
+                                bearer_key=key,
+                                text=str(msg["text"]),
+                                meta=meta,
+                            )
+                            fstore.update_message_status(conn, str(msg["id"]), status="sent", sent_at=repo.utc_iso(now), inc_attempt=True)
+                        except Exception:  # noqa: BLE001 - retry later with backoff
+                            fstore.update_message_status(
+                                conn, str(msg["id"]), status="queued",
+                                next_try_at=fstore.next_retry_time(int(msg.get("attempts", 0)) + 1, now=now),
+                                inc_attempt=True,
+                            )
+                    today_s = now.date().isoformat()
+                    for fr in fstore.list_friends(conn):
+                        fid = int(fr["id"])
+                        if fr["status"] != "active" or last_daily.get(fid) == today_s:
+                            continue
+                        last_daily[fid] = today_s
+                        note = fdaily.daily_check_message(conn, fid, now=now)
+                        if note:
+                            fstore.insert_message(
+                                conn, msg_id=str(uuid.uuid4()), friend_id=fid, direction="summary",
+                                author="system", text=note, kind="status", status="received", now=now,
+                            )
+                finally:
+                    conn.close()
+
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await _tick()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        friend_server = None
+        friends_bg = None
+        if not sandbox_public and getattr(settings, "friends_enabled", False):
+            from secretary.friends import listener as flistener
+
+            owner_label = "Me"
+            try:
+                _c = connect(db_path)
+                try:
+                    owner_label = str(repo.get_profile(_c).get("name") or "Me")
+                finally:
+                    _c.close()
+            except Exception:  # noqa: BLE001
+                pass
+            friend_server, _friend_thread = flistener.start_listener_thread(
+                name=owner_label, port=int(getattr(settings, "friends_port", 8770)),
+                db_path=str(db_path), now_fn=_now,
+            )
+            friends_bg = asyncio.create_task(friends_bg_loop())
+
         flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         watcher = None if sandbox_public else asyncio.create_task(watch_loop())
         idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
@@ -210,6 +294,10 @@ def create_dashboard_app(
         try:
             yield
         finally:
+            if friend_server is not None:
+                friend_server.should_exit = True
+            if friends_bg is not None:
+                friends_bg.cancel()
             if task is not None and not task.done():
                 task.cancel()
             if flusher is not None:

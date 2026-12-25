@@ -203,3 +203,15 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {"ok": True}
         finally:
             conn.close()
+
+    @app.post("/api/friends/{friend_id}/plans/{plan_id}/confirm", dependencies=[Depends(guard_mutation)])
+    async def api_friend_plan_confirm(friend_id: int, plan_id: int) -> dict[str, Any]:
+        _no_sandbox()
+        conn = connect(db_path)
+        try:
+            row = fstore.confirm_plan(conn, plan_id, side="local", now=_now())
+            if row is None or int(row["friend_id"]) != int(friend_id):
+                raise HTTPException(status_code=404, detail="Plan not found.")
+            return {"ok": True, "plan": row}
+        finally:
+            conn.close()

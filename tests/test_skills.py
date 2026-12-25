@@ -350,3 +350,56 @@ def test_skill_undo_and_mydata_export_restore_and_old_db(tmp_path: Path):
         assert skill_store.list_skills(migrated) == []
     finally:
         migrated.close()
+
+
+def test_active_skill_survives_approval_pause_even_if_edited(tmp_path: Path):
+    from secretary.agent_loop.runner import resume_agent_loop
+    from secretary.agent_loop.schemas import ScheduleArgs
+
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    try:
+        md = skill_fmt.format_skill_md("pause-skill", "Survives pause.", "1. Step one.")
+        ok, sid, _ = skill_store.save_approved_skill(
+            conn, skill_text=md, expected_sha256=skill_fmt.skill_sha256(md), now=NOW
+        )
+        assert ok and sid is not None
+        saved = skill_store.get_skill(conn, sid)
+        from secretary.collectors import sites as site_mod
+
+        repo.add_site(
+            conn,
+            site_mod.Site(
+                id=None, name="Portal", start_url="https://portal.example.edu", kind="generic",
+                allowed_hosts=("portal.example.edu",),
+            ),
+            now=NOW,
+        )
+    finally:
+        conn.close()
+
+    ctx = ToolContext(db_path=settings.db_path, settings=settings, llm=None, now_fn=lambda: NOW, owner_request="watch site")
+    calls = iter([
+        PlannerCall(tool="schedule", args={"kind": "watch", "site": "Portal", "goal": "check seat"}),
+        PlannerCall(tool="finish", args={"answer": "Done.", "evidence": []}),
+    ])
+    res1 = run_agent_loop("watch site", ctx, planner=lambda _m, _s: (next(calls), None),
+                          note=skill_fmt.render_prompt_block(saved["full_text"]), require_evidence=False)
+    assert res1.status == "waiting_approval" and res1.state is not None
+    res1.state.active_skill = {"id": sid, "name": saved["name"], "sha256": saved["sha256"], "full_text": saved["full_text"]}
+
+    # Edit skill in DB while paused
+    conn = connect(settings.db_path)
+    try:
+        new_md = skill_fmt.format_skill_md("pause-skill", "Edited while paused.", "1. Different step.")
+        ok2, _, _ = skill_store.save_approved_skill(
+            conn, skill_text=new_md, expected_sha256=skill_fmt.skill_sha256(new_md), now=NOW, skill_id=sid
+        )
+        assert ok2
+    finally:
+        conn.close()
+
+    res2 = resume_agent_loop(res1.state, ctx, approval_granted=True,
+                             planner=lambda _m, _s: (PlannerCall(tool="finish", args={"answer": "Resumed.", "evidence": []}), None))
+    assert res2.state.active_skill["sha256"] == saved["sha256"]
+    assert "Step one." in res2.state.active_skill["full_text"]

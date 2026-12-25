@@ -8,6 +8,8 @@ Never calls the model inside the request handler.
 from __future__ import annotations
 
 import hmac
+import json
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -22,7 +24,9 @@ from a2a.server.routes.jsonrpc_routes import create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from starlette.applications import Starlette
+from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from secretary.friends import invite as finvite
 from secretary.friends import store as fstore
@@ -132,9 +136,54 @@ def build_listener_app(
         skills=[AgentSkill(id="coordinate", name="Coordinate", description="Find a time, pass on a message", tags=["plans"])],
     )
     handler = DefaultRequestHandler(agent_executor=executor, task_store=InMemoryTaskStore(), agent_card=card)
-    inner = Starlette(routes=create_agent_card_routes(card) + create_jsonrpc_routes(handler, rpc_url="/a2a"))
-    rates = _RateTracker()
     db_key = str(db_path)
+
+    async def invite_accept(request: Request) -> JSONResponse:
+        raw = await request.body()
+        if len(raw) > MAX_REQUEST_BYTES:
+            return JSONResponse({"error": "too large"}, 413)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse({}, 401)
+        secret = str(data.get("secret") or "").strip()
+        peer_addr = str(data.get("address") or "").strip().rstrip("/")
+        peer_name = str(data.get("name") or "Friend").strip()[:80]
+        if not secret or not finvite.is_valid_friend_address(peer_addr):
+            return JSONResponse({}, 401)
+        now = now_fn()
+        conn = connect(db_path)
+        try:
+            row = finvite.verify_and_use_invite(conn, secret=secret, now=now)
+            if row is None:
+                return JSONResponse({}, 401)
+            fid = int(row["id"])
+            accepts_key = finvite.generate_key()
+            sends_key = finvite.generate_key()
+            conn.execute(
+                "UPDATE friend SET address = ?, name = ?, updated_at = ? WHERE id = ?",
+                (peer_addr, peer_name or str(row["name"]), now.isoformat(), fid),
+            )
+            conn.commit()
+            finvite.store_keys(db_key, fid, accepts_key=accepts_key, sends_key=sends_key, now=now)
+        finally:
+            conn.close()
+        return JSONResponse(
+            {
+                "friend_id": fid,
+                "accepts_key": sends_key,
+                "sends_key": accepts_key,
+                "status": "waiting",
+            },
+            200,
+        )
+
+    inner = Starlette(
+        routes=create_agent_card_routes(card)
+        + create_jsonrpc_routes(handler, rpc_url="/a2a")
+        + [Route("/invite/accept", invite_accept, methods=["POST"])]
+    )
+    rates = _RateTracker()
 
     async def gate(scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] == "http":
@@ -142,6 +191,9 @@ def build_listener_app(
             cl = headers.get(b"content-length")
             if cl and cl.isdigit() and int(cl) > MAX_REQUEST_BYTES:
                 return await JSONResponse({"error": "too large"}, 413)(scope, receive, send)
+            path = str(scope.get("path") or "")
+            if path == "/invite/accept" and scope.get("method") == "POST":
+                return await inner(scope, receive, send)
             auth = headers.get(b"authorization", b"").decode("utf-8", errors="ignore")
             if not auth.startswith("Bearer "):
                 return await JSONResponse({}, 401)(scope, receive, send)
@@ -155,3 +207,21 @@ def build_listener_app(
         await inner(scope, receive, send)
 
     return gate
+
+
+def start_listener_thread(
+    *,
+    name: str,
+    port: int,
+    db_path: str,
+    now_fn: Callable[[], datetime],
+    on_message: Callable[[int, str], None] | None = None,
+) -> tuple[Any, threading.Thread]:
+    """Start the friend A2A listener bound strictly to 127.0.0.1 in a daemon thread."""
+    import uvicorn
+
+    app = build_listener_app(name=name, port=port, db_path=db_path, now_fn=now_fn, on_message=on_message)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(port), log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True, name="friends-a2a-listener")
+    thread.start()
+    return server, thread

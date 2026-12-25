@@ -937,6 +937,26 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 return self._execute_forget(conn, str(target), arguments, self._now())
             finally:
                 conn.close()
+        if action_type == "friend_set_rule":
+            conn = connect(self.db_path)
+            try:
+                from secretary import undo
+                from secretary.friends import rules as frules
+
+                fid = int(arguments.get("friend_id", 0))
+                topic = str(arguments.get("topic") or "")
+                decision = str(arguments.get("decision") or "")
+                now = self._now()
+                tr = undo.begin(conn, "friend_rule_change", {"friend_id": fid, "topic": topic})
+                ok, msg = frules.set_rule(conn, fid, topic, decision, now=now)
+                if ok:
+                    conn.commit()
+                    repo.audit(conn, "owner", "friend_rule_changed",
+                               {"friend_id": fid, "topic": topic, "decision": decision}, now=now)
+                    undo.finish(tr, conn, now=now)
+                return {"ok": ok, "message": msg}
+            finally:
+                conn.close()
         if action_type == "friend_send_draft":
             conn = connect(self.db_path)
             try:

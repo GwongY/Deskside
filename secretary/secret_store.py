@@ -230,3 +230,101 @@ def mail_accounts(settings: Any) -> list[tuple[str, str]]:
 def more_account_addresses(settings: Any) -> list[str]:
     return [r["address"] for r in _more(settings)]
 
+
+# ---------------------------------------------------------------- sealed friend keys (secretary/friends/)
+
+_FRIEND_KEYS = "friend_keys"
+
+
+def _secrets_file(db_path: Path | str) -> Path:
+    return Path(db_path).parent / FILE_NAME
+
+
+def _read_db_secrets(db_path: Path | str) -> dict[str, Any]:
+    try:
+        data = json.loads(_secrets_file(db_path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_db_secrets(db_path: Path | str, data: dict[str, Any]) -> None:
+    path = _secrets_file(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def save_friend_keys(
+    db_path: Path | str,
+    friend_id: int,
+    *,
+    accepts_key: str,
+    sends_key: str,
+    now: datetime,
+) -> None:
+    data_dir = Path(db_path).parent
+    data = _read_db_secrets(db_path)
+    fkeys = data.get(_FRIEND_KEYS)
+    if not isinstance(fkeys, dict):
+        fkeys = {}
+    fkeys[str(int(friend_id))] = {
+        "accepts": seal(accepts_key, data_dir=data_dir),
+        "sends": seal(sends_key, data_dir=data_dir),
+        "saved": now.isoformat(timespec="seconds"),
+    }
+    data[_FRIEND_KEYS] = fkeys
+    _write_db_secrets(db_path, data)
+
+
+def load_friend_key(db_path: Path | str, friend_id: int, side: str) -> str | None:
+    if side not in ("accepts", "sends"):
+        return None
+    data = _read_db_secrets(db_path)
+    fkeys = data.get(_FRIEND_KEYS)
+    if not isinstance(fkeys, dict):
+        return None
+    entry = fkeys.get(str(int(friend_id)))
+    if not isinstance(entry, dict) or not entry.get(side):
+        return None
+    try:
+        return unseal(str(entry[side]), data_dir=Path(db_path).parent)
+    except Exception:  # noqa: BLE001 - unreadable sealed key treated as absent
+        return None
+
+
+def delete_friend_keys(db_path: Path | str, friend_id: int) -> None:
+    data = _read_db_secrets(db_path)
+    fkeys = data.get(_FRIEND_KEYS)
+    if not isinstance(fkeys, dict):
+        return
+    if fkeys.pop(str(int(friend_id)), None) is None:
+        return
+    if fkeys:
+        data[_FRIEND_KEYS] = fkeys
+    else:
+        data.pop(_FRIEND_KEYS, None)
+    _write_db_secrets(db_path, data)
+
+
+def list_friend_accepts_keys(db_path: Path | str) -> list[tuple[int, str]]:
+    data = _read_db_secrets(db_path)
+    fkeys = data.get(_FRIEND_KEYS)
+    if not isinstance(fkeys, dict):
+        return []
+    out: list[tuple[int, str]] = []
+    data_dir = Path(db_path).parent
+    for fid_str, entry in fkeys.items():
+        if not fid_str.isdigit() or not isinstance(entry, dict) or not entry.get("accepts"):
+            continue
+        try:
+            out.append((int(fid_str), unseal(str(entry["accepts"]), data_dir=data_dir)))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+

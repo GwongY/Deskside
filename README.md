@@ -606,3 +606,8 @@ mail read by the current model (`nanbeige4.3-3b-q4_k_m` since 22 Dec).
 - Page text that tries to give instructions is flagged `suspicious` and never changes any state.
 - Every network connection is counted, and destinations the app has no reason to use are blocked
   (`EGRESS_ENFORCE`). Discord messages, approved emails and link checks pass the outbound guard first.
+
+## Skills & Friends
+
+- **Skills (`docs/SKILLS_SPEC.md`, `secretary/skills/`):** owner-authored `SKILL.md` procedures stored in SQLite after a signed T2 card (`Stays on this PC`). Advice only; never changes tools, sites, or permission tiers.
+- **Friends (`docs/FRIENDS_SPEC.md`, `secretary/friends/`):** optional A2A friend-to-friend AI chat (off by default, `FRIENDS_ENABLED=false`). Per-friend, per-topic sharing rules enforced in code; outgoing messages go through `friends/send.py` and `check_outbound(..., channel="friend")`.

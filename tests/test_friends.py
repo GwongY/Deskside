@@ -505,3 +505,165 @@ def test_two_app_a2a_round_trip(tmp_path: Path):
     finally:
         server.should_exit = True
         t.join(timeout=5.0)
+
+
+def test_sealed_keys_persist_and_delete(tmp_path: Path):
+    db = _db(tmp_path, "keys.db")
+    finvite.store_keys(str(db), 7, accepts_key="acc-secret", sends_key="snd-secret", now=NOW)
+    assert finvite.get_key(str(db), 7, "accepts") == "acc-secret"
+    assert finvite.get_key(str(db), 7, "sends") == "snd-secret"
+    secrets_file = tmp_path / "secrets.json"
+    assert secrets_file.exists()
+    # SQLite never stores keys
+    raw_db = db.read_bytes()
+    assert b"acc-secret" not in raw_db and b"snd-secret" not in raw_db
+    # Disconnect removes keys
+    finvite.delete_keys(str(db), 7)
+    assert finvite.get_key(str(db), 7, "accepts") is None
+
+
+def test_invite_lockout_and_http_accept_round_trip(tmp_path: Path):
+    db = _db(tmp_path, "inv.db")
+    conn = connect(db)
+    try:
+        fid, line = finvite.make_invite(conn, address="http://127.0.0.1:8771", peer_name="Ben", now=NOW)
+        _addr, secret, _exp = finvite.parse_invite(line)
+        # 3 wrong secrets trigger lockout (bot.pairing.MAX_FAILED)
+        for _ in range(3):
+            assert finvite.verify_and_use_invite(conn, secret="wrong", now=NOW) is None
+        assert finvite.is_invite_locked(conn, now=NOW + timedelta(minutes=1))
+        assert finvite.verify_and_use_invite(conn, secret=secret, now=NOW + timedelta(minutes=1)) is None
+    finally:
+        conn.close()
+
+    # After lockout expires, /invite/accept succeeds once and refuses replay
+    app = flistener.build_listener_app(name="Ada", port=8770, db_path=str(db), now_fn=lambda: NOW + timedelta(minutes=31))
+    client = TestClient(app)
+    bad = client.post("/invite/accept", json={"secret": "nope", "address": "http://127.0.0.1:8772", "name": "Ben"})
+    assert bad.status_code == 401 and bad.json() == {}
+
+    # Reset lockout on a fresh invite (note the first invite expired at +15m)
+    db2 = _db(tmp_path, "inv2.db")
+    c2 = connect(db2)
+    try:
+        fid2, line2 = finvite.make_invite(c2, address="http://127.0.0.1:8770", peer_name="Friend", now=NOW)
+        _addr2, sec2, _exp2 = finvite.parse_invite(line2)
+    finally:
+        c2.close()
+    app2 = flistener.build_listener_app(name="Ada", port=8770, db_path=str(db2), now_fn=lambda: NOW + timedelta(minutes=1))
+    cl2 = TestClient(app2)
+    ok = cl2.post("/invite/accept", json={"secret": sec2, "address": "http://127.0.0.1:8772", "name": "Ben"})
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["friend_id"] == fid2 and body["status"] == "waiting"
+    assert finvite.get_key(str(db2), fid2, "accepts") == body["sends_key"]
+    assert finvite.get_key(str(db2), fid2, "sends") == body["accepts_key"]
+    replay = cl2.post("/invite/accept", json={"secret": sec2, "address": "http://127.0.0.1:8772", "name": "Ben"})
+    assert replay.status_code == 401 and replay.json() == {}
+
+
+def test_owner_summary_and_meeting_proposal(tmp_path: Path):
+    db = _db(tmp_path, "sum.db")
+    conn = connect(db)
+    try:
+        fid = fstore.create_friend(conn, name="Ben", address="http://127.0.0.1:8771", now=NOW,
+                                   status="active", local_confirmed=True, peer_confirmed=True)
+        finvite.store_keys(str(db), fid, accepts_key="a", sends_key="s", now=NOW)
+        sent: list[tuple[str, list[str]]] = []
+
+        async def _tx(*, text, meta, **_k):
+            sent.append((text, list(meta.facts)))
+            return {"received": "ok"}
+
+        ok, _mid, _st = fservice.propose_meeting(
+            conn, db_key=str(db), friend_id=fid, question="When can we meet next week?",
+            now=NOW, tz=HK, transport=_tx,
+        )
+        assert ok and sent and "unknown" in sent[0][1][0].lower()
+
+        fstore.insert_message(conn, msg_id="m-sum", friend_id=fid, direction="in", author="ai",
+                              text="How about Tuesday?", status="received", now=NOW)
+
+        class _Small:
+            def complete_json(self, *, schema, **_k):
+                return FriendAsk(kind="smalltalk") if schema is FriendAsk else FriendReply(text="Sounds good.")
+
+        fservice.process_incoming_message(
+            conn, db_key=str(db), friend_id=fid, msg_id="m-sum", owner_name="Ada",
+            llm=_Small(), now=NOW, tz=HK, transport=_tx,
+        )
+        summaries = [m for m in fstore.list_messages(conn, fid) if m["direction"] == "summary"]
+        assert summaries and summaries[-1]["text"].startswith("Ben's AI says:")
+    finally:
+        conn.close()
+
+
+def test_friend_rule_chat_phrase_card_and_undo(tmp_path: Path):
+    import asyncio
+    from secretary import undo
+    from secretary.chat.service import UnifiedChatService
+
+    db = _db(tmp_path, "rule_card.db")
+    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "fin.db")
+    conn = connect(db)
+    try:
+        fid = fstore.create_friend(conn, name="Ben", address="http://127.0.0.1:8771", now=NOW,
+                                   status="active", local_confirmed=True, peer_confirmed=True)
+        assert frules.get_rules(conn, fid)["free_times"] == "share"
+    finally:
+        conn.close()
+
+    svc = UnifiedChatService(db, settings, llm=None, allow_network=False)
+    res = asyncio.run(svc.run_agent_loop_for_chat("stop sharing my free times with Ben", "r-1"))
+    assert res.offer and res.offer["action_type"] == "friend_set_rule"
+    assert res.offer["arguments"]["decision"] == "never"
+
+    out = asyncio.run(svc.execute_approved_t2("friend_set_rule", res.offer["target"], res.offer["arguments"]))
+    assert out["ok"] is True
+    conn = connect(db)
+    try:
+        assert frules.get_rules(conn, fid)["free_times"] == "never"
+        u = conn.execute("SELECT MAX(id) AS m FROM undo_entry").fetchone()["m"]
+        assert undo.undo(conn, int(u), now=NOW).ok
+        assert frules.get_rules(conn, fid)["free_times"] == "share"
+    finally:
+        conn.close()
+
+
+def test_seed_demo_has_exactly_two_shared_gaps(tmp_path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("seed_friends_demo", Path("scripts/seed_friends_demo.py"))
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    ada = tmp_path / "sim_ada.db"
+    ben = tmp_path / "sim_ben.db"
+    mod.seed_pair(ada, ben)
+    ca, cb = connect(ada), connect(ben)
+    try:
+        _, a_slots = ffacts.free_times_slots(ca, date(2026, 12, 25), date(2026, 12, 31), tz=HK)
+        _, b_slots = ffacts.free_times_slots(cb, date(2026, 12, 25), date(2026, 12, 31), tz=HK)
+        ov = ffacts.compute_overlap(a_slots, b_slots, limit=10)
+        assert [(s.day, s.start, s.end) for s in ov] == [
+            ("2026-12-26", "14:00", "16:00"),
+            ("2026-12-28", "15:00", "17:00"),
+        ]
+    finally:
+        ca.close()
+        cb.close()
+
+
+def test_dashboard_page_includes_friends_and_skills_before_lock():
+    from secretary.dashboard.page import page_html
+
+    html = page_html()
+    assert 'id="v-friends"' in html
+    assert "loadFriends" in html
+    assert "loadSkills" in html
+    assert html.index("loadFriends") < html.index("loadSkills") < html.index("18_lock_and_start") or html.index("loadSkills(") < html.index("lock")
+    js_dir = Path("secretary/dashboard/static/js")
+    names = sorted(p.name for p in js_dir.glob("*.js"))
+    assert names[-1] == "18_lock_and_start.js"
+    assert "17b_friends.js" in names and "17c_skills.js" in names

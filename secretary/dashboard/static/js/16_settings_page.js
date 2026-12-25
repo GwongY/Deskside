@@ -118,7 +118,7 @@ function loadSettings() {
 
 function loadAdvancedSettings(host) {
   loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
-  loadMemory(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
+  loadMemory(host); loadSkills(host); loadMyData(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   setTimeout(function () { settingsNav(host); }, 0);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);
   var t = S.tel;

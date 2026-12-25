@@ -31,7 +31,8 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          "mail_warning_dismiss", "effort", "study_block_status",
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
-         "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change")
+         "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change",
+         "friend_rule_change")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -170,6 +171,12 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
         if row is None:
             return {"skill_id": int(ref["skill_id"]), "exists": False}
         return {"skill_id": int(ref["skill_id"]), "exists": True, **{k: row[k] for k in row.keys() if k != "id"}}
+    if kind == "friend_rule_change":
+        fid, topic = int(ref["friend_id"]), str(ref["topic"])
+        row = conn.execute(
+            "SELECT decision FROM friend_rule WHERE friend_id = ? AND topic = ?", (fid, topic)
+        ).fetchone()
+        return {"friend_id": fid, "topic": topic, "decision": str(row["decision"]) if row else None}
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -299,6 +306,16 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
                 (before["name"], before["description"], before["body"], before["origin"], before["source_url"],
                  before["sha256"], before["enabled"], before["created_at"], before["removed_at"], sid),
             )
+    elif kind == "friend_rule_change":
+        fid, topic, dec = int(before["friend_id"]), str(before["topic"]), before["decision"]
+        if dec is None:
+            conn.execute("DELETE FROM friend_rule WHERE friend_id = ? AND topic = ?", (fid, topic))
+        else:
+            conn.execute(
+                "INSERT INTO friend_rule(friend_id, topic, decision, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(friend_id, topic) DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at",
+                (fid, topic, str(dec), repo.utc_iso(now)),
+            )
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -404,6 +421,8 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"path": before["path"]}
     if kind == "skill_change":
         return {"skill_id": int(before["skill_id"])}
+    if kind == "friend_rule_change":
+        return {"friend_id": int(before["friend_id"]), "topic": str(before["topic"])}
     raise ValueError(kind)
 
 

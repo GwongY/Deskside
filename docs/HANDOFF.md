@@ -322,3 +322,8 @@ measured before the switch and stay as records until they are run again.
 ```
 
 Desktop (from `desktop/`): `cargo tauri dev`.
+
+## Recent feature additions (25 Dec 2026)
+
+- **Skills (`5d856e3`, `docs/SKILLS_SPEC.md`):** owner-authored `SKILL.md` procedures saved in SQLite after signed T2 approval; Settings → Advanced → **Skills** (`17c_skills.js`, before `18_lock_and_start.js`).
+- **Friends (`feature/friend-chat`, `docs/FRIENDS_SPEC.md`):** optional A2A friend-to-friend AI chat (`FRIENDS_ENABLED=false` by default). Keys sealed in `secret_store`, `/invite/accept` with `bot.pairing` lockout, listener + outbox/daily check wired into `dashboard/app.py`, owner summaries, meeting-time proposal flow, chat phrase cards with 7-day undo, fifth **Friends** view (`17b_friends.js`), and simulated demo seed with exactly two shared free gaps.

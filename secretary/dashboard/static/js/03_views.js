@@ -29,7 +29,7 @@ function alarmAtStage(stage) {
 
 /* ---------------------------------------------------------------- views and hash routes */
 var nav = $('nav'), sw = $('switch');
-var VIEWS = ['home', 'schedule', 'vault', 'settings', 'graph'];
+var VIEWS = ['home', 'schedule', 'vault', 'friends', 'settings', 'graph'];
 function placeLenses() {
   placeLens(nav, nav.querySelector('[aria-current="page"]'), 'lens-nav');
   placeLens(sw, sw.querySelector('[aria-selected="true"]'), 'lens-switch');
@@ -51,6 +51,7 @@ function showView(name) {
   if (name === 'home') loadHome();
   if (name === 'schedule') loadSchedule();
   if (name === 'vault') loadVault();
+  if (name === 'friends' && typeof loadFriends === 'function') loadFriends();
   if (name === 'settings') loadSettings();
   requestAnimationFrame(function () { placeLenses(); updateWarm(); Water.redraw(); });
 }

@@ -61,6 +61,8 @@ def process_incoming_message(
             conn, db_key=db_key, friend_id=friend_id, author="ai", text=refusal,
             facts=[], shared_chat_texts=shared_texts, now=now, vault=vault, transport=transport,
         )
+        _save_owner_summary(conn, friend_id=friend_id, friend_name=str(friend["name"]),
+                            incoming_text=text, outcome="Refused (topic rule is set to never).", now=now)
         return {"status": "refused", "sent_id": out_id, "send_status": st, "ok": ok}
 
     # Fetch facts ONLY for `share` topics
@@ -97,6 +99,8 @@ def process_incoming_message(
             conn, db_key=db_key, friend_id=friend_id, author="ai", text=hold_line,
             facts=[], shared_chat_texts=shared_texts, now=now, vault=vault, transport=transport,
         )
+        _save_owner_summary(conn, friend_id=friend_id, friend_name=str(friend["name"]),
+                            incoming_text=text, outcome=f"Created a held draft for {', '.join(ask_topics)}.", now=now)
         return {"status": "held", "held_id": held_id, "ask_topics": ask_topics}
 
     # Overlap computation for meeting times (code only)
@@ -129,4 +133,48 @@ def process_incoming_message(
             facts=share_facts, shared_chat_texts=shared_texts, now=now, vault=vault, transport=transport,
         )
     repo.audit(conn, "agent", "friend_reply", {"friend_id": int(friend_id), "reply_to": msg_id, "ok": ok}, now=now)
+    _save_owner_summary(conn, friend_id=friend_id, friend_name=str(friend["name"]),
+                        incoming_text=text, outcome=f"Replied automatically ({', '.join(share_topics) or 'smalltalk'}).", now=now)
     return {"status": "replied" if ok else "blocked", "sent_id": out_id, "send_status": st}
+
+
+def _save_owner_summary(
+    conn: sqlite3.Connection,
+    *,
+    friend_id: int,
+    friend_name: str,
+    incoming_text: str,
+    outcome: str,
+    now: datetime,
+) -> None:
+    snippet = " ".join((incoming_text or "").split())[:140]
+    summary = f"{friend_name}'s AI says: \"{snippet}\". {outcome}"
+    fstore.insert_message(
+        conn, msg_id=str(uuid.uuid4()), friend_id=friend_id, direction="summary",
+        author="system", text=summary, kind="status", status="received", now=now,
+    )
+
+
+def propose_meeting(
+    conn: sqlite3.Connection,
+    *,
+    db_key: str,
+    friend_id: int,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    question: str = "When can we meet next week?",
+    now: datetime,
+    tz: Any,
+    vault: Any | None = None,
+    transport: Any | None = None,
+) -> tuple[bool, str, str]:
+    """Fetch owner's own free_times ranges (no labels) and send a meeting-time request."""
+    my_facts = ffacts.fetch_topic_facts(
+        conn, friend_id, "free_times", now=now, tz=tz,
+        start_date=start_date, end_date=end_date,
+    )
+    return fsend.send_message(
+        conn, db_key=db_key, friend_id=friend_id, author="ai",
+        text=(question or "When can we meet next week?").strip(),
+        kind="chat", task="meet", facts=my_facts, now=now, vault=vault, transport=transport,
+    )

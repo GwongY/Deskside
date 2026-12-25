@@ -132,6 +132,13 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Sent to the connected friend's Campus Secretary over A2A.", True, rows,
                        "Only this exact text goes out after passing the outbound privacy guard.")
 
+    if kind == "friend_set_rule":
+        rows = [_field("Friend", args.get("friend_name") or args.get("friend_id") or ""),
+                _field("Topic", args.get("topic") or ""),
+                _field("Rule", args.get("decision") or "")]
+        return _result("Stays on this PC.", False, rows,
+                       "Nothing leaves this device. You can undo this rule change for 7 days.")
+
     if kind in ("forget_data", "export_my_data", "restore_my_data"):
         return _result("Stays on this PC.", False, extra, _STAYS_FILE if kind == "export_my_data"
                        else "This only changes data stored on this PC. Nothing is sent anywhere.")

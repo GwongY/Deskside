@@ -61,9 +61,10 @@ class AgentLoopMixin:
         if self.llm is None:
             return False
         if callable(getattr(self.llm, "offline", None)) and self.llm.offline():
+            from secretary.friends.phrases import detect_friend_phrase
             from secretary.skills.intents import detect_skill_command
 
-            if detect_skill_command(user_text) is not None:
+            if detect_skill_command(user_text) is not None or detect_friend_phrase(user_text) is not None:
                 return True
             return False
         parsed = envelope.parsed
@@ -574,21 +575,31 @@ class AgentLoopMixin:
         try:
             if cmd.kind == "list":
                 minimal = via == "discord" and repo.get_discord_detail(conn) == "minimal"
-                return IntentExecutionResult(summary_text=skill_store.list_text(conn, lang, minimal=minimal))
+                return IntentExecutionResult(
+                    summary_text=skill_store.list_text(conn, lang, minimal=minimal),
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "done", "steps": [], "sources": []},
+                )
             if via == "discord":
                 return IntentExecutionResult(
                     summary_text=(
                         "建立、修改同移除 skill 要喺桌面版入面做。"
                         if zh
                         else "Creating, editing, and removing skills are only available in the desktop app."
-                    )
+                    ),
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "done", "steps": [], "sources": []},
                 )
             if cmd.kind == "create":
                 try:
                     skill_text, used_model = skill_draft.draft_skill_md(user_text, self.llm)
                     parsed = parse_skill_md(skill_text)
                 except SkillFormatError as exc:
-                    return IntentExecutionResult(summary_text=f"Could not draft that skill: {exc}")
+                    return IntentExecutionResult(
+                        summary_text=f"Could not draft that skill: {exc}",
+                        card_tool_name="render_plan_progress",
+                        card_payload={"status": "done", "steps": [], "sources": []},
+                    )
                 q = (
                     f"要唔要儲存呢個 skill「{parsed.name}」？" if zh else f"Save skill '{parsed.name}'?"
                 )
@@ -603,6 +614,8 @@ class AgentLoopMixin:
                         if not zh
                         else f"已草擬「{parsed.name}」嘅 SKILL.md（未儲存）。請喺下面張卡核對再撳 Save skill。"
                     ),
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "waiting_approval", "steps": [], "sources": []},
                     offer={
                         "action_type": "save_skill",
                         "target": "0",
@@ -626,17 +639,23 @@ class AgentLoopMixin:
             )
             if hit is None:
                 return IntentExecutionResult(
-                    summary_text=(f"搵唔到名叫「{cmd.name}」嘅 skill。" if zh else f"Could not find a skill named '{cmd.name}'.")
+                    summary_text=(f"搵唔到名叫「{cmd.name}」嘅 skill。" if zh else f"Could not find a skill named '{cmd.name}'."),
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "done", "steps": [], "sources": []},
                 )
             if cmd.kind == "toggle":
                 skill_store.set_enabled(conn, int(hit["id"]), bool(cmd.enabled), now=self._now())
                 state_w = ("開" if cmd.enabled else "關") if zh else ("on" if cmd.enabled else "off")
                 return IntentExecutionResult(
-                    summary_text=(f"已將 skill「{hit['name']}」設為{state_w}。" if zh else f"Turned skill '{hit['name']}' {state_w}.")
+                    summary_text=(f"已將 skill「{hit['name']}」設為{state_w}。" if zh else f"Turned skill '{hit['name']}' {state_w}."),
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "done", "steps": [], "sources": []},
                 )
             skill_store.remove_skill(conn, int(hit["id"]), now=self._now())
             return IntentExecutionResult(
-                summary_text=(f"已移除 skill「{hit['name']}」（7 日內可以 Undo）。" if zh else f"Removed skill '{hit['name']}'. You can undo this for 7 days.")
+                summary_text=(f"已移除 skill「{hit['name']}」（7 日內可以 Undo）。" if zh else f"Removed skill '{hit['name']}'. You can undo this for 7 days."),
+                card_tool_name="render_plan_progress",
+                card_payload={"status": "done", "steps": [], "sources": []},
             )
         finally:
             conn.close()
@@ -672,6 +691,69 @@ class AgentLoopMixin:
         finally:
             conn.close()
 
+    def _handle_friend_phrase(self, phrase: Any, user_text: str) -> IntentExecutionResult:
+        from secretary.friends import send as fsend, service as fservice, store as fstore
+
+        conn = connect(self.db_path)
+        try:
+            fr = fstore.find_friend_by_name(conn, phrase.friend_name)
+            if fr is None:
+                return IntentExecutionResult(
+                    summary_text=f"I don't have a connected friend named '{phrase.friend_name}'.",
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "done", "steps": [], "sources": []},
+                )
+            fid = int(fr["id"])
+            fname = str(fr["name"])
+            if phrase.kind == "set_rule":
+                return IntentExecutionResult(
+                    summary_text=f"Review the sharing rule change for {fname} below (stays on this PC).",
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "waiting_approval", "steps": [], "sources": []},
+                    offer={
+                        "action_type": "friend_set_rule",
+                        "target": f"{fid}:{phrase.topic}",
+                        "arguments": {
+                            "friend_id": fid,
+                            "friend_name": fname,
+                            "topic": phrase.topic,
+                            "decision": phrase.decision,
+                        },
+                        "diff_summary": f"Set {phrase.topic} to {phrase.decision} for {fname}. Stays on this PC.",
+                        "question": f"Change sharing rule for {fname}: set {phrase.topic} to {phrase.decision}?",
+                        "approve_label": "Save rule",
+                        "cancel_label": "Cancel",
+                    },
+                )
+            if phrase.kind == "relay":
+                ok, _mid, st = fsend.send_message(
+                    conn, db_key=str(self.db_path), friend_id=fid, author="human",
+                    text=phrase.text, now=self._now(),
+                )
+                return IntentExecutionResult(
+                    summary_text=f"Passed on to {fname} ({st})." if ok else f"Could not send to {fname}: {st}",
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "done", "steps": [], "sources": []},
+                )
+            # ask_ai
+            if re.search(r"\bmeet\b", phrase.text or "", re.I):
+                ok, _mid, st = fservice.propose_meeting(
+                    conn, db_key=str(self.db_path), friend_id=fid, question=phrase.text,
+                    now=self._now(), tz=self.settings.tz,
+                )
+            else:
+                ok, _mid, st = fsend.send_message(
+                    conn, db_key=str(self.db_path), friend_id=fid, author="ai",
+                    text=phrase.text, facts=[], shared_chat_texts=[phrase.text], now=self._now(),
+                )
+            return IntentExecutionResult(
+                summary_text=f"Sent to {fname}'s AI ({st})." if ok else f"Could not send to {fname}'s AI: {st}",
+                card_tool_name="render_plan_progress",
+                card_payload={"status": "done", "steps": [], "sources": []},
+            )
+        finally:
+            conn.close()
+
     async def run_agent_loop_for_chat(
         self,
         user_text: str,
@@ -683,6 +765,7 @@ class AgentLoopMixin:
     ) -> IntentExecutionResult:
         from secretary.agent_loop.input_guard import PauseController
         from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
+        from secretary.friends.phrases import detect_friend_phrase
         from secretary.skills.format import render_prompt_block
         from secretary.skills.intents import detect_skill_command
 
@@ -690,6 +773,9 @@ class AgentLoopMixin:
         skill_cmd = detect_skill_command(clean_text)
         if skill_cmd is not None:
             return await asyncio.to_thread(self._handle_skill_command, skill_cmd, clean_text, via=via)
+        friend_phrase = detect_friend_phrase(clean_text) if via != "discord" else None
+        if friend_phrase is not None:
+            return await asyncio.to_thread(self._handle_friend_phrase, friend_phrase, clean_text)
 
         matched_skill: dict[str, Any] | None = None
         token = CancellationToken()
@@ -766,7 +852,11 @@ class AgentLoopMixin:
                 note = "\n\n".join(note_parts)
                 matched_skill, ask_which = await asyncio.to_thread(self._match_task_skill, clean_text)
                 if ask_which:
-                    return IntentExecutionResult(summary_text=ask_which)
+                    return IntentExecutionResult(
+                        summary_text=ask_which,
+                        card_tool_name="render_plan_progress",
+                        card_payload={"status": "done", "steps": [], "sources": []},
+                    )
                 if matched_skill is not None:
                     skill_block = render_prompt_block(matched_skill["full_text"])
                     note = f"{note}\n\n{skill_block}" if note else skill_block
