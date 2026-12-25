@@ -532,6 +532,44 @@ CREATE TABLE IF NOT EXISTS friend_group_plan (
 """
 SCHEMA = SCHEMA + FRIENDS_DDL
 
+# Followed lecture courses and recording metadata (secretary/lectures/).
+# Never stores a recording password or a link's secret query parameters / fragment:
+# `recording_key` is a SHA-256 hash of canonical non-secret identity, `host` is the hostname only,
+# and `file_name` / `tips_file` are basenames inside `data/lectures/`.
+LECTURES_DDL = """
+CREATE TABLE IF NOT EXISTS lecture_course (
+  id              INTEGER PRIMARY KEY,
+  course          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  page_url        TEXT,
+  site_name       TEXT,
+  recipe_json     TEXT,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  last_checked_at TEXT,
+  created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lecture_recording (
+  id            INTEGER PRIMARY KEY,
+  recording_key TEXT NOT NULL UNIQUE,
+  course        TEXT NOT NULL,
+  title         TEXT NOT NULL,
+  recorded_at   TEXT,
+  host          TEXT,
+  source_kind   TEXT NOT NULL DEFAULT 'mail',
+  status        TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('discovered','awaiting_host','pending','partial','done','no_transcript','failed')),
+  file_name     TEXT,
+  tips_file     TEXT,
+  tip_count     INTEGER NOT NULL DEFAULT 0,
+  error         TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_lecture_recording_course ON lecture_recording(course, recorded_at);
+CREATE INDEX IF NOT EXISTS ix_lecture_recording_status ON lecture_recording(status);
+"""
+SCHEMA = SCHEMA + LECTURES_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

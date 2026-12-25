@@ -471,6 +471,47 @@ class NaturalChat:
             return Reply(messages.fit_message(f"{defang(result.summary_text)}\n\n{card}"),
                          view=ApprovalView(self, proposal, lang,
                                            labels=(str(offer["approve_label"]), str(offer["cancel_label"]))))
+        if pill_action == "lecture_transcript":
+            from secretary.lectures import store as lecture_store
+            from secretary.store.db import connect as _db_connect
+
+            def _load_delivery():
+                c = _db_connect(self.settings.db_path)
+                try:
+                    return lecture_store.deliver_transcript(
+                        c,
+                        self.settings,
+                        str(result.card_payload.get("course") or ""),
+                        week_hint=result.card_payload.get("week_hint"),
+                        via="discord",
+                        now=self.chat._now(),
+                    )
+                finally:
+                    c.close()
+
+            delivery = await asyncio.to_thread(_load_delivery)
+            if delivery.attach_discord and delivery.file_path is not None and delivery.file_name:
+                data = await asyncio.to_thread(delivery.file_path.read_bytes)
+                return Reply(messages.fit_message(defang(delivery.message)), file=(data, delivery.file_name))
+            return Reply(messages.fit_message(defang(delivery.message)))
+        if pill_action == "lecture_host_offer" and result.offer:
+            offer = result.offer
+            proposal = self.broker.propose(
+                action_type="approve_lecture_host",
+                target=str(offer["target"]),
+                arguments=dict(offer["arguments"]),
+                diff_summary=str(offer["diff_summary"]),
+            )
+            card = f"{defang(str(offer['question']))}\n{defang(proposal.diff_summary)}"
+            return Reply(
+                messages.fit_message(f"{defang(result.summary_text)}\n\n{card}"),
+                view=ApprovalView(
+                    self,
+                    proposal,
+                    lang,
+                    labels=(str(offer["approve_label"]), str(offer["cancel_label"])),
+                ),
+            )
         if pill_action == "explain":
             # Titles and quotes in the answer came from mail: Discord gets the defanged text, or the rule only
             key = "minimal_message" if await asyncio.to_thread(self._minimal) else "discord_message"

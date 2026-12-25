@@ -29,7 +29,7 @@ from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent,
-    GeneralHelpIntent, IntentUnion, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
+    GeneralHelpIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
     MarkDoneIntent, MarkInterestedIntent, OpenSitesIntent, PauseAgentIntent, PlanStudyIntent,
     ReadDeadlinesIntent, ReplayRecipeIntent, ResolveConflictIntent, RunPortalGoalIntent, SaveContactIntent,
     SavePersonalDetailIntent, SearchMemoryIntent, SendEmailIntent, SetDiscordDetailIntent, SetEffortIntent,
@@ -668,6 +668,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     msg = watch_mod.describe(conn, self.settings.tz)
                 return self._text_result(msg, "watch_list")
 
+            if isinstance(intent_obj, LectureCommandIntent):
+                return self._execute_lecture_command(conn, intent_obj, now)
+
             if isinstance(intent_obj, AddReminderIntent):
                 return self._text_result(self._add_reminder(conn, intent_obj, now), "add_reminder")
 
@@ -1022,6 +1025,21 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
         if action_type == "watch_site":  # "watch-<hash>": the card names the page and the question
             return self._execute_watch(str(target), arguments)
+        if action_type == "approve_lecture_host":
+            from secretary.lectures import hosts as lecture_hosts, store as lecture_store
+
+            conn = connect(self.db_path)
+            try:
+                now = self._now()
+                host = lecture_hosts.approve_recording_host(conn, str(arguments.get("host") or ""), now=now)
+                rec_id = arguments.get("recording_id")
+                if isinstance(rec_id, int) or (isinstance(rec_id, str) and rec_id.isdigit()):
+                    lecture_store.update_recording_result(conn, int(rec_id), status="pending", now=now)
+                return {"ok": True, "host": host, "message": f"Approved recording host {host}."}
+            except ValueError as exc:
+                return {"ok": False, "message": str(exc)}
+            finally:
+                conn.close()
         if not str(target).isdigit():
             return {"ok": False, "message": "Approval target is not a stored id."}
         tid = int(target)
@@ -1106,3 +1124,87 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             return {"ok": False, "message": f"Unsupported T2 action '{action_type}'."}
         finally:
             conn.close()
+
+    def _execute_lecture_command(self, conn: sqlite3.Connection, intent_obj: LectureCommandIntent,
+                                 now: datetime) -> IntentExecutionResult:
+        from secretary.lectures import discover as lecture_discover, hosts as lecture_hosts, store as lecture_store
+
+        action = intent_obj.action
+        if action == "follow" and intent_obj.course:
+            page_url = None
+            note = ""
+            if intent_obj.url:
+                decision = lecture_hosts.check_recording_link(
+                    intent_obj.url,
+                    site_hosts=lecture_hosts.student_site_hosts(conn),
+                    approved_hosts=lecture_hosts.load_approved_hosts(conn),
+                )
+                if decision.verdict == "allowed":
+                    page_url = intent_obj.url
+                elif decision.verdict == "ask":
+                    note = f" Host {decision.host} is not approved yet — approve it on the card before I check that page."
+                else:
+                    note = f" Refused link on {decision.host or 'invalid address'} ({decision.reason.replace('_', ' ')})."
+            fc = lecture_store.follow_course(conn, intent_obj.course, page_url=page_url, now=now)
+            msg = (f"Now following lecture recordings for {fc.course}."
+                   + (f" Daily page check set for {fc.page_url}." if fc.page_url
+                      else " Add a recording page later or show me with Teach mode.")
+                   + note)
+            return self._text_result(msg, "lectures")
+
+        if action == "unfollow" and intent_obj.course:
+            stopped = lecture_store.unfollow_course(conn, intent_obj.course, now=now)
+            code = lecture_store.normalize_course(intent_obj.course)
+            msg = (f"Stopped getting transcripts for {code}." if stopped
+                   else f"I wasn't following lecture recordings for {code}.")
+            return self._text_result(msg, "lectures")
+
+        if action == "list":
+            return self._text_result(lecture_store.describe_followed_courses(conn), "lectures")
+
+        if action == "get_transcript" and intent_obj.course:
+            delivery = lecture_store.deliver_transcript(
+                conn, self.settings, intent_obj.course, week_hint=intent_obj.week_hint, via="chat", now=now,
+            )
+            return IntentExecutionResult(
+                summary_text=delivery.message,
+                card_tool_name="render_status_pill",
+                card_payload={
+                    "action": "lecture_transcript",
+                    "course": delivery.course,
+                    "week_hint": intent_obj.week_hint,
+                    "found": delivery.found,
+                    "file_name": delivery.file_name,
+                    "size_bytes": delivery.size_bytes,
+                    "message": delivery.message,
+                },
+            )
+
+        outcome = lecture_discover.discover_from_request(
+            conn,
+            text=self._last_user_text,
+            url=intent_obj.url,
+            course=intent_obj.course,
+            now=now,
+        )
+        if outcome.needs_host_approval and outcome.host:
+            return IntentExecutionResult(
+                summary_text=outcome.message,
+                card_tool_name="render_status_pill",
+                card_payload={
+                    "action": "lecture_host_offer",
+                    "host": outcome.host,
+                    "recording_id": outcome.recording_id,
+                    "message": outcome.message,
+                },
+                offer={
+                    "action_type": "approve_lecture_host",
+                    "target": f"host:{outcome.host}",
+                    "arguments": {"host": outcome.host, "recording_id": outcome.recording_id},
+                    "diff_summary": f"Allow lecture recording links on {outcome.host} (https only, read-only).",
+                    "question": f"Approve recording host {outcome.host} once?",
+                    "approve_label": "Approve host",
+                    "cancel_label": "Not now",
+                },
+            )
+        return self._text_result(outcome.message, "lectures")
