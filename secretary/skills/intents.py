@@ -12,7 +12,7 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class SkillCommand:
-    kind: Literal["create", "list", "toggle", "remove"]
+    kind: Literal["create", "edit", "list", "toggle", "remove"]
     name: str = ""
     enabled: bool = True
     reply_language: Literal["en", "zh-HK"] = "en"
@@ -69,6 +69,17 @@ _TOGGLE_ON_ZH_RE = re.compile(
     re.I,
 )
 
+# Edit: "edit my Friday check skill: ...", "update skill friday-check ...", "改我個 friday-check skill：..."
+_EDIT_EN_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:edit|update|change|modify)\s+(?:the\s+|my\s+)?(?P<name>[a-z0-9][a-z0-9 \-]{0,62}?)\s+skill(?:\s*[:,\-]|\s|$)"
+    r"|^\s*(?:please\s+)?(?:edit|update|change|modify)\s+(?:the\s+|my\s+)?skill\s+[\"'\u201c\u201d]?(?P<name2>[a-z0-9][a-z0-9 \-]{0,62}?)[\"'\u201d']?(?:\s*[:,\-]|\s|$)",
+    re.I,
+)
+_EDIT_ZH_RE = re.compile(
+    r"(?:\u6539|\u4fee\u6539|\u66f4\u65b0)\s*(?:[\u6211\u500b\u5010\u5462\u7684\s]*)?(?P<name>[a-z0-9][a-z0-9 \-]{0,62}?)\s*(?:skill|\u6280\u80fd)(?:\s*[:\uff1a,\uff0c\-]|\s|$)",
+    re.I,
+)
+
 # Remove: "remove skill X", "delete skill X", "移除 skill X", "刪除 skill X"
 _REMOVE_EN_RE = re.compile(
     r"^\s*(?:please\s+)?(?:remove|delete|forget)\s+(?:the\s+|my\s+)?skill\s+[\"'\u201c\u201d]?([a-z0-9][a-z0-9 \-]{0,62}?)[\"'\u201d']?\s*[.!?]*\s*$",
@@ -109,6 +120,13 @@ def detect_skill_command(text: str) -> SkillCommand | None:
         m = pat.search(raw)
         if m:
             return SkillCommand(kind="remove", name=m.group(1).strip(), reply_language=lang)
+
+    for pat in (_EDIT_EN_RE, _EDIT_ZH_RE):
+        m = pat.search(raw)
+        if m:
+            nm = (m.group("name") or (m.group("name2") if "name2" in m.groupdict() else "") or "").strip()
+            if nm and nm.lower() not in ("a", "an", "the", "my", "this", "that"):
+                return SkillCommand(kind="edit", name=nm, reply_language=lang)
 
     if _CREATE_EN_RE.search(raw) or _CREATE_ZH_RE.search(raw):
         return SkillCommand(kind="create", reply_language=lang)

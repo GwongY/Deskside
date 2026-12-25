@@ -567,3 +567,34 @@ def test_skills_ui_uses_working_approval_endpoint_and_roundtrips(tmp_path: Path)
         assert saved is not None and "Updated step." in saved["full_text"]
     finally:
         conn.close()
+
+
+def test_edit_skill_via_chat_returns_t2_card_immediately(tmp_path: Path):
+    import asyncio
+    from secretary.chat.service import UnifiedChatService
+
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    try:
+        orig_md = skill_fmt.format_skill_md(
+            "friday-check",
+            "List my Friday classes, then anything due that day.",
+            "1. List Friday classes.\n2. List anything due that day.",
+        )
+        ok, sid, _ = skill_store.save_approved_skill(
+            conn, skill_text=orig_md, expected_sha256=skill_fmt.skill_sha256(orig_md), now=NOW
+        )
+        assert ok and sid is not None
+    finally:
+        conn.close()
+
+    msg = "Edit my Friday check skill: also mention anything due that Friday evening."
+    cmd = skill_intents.detect_skill_command(msg)
+    assert cmd is not None and cmd.kind == "edit" and cmd.name.lower() == "friday check"
+
+    svc = UnifiedChatService(settings.db_path, settings, llm=None, allow_network=False)
+    res = asyncio.run(svc.run_agent_loop_for_chat(msg, "r-edit-1"))
+    assert res.offer is not None and res.offer["action_type"] == "save_skill"
+    assert res.offer["target"] == str(sid)
+    assert res.offer["arguments"]["name"] == "friday-check"
+    assert "Friday evening" in res.offer["arguments"]["skill_text"]

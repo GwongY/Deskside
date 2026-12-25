@@ -1188,3 +1188,71 @@ def test_friend_rule_migration_from_old_db_is_idempotent(tmp_path: Path):
         assert frules.get_rules(c2, 1)["grades"] == "share"
     finally:
         c2.close()
+
+
+def test_friend_message_check_e_phrase_and_llm_intent(tmp_path: Path):
+    import asyncio
+    import json
+    from secretary.chat.routing import FlatIntentCall
+    from secretary.chat.service import UnifiedChatService
+    from secretary.friends.phrases import detect_friend_phrase
+
+    schema = FlatIntentCall.model_json_schema()
+    assert "$defs" not in schema
+    assert '"oneOf"' not in json.dumps(schema.get("properties", {}))
+    assert "text" not in FlatIntentCall.model_fields
+
+    raw = "Let Ben know I'll be late, but let me look at it first."
+    p = detect_friend_phrase(raw)
+    assert p is not None and p.kind == "relay" and p.friend_name == "Ben"
+    assert p.text == "I'll be late" and p.preview is True
+
+    class _MsgLLM:
+        def offline(self):
+            return False
+
+        def complete_json(self, *, system, user, schema, **kwargs):
+            return schema(
+                intent="friend_message",
+                friend_name="Ben",
+                friend_target="human",
+                friend_message_body="I'll be late, but let me look at it first.",
+                reply_language="en",
+                confidence=0.95,
+            )
+
+    db = _db(tmp_path, "check_e.db")
+    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "fin.db")
+    conn = connect(db)
+    try:
+        fid = fstore.create_friend(
+            conn, name="Ben", address="http://127.0.0.1:8771", now=NOW,
+            status="active", local_confirmed=True, peer_confirmed=True,
+        )
+    finally:
+        conn.close()
+
+    svc = UnifiedChatService(db, settings, llm=_MsgLLM(), allow_network=False)
+
+    # Path A: offline fallback handles "Let Ben know..." when model is unavailable
+    svc_offline = UnifiedChatService(db, settings, llm=None, allow_network=False)
+    res_a = asyncio.run(svc_offline.run_agent_loop_for_chat(raw, "r-check-e-a"))
+    assert res_a.offer is not None and res_a.offer["action_type"] == "friend_send_draft"
+    assert res_a.offer["arguments"]["text"] == "I'll be late"
+
+    # Path B: when LLM is online, even regex-matching / slang phrasing ("lemme") goes straight to LLM friend_message
+    slang = "Let Ben know I'll be late, but lemme look at it first."
+    env = asyncio.run(svc.parse_intent(slang))
+    assert env.parsed.intent == "friend_message"
+    assert env.parsed.message_body == "I'll be late"
+    assert env.confidence == 1.0
+    assert svc.should_use_agent_loop(slang, env) is False
+
+    res_b = asyncio.run(svc.execute_safe_intent(env.parsed))
+    assert res_b.offer is not None and res_b.offer["action_type"] == "friend_send_draft"
+    assert res_b.offer["arguments"]["text"] == "I'll be late"
+    conn = connect(db)
+    try:
+        assert [m for m in fstore.list_messages(conn, fid) if m["direction"] == "out"] == []
+    finally:
+        conn.close()

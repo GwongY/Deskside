@@ -25,7 +25,7 @@ _ASK_AI_RE = re.compile(
     re.I,
 )
 _RELAY_RE = re.compile(
-    r"^\s*(?:please\s+)?tell\s+([A-Za-z][A-Za-z0-9 _'-]{0,40}?)\s+(?:that\s+)?(.+)$",
+    r"^\s*(?:please\s+)?(?:tell|let)\s+([A-Za-z][A-Za-z0-9 _'-]{0,40}?)(?:\s+know)?\s+(?:that\s+)?(.+)$",
     re.I,
 )
 _STOP_SHARE_RE = re.compile(
@@ -43,11 +43,13 @@ _PREVIEW_CLAUSE_RE = re.compile(
     r"(?:(?:,\s*|\s*[\-\u2013\u2014;:]\s*|\s+)(?:(?:and|but)\s+)?(?:please\s+)?)?"
     r"(?:"
     r"show\s+me\s+(?:it\s+)?first"
-    r"|let\s+me\s+see(?:\s+it)?\s+first"
+    r"|let\s+me\s+(?:see|look(?:\s+at)?|review|check)(?:\s+it)?\s+first"
     r"|preview(?:\s+it)?(?:\s+first)?"
     r"|(?:just\s+|only\s+)?(?:make|write|prepare|save|as)\s+(?:a\s+)?draft(?:\s+first)?"
     r"|draft(?:\s+it)?(?:\s+first|\s+only)?"
     r"|\u4ffe\u6211\u7747\u5497\u5148"
+    r"|\u7b49\u6211\u7747\u4e0b\u5148"
+    r"|\u5514\u597d\s*send\s*\u4f4f"
     r"|\u5148\u4ffe\u6211\u7747"
     r")"
     r"(?:\s*before\s+sending)?"

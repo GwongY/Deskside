@@ -756,18 +756,72 @@ class AgentLoopMixin:
                         "cancel_label": "Cancel",
                     },
                 )
-            # toggle / remove
+            # edit / toggle / remove
             target_slug = re.sub(r"[^a-z0-9]+", "-", (cmd.name or "").strip().lower()).strip("-")
             active = skill_store.list_skills(conn)
             hit = next(
                 (s for s in active if s["name"].lower() == target_slug or s["name"].lower() == cmd.name.lower()),
                 None,
             )
+            if hit is None and cmd.kind == "edit" and target_slug:
+                hit = next(
+                    (s for s in active if target_slug in s["name"].lower() or s["name"].lower() in target_slug),
+                    None,
+                )
             if hit is None:
                 return IntentExecutionResult(
                     summary_text=(f"搵唔到名叫「{cmd.name}」嘅 skill。" if zh else f"Could not find a skill named '{cmd.name}'."),
                     card_tool_name="render_plan_progress",
                     card_payload={"status": "done", "steps": [], "sources": []},
+                )
+            if cmd.kind == "edit":
+                from secretary.skills.format import format_skill_md
+
+                edit_prompt = (
+                    f"Existing skill ({hit['name']}):\n{hit['full_text']}\n\n"
+                    f"Requested edit:\n{user_text}"
+                )
+                try:
+                    skill_text, _used_model = skill_draft.draft_skill_md(edit_prompt, self.llm)
+                    parsed = parse_skill_md(skill_text)
+                    if parsed.name != hit["name"]:
+                        kept_text = format_skill_md(str(hit["name"]), parsed.description, parsed.body)
+                        parsed = parse_skill_md(kept_text)
+                except SkillFormatError as exc:
+                    return IntentExecutionResult(
+                        summary_text=f"Could not draft that skill edit: {exc}",
+                        card_tool_name="render_plan_progress",
+                        card_payload={"status": "done", "steps": [], "sources": []},
+                    )
+                q = (
+                    f"要唔要更新 skill「{parsed.name}」？" if zh else f"Update skill '{parsed.name}'?"
+                )
+                note = (
+                    "只存喺呢部電腦，唔會傳出去。Skill 係建議，唔會改變權限。"
+                    if zh
+                    else "Stays on this PC. A skill is advice only and cannot change permissions."
+                )
+                return IntentExecutionResult(
+                    summary_text=(
+                        f"Drafted update for skill '{parsed.name}' (not saved yet). Review it on the card and click Save skill."
+                        if not zh
+                        else f"已草擬更新 skill「{parsed.name}」（未儲存）。請喺下面張卡核對再撳 Save skill。"
+                    ),
+                    card_tool_name="render_plan_progress",
+                    card_payload={"status": "waiting_approval", "steps": [], "sources": []},
+                    offer={
+                        "action_type": "save_skill",
+                        "target": str(hit["id"]),
+                        "arguments": {
+                            "name": parsed.name,
+                            "skill_text": parsed.full_text,
+                            "sha256": parsed.sha256,
+                        },
+                        "diff_summary": f"{parsed.description} ({note})",
+                        "question": q,
+                        "approve_label": "Save skill",
+                        "cancel_label": "Cancel",
+                    },
                 )
             if cmd.kind == "toggle":
                 skill_store.set_enabled(conn, int(hit["id"]), bool(cmd.enabled), now=self._now())

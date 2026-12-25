@@ -223,6 +223,16 @@ class CheckMessageIntent(_StrictBase):
     reply_language: Literal["en", "zh-HK"] = "en"
 
 
+class FriendMessageIntent(_StrictBase):
+    """Send a message to a connected friend or their AI via a signed T2 confirmation card."""
+
+    intent: Literal["friend_message"] = "friend_message"
+    friend_name: str = Field(..., min_length=1, max_length=80)
+    target: Literal["human", "ai"] = "human"
+    message_body: str = Field(..., min_length=1, max_length=4000)
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class SetFriendRuleIntent(_StrictBase):
     """Change one friend's per-topic sharing rule and/or custom sharing note via a signed T2 card."""
 
@@ -742,6 +752,7 @@ IntentUnion = Annotated[
     | UndoLastIntent
     | AskNotesIntent
     | CheckMessageIntent
+    | FriendMessageIntent
     | SetFriendRuleIntent
     | ExplainDecisionIntent
     | CorrectionIntent
@@ -825,6 +836,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "undo_last": IntentTier.T1_STATE,
     "ask_notes": IntentTier.T0_READ,
     "check_message": IntentTier.T0_READ,
+    "friend_message": IntentTier.T0_READ,
     "set_friend_rule": IntentTier.T0_READ,
     "explain_decision": IntentTier.T0_READ,
     "correct_decision": IntentTier.T1_STATE,
@@ -1827,6 +1839,7 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- finance_summary: bank spending, bills due, duplicate charges, or quarantined phishing invoices.\n"
         "- health_question: ANY question about the student's own sleep, rest/tiredness, heart rate, steps, workouts, Apple Health/Watch data, or symptoms/feeling unwell — in English, Chinese, or Cantonese slang (e.g. '呢排好攰', '尋晚唔夠訓', '有冇行夠'). Never use general_help for health/sleep/symptom questions.\n"
         "- verification_code: ANY request to read, check, forward, share, or send a verification/login/2FA/OTP/6-digit/SMS code — in English, Chinese, or Cantonese slang. Never use general_help for verification codes.\n"
+        "- friend_message: ANY request (English, Chinese, or Cantonese) to message, tell, let know, text, or ask a connected friend or their AI (e.g. 'Tell Ben ...', 'Let Ben know I will be late, but let me look at it first', 'Ask Ben\'s AI ...', '同 Ben 講 ...'). Set friend_name, friend_target ('human' or 'ai'), and friend_message_body containing ONLY the actual message to send (strip meta-instructions like 'show me first' or 'let me look at it first'). Always shows a confirmation card before sending.\n"
         "- friend_rule: ANY request (English or Cantonese) to change what a connected friend or their AI may see/share (set friend_name, optional friend_topic in free_times|relay|plans|competitions|interests|course_deadlines|courses|grades|study_plan|profile|notes, optional friend_decision in share|ask|never, and/or optional friend_sharing_note for custom per-friend conditions like 'Only share COMP2011 grades' or 'Free times after 3pm'). Always shows a confirmation card before saving.\n"
         "\n"
         "PREFERENCES, PROFILE & STATUS:\n"

@@ -28,7 +28,7 @@ from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
-    ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent,
+    ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent, FriendMessageIntent,
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
     MarkDoneIntent, MarkInterestedIntent, OpenSitesIntent, PauseAgentIntent, PlanStudyIntent,
     ReadDeadlinesIntent, ReplayRecipeIntent, ResolveConflictIntent, RunPortalGoalIntent, SaveContactIntent,
@@ -925,6 +925,18 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             if isinstance(intent_obj, UnsubscribeIntent):
                 return self._run_unsubscribe_intent(conn, intent_obj, now)
 
+            if isinstance(intent_obj, FriendMessageIntent):
+                from secretary.friends.phrases import FriendPhrase
+
+                return self._handle_friend_phrase(
+                    FriendPhrase(
+                        kind="ask_ai" if intent_obj.target == "ai" else "relay",
+                        friend_name=intent_obj.friend_name,
+                        text=intent_obj.message_body,
+                        preview=True,
+                    ),
+                    self._last_user_text,
+                )
             if isinstance(intent_obj, SetFriendRuleIntent):
                 from secretary.friends.phrases import FriendPhrase
 

@@ -197,7 +197,7 @@ class RoutingMixin:
             )
         from secretary.friends.phrases import detect_friend_phrase
 
-        if detect_friend_phrase(user_text) is not None:
+        if not self._model_ready() and detect_friend_phrase(user_text) is not None:
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
         undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
         if undo_req is not None:

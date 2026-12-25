@@ -15,7 +15,7 @@ from secretary.chat import profile_edit
 from secretary.chat.admin_intents import detect_admin_request
 from secretary.chat.intents import (
     AgentStatusIntent, AskNotesIntent, CheckMessageIntent, ComplianceReportIntent, ExplainDecisionIntent,
-    ExportCalendarIntent, FinanceSummaryIntent, GeneralHelpIntent, IntentEnvelope, IntentUnion,
+    ExportCalendarIntent, FinanceSummaryIntent, FriendMessageIntent, GeneralHelpIntent, IntentEnvelope, IntentUnion,
     ListOpportunitiesIntent, ListSitesIntent, MarkDoneIntent, MarkInterestedIntent, PauseAgentIntent,
     PlanStudyIntent, ProfileEdit, ProhibitedT3Intent, ReadDeadlinesIntent, ResolveConflictIntent,
     ScoutOpportunityIntent, SearchMemoryIntent, SendEmailIntent, SetFriendRuleIntent, ShowAuditIntent, ShowDigestIntent,
@@ -92,7 +92,7 @@ _IntentName = Literal[
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
     "show_profile", "show_skipped", "show_audit", "update_profile", "resolve_conflict", "show_timeline",
     "check_message", "ask_notes", "explain_decision", "show_settings", "show_logs", "show_grades", "list_sites",
-    "sign_in_handback", "health_question", "verification_code", "friend_rule",
+    "sign_in_handback", "health_question", "verification_code", "friend_message", "friend_rule",
 ]
 
 
@@ -139,6 +139,8 @@ class FlatIntentCall(BaseModel):
     site_name: str | None = None
     signin_action: Literal["open", "done", "cancel"] = "open"
     friend_name: str | None = None
+    friend_target: Literal["human", "ai"] = "human"
+    friend_message_body: str | None = None
     friend_topic: Literal[
         "free_times", "relay", "plans", "competitions", "interests", "course_deadlines",
         "courses", "grades", "study_plan", "profile", "notes",
@@ -253,6 +255,33 @@ class FlatIntentCall(BaseModel):
                     reply_language=self.reply_language,
                     clarification_prompt=_VCODE_REFUSAL[self.reply_language],
                 ),
+                reply_language=self.reply_language,
+                confidence=1.0,
+            )
+        elif self.intent == "friend_message":
+            from secretary.friends.phrases import _strip_preview_cue
+
+            fname = (self.friend_name or "").strip()[:80]
+            raw_body = (self.friend_message_body or "").strip()[:4000]
+            body, _ = _strip_preview_cue(raw_body)
+            if fname and body:
+                return IntentEnvelope(
+                    parsed=FriendMessageIntent(
+                        friend_name=fname,
+                        target=self.friend_target,
+                        message_body=body,
+                        reply_language=self.reply_language,
+                    ),
+                    reply_language=self.reply_language,
+                    confidence=1.0,
+                )
+            prompt = (
+                "請講明你想傳畀邊位朋友，同埋想傳嘅訊息內容。"
+                if self.reply_language == "zh-HK"
+                else "Tell me which friend to message and what you want to say."
+            )
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=self.reply_language, clarification_prompt=prompt),
                 reply_language=self.reply_language,
                 confidence=1.0,
             )
