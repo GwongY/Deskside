@@ -85,7 +85,7 @@ class VaultLockGuard:
     """ASGI gate: full-app lock returns 423 on all data/chat/WS routes; split-lock ('vault') only gates Vault endpoints."""
 
     _OPEN_PATHS = frozenset({"/", "/health", "/api/vault/lock", "/api/vault/unlock"})
-    _VAULT_LOCKED_PREFIXES = ("/api/finance", "/api/personal-details", "/api/forms", "/api/secrets")
+    _VAULT_LOCKED_PREFIXES = ("/api/finance", "/api/personal-details", "/api/forms", "/api/secrets", "/api/health")
 
     def __init__(self, app: Any, data_dir: Path) -> None:
         self.app = app

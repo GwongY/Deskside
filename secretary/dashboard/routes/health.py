@@ -42,6 +42,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     settings = parts.settings
 
     manager = health_drop.HealthImportManager()
+    app.state.health_import_manager = manager
 
     def _safe_filename(raw: str) -> str:
         name = Path((raw or "").replace("\\", "/")).name.strip()
