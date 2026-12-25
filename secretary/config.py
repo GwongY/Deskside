@@ -130,6 +130,9 @@ class Settings(BaseSettings):
     email_send_mode: Literal["drafts", "send"] = "drafts"
     outlook_send_account: str = ""  # the Outlook account to send from, e.g. your PolyU address
     email_send_max_per_day: int = 5  # approved sends per Hong Kong day
+    friends_enabled: bool = False  # off by default: with it off, no friend listener port is opened
+    friends_port: int = 8770
+    friends_address: str = ""  # address put in invites; empty means http://127.0.0.1:<friends_port>
 
     @field_validator("email_send_mode", mode="before")
     @classmethod

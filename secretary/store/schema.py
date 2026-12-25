@@ -414,6 +414,71 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_skill_active_name ON skill(name) WHERE remo
 """
 SCHEMA = SCHEMA + SKILL_DDL
 
+# Friend-to-friend AI chat (secretary/friends/). API keys are NEVER stored here: they live
+# in secret_store (sealed per-PC). Restored friends start disconnected.
+FRIENDS_DDL = """
+CREATE TABLE IF NOT EXISTS friend (
+  id              INTEGER PRIMARY KEY,
+  name            TEXT NOT NULL,
+  address         TEXT NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'waiting'
+                  CHECK (status IN ('waiting','active','paused','disconnected')),
+  paused_reason   TEXT,
+  local_confirmed INTEGER NOT NULL DEFAULT 0,
+  peer_confirmed  INTEGER NOT NULL DEFAULT 0,
+  invite_hash     TEXT,
+  invite_expires  TEXT,
+  invite_used_at  TEXT,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS friend_rule (
+  friend_id  INTEGER NOT NULL REFERENCES friend(id) ON DELETE CASCADE,
+  topic      TEXT NOT NULL CHECK (topic IN ('free_times','relay','plans','competitions','interests','course_deadlines','other')),
+  decision   TEXT NOT NULL CHECK (decision IN ('share','ask','never')),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (friend_id, topic)
+);
+
+CREATE TABLE IF NOT EXISTS friend_message (
+  id           TEXT PRIMARY KEY,              -- UUID string; repeated ids are ignored
+  friend_id    INTEGER NOT NULL REFERENCES friend(id) ON DELETE CASCADE,
+  direction    TEXT NOT NULL CHECK (direction IN ('in','out','held','summary')),
+  author       TEXT NOT NULL CHECK (author IN ('human','ai','system')),
+  kind         TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','plan','status')),
+  text         TEXT NOT NULL,
+  task         TEXT NOT NULL DEFAULT '',
+  facts_json   TEXT NOT NULL DEFAULT '[]',
+  flagged      INTEGER NOT NULL DEFAULT 0,
+  flag_reason  TEXT,
+  reply_to     TEXT,
+  status       TEXT NOT NULL DEFAULT 'sent'
+               CHECK (status IN ('received','queued','sent','blocked','held','approved','dropped')),
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  next_try_at  TEXT,
+  created_at   TEXT NOT NULL,
+  sent_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_friend_message_friend ON friend_message(friend_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_friend_message_outbox ON friend_message(direction, status, next_try_at);
+
+CREATE TABLE IF NOT EXISTS friend_plan (
+  id               INTEGER PRIMARY KEY,
+  friend_id        INTEGER NOT NULL REFERENCES friend(id) ON DELETE CASCADE,
+  title            TEXT NOT NULL,
+  when_at          TEXT,
+  notes            TEXT NOT NULL DEFAULT '',
+  status           TEXT NOT NULL DEFAULT 'proposed'
+                   CHECK (status IN ('proposed','confirmed','done','cancelled')),
+  local_confirmed  INTEGER NOT NULL DEFAULT 0,
+  peer_confirmed   INTEGER NOT NULL DEFAULT 0,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+"""
+SCHEMA = SCHEMA + FRIENDS_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

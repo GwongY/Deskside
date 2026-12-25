@@ -19,6 +19,9 @@ def can_execute_tier(tier: Tier | str, *, approved: bool = False) -> tuple[bool,
     - T2S: Send one email through the owner's Outlook. Needs a signed approval of the exact
       message; the extra rules (owner-sourced recipients, daily limit, no suspicious source)
       are enforced in `chat/service.py` and `pipeline/send_mail.py`.
+    - Share rule (standing approval, Friends): one owner-set `share` rule for one allowed topic
+      with one connected friend (`secretary/friends/rules.py`). It is a standing approval only for
+      that topic and friend; `ask` topics create a signed T2 held draft, and `never` is refused.
     - T3: Pay, transfer, make a final submission, log in, drop, delete. Never allowed.
     """
     tier_upper = tier.upper()

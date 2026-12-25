@@ -1,0 +1,238 @@
+"""Code-only fact fetchers for allowed friend-chat topics.
+
+Never fetches: mail text/senders, calendar event names, private chat, grades, finance,
+personal details, notes, files, or other friends' chats.
+Excludes `source.kind = 'decoy'` everywhere.
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+from secretary import prefs
+from secretary.friends.models import MAX_WINDOW_DAYS, FreeSlot
+
+DAY_START = time(9, 0)
+DAY_END = time(21, 0)
+_SLOT_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\s*(?:-|\u2013|to)\s*(\d{2}:\d{2})")
+
+
+def clamp_date_window(
+    start_str: str | None,
+    end_str: str | None,
+    *,
+    today: date,
+) -> tuple[date, date]:
+    """Clamp requested date range to [today, today + 28 days]."""
+    max_day = today + timedelta(days=MAX_WINDOW_DAYS)
+
+    def _parse(s: str | None, fallback: date) -> date:
+        if not s:
+            return fallback
+        try:
+            d = date.fromisoformat(s.strip()[:10])
+        except ValueError:
+            return fallback
+        if d < today:
+            return today
+        if d > max_day:
+            return max_day
+        return d
+
+    start = _parse(start_str, today)
+    end = _parse(end_str, min(start + timedelta(days=6), max_day))
+    if end < start:
+        end = start
+    return start, end
+
+
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    out = [ordered[0]]
+    for s, e in ordered[1:]:
+        ps, pe = out[-1]
+        if s <= pe:
+            out[-1] = (ps, max(pe, e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def _free_from_busy(busy: list[tuple[int, int]], start_min: int = 9 * 60, end_min: int = 21 * 60) -> list[tuple[int, int]]:
+    merged = _merge_intervals([(max(s, start_min), min(e, end_min)) for s, e in busy if e > start_min and s < end_min])
+    free: list[tuple[int, int]] = []
+    cur = start_min
+    for s, e in merged:
+        if s > cur:
+            free.append((cur, s))
+        cur = max(cur, e)
+    if cur < end_min:
+        free.append((cur, end_min))
+    return free
+
+
+def _fmt_min(m: int) -> str:
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _parse_hhmm(s: str) -> int:
+    hh, mm = s.split(":", 1)
+    return int(hh) * 60 + int(mm)
+
+
+def free_times_slots(
+    conn: sqlite3.Connection,
+    start_day: date,
+    end_day: date,
+    *,
+    tz: Any,
+) -> tuple[bool, list[FreeSlot]]:
+    """Return (has_timetable, free_slots) for 09:00-21:00. Never returns labels.
+
+    If there is no timetable stored, returns (False, []) — never 'free all day'.
+    """
+    from secretary.pipeline import study_flow
+
+    tt = study_flow.timetable_slots(conn, start_day, end_day, tz)
+    if not tt:
+        # Check if any timetable row exists at all
+        try:
+            cnt = int(conn.execute("SELECT COUNT(*) FROM timetable").fetchone()[0])
+        except sqlite3.OperationalError:
+            cnt = 0
+        if cnt == 0:
+            return False, []
+
+    busy_by_day: dict[str, list[tuple[int, int]]] = {}
+    for s_dt, e_dt, _label in tt:
+        s_loc = s_dt.astimezone(tz)
+        e_loc = e_dt.astimezone(tz)
+        d_key = s_loc.date().isoformat()
+        busy_by_day.setdefault(d_key, []).append((s_loc.hour * 60 + s_loc.minute, e_loc.hour * 60 + e_loc.minute))
+
+    # Add active non-suspicious event items (excluding decoy sources)
+    rows = conn.execute(
+        """SELECT i.due_at, i.time_known
+           FROM item i
+           JOIN raw_item r ON r.id = i.raw_item_id
+           JOIN source s ON s.id = r.source_id
+           WHERE i.status = 'active' AND i.suspicious = 0 AND i.type = 'event'
+             AND i.due_at IS NOT NULL AND s.kind != 'decoy'"""
+    ).fetchall()
+    for r in rows:
+        try:
+            dt = datetime.fromisoformat(str(r["due_at"]).replace("Z", "+00:00")).astimezone(tz)
+        except ValueError:
+            continue
+        if start_day <= dt.date() <= end_day and r["time_known"]:
+            s_min = dt.hour * 60 + dt.minute
+            busy_by_day.setdefault(dt.date().isoformat(), []).append((s_min, min(s_min + 60, 21 * 60)))
+
+    slots: list[FreeSlot] = []
+    cur = start_day
+    while cur <= end_day:
+        d_key = cur.isoformat()
+        for fs, fe in _free_from_busy(busy_by_day.get(d_key, [])):
+            if fe - fs >= 30:
+                slots.append(FreeSlot(day=d_key, start=_fmt_min(fs), end=_fmt_min(fe)))
+        cur += timedelta(days=1)
+    return True, slots
+
+
+def compute_overlap(mine: list[FreeSlot], theirs: list[FreeSlot], *, limit: int = 3) -> list[FreeSlot]:
+    """Compute overlapping free ranges in code and return up to `limit` slots."""
+    by_day: dict[str, list[tuple[int, int]]] = {}
+    for s in theirs:
+        by_day.setdefault(s.day, []).append((_parse_hhmm(s.start), _parse_hhmm(s.end)))
+    hits: list[FreeSlot] = []
+    for m in mine:
+        ms, me = _parse_hhmm(m.start), _parse_hhmm(m.end)
+        for ts, te in by_day.get(m.day, []):
+            os_min = max(ms, ts)
+            oe_min = min(me, te)
+            if oe_min - os_min >= 30:
+                hits.append(FreeSlot(day=m.day, start=_fmt_min(os_min), end=_fmt_min(oe_min)))
+                if len(hits) >= limit:
+                    return hits
+    return hits
+
+
+def parse_free_slots_from_facts(facts: list[str]) -> list[FreeSlot]:
+    out: list[FreeSlot] = []
+    for line in facts:
+        for m in _SLOT_RE.finditer(line or ""):
+            out.append(FreeSlot(day=m.group(1), start=m.group(2), end=m.group(3)))
+    return out
+
+
+def fetch_topic_facts(
+    conn: sqlite3.Connection,
+    friend_id: int,
+    topic: str,
+    *,
+    now: datetime,
+    tz: Any,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    course: str | None = None,
+    relay_text: str = "",
+) -> list[str]:
+    """Fetch facts for a single topic using code only. `other` has no fetcher."""
+    if topic == "other":
+        return []
+    if topic == "relay":
+        return [relay_text.strip()] if relay_text.strip() else []
+    if topic == "free_times":
+        sd, ed = clamp_date_window(start_date, end_date, today=now.astimezone(tz).date())
+        has_tt, slots = free_times_slots(conn, sd, ed, tz=tz)
+        if not has_tt:
+            return ["Free times unknown: no timetable is stored on this PC."]
+        if not slots:
+            return [f"No free slots between {sd.isoformat()} and {ed.isoformat()} (09:00-21:00)."]
+        return [f"Free {s.day} {s.start}-{s.end}" for s in slots[:20]]
+    if topic == "plans":
+        rows = conn.execute(
+            "SELECT id, title, when_at, status FROM friend_plan WHERE friend_id = ? ORDER BY id DESC LIMIT 10",
+            (int(friend_id),),
+        ).fetchall()
+        return [f"Plan #{r['id']}: {r['title']} ({r['when_at'] or 'no time'}, {r['status']})" for r in rows]
+    if topic == "competitions":
+        rows = conn.execute(
+            """SELECT name, status FROM opportunity
+               WHERE status IN ('interested','registered','submitted')
+               ORDER BY id DESC LIMIT 10"""
+        ).fetchall()
+        return [f"Competition: {r['name']} ({r['status']})" for r in rows]
+    if topic == "interests":
+        keep = prefs.load_interests(conn).keep
+        return [f"Interests: {', '.join(keep)}"] if keep else ["No saved interests."]
+    if topic == "course_deadlines":
+        code = (course or "").strip().upper()
+        if not code:
+            return ["No course code named in the question."]
+        rows = conn.execute(
+            """SELECT i.course, i.title, i.due_at, i.time_known
+               FROM item i
+               JOIN raw_item r ON r.id = i.raw_item_id
+               JOIN source s ON s.id = r.source_id
+               WHERE i.status = 'active' AND i.suspicious = 0 AND i.type = 'deadline'
+                 AND UPPER(COALESCE(i.course, '')) = ? AND s.kind != 'decoy'
+               ORDER BY i.due_at IS NULL, i.due_at ASC LIMIT 10""",
+            (code,),
+        ).fetchall()
+        out: list[str] = []
+        for r in rows:
+            due = "no date"
+            if r["due_at"]:
+                try:
+                    dt = datetime.fromisoformat(str(r["due_at"]).replace("Z", "+00:00")).astimezone(tz)
+                    due = dt.strftime("%Y-%m-%d %H:%M") if r["time_known"] else dt.strftime("%Y-%m-%d")
+                except ValueError:
+                    due = str(r["due_at"])[:16]
+            out.append(f"{r['course']}: {r['title']} — {due}")
+        return out or [f"No active deadlines found for {code}."]
+    return []
