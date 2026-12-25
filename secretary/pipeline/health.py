@@ -58,10 +58,10 @@ DISCORD_HEALTH_REPLY = "Open the desktop app to see this."
 # Never diagnoses — matches questions asking about feeling unwell, symptoms, pain, or medication.
 _SYMPTOM_RE = re.compile(
     r"(?:"
-    r"\b(?:fever|headache|migraine|cough|coughing|cold|flu|sore\s+throat|chest\s+pain|shortness\s+of\s+breath"
+    r"\b(?:fever|headache|migraine|cough|coughing|cold(?!\s+(?:e-?mail|call|outreach|message|brew|coffee|tea|drink|weather|water))|flu|sore\s+throat|chest\s+pain|shortness\s+of\s+breath"
     r"|breathless|can'?t\s+breathe|trouble\s+breathing|difficulty\s+breathing"
     r"|dizzy|dizziness|nausea|nauseous|vomiting|vomit|threw\s+up|throwing\s+up|diarrhoea|diarrhea|stomach\s*ache"
-    r"|rash|swelling|infection|pain|ache|hurts?|sick|illness|ill|unwell|symptom|symptoms|diagnos(?:e|is)"
+    r"|rash|swelling|infection|pain|ache|hurts?|sick(?!\s+(?:leave|day|note|certificate|pay|policy))|illness|ill|unwell|symptom|symptoms|diagnos(?:e|is)"
     r"|treatment|medicine|medication|antibiotic|dose|dosage|should\s+i\s+(?:take|see\s+a\s+doctor|go\s+to\s+(?:er|hospital|clinic))"
     r"|have\s+(?:a\s+|sleep\s+)?(?:disease|condition|arrhythmia|apnea|apnoea|hypertension|asthma|covid|diabetes|depression|anxiety"
     r"|(?:heart|sleep|breathing|medical|health)\s+(?:problem|issue|disorder))"

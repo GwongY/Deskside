@@ -215,6 +215,9 @@ def test_symptom_questions_not_missed(question: str):
         "do exercise 2 from chapter 4",
         "I need a walking route to campus",
         "I'm walking to the library",
+        "cold email template for a professor",
+        "write a cold email to a professor",
+        "sick leave policy",
     ],
 )
 def test_non_health_phrases_do_not_trigger_health_handler(text: str):
