@@ -719,3 +719,14 @@ def test_part5_dashboard_api_returns_tips_with_quote_time_and_no_auto_save(tmp_p
 
     # Missing recording returns 404
     assert client.get("/api/lectures/9999/tips").status_code == 404
+
+
+def test_dashboard_includes_lecture_tips_panel_without_remote_resources():
+    from secretary import privacy_report
+    from secretary.dashboard.page import page_html
+
+    html = page_html()
+    assert "loadLectureTips" in html
+    assert "/api/lectures" in html
+    assert "Date tip (not auto-saved)" in html
+    assert privacy_report.remote_resources(html) == []

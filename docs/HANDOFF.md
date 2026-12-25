@@ -23,12 +23,14 @@ holds the current state and the open work only. For what exists and how it works
   - Bug hunts merged: 17 proven bugs fixed across `live_scout.py`, `unsubscribe.py`, `proactive.py`, `discord_bot.py`, `compliance.py`, `mydata.py` (added `watch`, health restore encryption check), `health.py`, `health_drop.py`, `check_blackboard.py`, `lectures/commands.py`, `service_routing.py`, friend/group vault `personal_detail` outbound guard, and `/api/health` vault split-lock + import cancellation.
   - Skills (`secretary/skills/`), Friends & Group chat (`secretary/friends/`), and memory-only Verification codes (`secretary/codes/`) were already on `main`.
 - **Unfinished / pending manual work:**
-  - Dashboard JS UI panel for viewing lecture tips per recording (read-only API routes are ready).
   - Blackboard API reader (intentionally not built yet; run `scripts/check_blackboard.py` first, see `docs/LIVE_CHECKS.md`).
   - Live checks on real sites, mail, Discord, Chrome, and exports: see `docs/LIVE_CHECKS.md` (none of the new features above have been verified live yet).
-  - Pre-existing unrelated bug noted during bug hunt: `secretary/agent_loop/tools.py:373` queries non-existent `grade` columns (`course, item, score, out_of`), silently swallowed by `except sqlite3.Error`.
-  - Minor edge cases left untouched: Chrome DNS resolution after `check_unsubscribe_url` (no `--host-resolver-rules` pinning), and `prefs.update_proactive_prefs` coercing `bool` to `int` for `daily_limit` before validation.
   - Model training reference: see `docs/TRAINING_INPUTS.md` (changes since `26cb446`).
+- **Finished follow-up fixes (25 Dec 2026 evening, after `3a4dbaf`):**
+  - Read-only **Lecture recordings & exam tips** dashboard panel added (`static/js/17f_lectures.js`, mounted in Schedule view via `11_schedule_and_vault.js`, `textContent` only).
+  - `secretary/unsubscribe.py` now checks `resp.server_addr()` via `live_scout._is_forbidden_ip` to abort DNS-rebinding connections to private/loopback IPs as `unsafe`.
+  - `secretary/agent_loop/tools.py` `run_search(scope="grades")` fixed to query real `grade` columns (`course_name, title, score, points_possible, grade`).
+  - `secretary/prefs.py` `update_proactive_prefs` now rejects `bool` values for `daily_limit`.
 
 ---
 

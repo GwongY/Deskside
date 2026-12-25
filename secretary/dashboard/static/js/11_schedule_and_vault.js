@@ -87,6 +87,7 @@ function loadSchedule() {
       table([['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Due', 'due_at', function (v) { return v ? fmtWhen(v) : ''; }], ['Status', 'status']], d.recent, inBody);
     }
   }).catch(function (e) { loadError(inBody, e); });
+  if (typeof loadLectureTips === 'function') loadLectureTips(host);
 }
 
 /* Message warnings (docs/TRUST_UPGRADES_SPEC.md U3). Sender, subject, reasons and evidence come from the message:

@@ -862,6 +862,16 @@ def _run_playwright_unsubscribe(
         page.on("download", lambda dl: dl.cancel())
 
         def on_response(resp: Any) -> None:
+            addr_fn = getattr(resp, "server_addr", None)
+            if callable(addr_fn):
+                try:
+                    info = addr_fn()
+                except Exception:  # noqa: BLE001
+                    info = None
+                ip_str = info.get("ipAddress") if isinstance(info, dict) else None
+                if ip_str and live_scout._is_forbidden_ip(ip_str) and blocked["reason"] is None:
+                    blocked["host"] = _host_of(getattr(resp, "url", "") or url) or last_host
+                    blocked["reason"] = "private_address"
             if resp.status in (301, 302, 303, 307, 308):
                 loc = (resp.headers or {}).get("location")
                 if loc:

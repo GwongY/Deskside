@@ -324,3 +324,94 @@ def test_compliance_retention_purges_old_proactive_sent(tmp_path):
         assert repo.proactive_sent_keys(conn) == {"start:fresh"}
     finally:
         conn.close()
+
+
+def test_update_proactive_prefs_rejects_bool_daily_limit(tmp_path):
+    from secretary import prefs as prefs_mod
+
+    s = _settings(tmp_path)
+    conn = connect(s.db_path)
+    try:
+        with pytest.raises(ValueError, match="integer"):
+            prefs_mod.update_proactive_prefs(conn, daily_limit=True)
+        with pytest.raises(ValueError, match="integer"):
+            prefs_mod.update_proactive_prefs(conn, daily_limit=False)
+    finally:
+        conn.close()
+
+
+def test_unsubscribe_blocks_dns_rebinding_via_response_server_addr(tmp_path, monkeypatch):
+    import sys
+    import types
+    from secretary import unsubscribe as unsub
+
+    class _FakeResp:
+        status = 200
+        url = "https://lists.example.org/unsub"
+        headers = {}
+
+        def server_addr(self):
+            return {"ipAddress": "127.0.0.1", "port": 443}
+
+    class _FakePage:
+        def __init__(self):
+            self.url = "https://lists.example.org/unsub"
+            self._handlers = {}
+
+        def on(self, event, fn):
+            self._handlers.setdefault(event, []).append(fn)
+
+        def goto(self, _u, **_kw):
+            for fn in self._handlers.get("response", []):
+                fn(_FakeResp())
+
+        def content(self):
+            return "<html><body>You are unsubscribed!</body></html>"
+
+        def title(self):
+            return "Unsubscribe"
+
+        def inner_text(self, _sel):
+            return "You are unsubscribed!"
+
+        def locator(self, _sel):
+            return types.SimpleNamespace(count=lambda: 0)
+
+    class _FakeCtx:
+        def __init__(self):
+            self.pages = [_FakePage()]
+
+        def on(self, *_a):
+            pass
+
+        def route(self, *_a):
+            pass
+
+        def close(self):
+            pass
+
+    class _FakePW:
+        def __init__(self):
+            self.chromium = types.SimpleNamespace(launch_persistent_context=lambda *_a, **_kw: _FakeCtx())
+
+        def stop(self):
+            pass
+
+    fake_mod = types.ModuleType("playwright.sync_api")
+    fake_mod.sync_playwright = lambda: types.SimpleNamespace(start=lambda: _FakePW())
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_mod)
+
+    profile = tmp_path / "prof"
+    profile.mkdir()
+    res = unsub._run_playwright_unsubscribe(
+        url="https://lists.example.org/unsub",
+        sender="news@example.org",
+        meta_json=None,
+        recipient_email=None,
+        chrome_path=tmp_path / "chrome.exe",
+        profile_dir=profile,
+        resolver=lambda _h, _p: ["93.184.216.34"],
+        deadline=9999999999.0,
+    )
+    assert res.status == unsub.STATUS_UNSAFE
+    assert res.reason == "private_address"

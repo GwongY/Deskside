@@ -251,3 +251,33 @@ def test_check_blackboard_rejects_dotdot_course_id():
 
     body = json.dumps({"results": [{"courseId": ".."}, {"courseId": "_123_1"}]})
     assert bb.extract_course_id(body) == "_123_1"
+
+
+def test_agent_loop_search_grades_uses_real_schema_columns(tmp_path):
+    """run_search(scope='grades') previously queried non-existent columns (course, item, score, out_of)."""
+    from zoneinfo import ZoneInfo
+    from secretary.agent_loop.schemas import SearchArgs
+    from secretary.agent_loop.tools import ToolContext, run_search
+
+    db = tmp_path / "grades.db"
+    conn = connect(db)
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong"))
+    conn.execute(
+        "INSERT INTO site (name, start_url, kind, allowed_hosts, created_at) VALUES (?, ?, ?, ?, ?)",
+        ("Canvas", "https://canvas.example.edu", "canvas", '["canvas.example.edu"]', now.isoformat()),
+    )
+    site_id = conn.execute("SELECT id FROM site WHERE name = ?", ("Canvas",)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO grade (site_id, course_id, course_name, assignment_id, title, score, points_possible, grade, fetched_at, first_seen_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (site_id, "c1", "CS101", "a1", "Lab 1", 18.0, 20.0, "A-", now.isoformat(), now.isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+    ctx = ToolContext(db_path=db, settings=Settings(_env_file=None, db_path=db), llm=None, owner_request="CS101 grades", now_fn=lambda: now)
+    res = run_search(SearchArgs(query="CS101", scope="grades"), ctx)
+    assert "CS101" in res.text
+    assert "Lab 1" in res.text
+    assert "18.0/20.0" in res.text
+    assert "grade:CS101" in res.sources

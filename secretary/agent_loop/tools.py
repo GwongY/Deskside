@@ -370,12 +370,21 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
             like = f"%{q}%"
             try:
                 rows = list(conn.execute(
-                    "SELECT course, item, score, out_of FROM grade WHERE course LIKE ? OR item LIKE ? LIMIT ?",
+                    "SELECT course_name, title, score, points_possible, grade FROM grade "
+                    "WHERE course_name LIKE ? OR title LIKE ? LIMIT ?",
                     (like, like, lim),
                 ))
                 for r in rows:
-                    lines.append(f"- Grade {r['course']} {r['item']}: {r['score']}/{r['out_of']}")
-                    sources.append(f"grade:{r['course']}")
+                    if r["score"] is not None and r["points_possible"] is not None:
+                        mark = f"{r['score']}/{r['points_possible']}"
+                    elif r["score"] is not None:
+                        mark = str(r["score"])
+                    elif r["grade"]:
+                        mark = str(r["grade"])
+                    else:
+                        mark = "(no mark)"
+                    lines.append(f"- Grade {r['course_name']} {r['title']}: {mark}")
+                    sources.append(f"grade:{r['course_name']}")
             except sqlite3.Error:
                 pass
 

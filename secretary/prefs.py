@@ -406,6 +406,8 @@ def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = N
                            missed_enabled: bool | None = None, updates_enabled: bool | None = None,
                            daily_limit: int | None = None, quiet_start: str | None = None,
                            quiet_end: str | None = None) -> ProactivePrefs:
+    if isinstance(daily_limit, bool):
+        raise ValueError("daily_limit must be an integer from 0 to 5")
     cur = load_proactive_prefs(conn)
     new = ProactivePrefs(
         enabled=cur.enabled if enabled is None else bool(enabled),
