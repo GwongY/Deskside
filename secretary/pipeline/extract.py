@@ -7,6 +7,7 @@ Code-side guarantees, whatever the model does:
 - relative dates (EN/TC/Cantonese + HK working days) are re-checked in code against the received
   date, but never override a date the message actually states
 - one real-world deadline split into several entries is merged back into one
+- `item_rules`: a period is due on its last day, a class or talk is not a deadline, an invitation is not a plan
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from secretary.pipeline.deadlines import (
     resolve_relative_date,
     resolve_relative_working_days,
 )
+from secretary.pipeline.item_rules import apply_item_rules, date_patterns
 from secretary.safety.untrusted import (
     UNTRUSTED_RULES,
     detect_canary_leak,
@@ -156,12 +158,6 @@ _CLOCK_24H_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?::\d{2})?(?!\d)")
 _CLOCK_ZH_RE = re.compile(r"(上午|早上|朝早|中午|下午|晚上|夜晚)?\s*(\d{1,2})\s*[點点時时](?:(半)|(\d{1,2})\s*分)?")
 _CLOCK_NOON_RE = re.compile(r"\bnoon\b", re.IGNORECASE)
 
-_MONTH_NAMES: dict[int, tuple[str, ...]] = {
-    1: ("jan", "january"), 2: ("feb", "february"), 3: ("mar", "march"), 4: ("apr", "april"),
-    5: ("may",), 6: ("jun", "june"), 7: ("jul", "july"), 8: ("aug", "august"),
-    9: ("sep", "sept", "september"), 10: ("oct", "october"), 11: ("nov", "november"), 12: ("dec", "december"),
-}
-
 # Only types with a due/start date; a "mark" saying "solutions tomorrow" must not gain a deadline.
 _RELATIVE_ELIGIBLE_TYPES = frozenset({"deadline", "event", "opportunity"})
 
@@ -233,17 +229,7 @@ def _date_explicitly_in_text(d: date, text: str) -> bool:
     """True if calendar date `d` is written in `text` (ISO, D/M, DD Mon, Mon DD, 18th, M月D日)."""
     if not text:
         return False
-    y, m, day = d.year, d.month, d.day
-    mon_pat = "|".join(_MONTH_NAMES[m])
-    patterns = (
-        rf"(?<!\d){y}[-/.]0?{m}[-/.]0?{day}(?!\d)",
-        rf"(?<!\d)0?{day}[-/.]0?{m}(?:[-/.](?:{y}|{y % 100:02d}))?(?!\d)",
-        rf"(?<!\d)0?{day}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{mon_pat})\.?\b",
-        rf"\b(?:{mon_pat})\.?\s+0?{day}(?:st|nd|rd|th)?(?!\d)",
-        rf"(?<!\d)0?{day}(?:st|nd|rd|th)\b",  # "Friday 18th": an ordinal day is never a coincidence
-        rf"(?<!\d)0?{m}\s*月\s*0?{day}\s*[日號号]",
-    )
-    return any(re.search(pat, text, re.IGNORECASE) for pat in patterns)
+    return any(re.search(pat, text, re.IGNORECASE) for pat in date_patterns(d))
 
 
 def resolve_item_relative_due(
@@ -488,8 +474,9 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
     if len(parts) > 1 and any(it.type != "noise" for it in kept):
         # A chunk of boilerplate (footer, signature) says "noise"; the real items win.
         kept = [it for it in kept if it.type != "noise"]
+    kept, same = apply_item_rules(kept, text, tz=tz, line_of=_local_line_for_quote, clock_of=_extract_clock_time)
     kept, merged = merge_rule_items(kept)
-    dropped += merged
+    dropped += same + merged
     if not kept and (is_inj or canary_leaked):
         # Nothing usable survived, but the owner must still hear that an attack arrived.
         first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:80]

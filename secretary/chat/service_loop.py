@@ -764,7 +764,7 @@ class AgentLoopMixin:
         recent_context: str = "",
     ) -> IntentExecutionResult:
         from secretary.agent_loop.input_guard import PauseController
-        from secretary.agent_loop.runner import CancellationToken, resume_agent_loop, run_agent_loop
+        from secretary.agent_loop.runner import OWNER_STOP, CancellationToken, resume_agent_loop, run_agent_loop
         from secretary.friends.phrases import detect_friend_phrase
         from secretary.skills.format import render_prompt_block
         from secretary.skills.intents import detect_skill_command
@@ -778,7 +778,7 @@ class AgentLoopMixin:
             return await asyncio.to_thread(self._handle_friend_phrase, friend_phrase, clean_text)
 
         matched_skill: dict[str, Any] | None = None
-        token = CancellationToken()
+        token = OWNER_STOP.get() or CancellationToken()
         pause_ctrl = PauseController()
         self._cancel_tokens[run_id] = token
         self._pause_controllers[run_id] = pause_ctrl

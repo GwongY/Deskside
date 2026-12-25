@@ -358,6 +358,8 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
                 "You need to sign in first (login is T3, so I never type it). I paused at the sign-in page.")
     if res.status == "blocked":
         return f"已攔截 T3／受保護操作：{res.reason}" if zh else f"Blocked a protected/T3 action: {res.reason}"
+    if res.reason == "cancelled":
+        return "\n".join(x for x in ("已按你要求停止。" if zh else "Stopped as you asked.", found) if x)
     why = {"stuck": ("我搵唔到下一步" if zh else "I could not find the next step"),
            "max_steps": ("步數用晒" if zh else "I used up the steps for one run"),
            "error": ("頁面出錯" if zh else "the page gave an error")}.get(res.status, res.status)

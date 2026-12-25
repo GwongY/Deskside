@@ -93,7 +93,8 @@ Fixed after this run (**uncommitted, checked offline only; the next live run is 
   subjects) is another task and is left out. The reply says which dates agree and that the two dates are the ends of the period.
 - #44 and its reminder #115 were saved as due on 31 December, the day registration opens. With Bosco's yes on 25 Dec both moved to
   4 January 2027 (undo kept 7 days), so #44, #45, #48 and #49 now agree. The next run expects 115, 116, 119, 120 active, 115 on 4 January.
-- **Open:** the reader can take the first day of a period for the deadline, as it did for #44. Not changed.
+- **Fixed in code on 25 Dec, offline tests only:** the reader could take the first day of a period for the deadline, as it did for #44.
+  `pipeline/item_rules.py` now moves it to the last day when the words are about registering, applying or submitting.
 
 What failed in the late run of 24 Dec, and what was done:
 - Turn 1 called 29 December "today". The model was never told the date; the list of upcoming items says it now. A wrong "today" goes
@@ -109,8 +110,9 @@ What failed in the late run of 24 Dec, and what was done:
   did not join and will not, so #68, #69, #84, #85 and their reminders #113, #114, #117, #118 were hidden (status done, undo kept 7 days).
   Read from the database on 25 Dec: all eight are done; 115, 116, 119, 120 are active. None is missing.
   The link scout and the portal reader also put a space there; not changed.
-- **Open, next:** an invitation is saved as if the owner had joined. It should stay "optional, not joined", with only its
-  sign-up deadline as a reminder, until he says he joined. The GUR mail also got a registration deadline (#68) that it does not contain.
+- **Fixed in code on 25 Dec, offline tests only:** an invitation was saved as if the owner had joined. Its event is now titled
+  "Invitation: ..." and only a stated sign-up deadline stays a deadline. A sign-up deadline the mail does not state (#68) becomes the
+  event. Only newly read mail is affected; there is no "I joined" command, but he can rename the item.
 - **Open, turn 3** hit the 160 s limit (196 s). Both corrections were used up after 73 s, then it went on looking; two steps
   spent 55 s thinking up to their limit without a usable call. Left as it is for now.
 
@@ -229,7 +231,8 @@ measured before the switch and stay as records until they are run again.
   Settings, My data export/restore. A 403 "Missing X-Secretary-Request header" means a call bypasses the wrapper.
 - **Network block on Windows:** run bot, dashboard and collect with real Discord, Gmail/Outlook; `secretary
   privacy-report` should show 0 unexpected destinations.
-- **Discord:** minimal mode, plain-words DMs, Approve/Cancel cards, pairing from a second account.
+- **Discord:** minimal mode, plain-words DMs, Approve/Cancel cards, pairing from a second account, "stop" while a
+  website task runs, the Sunday promo message (20:00, with the weekly review).
 - **Email sending (T2S) has never touched a real classic Outlook:** `pip install -e ".[outlook]"`,
   `EMAIL_SEND_MODE=drafts`, send one to yourself, check the From account, then try `send`.
 - **Restore and encrypted export with a real SQLCipher vault**, a real fillable form, `NOTES_DIR` on a real notes
@@ -247,6 +250,9 @@ measured before the switch and stay as records until they are run again.
   `DATA_LABEL=simulated`). Show chat, a T3 refusal, an approval card, the email card in `drafts` mode, the graph.
 - **Deck:** at most 15 slides plus a copy of the student ID; quote only regenerated `[Real]` / `[Simulated]`
   numbers. Credit line for ideas adapted from Hermes Agent (Nous Research): see `docs/HERMES_IDEAS_SPEC.md`.
+- **Test report and IT page:** `docs/submission/TEST_REPORT.md` (`python eval/audit_report.py`) and
+  `docs/submission/SECURITY_FOR_IT.md` (`secretary it-sheet --out ...` on the simulated database). Regenerate both
+  just before sending; never edit them by hand.
 - **Disclosure:** finalise `docs/submission/RESOURCE_DISCLOSURE.md` after the numbers.
 - **Email:** Bosco sends it himself.
 
@@ -275,7 +281,7 @@ measured before the switch and stay as records until they are run again.
 
 ### 5. Campus experts on Nanbeige 4.3 3B
 - What to train, in which order and why: `docs/TRAINING_EXPERTS.md`, last section. First the real labels (section 2
-  above), then a class-or-deadline rule in code, then triage version 2.
+  above), then triage version 2. The class-or-deadline rule in code is built (`pipeline/item_rules.py`).
 - SCNet cap US$60; check the price per card-hour first. No expert ships on made-up scores alone.
 
 ### 5b. Computer use
@@ -317,7 +323,7 @@ measured before the switch and stay as records until they are run again.
 .venv\Scripts\python -m secretary collect
 .venv\Scripts\python -m secretary dashboard    # http://127.0.0.1:8765/
 .venv\Scripts\python -m uvicorn sandbox.hosted:app --port 8000   # simulated judge sandbox
-.venv\Scripts\python eval\redteam_300.py       # 340 cases [Simulated]
+.venv\Scripts\python eval\redteam_300.py       # 360 cases [Simulated]
 .venv\Scripts\python -m secretary eval         # -> eval/report.md
 ```
 

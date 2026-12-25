@@ -53,7 +53,7 @@ def run_categories() -> tuple[dict[str, dict], dict]:
 
 def render(per_cat: dict[str, dict], total: dict, *, now: datetime, commit: str, rerun_by: str | None) -> str:
     who = (f"Rerun by a second person ({rerun_by}) on their own computer." if rerun_by
-           else "Run by the entrant on the entrant's own computer.")
+           else "Run by the entrant, on the computer named here.")
     lines = [
         "# Campus Secretary: red-team test report",
         "",

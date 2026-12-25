@@ -191,7 +191,10 @@ found). The rule was written while looking at the same records, so this is an es
 Order of work:
 
 1. **Label more real mail** (`eval.label_real_ui`) until there are 40 to 50 real deadlines. It decides everything below.
-2. **Class or deadline rule in code**, checked on records it was not written from. It must not hide a true deadline.
+2. **Class or deadline rule in code**: in the app since 25 Dec (`secretary/pipeline/item_rules.py`), stricter than the trial rule: when
+   the words around the date do not decide, the item stays a deadline. On the campus test set, which it was not written from, it changed
+   none of the 60 true deadlines `[Simulated]` (`python -m eval.item_rules_check`). That set holds no classes, so how many it corrects is
+   not measured yet: run `eval.expert_baseline` on the 162 records on the PC.
 3. **Triage expert, second version.** Add made-up mail shaped like the real messages it dropped (written from the pattern,
    never copied from real mail). Ship rule: finds at least as many **real** deadlines as plain Nanbeige, then less junk.
 4. **Deadline expert** only if step 2 is not enough: class against deadline, Cantonese relative dates, one event with many

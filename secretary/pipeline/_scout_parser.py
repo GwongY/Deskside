@@ -33,11 +33,12 @@ class _HTMLTextParser(HTMLParser):
 def parse_payload(raw_bytes: bytes, content_type: str, max_chars: int = 8000) -> str:
     ctype = (content_type or "").split(";", 1)[0].strip().lower()
     if ctype == "application/pdf":
-        parsed = parse_pdf_bytes(raw_bytes, filename="scout.pdf")
+        parsed = parse_pdf_bytes(raw_bytes, filename="scout.pdf", max_bytes=len(raw_bytes))  # live_scout set the limit
         out = parsed.text
         if parsed.hidden_text_detected and parsed.hidden_fragments:
             hidden_blob = " ".join(parsed.hidden_fragments)[:500]
-            out = f"{out}\n[Attachment Hidden Text: scout.pdf]\n{hidden_blob}".strip()
+            # first, so that a long document cannot push the warning sign past the length limit
+            out = f"[Attachment Hidden Text: scout.pdf]\n{hidden_blob}\n{out}".strip()
         return out[:max_chars]
 
     raw_text = raw_bytes.decode("utf-8", errors="replace")

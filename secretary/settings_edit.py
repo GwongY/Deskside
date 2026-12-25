@@ -121,7 +121,7 @@ def _parse_days(raw: str) -> str:
 class Spec:
     key: str                       # the name shown and signed (the Settings field for override keys)
     label: str
-    kind: str                      # bool | int | float | clock | days | choice | model | local_url | email
+    kind: str                      # bool | int | float | clock | days | choice | model | local_url | email | ... (*_off: may be empty)
     store: str                     # override | routine | study | discord_detail
     aliases: tuple[str, ...] = ()
     safety: bool = False           # a protection: the card says so
@@ -152,14 +152,18 @@ class Spec:
             if t not in self.choices:
                 raise SettingEditError(f"Choose one of: {', '.join(self.choices)}.")
             return t
-        if self.kind == "model":
+        if self.kind in ("model_off", "local_url_off") and raw.casefold().rstrip(".!") in ("off", "none", "no", "same"):
+            return "off"
+        if self.kind in ("model", "model_off"):
             if not _MODEL_RE.match(raw):
                 raise SettingEditError("A model name is letters, digits and . _ - : / only (up to 120).")
             return raw
-        if self.kind == "local_url":
+        if self.kind in ("local_url", "local_url_off"):
             from secretary.llm.client import is_local
 
             url = raw.rstrip("/")
+            if self.kind == "local_url_off" and "://" not in url:
+                url = "http://" + url
             if not re.match(r"^https?://", url, re.I) or not is_local(url):
                 raise SettingEditError("The model must run on this PC: give an http://127.0.0.1:<port>/v1 address.")
             return url
@@ -298,6 +302,20 @@ SPECS: tuple[Spec, ...] = (
          ("vision model file", "vision model", "vision helper", "fara model", "screen reading model")),
     Spec("vision_mmproj_file", "vision projector file", "gguf", "override",
          ("vision projector file", "mmproj", "mmproj file", "vision mmproj", "vision projector")),
+    # --- helpers for computer use: empty = the main model does the job (planner), or photos are not read ---
+    Spec("ocr_base_url", "photo-reading address", "local_url_off", "override",
+         ("photo-reading address", "photo reading address", "photo reading", "photo-reading model address", "ocr address",
+          "ocr url", "ocr base url", "ocr"),
+         safety=True, loosens=lambda o, n: n != "off" and o != n,
+         warn="Photos from your notes folder are sent to this address to be read. It must stay on this PC."),
+    Spec("llm_planner_base_url", "planner address", "local_url_off", "override",
+         ("planner address", "planner url", "planner model address", "llm planner base url"),
+         safety=True, loosens=lambda o, n: n != "off" and o != n,
+         warn="Your requests and the pages I read for them are sent to this address. It must stay on this PC."),
+    Spec("llm_planner_model", "planner model", "model_off", "override",
+         ("planner model", "planner model name", "planning model", "llm planner model")),
+    Spec("llm_planner_thinking", "planner thinking", "bool", "override",
+         ("planner thinking", "think before each step", "llm planner thinking")),
     # --- notes (read-only local folder) ---
     Spec("whisper_model_dir", "speech model folder", "folder", "override",
          ("speech model folder", "whisper model folder", "whisper model dir", "whisper_model_dir",
@@ -540,7 +558,7 @@ def _coerce(settings: Any, key: str, value: Any) -> Any:
     spec = _BY_KEY.get(key)
     if spec is not None and spec.kind == "folder":
         return None if str(value) == "off" else Path(str(value))
-    if spec is not None and spec.kind in ("llama_exe", "gguf", "gguf_list", "chrome_exe"):
+    if spec is not None and spec.kind in ("llama_exe", "gguf", "gguf_list", "chrome_exe", "model_off", "local_url_off"):
         return "" if str(value) == "off" else str(value)
     if isinstance(cur, bool):
         return bool(value)
@@ -657,7 +675,8 @@ def describe_one(conn: sqlite3.Connection, settings: Any, name: str) -> str:
 
 _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort",
                       "llm_triage", "llm_digest_summary", "llm_lora_by_step", "llama_server_bin", "llm_model_file",
-                      "llm_lora_files", "vision_model_file", "vision_mmproj_file")),
+                      "llm_lora_files", "vision_model_file", "vision_mmproj_file", "ocr_base_url",
+                      "llm_planner_model", "llm_planner_base_url", "llm_planner_thinking")),
            ("Notes", ("notes_dir",)),
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
                         "gmail_max_messages")),

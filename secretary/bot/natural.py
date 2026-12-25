@@ -15,13 +15,15 @@ import logging
 import re
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import discord
 
+from secretary.agent_loop.runner import OWNER_STOP, CancellationToken
 from secretary.bot import commands, messages
 from secretary.bot import send as out
 from secretary.bot.buttons import item_view
@@ -58,6 +60,8 @@ _TEXT = {
               "寄電郵要喺桌面版 Ask 對話入面做，咁你先可以核對收件人同內容。我可以喺度幫你起草，同我講「draft it」。"),
     "staged": ("I staged this for your approval. Tap Approve to continue.", "已準備好，請撳 Approve 批准先會執行。"),
     "slow": ("Too many messages in a minute. Try again shortly.", "一分鐘內訊息太多，請稍後再試。"),
+    "stopping": ("Stopping. The step under way finishes first, then I'll tell you where I got to.",
+                 "停緊。做緊嗰一步完咗就會停，之後話你知做到邊。"),
     "error": ("Something went wrong; check the console.", "出錯了，請查看主控台。"),
     "cancelled": ("Cancelled. Nothing was done.", "已取消，沒有做任何事。"),
     "closed": ("This request was cancelled.", "此請求已取消。"),
@@ -98,6 +102,14 @@ def defang(text: str) -> str:
 
 
 NO_MENTIONS = discord.AllowedMentions.none()
+
+_STOP_WORDS = frozenset(("stop", "stop it", "stop that", "stop now", "please stop", "cancel", "cancel it", "cancel that",
+                         "停", "停止", "停手", "停低", "快停", "取消", "唔好做", "唔好做啦", "别做了", "停下"))
+
+
+def is_stop_word(text: str) -> bool:
+    """The whole message is a stop order. "stop reminding me about the quiz" is a request, not this."""
+    return " ".join(text.lower().split()).strip(" .!。！~") in _STOP_WORDS
 
 
 def say(key: str, lang: str) -> str:
@@ -240,7 +252,8 @@ class ApprovalView(discord.ui.View):
         if verified.action_type in ("export_study_plan", "forget_data", "save_lesson"):
             arguments["approval_token_id"] = verified.token_id
         try:
-            outcome = await self.handler.chat.execute_approved_t2(verified.action_type, verified.target, arguments)
+            with self.handler.stoppable():  # the task goes on after this step, so "stop" must reach it
+                outcome = await self.handler.chat.execute_approved_t2(verified.action_type, verified.target, arguments)
         except Exception as exc:  # noqa: BLE001 - type only: messages may hold private text
             log.error("approved action failed: %s", type(exc).__name__)
             await out.followup(self.handler.settings, interaction, say("error", self.lang), fixed=True)
@@ -324,6 +337,26 @@ class NaturalChat:
         self.settings = settings
         self.chat = chat
         self.broker = ApprovalBroker(policy_version=settings.policy_version)
+        self._running: set[CancellationToken] = set()
+
+    @contextmanager
+    def stoppable(self) -> Iterator[None]:
+        """While this is open, `stop_running` stops the agent loops started inside it."""
+        token = CancellationToken()
+        self._running.add(token)
+        before = OWNER_STOP.set(token)
+        try:
+            yield
+        finally:
+            OWNER_STOP.reset(before)
+            self._running.discard(token)
+
+    def stop_running(self) -> bool:
+        """Stop what is being worked on now. False when nothing is."""
+        running = [t for t in self._running if not t.is_cancelled()]
+        for token in running:
+            token.cancel()
+        return bool(running)
 
     def _minimal(self) -> bool:
         from secretary.store.db import connect
@@ -346,7 +379,8 @@ class NaturalChat:
             conn.close()
 
     async def respond(self, user_text: str) -> Reply:
-        reply = await self._respond(user_text)
+        with self.stoppable():
+            reply = await self._respond(user_text)
         reply.text = defang(reply.text)
         self.chat.note_chat_turn(user_text, reply.text)
         return reply
