@@ -411,6 +411,7 @@ async def flush_and_process_tick(
     llm: Any | None = None,
     last_daily: dict[int, str] | None = None,
     transport: Any | None = None,
+    vault_fn: Any | None = None,
 ) -> dict[str, int]:
     """Flush due outbox messages, process pending incoming friend & group messages, and run daily checks."""
     import asyncio as _asyncio
@@ -523,13 +524,16 @@ async def flush_and_process_tick(
 
             def _run_one(fid: int = int(inc["friend_id"]), mid: str = str(inc["id"])) -> dict[str, Any]:
                 c2 = connect(db_path)
+                v2 = vault_fn() if callable(vault_fn) else None
                 try:
                     return process_incoming_message(
                         c2, db_key=str(db_path), friend_id=fid, msg_id=mid,
-                        owner_name=owner_name, llm=llm, now=now, tz=tz, transport=transport,
+                        owner_name=owner_name, llm=llm, now=now, tz=tz, vault=v2, transport=transport,
                     )
                 finally:
                     c2.close()
+                    if v2 is not None:
+                        v2.close()
 
             res = await _asyncio.to_thread(_run_one)
             if res.get("status") != "ignored":
@@ -542,13 +546,16 @@ async def flush_and_process_tick(
 
             def _run_one_group(gid: int = int(ginc["group_id"]), mid: str = str(ginc["id"])) -> dict[str, Any]:
                 c2 = connect(db_path)
+                v2 = vault_fn() if callable(vault_fn) else None
                 try:
                     return process_incoming_group_message(
                         c2, db_key=str(db_path), group_id=gid, msg_id=mid,
-                        owner_name=owner_name, llm=llm, now=now, tz=tz, transport=transport,
+                        owner_name=owner_name, llm=llm, now=now, tz=tz, vault=v2, transport=transport,
                     )
                 finally:
                     c2.close()
+                    if v2 is not None:
+                        v2.close()
 
             res = await _asyncio.to_thread(_run_one_group)
             if res.get("status") != "ignored":

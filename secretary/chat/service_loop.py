@@ -886,26 +886,36 @@ class AgentLoopMixin:
                     },
                 )
             if phrase.kind == "relay":
-                ok, _mid, st = fsend.send_message(
-                    conn, db_key=str(self.db_path), friend_id=fid, author="human",
-                    text=phrase.text, now=self._now(),
-                )
+                vault = self.open_vault()
+                try:
+                    ok, _mid, st = fsend.send_message(
+                        conn, db_key=str(self.db_path), friend_id=fid, author="human",
+                        text=phrase.text, now=self._now(), vault=vault,
+                    )
+                finally:
+                    if vault is not None:
+                        vault.close()
                 return IntentExecutionResult(
                     summary_text=f"Passed on to {fname} ({st})." if ok else f"Could not send to {fname}: {st}",
                     card_tool_name="render_plan_progress",
                     card_payload={"status": "done", "steps": [], "sources": []},
                 )
             # ask_ai
-            if re.search(r"\bmeet\b", phrase.text or "", re.I):
-                ok, _mid, st = fservice.propose_meeting(
-                    conn, db_key=str(self.db_path), friend_id=fid, question=phrase.text,
-                    now=self._now(), tz=self.settings.tz,
-                )
-            else:
-                ok, _mid, st = fsend.send_message(
-                    conn, db_key=str(self.db_path), friend_id=fid, author="ai",
-                    text=phrase.text, facts=[], shared_chat_texts=[phrase.text], now=self._now(),
-                )
+            vault = self.open_vault()
+            try:
+                if re.search(r"\bmeet\b", phrase.text or "", re.I):
+                    ok, _mid, st = fservice.propose_meeting(
+                        conn, db_key=str(self.db_path), friend_id=fid, question=phrase.text,
+                        now=self._now(), tz=self.settings.tz, vault=vault,
+                    )
+                else:
+                    ok, _mid, st = fsend.send_message(
+                        conn, db_key=str(self.db_path), friend_id=fid, author="ai",
+                        text=phrase.text, facts=[], shared_chat_texts=[phrase.text], now=self._now(), vault=vault,
+                    )
+            finally:
+                if vault is not None:
+                    vault.close()
             return IntentExecutionResult(
                 summary_text=f"Sent to {fname}'s AI ({st})." if ok else f"Could not send to {fname}'s AI: {st}",
                 card_tool_name="render_plan_progress",

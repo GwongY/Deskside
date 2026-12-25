@@ -153,13 +153,17 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             raise HTTPException(status_code=400, detail="Send valid JSON.") from None
         text = str(data.get("text") or "").strip()
         conn = connect(db_path)
+        vault = parts.chat_service.open_vault()
         try:
             ok, mid, status = fsend.send_message(
-                conn, db_key=str(db_path), friend_id=friend_id, author="human", text=text, now=_now()
+                conn, db_key=str(db_path), friend_id=friend_id, author="human", text=text,
+                now=_now(), vault=vault,
             )
             return {"ok": ok, "id": mid, "status": status}
         finally:
             conn.close()
+            if vault is not None:
+                vault.close()
 
     @app.post("/api/friends/{friend_id}/held/{held_id}/propose", dependencies=[Depends(guard_mutation)])
     async def api_friend_held_propose(friend_id: int, held_id: str, request: Request) -> dict[str, Any]:
@@ -354,13 +358,17 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         if not text:
             raise HTTPException(status_code=400, detail="Message text is required.")
         conn = connect(db_path)
+        vault = parts.chat_service.open_vault()
         try:
             ok, mid, st = fsend.send_group_message(
-                conn, db_key=str(db_path), group_id=group_id, author="human", text=text, now=_now(),
+                conn, db_key=str(db_path), group_id=group_id, author="human", text=text,
+                now=_now(), vault=vault,
             )
             return {"ok": ok, "message_id": mid, "status": st}
         finally:
             conn.close()
+            if vault is not None:
+                vault.close()
 
     @app.post("/api/friend-groups/{group_id}/propose-meeting", dependencies=[Depends(guard_mutation)])
     async def api_friend_group_propose_meeting(group_id: int, request: Request) -> dict[str, Any]:
@@ -372,6 +380,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         from secretary.friends import service as fservice
 
         conn = connect(db_path)
+        vault = parts.chat_service.open_vault()
         try:
             ok, mid, st = fservice.propose_group_meeting(
                 conn,
@@ -382,10 +391,13 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 question=str(data.get("question") or "When can everyone meet next week?"),
                 now=_now(),
                 tz=settings.tz,
+                vault=vault,
             )
             return {"ok": ok, "message_id": mid, "status": st}
         finally:
             conn.close()
+            if vault is not None:
+                vault.close()
 
     @app.post("/api/friend-groups/{group_id}/held/{held_id}/propose", dependencies=[Depends(guard_mutation)])
     async def api_friend_group_held_propose(group_id: int, held_id: str, request: Request) -> dict[str, Any]:

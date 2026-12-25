@@ -1205,6 +1205,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
         if action_type == "friend_send_draft":
             conn = connect(self.db_path)
+            vault = self.open_vault()
             try:
                 from secretary.friends import send as fsend
                 from secretary.friends import store as fstore
@@ -1215,15 +1216,18 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 author = "ai" if str(arguments.get("author") or "").lower() == "ai" else "human"
                 ok, mid, st = fsend.send_message(
                     conn, db_key=str(self.db_path), friend_id=fid, author=author, text=text,
-                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(),
+                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(), vault=vault,
                 )
                 if ok:
                     fstore.update_message_status(conn, held_id, status="approved")
                 return {"ok": ok, "message_id": mid, "status": st}
             finally:
                 conn.close()
+                if vault is not None:
+                    vault.close()
         if action_type == "friend_group_send_draft":
             conn = connect(self.db_path)
+            vault = self.open_vault()
             try:
                 from secretary.friends import send as fsend
                 from secretary.friends import store as fstore
@@ -1234,13 +1238,15 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 author = "ai" if str(arguments.get("author") or "").lower() == "ai" else "human"
                 ok, mid, st = fsend.send_group_message(
                     conn, db_key=str(self.db_path), group_id=gid, author=author, text=text,
-                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(),
+                    facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(), vault=vault,
                 )
                 if ok:
                     fstore.update_group_message_status(conn, held_id, status="approved")
                 return {"ok": ok, "message_id": mid, "status": st}
             finally:
                 conn.close()
+                if vault is not None:
+                    vault.close()
         if action_type == "save_skill":
             conn = connect(self.db_path)
             try:
