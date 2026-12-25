@@ -79,6 +79,12 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         if not vault_lock.is_passphrase_mode(data_dir):
             raise HTTPException(status_code=400, detail="Passphrase lock is not enabled.")
         vault_lock.lock(data_dir)
+        if parts.codes_watcher is not None:
+            parts.codes_watcher.on_lock()
+        if parts.codes_clipboard is not None:
+            parts.codes_clipboard.clear_now_if_matching()
+        if parts.codes_notifier is not None:
+            parts.codes_notifier.clear_all()
         st = vault_lock.status(data_dir, db_path=Path(db_path), finance_db_path=Path(settings.finance_db_path))
         st["shred_drop"] = bool(getattr(settings, "vault_shred_drop", True))
         return {"ok": True, **st}

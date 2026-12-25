@@ -49,10 +49,11 @@ def backend() -> Path:
                 "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on", "websockets"):
         args += ["--hidden-import", mod]
     args += ["--collect-submodules", "secretary", "--collect-submodules", "holidays", "--collect-data", "tzdata",
-             "--collect-all", "ag_ui"]
+             "--collect-all", "ag_ui", "--collect-submodules", "imap_tools"]
     if sys.platform == "win32":
         # No console: the background bot would otherwise open a black window.
-        args += ["--noconsole", "--disable-windowed-traceback", "--hidden-import", "win32com.client"]
+        args += ["--noconsole", "--disable-windowed-traceback", "--hidden-import", "win32com.client",
+                 "--collect-submodules", "windows_toasts", "--collect-submodules", "winrt"]
         icon = TAURI / "icons" / "icon.ico"
         if icon.is_file():
             args += ["--icon", str(icon)]

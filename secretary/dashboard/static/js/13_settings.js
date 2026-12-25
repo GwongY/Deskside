@@ -394,6 +394,7 @@ function loadMailAccount(host) {
     }).catch(function (e) { clear(line); loadError(line, e); });
   }
   render();
+  if (typeof loadCodesSettings === 'function') loadCodesSettings(s);
 }
 
 function loadSendingAndNotes(host) {

@@ -36,3 +36,7 @@ class DashboardParts:
     _on_unlocked: Callable[[], None]
     _no_my_data_in_sandbox: Callable[[], None]
     _no_privacy_in_sandbox: Callable[[], None]
+    codes_store: Any = None
+    codes_watcher: Any = None
+    codes_clipboard: Any = None
+    codes_notifier: Any = None

@@ -96,6 +96,12 @@ class MailAccountPayload(BaseModel):
     remove: bool = False
 
 
+class CodesTogglePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+
 class AiSetupPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     what: Literal["main", "vision", "speed"] = "main"

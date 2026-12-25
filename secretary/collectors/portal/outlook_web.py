@@ -30,6 +30,7 @@ from html.parser import HTMLParser
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
 
+from secretary.codes.detect import hide_codes
 from secretary.collectors.base import FetchedPage
 from secretary.collectors.cdp import SessionExpired, host_matches
 from secretary.collectors.portal.readonly import ElementMissing, NavigationRefused, ReadOnlyPage
@@ -246,6 +247,7 @@ def page_from_pane(pane: dict, row: dict, *, now: datetime) -> FetchedPage:
     sender = pane.get("sender") or ""
     subject = pane.get("subject") or row["label"][:120] or "No Subject"
     received, estimated = _received(pane["text"], now)
+    subject, clean_body = hide_codes(subject, pane["text"])
     links: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for text, href in pane.get("links") or []:
@@ -261,7 +263,7 @@ def page_from_pane(pane: dict, row: dict, *, now: datetime) -> FetchedPage:
         source_name=f"outlook:{sender or 'Outlook'}",
         external_id="owa_" + hashlib.sha1(row["id"].encode("utf-8")).hexdigest()[:16],
         title=subject,
-        body_text=pane["text"],
+        body_text=clean_body,
         url=None,  # a message address is not kept: it would only open in this student's own browser
         received=received,
         meta=meta,

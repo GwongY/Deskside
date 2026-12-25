@@ -6,6 +6,7 @@ function updateLockBtn(st) {
   b.hidden = !(st && st.passphrase_enabled && !st.locked);
 }
 function showLockScreen() {
+  if (typeof clearCodesBanner === 'function') clearCodesBanner();
   var ov = $('lock-screen'), pass = $('lock-pass'), msg = $('lock-msg'), cancel = $('lock-cancel'), desc = $('lock-desc');
   if (!ov) return;
   ov.hidden = false; msg.textContent = ''; updateLockBtn({passphrase_enabled: true, locked: true});
@@ -29,6 +30,7 @@ function bootUnlocked() {
   layoutStrip();
   startTelemetry();
   startGraphFeed();
+  if (typeof startCodesPoll === 'function') startCodesPoll();
 }
 onVaultLocked = showLockScreen;
 if ($('lock-cancel')) {

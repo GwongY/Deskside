@@ -25,6 +25,7 @@ from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Callable, Protocol
 
+from secretary.codes.detect import hide_codes
 from secretary.collectors.attachments import extract_attachments_from_email
 from secretary.collectors.base import FetchedPage
 from secretary.safety import mail_clean, phishing
@@ -298,6 +299,7 @@ def parse_email_bytes(raw: bytes, *, uid: str, now: datetime) -> FetchedPage:
         if sections:
             body = (body + "\n\n" + "\n\n".join(sections)).strip()
 
+    subject, body = hide_codes(subject, body)
     key = str(msg.get("Message-ID") or "").strip() or f"uid:{uid}"
     return FetchedPage(
         kind="outlook",

@@ -260,6 +260,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("finance", "Finance vault (statements, personal details)", "offline", None, ""),
     ("friends", "Friend-to-friend AI chat (A2A)", "internet", None,
      "Off by default; uses loopback or user-managed Tailscale only."),
+    ("verification_codes", "Fast verification codes (Gmail IMAP IDLE)", "internet", None,
+     "Gmail only; off by default; codes stay in memory and are never written to disk."),
 )
 
 

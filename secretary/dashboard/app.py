@@ -27,7 +27,11 @@ from secretary.dashboard.guards import (LoopbackGuard, VaultLockGuard, assert_lo
                                         scope_is_loopback)  # noqa: F401 - scope_is_loopback is used from here by tests
 from secretary.dashboard.page import STATIC_DIR, page_html  # noqa: F401
 from secretary.dashboard.parts import DashboardParts
-from secretary.dashboard.routes import friends, lock, memory, my_data, setup, sites, skills, status, student, work
+from secretary.codes.clipboard import CodeClipboard
+from secretary.codes.notify import WindowsCodeNotifier
+from secretary.codes.store import CodeStore
+from secretary.codes.watcher import CodesWatcherManager
+from secretary.dashboard.routes import codes, friends, lock, memory, my_data, setup, sites, skills, status, student, work
 from secretary.pipeline import mail_warn
 from secretary.safety import egress
 from secretary.safety.approval_token import ApprovalBroker
@@ -75,6 +79,10 @@ def create_dashboard_app(
     sandbox_public: bool = False,
     now_fn: Any = None,
     mail_client: Any = None,
+    codes_imap_factory: Any = None,
+    codes_clipboard_backend: Any = None,
+    codes_notifier: Any = None,
+    codes_require_egress: bool = True,
 ) -> FastAPI:
     """`sandbox_public=True` is only for the hosted judge sandbox (sandbox/hosted.py): it drops the
     loopback guard, so it refuses to start unless the data is simulated and no secrets are loaded.
@@ -106,6 +114,7 @@ def create_dashboard_app(
             except Exception:  # noqa: BLE001
                 pass
         boot_state["unlocked_init_done"] = True
+        codes_watcher.sync_accounts()
 
     if sandbox_public:
         settings_edit.apply_overrides_from_db(settings)
@@ -121,6 +130,34 @@ def create_dashboard_app(
     approval_broker = ApprovalBroker(policy_version=settings.policy_version)
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
                                       allow_network=not sandbox_public, mail_client=mail_client)
+    def _clock_now() -> datetime:
+        return now_fn() if now_fn is not None else datetime.now(settings.tz)
+
+    codes_clipboard = CodeClipboard(backend=codes_clipboard_backend)
+    codes_store_ref: list[CodeStore] = []
+
+    def _copy_by_id(entry_id: str) -> bool:
+        if not codes_store_ref:
+            return False
+        entry = codes_store_ref[0].get(entry_id, now=_clock_now())
+        return codes_clipboard.copy(entry.code) if entry is not None else False
+
+    notifier = codes_notifier if codes_notifier is not None else WindowsCodeNotifier(on_copy=_copy_by_id)
+    codes_store = CodeStore(
+        now_fn=_clock_now,
+        on_added=notifier.show,
+        on_removed=notifier.remove,
+    )
+    codes_store_ref.append(codes_store)
+    codes_watcher = CodesWatcherManager(
+        db_path=db_path,
+        settings=settings,
+        store=codes_store,
+        sandbox_public=sandbox_public,
+        imap_factory=codes_imap_factory,
+        now_fn=_clock_now,
+        require_egress=codes_require_egress,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
@@ -177,7 +214,20 @@ def create_dashboard_app(
             while True:
                 await asyncio.sleep(30)
                 try:
-                    vault_lock.check_idle_lock(data_dir)
+                    if vault_lock.check_idle_lock(data_dir):
+                        codes_watcher.on_lock()
+                        codes_clipboard.clear_now_if_matching()
+                        notifier.clear_all()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        async def codes_sync_loop() -> None:
+            """Prune expired codes (removing expired toasts) and sync Gmail IDLE watchers."""
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    codes_store.prune_expired(now=_clock_now())
+                    await asyncio.to_thread(codes_watcher.sync_accounts)
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -287,13 +337,21 @@ def create_dashboard_app(
             )
             friends_bg = asyncio.create_task(friends_bg_loop())
 
+        if not sandbox_public:
+            await asyncio.to_thread(codes_watcher.sync_accounts)
         flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         watcher = None if sandbox_public else asyncio.create_task(watch_loop())
         idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
         locker = None if sandbox_public else asyncio.create_task(idle_lock_loop())
+        codes_syncer = None if sandbox_public else asyncio.create_task(codes_sync_loop())
         try:
             yield
         finally:
+            if codes_syncer is not None:
+                codes_syncer.cancel()
+            codes_watcher.stop_all(clear_store=True, shutdown=True)
+            codes_clipboard.clear_now_if_matching()
+            notifier.clear_all()
             if friend_server is not None:
                 friend_server.should_exit = True
             if friends_bg is not None:
@@ -318,6 +376,10 @@ def create_dashboard_app(
     app.state.collector = collector
     app.state.approval_broker = approval_broker
     app.state.chat_service = chat_service
+    app.state.codes_store = codes_store
+    app.state.codes_watcher = codes_watcher
+    app.state.codes_clipboard = codes_clipboard
+    app.state.codes_notifier = notifier
 
     # One set of cross-site guards for every mutating route (docs/HARDENING_BATCH2_SPEC.md D1). A web page open
     # in the same browser can reach 127.0.0.1, so each POST/PUT/PATCH/DELETE needs the header and own Origin.
@@ -426,8 +488,12 @@ def create_dashboard_app(
         sandbox_public=sandbox_public,
         settings=settings,
         telemetry_interval=telemetry_interval,
+        codes_store=codes_store,
+        codes_watcher=codes_watcher,
+        codes_clipboard=codes_clipboard,
+        codes_notifier=notifier,
     )
-    for group in (lock, student, memory, setup, work, sites, skills, friends, my_data, status):
+    for group in (lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes):
         group.register(app, parts)
 
     @app.exception_handler(Exception)

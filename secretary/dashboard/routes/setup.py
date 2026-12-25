@@ -242,6 +242,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                        now=_now())
         finally:
             conn.close()
+        if parts.codes_watcher is not None:
+            await asyncio.to_thread(parts.codes_watcher.sync_accounts)
         return {"ok": True, "message": msg, **_mail_account()}
 
     @app.post("/api/mail-account", dependencies=[Depends(guard_mutation)])
@@ -279,6 +281,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                        now=_now())
         finally:
             conn.close()
+        if parts.codes_watcher is not None:
+            await asyncio.to_thread(parts.codes_watcher.sync_accounts)
         return {"ok": True, "message": msg, **_mail_account()}
 
     @app.post("/api/discord-bot/token", dependencies=[Depends(guard_mutation)])
