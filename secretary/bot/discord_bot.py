@@ -586,15 +586,18 @@ class SecretaryBot(discord.Client):
             else:
                 await self._dm_owner(watch_mod.message(w, text, first=first))
 
-    async def _dm_owner(self, text: str, view: discord.ui.View | None = None) -> None:
+    async def _dm_owner(self, text: str, view: discord.ui.View | None = None, *,
+                        allowed_mentions: discord.AllowedMentions | None = None) -> None:
         user = await self.fetch_user(commands.owner_id(self.settings))
         payload = fit_message(text)
+        kw: dict = {}
+        if view is not None:
+            kw["view"] = view
+        if allowed_mentions is not None:
+            kw["allowed_mentions"] = allowed_mentions
         for attempt in range(3):
             try:
-                if view is None:
-                    await out.send(self.settings, user, payload)
-                else:
-                    await out.send(self.settings, user, payload, view=view)
+                await out.send(self.settings, user, payload, **kw)
                 return
             except discord.HTTPException as exc:
                 if getattr(exc, "status", None) != 429 or attempt >= 2:
@@ -841,6 +844,35 @@ class SecretaryBot(discord.Client):
             no_buttons = kind == "phish" or (minimal and kind != "login")
             await self._dm_owner(text, None if no_buttons else item_view(ids, compact=True))
             await asyncio.to_thread(mark, kind, ids)
+        await self._guarded("proactive", lambda: self._send_proactive(now))
+
+    async def _send_proactive(self, now: dt.datetime) -> None:
+        from secretary.pipeline import proactive
+
+        if commands.owner_id(self.settings) == 0:
+            return
+        if self._owner_chatting():
+            log.info("proactive messages held: the owner wrote in the last %s minutes", ALERT_QUIET_MIN)
+            return
+        minimal = await self._is_minimal()
+
+        def build() -> list[proactive.ProactiveMessage]:
+            conn = connect(self.settings.db_path)
+            try:
+                return proactive.collect_proactive(conn, self.settings, now=now, minimal=minimal)
+            finally:
+                conn.close()
+
+        def record(msg: proactive.ProactiveMessage) -> None:
+            conn = connect(self.settings.db_path)
+            try:
+                proactive.record_sent(conn, key=msg.key, kind=msg.kind, now=now)
+            finally:
+                conn.close()
+
+        for msg in await asyncio.to_thread(build):
+            await self._dm_owner(msg.text, allowed_mentions=NO_MENTIONS)
+            await asyncio.to_thread(record, msg)
 
     async def _digest_tick(self) -> None:
         now = self._now()
@@ -882,6 +914,7 @@ class SecretaryBot(discord.Client):
             await self._dm_owner(weekly)
         if promo:
             await self._dm_owner(promo)
+        await self._guarded("proactive", lambda: self._send_proactive(now))
 
     async def _index_notes(self) -> None:
         await asyncio.to_thread(sync_notes, self.settings)

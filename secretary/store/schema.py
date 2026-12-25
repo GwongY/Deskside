@@ -532,6 +532,17 @@ CREATE TABLE IF NOT EXISTS friend_group_plan (
 """
 SCHEMA = SCHEMA + FRIENDS_DDL
 
+# Proactive messages already delivered (Discord or Dashboard Home). Same key is sent once; purged after 90 days.
+PROACTIVE_DDL = """
+CREATE TABLE IF NOT EXISTS proactive_sent (
+  key     TEXT PRIMARY KEY,
+  kind    TEXT NOT NULL,
+  sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_proactive_sent_at ON proactive_sent(sent_at);
+"""
+SCHEMA = SCHEMA + PROACTIVE_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

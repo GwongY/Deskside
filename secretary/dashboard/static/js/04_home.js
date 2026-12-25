@@ -175,6 +175,17 @@ function renderHome(h) {
   $('h-date').textContent = new Date(nowMs).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'long', day: 'numeric', month: 'long'});
   var brief = $('h-brief');
   if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
+  var pro = $('h-proactive');
+  if (pro) {
+    clear(pro);
+    var pitems = (h && h.proactive) || [];
+    pitems.forEach(function (p) {
+      var card = el('p', 'brief proactive-item');
+      card.textContent = String(p.text || '');
+      pro.appendChild(card);
+    });
+    pro.hidden = !pitems.length;
+  }
   var nd = h && h.next_deadline, title = $('nd-title');
   if (nd && nd.title) {
     title.className = ''; title.textContent = withCourse(nd.course, nd.title);

@@ -422,8 +422,39 @@ SPECS: tuple[Spec, ...] = (
          ("finish buffer", "study buffer", "finish before deadline"), lo=0, hi=72, unit=" h"),
     Spec("study_skip_holidays", "skip public holidays", "bool", "study",
          ("skip public holidays", "skip holidays", "study on holidays")),
+    # --- proactive messages (pipeline/proactive.py) ---
+    Spec("proactive_enabled", "proactive messages", "bool", "proactive",
+         ("proactive", "proactive messages", "proactive alerts", "主動訊息", "主動提醒")),
+    Spec("proactive_start", "time-to-start alerts", "bool", "proactive",
+         ("time to start", "time-to-start", "time to start alerts", "start alerts", "when to start",
+          "幾時開始提醒")),
+    Spec("proactive_gap", "free-gap alerts", "bool", "proactive",
+         ("free gap", "free gaps", "free gap alerts", "gap alerts", "timetable gap", "空堂提醒")),
+    Spec("proactive_missed", "missed-block alerts", "bool", "proactive",
+         ("missed block", "missed blocks", "missed block alerts", "missed study blocks", "漏咗溫書提醒")),
+    Spec("proactive_updates", "new documents or grades alerts", "bool", "proactive",
+         ("new grades", "new documents", "new grades or documents", "grade alerts", "document alerts",
+          "updates alerts", "新成績提醒", "新文件提醒")),
+    Spec("proactive_daily_limit", "daily proactive message limit", "int", "proactive",
+         ("proactive limit", "proactive daily limit", "daily proactive limit", "max proactive messages",
+          "主動訊息上限"), lo=0, hi=5),
+    Spec("proactive_quiet_start", "proactive quiet hours start", "clock", "proactive",
+         ("quiet start", "quiet hours start", "no messages after", "messages after", "靜音開始時間")),
+    Spec("proactive_quiet_end", "proactive quiet hours end", "clock", "proactive",
+         ("quiet end", "quiet hours end", "no messages before", "messages before", "靜音結束時間")),
 )
 _BY_KEY = {s.key: s for s in SPECS}
+_PROACTIVE_FIELD = {
+    "proactive_enabled": "enabled",
+    "proactive_start": "start_enabled",
+    "proactive_gap": "gap_enabled",
+    "proactive_missed": "missed_enabled",
+    "proactive_updates": "updates_enabled",
+    "proactive_daily_limit": "daily_limit",
+    "proactive_quiet_start": "quiet_start",
+    "proactive_quiet_end": "quiet_end",
+}
+_PROACTIVE_ARG = dict(_PROACTIVE_FIELD)
 _STUDY_FIELD = {"study_window_start": "window_start", "study_window_end": "window_end", "study_days": "study_days",
                 "study_max_hours": "max_hours_per_day", "study_block_minutes": "block_minutes",
                 "study_gap_minutes": "gap_minutes", "study_prefer": "prefer",
@@ -544,6 +575,12 @@ def current_value(conn: sqlite3.Connection, settings: Any, spec: Spec) -> Any:
         if spec.kind == "days":
             return format_days(val)
         return val
+    if spec.store == "proactive":
+        from secretary.prefs import load_proactive_prefs
+
+        p = load_proactive_prefs(conn)
+        val = getattr(p, _PROACTIVE_FIELD[spec.key])
+        return val.strftime("%H:%M") if spec.kind == "clock" else val
     if spec.store == "discord_detail":
         from secretary.bot import messages
 
@@ -687,7 +724,10 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
                              "desktop_allowed_apps")),
            ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
-                              "study_skip_holidays")))
+                              "study_skip_holidays")),
+           ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
+                                   "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
+                                   "proactive_quiet_end")))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:
@@ -768,7 +808,7 @@ def _undo_ref(spec: Spec) -> dict[str, Any]:
 def setting_row_for(key: str) -> str:
     spec = _BY_KEY[key]
     return {"override": OVERRIDE_PREFIX + key, "routine": "routine", "study": "study_prefs",
-            "discord_detail": "discord_detail"}[spec.store]
+            "proactive": "proactive_prefs", "discord_detail": "discord_detail"}[spec.store]
 
 
 def read_state(conn: sqlite3.Connection, ref: dict[str, Any]) -> dict[str, Any] | None:
@@ -806,6 +846,13 @@ def _write(conn: sqlite3.Connection, settings: Any, spec: Spec, new: Any) -> Non
 
         try:
             update_study_prefs(conn, **{_STUDY_ARG[spec.key]: new})
+        except ValueError as exc:
+            raise SettingEditError(f"Not saved: {exc}.") from None
+    elif spec.store == "proactive":
+        from secretary.prefs import update_proactive_prefs
+
+        try:
+            update_proactive_prefs(conn, **{_PROACTIVE_ARG[spec.key]: new})
         except ValueError as exc:
             raise SettingEditError(f"Not saved: {exc}.") from None
     elif spec.store == "discord_detail":

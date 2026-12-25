@@ -333,3 +333,109 @@ def describe_study_prefs(p: StudyPrefs) -> str:
     return (f"Study {p.window_start:%H:%M}–{p.window_end:%H:%M} on {format_days(p.study_days)}, "
             f"at most {p.max_hours_per_day:g} h a day, {p.block_minutes}-minute blocks, "
             f"{p.prefer} first, finish {p.finish_buffer_hours:g} h before each deadline.")
+
+
+# ---------- proactive messages ----------
+
+PROACTIVE_KINDS = ("start", "gap", "missed", "updates")
+PROACTIVE_SETTING = "proactive_prefs"
+
+
+@dataclass(frozen=True)
+class ProactivePrefs:
+    """When and which proactive messages may be sent (on by default, at most 2/day, quiet 22:00-08:00)."""
+    enabled: bool = True
+    start_enabled: bool = True
+    gap_enabled: bool = True
+    missed_enabled: bool = True
+    updates_enabled: bool = True
+    daily_limit: int = 2
+    quiet_start: time = time(22, 0)
+    quiet_end: time = time(8, 0)
+
+    def kind_enabled(self, kind: str) -> bool:
+        if not self.enabled:
+            return False
+        attr = f"{kind}_enabled"
+        return bool(getattr(self, attr, True))
+
+
+def _validate_proactive(p: ProactivePrefs) -> None:
+    if isinstance(p.daily_limit, bool) or not 0 <= int(p.daily_limit) <= 5:
+        raise ValueError("daily limit must be a whole number from 0 to 5")
+
+
+def _proactive_to_json(p: ProactivePrefs) -> str:
+    return json.dumps({
+        "enabled": bool(p.enabled),
+        "start_enabled": bool(p.start_enabled),
+        "gap_enabled": bool(p.gap_enabled),
+        "missed_enabled": bool(p.missed_enabled),
+        "updates_enabled": bool(p.updates_enabled),
+        "daily_limit": int(p.daily_limit),
+        "quiet_start": p.quiet_start.strftime("%H:%M"),
+        "quiet_end": p.quiet_end.strftime("%H:%M"),
+    })
+
+
+def load_proactive_prefs(conn: sqlite3.Connection) -> ProactivePrefs:
+    base = ProactivePrefs()
+    raw = repo.get_setting(conn, PROACTIVE_SETTING, "{}") or "{}"
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return base
+        p = ProactivePrefs(
+            enabled=bool(data.get("enabled", base.enabled)),
+            start_enabled=bool(data.get("start_enabled", base.start_enabled)),
+            gap_enabled=bool(data.get("gap_enabled", base.gap_enabled)),
+            missed_enabled=bool(data.get("missed_enabled", base.missed_enabled)),
+            updates_enabled=bool(data.get("updates_enabled", base.updates_enabled)),
+            daily_limit=int(data.get("daily_limit", base.daily_limit)),
+            quiet_start=parse_clock(data["quiet_start"]) if "quiet_start" in data else base.quiet_start,
+            quiet_end=parse_clock(data["quiet_end"]) if "quiet_end" in data else base.quiet_end,
+        )
+        _validate_proactive(p)
+        return p
+    except (ValueError, TypeError, KeyError):
+        return base
+
+
+def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = None,
+                           start_enabled: bool | None = None, gap_enabled: bool | None = None,
+                           missed_enabled: bool | None = None, updates_enabled: bool | None = None,
+                           daily_limit: int | None = None, quiet_start: str | None = None,
+                           quiet_end: str | None = None) -> ProactivePrefs:
+    cur = load_proactive_prefs(conn)
+    new = ProactivePrefs(
+        enabled=cur.enabled if enabled is None else bool(enabled),
+        start_enabled=cur.start_enabled if start_enabled is None else bool(start_enabled),
+        gap_enabled=cur.gap_enabled if gap_enabled is None else bool(gap_enabled),
+        missed_enabled=cur.missed_enabled if missed_enabled is None else bool(missed_enabled),
+        updates_enabled=cur.updates_enabled if updates_enabled is None else bool(updates_enabled),
+        daily_limit=cur.daily_limit if daily_limit is None else int(daily_limit),
+        quiet_start=parse_clock(quiet_start) if quiet_start else cur.quiet_start,
+        quiet_end=parse_clock(quiet_end) if quiet_end else cur.quiet_end,
+    )
+    _validate_proactive(new)
+    repo.set_setting(conn, PROACTIVE_SETTING, _proactive_to_json(new))
+    return new
+
+
+def is_quiet_hours(local_time: time, prefs: ProactivePrefs) -> bool:
+    """True if `local_time` falls inside [quiet_start, quiet_end). Handles windows crossing midnight."""
+    qs, qe = prefs.quiet_start, prefs.quiet_end
+    if qs == qe:
+        return False
+    if qs > qe:
+        return local_time >= qs or local_time < qe
+    return qs <= local_time < qe
+
+
+def describe_proactive_prefs(p: ProactivePrefs) -> str:
+    state = "on" if p.enabled else "off"
+    kinds = [name for name, on in (("start", p.start_enabled), ("gap", p.gap_enabled),
+                                   ("missed", p.missed_enabled), ("updates", p.updates_enabled)) if on]
+    kind_text = ", ".join(kinds) if kinds else "none"
+    return (f"Proactive messages: {state}, at most {p.daily_limit} a day, quiet "
+            f"{p.quiet_start:%H:%M}–{p.quiet_end:%H:%M}, kinds: {kind_text}.")
