@@ -49,6 +49,9 @@ _TOPIC_MAP = {
 }
 
 
+_NOT_FRIEND_NAMES = frozenset({"me", "us", "you", "him", "her", "them", "it", "someone", "everyone", "anyone", "nobody", "something"})
+
+
 def detect_friend_phrase(text: str) -> FriendPhrase | None:
     raw = (text or "").strip()
     m = _STOP_SHARE_RE.match(raw)
@@ -66,5 +69,7 @@ def detect_friend_phrase(text: str) -> FriendPhrase | None:
         return FriendPhrase(kind="ask_ai", friend_name=m.group(1).strip(), text=m.group(2).strip())
     m = _RELAY_RE.match(raw)
     if m:
-        return FriendPhrase(kind="relay", friend_name=m.group(1).strip(), text=m.group(2).strip())
+        name = m.group(1).strip()
+        if name.lower() not in _NOT_FRIEND_NAMES:
+            return FriendPhrase(kind="relay", friend_name=name, text=m.group(2).strip())
     return None
