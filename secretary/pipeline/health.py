@@ -76,7 +76,7 @@ _SYMPTOM_RE = re.compile(
 _HEALTH_RE = re.compile(
     r"(?:"
     r"\b(?:my\s+)?(?:sleep|slept|sleeping|rest|resting\s+heart\s+rate|resting\s+hr|heart\s+rate|pulse|bpm"
-    r"|steps?|walk(?:ing|ed)?|workout(?:s)?|exercise(?:d|s)?|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
+    r"|steps|step\s+count|walk(?:ing|ed)?|workout(?:s)?|exercise(?:d|s)?|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
     r"|瞓覺|瞓得|睡眠|瞓咗|靜止心率|心率|心跳|步數|行路|行咗|運動|做運動|健康數據|健康摘要"
     r")",
     re.IGNORECASE,

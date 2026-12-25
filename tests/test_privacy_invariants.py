@@ -21,6 +21,11 @@ URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
     "safety/allowlist.py",
     "safety/mail_clean.py",  # parses link text for tracker hosts; never fetches
     "friends/invite.py",  # parses invite text only; never fetches
+    "lectures/discover.py",  # parses recording link strings only; never fetches
+    "lectures/hosts.py",  # checks recording host strings only; never fetches
+    "lectures/store.py",  # strips secret query/fragment for recording_key hashing; never fetches
+    "pipeline/course_files.py",  # resolves/validates Canvas file URL strings; GET goes via CanvasApiReader
+    "unsubscribe.py",  # validates/resolves unsubscribe URLs; Playwright handles navigation in temp profile
     "textutil.py",
 )
 
