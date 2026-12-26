@@ -215,3 +215,15 @@ def test_extract_list_rows_gmail_and_phishing_t3_blocked():
     )
     assert obs.controls
     assert all(c.tier == "T3" for c in obs.controls)
+
+
+def test_a_button_that_only_shows_information_needs_no_card():
+    from secretary.collectors.portal.agent_actions import classify_control
+
+    def tier(label: str, **kw) -> str:
+        return classify_control(kind="button", label=label, type_attr="button", **kw)[0]
+
+    assert {tier(x) for x in ("Show opening hours", "Show the full address", "顯示開放時間")} == {"T0"}
+    assert tier("Show opening hours", in_form=True) == "T2"
+    for label in ("Show interest", "Show my support", "Show and submit", "Show and pay fees", "Show up and register", "Show & delete list"):
+        assert tier(label) != "T0", label

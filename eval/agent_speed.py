@@ -40,6 +40,7 @@ SETUPS = {
     "multi": (True, True, False, True, 1400, False),
     "short": (True, True, False, False, 600, False),
     "quick": (True, True, False, False, 1400, True),
+    "smart": (True, True, True, False, 1400, "smart"),
 }  # draft, picker, fast_filter, multi_step, thinking_tokens, quick_planner
 
 
@@ -81,7 +82,7 @@ def _ms(rows: list[int]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new", "filter"])
+    ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new", "filter", "holdout"])
     ap.add_argument("--setups", nargs="+", default=["before", "draft", "fast"], choices=list(SETUPS))
     ap.add_argument("--port", type=int, default=8099)
     ap.add_argument("--server", default="")
@@ -117,6 +118,7 @@ def main() -> None:
         "AGENT_MULTI_STEP",
         "AGENT_PLANNER_THINKING_TOKENS",
         "AGENT_QUICK_PLANNER",
+        "AGENT_SMART_PLANNER",
     )
     saved_env = {k: os.environ.get(k) for k in env_keys}
     plain = llm_client.LLMClient
@@ -132,7 +134,8 @@ def main() -> None:
             os.environ["AGENT_FAST_FILTER"] = "true" if ff else "false"
             os.environ["AGENT_MULTI_STEP"] = "true" if multi else "false"
             os.environ["AGENT_PLANNER_THINKING_TOKENS"] = str(think_tok)
-            os.environ["AGENT_QUICK_PLANNER"] = "true" if quick else "false"
+            os.environ["AGENT_QUICK_PLANNER"] = "true" if quick is True else "false"
+            os.environ["AGENT_SMART_PLANNER"] = "true" if quick == "smart" else "false"
             json_data["setups"].setdefault(name, {})
             proc = _serve(s, draft, Path(a.log))
             try:
