@@ -314,6 +314,9 @@ function loadFriends() {
         tabBtns[k].setAttribute('aria-selected', String(k === name));
       }
     });
+    if (name === 'ai' && typeof aiPaneLeft !== 'undefined') aiPaneLeft.insertBefore(tabBar, aiPaneLeft.firstChild);
+    if (name === 'friends' && typeof friendsRail !== 'undefined') friendsRail.insertBefore(tabBar, friendsRail.firstChild);
+    if (name === 'groups' && typeof groupsRail !== 'undefined') groupsRail.insertBefore(tabBar, groupsRail.firstChild);
     _applyPaneState();
   }
 
