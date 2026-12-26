@@ -20,7 +20,7 @@ def _room(tmp_path: Path, **kw: Any) -> tuple[air.AIRoomManager, int, str]:
     conn = connect(db)
     gid = int(fstore.create_ai_group(conn, name="Test", now=NOW)["id"])
     conn.close()
-    return air.AIRoomManager(db_path=db, now_fn=lambda: NOW, tz=HK, free_reply=True, **kw), gid, db
+    return air.AIRoomManager(db_path=db, now_fn=lambda: NOW, tz=HK, **kw), gid, db
 
 
 def _texts(db: str, gid: int) -> list[str]:
@@ -77,7 +77,7 @@ def test_a_pause_while_the_local_ai_writes_stops_its_reply(tmp_path: Path) -> No
     fstore.set_group_local_ai_enabled(conn, gid, True, now=NOW)
     conn.execute("UPDATE friend_group SET status = 'paused' WHERE id = ?", (gid,))
     conn.commit()
-    res = mgr._commit_local_reply(conn, group_id=gid, ais=[], active_keys=set(), daily_count=0, text="late words",
+    res = mgr._commit_local_reply(conn, group_id=gid, ais=[], daily_count=0, text="late words",
                                   next_key=None, yield_to_owner=False, now=NOW, vault=None)
     conn.close()
     assert res["posted"] is False and _texts(db, gid) == []

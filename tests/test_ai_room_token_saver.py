@@ -37,64 +37,30 @@ class _StubLLM:
         raise AssertionError(f"Unexpected schema: {schema}")
 
 
-# ---------------------------------------------------------------- Step 1: Timeouts & late answers
+# ---------------------------------------------------------------- Step 1: A debate does not wait for ever
 
 
-def test_step1_timeout_skips_member_posts_system_line_and_accepts_late_answer(tmp_path: Path) -> None:
+def test_step1_debate_skips_a_silent_member(tmp_path: Path) -> None:
     db = tmp_path / "timeout.db"
     conn = connect(db)
     grp = fstore.create_ai_group(conn, name="Timeout Room", now=NOW)
     gid = int(grp["id"])
     fstore.set_group_local_ai_enabled(conn, gid, True, now=NOW)
-    muse, _k_muse = fstore.add_group_ai(conn, gid, name="Muse", provider="Meta", now=NOW)
+    fstore.add_group_ai(conn, gid, name="Muse", provider="Meta", now=NOW)
     conn.close()
 
     clock = [1000.0]
-    mgr = air.AIRoomManager(
-        db_path=str(db),
-        now_fn=lambda: NOW,
-        tz=HK,
-        llm=_StubLLM("Local reply."),
-        local_timeout_s=60.0,
-        muse_timeout_s=60.0,
-        claude_timeout_s=120.0,
-        mono_fn=lambda: clock[0],
-    )
+    mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK, llm=_StubLLM("Local reply."),
+                            muse_timeout_s=60.0, mono_fn=lambda: clock[0])
     try:
-        # Owner targets Muse explicitly while Muse is offline
-        res = mgr.owner_send(gid, "Muse, check this.", target=f"ai:{muse['id']}", run_local_async=False)
-        assert res["ok"] is True
-        assert res["next"] == "Muse"
-
-        # At +59s, Muse still has the turn
-        clock[0] = 1059.0
+        assert mgr.owner_send(gid, "/debate tea or coffee?", run_local_async=False)["ok"]
+        clock[0] = 1059.0  # at +59s Muse is still waited for
         assert mgr.check_timeouts(gid, schedule_next=False) == []
-
-        # At +60s, Muse times out -> system line posted & turn moves to owner
         clock[0] = 1060.0
-        skipped = mgr.check_timeouts(gid, schedule_next=False)
-        assert skipped == ["Muse"]
-
+        assert mgr.check_timeouts(gid, schedule_next=False) == ["Muse"]
         vis = mgr.read_visible_messages(gid, after_seq=0)
         assert any(m["from"] == "System" and m["text"] == "Muse didn't answer, skipped." for m in vis)
-
-        # Late answer from Muse (rule 4.8): posted, marked late, triggers nobody
-        late = mgr.post_from_outside_ai(
-            group_id=gid,
-            ai_id=int(muse["id"]),
-            ai_name="Muse",
-            text="Sorry I was slow, here is my answer.",
-            next_member="Local AI",
-            schedule_local=False,
-        )
-        assert late["posted"] is True
-        assert late["late"] is True
-        assert late["next"] == "owner"
-
-        vis2 = mgr.read_visible_messages(gid, after_seq=0)
-        late_msgs = [m for m in vis2 if m["text"].startswith("Sorry I was slow")]
-        assert len(late_msgs) == 1
-        assert late_msgs[0].get("late") is True
+        assert mgr.debate_info(gid)["active"] is False
     finally:
         mgr.shutdown()
 
@@ -104,20 +70,15 @@ def test_step1_watchdog_timer_auto_skips_stalled_member(tmp_path: Path) -> None:
     conn = connect(db)
     grp = fstore.create_ai_group(conn, name="Watchdog Room", now=NOW)
     gid = int(grp["id"])
-    fstore.set_group_local_ai_enabled(conn, gid, False, now=NOW)
-    muse, _k_muse = fstore.add_group_ai(conn, gid, name="Muse", provider="Meta", now=NOW)
+    fstore.set_group_local_ai_enabled(conn, gid, True, now=NOW)
+    fstore.add_group_ai(conn, gid, name="Muse", provider="Meta", now=NOW)
     conn.close()
 
-    # Use a real short timeout (0.12s) to prove the background timer unfreezes the room automatically
-    mgr = air.AIRoomManager(
-        db_path=str(db),
-        now_fn=lambda: NOW,
-        tz=HK,
-        muse_timeout_s=0.12,
-    )
+    # A real short timeout (0.12s) proves the background timer ends the wait by itself
+    mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK, llm=_StubLLM("Local reply."),
+                            muse_timeout_s=0.12)
     try:
-        res = mgr.owner_send(gid, "Muse, ping?", target=f"ai:{muse['id']}")
-        assert res["ok"] is True
+        assert mgr.owner_send(gid, "/debate ping?", run_local_async=False)["ok"]
         deadline = time.monotonic() + 2.0
         found = False
         while time.monotonic() < deadline:
@@ -198,13 +159,11 @@ def test_step2_owner_no_mention_only_local_replies_and_ai_hop_limit(tmp_path: Pa
         assert res["ok"] is True
         assert res["queue"] == ["Local AI"]
         assert len(llm.calls) == 1
-        assert mgr.is_ai_turn(gid, int(muse["id"])) is False
-        assert mgr.is_ai_turn(gid, int(duet["id"])) is False
+        assert mgr.reply_hint(gid, int(muse["id"]), 0) == "optional"  # nobody is named
 
         # AI-to-AI hop limit of 2 outside debate
         llm.reply_text = "@Muse can you verify?"
         mgr.owner_send(gid, "Check this", run_local_async=False)  # Local replies (hop 1 -> Muse)
-        assert mgr.is_ai_turn(gid, int(muse["id"])) is True
         p1 = mgr.post_from_outside_ai(
             group_id=gid, ai_id=int(muse["id"]), ai_name="Muse",
             text="@Local AI verified, thoughts?", schedule_local=False,
@@ -421,6 +380,63 @@ def test_step3_is_error_with_success_subtype_and_secret_blocking(tmp_path: Path)
         mgr.shutdown()
 
 
+def test_deleting_a_group_keeps_the_days_claude_and_email_counts(tmp_path: Path) -> None:
+    db = tmp_path / "del.db"
+    conn = connect(db)
+    gid = int(fstore.create_ai_group(conn, name="Gone", now=NOW)["id"])
+    fstore.log_claude_call(conn, group_id=gid, model="sonnet", now=NOW)
+    fstore.log_muse_wake_email(conn, group_id=gid, ok=True, now=NOW)
+    assert fstore.delete_group(conn, gid)
+    assert fstore.claude_calls_today(conn, now=NOW) == 1
+    assert fstore.muse_wake_emails_today(conn, now=NOW) == 1
+    conn.close()
+
+
+def test_an_older_database_keeps_the_counts_too(tmp_path: Path) -> None:
+    db = tmp_path / "old.db"
+    conn = connect(db)
+    gid = int(fstore.create_ai_group(conn, name="Old", now=NOW)["id"])
+    for table in ("claude_call_log", "muse_wake_log"):  # the old shape: deleted together with the group
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
+        conn.execute(f"DROP TABLE {table}")
+        conn.execute(sql.replace("group_id      INTEGER NOT NULL", "group_id INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE")
+                     .replace("group_id INTEGER NOT NULL,", "group_id INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,"))
+    conn.commit()
+    fstore.log_claude_call(conn, group_id=gid, model="sonnet", now=NOW)
+    conn.close()
+
+    conn = connect(db)
+    assert fstore.delete_group(conn, gid)
+    assert fstore.claude_calls_today(conn, now=NOW) == 1
+    conn.close()
+
+
+def test_a_cancelled_or_timed_out_claude_call_is_counted(tmp_path: Path) -> None:
+    fake = _make_fake_claude_script(tmp_path, record_file=tmp_path / "slow.jsonl", mode="sleep")
+    db = tmp_path / "cancel.db"
+    conn = connect(db)
+    gid = int(fstore.create_ai_group(conn, name="Slow", now=NOW)["id"])
+    conn.close()
+    mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK, claude_cmd_override=fake,
+                            claude_timeout_s=0.2)
+    try:
+        mgr.owner_send(gid, "@Claude slow one", run_local_async=False)  # times out
+        mgr.claude_timeout_s = 30.0
+        mgr.owner_send(gid, "@Claude another")  # in the background, then cancelled
+        conn = connect(db)
+        end = time.monotonic() + 10.0
+        while fstore.claude_calls_today(conn, now=NOW) < 2 and time.monotonic() < end:
+            time.sleep(0.02)
+        assert mgr.claude_usage_info(conn, gid)["used"] == 2  # counted while it is still running
+        mgr.owner_send(gid, "/stop")
+        while mgr.claude_usage_info(conn, gid)["busy"] and time.monotonic() < end:
+            time.sleep(0.02)
+        assert fstore.claude_calls_today(conn, now=NOW) == 2
+        conn.close()
+    finally:
+        mgr.shutdown()
+
+
 def test_step3_daily_limit_and_call_anyway_override(tmp_path: Path) -> None:
     record = tmp_path / "limit_calls.jsonl"
     fake_ok = _make_fake_claude_script(tmp_path, record_file=record, mode="ok")
@@ -597,7 +613,7 @@ def test_step5_debate_two_rounds_summary_no_claude_and_stop_command(tmp_path: Pa
         res = mgr.owner_send(gid, "/debate SQLite or Postgres?", run_local_async=False)
         assert res["ok"] is True
         assert mgr.debate_info(gid)["active"] is True
-        assert mgr.is_ai_turn(gid, int(muse["id"])) is True
+        assert mgr._state(gid).queue == [f"ai:{muse['id']}"]
 
         # Round 1 Muse reply -> moves to Round 2 Local AI
         p1 = mgr.post_from_outside_ai(
@@ -609,7 +625,7 @@ def test_step5_debate_two_rounds_summary_no_claude_and_stop_command(tmp_path: Pa
 
         # Round 2 Local AI reply -> moves to Round 2 Muse
         r2 = mgr.run_local_ai_turn_sync(gid)
-        assert r2["posted"] is True and mgr.is_ai_turn(gid, int(muse["id"])) is True
+        assert r2["posted"] is True and mgr._state(gid).queue == [f"ai:{muse['id']}"]
 
         # Round 2 Muse reply -> stops after 2 rounds, Local AI posts summary, no Claude call, judge button shown (Section 13.7)
         p2 = mgr.post_from_outside_ai(
@@ -745,7 +761,7 @@ def test_step6_muse_wake_off_by_default_and_email_rules_cooldown_no_chat_text(tm
         # Chat is NOT blocked: Owner and Local AI carry on while Muse's 5-min hold stays active
         clock[0] += 10.0
         mgr.owner_send(gid, "Local, keep working while Muse wakes up", run_local_async=False)
-        assert mgr.is_ai_turn(gid, int(muse["id"])) is True
+        assert mgr._muse_emailed_until[(gid, f"ai:{muse['id']}")] > clock[0]
 
         # Second @Muse within 2-min cooldown -> NO second email (Section 13.11)
         clock[0] += 20.0
@@ -775,8 +791,7 @@ def test_step6_muse_wake_off_by_default_and_email_rules_cooldown_no_chat_text(tm
         mgr.shutdown()
 
 
-def test_step6_muse_wake_smtp_failure_daily_cap_and_everyone_claude_60s_wait(tmp_path: Path) -> None:
-    import time as _time
+def test_step6_muse_wake_smtp_failure_daily_cap_and_everyone(tmp_path: Path) -> None:
     from secretary.friends import ai_room_muse_wake as air_mw
 
     sent: list[dict[str, Any]] = []
@@ -821,7 +836,7 @@ def test_step6_muse_wake_smtp_failure_daily_cap_and_everyone_claude_60s_wait(tmp
     finally:
         mgr_fail.shutdown()
 
-    # 2. @Everyone with offline emailed Muse: Claude waits at most 60 s (scaled to 0.1 s in test) and runs once
+    # 2. @Everyone with an offline, emailed Muse: Claude does not wait for Muse
     conn = connect(db)
     grp2 = fstore.create_ai_group(conn, name="Everyone Wake Room", now=NOW)
     gid2 = int(grp2["id"])
@@ -846,13 +861,11 @@ def test_step6_muse_wake_smtp_failure_daily_cap_and_everyone_claude_60s_wait(tmp
         claude_cmd_override=fake_ok,
         muse_wake_config=cfg_ok,
         muse_emailed_timeout_s=300.0,
-        muse_everyone_claude_wait_s=0.1,
         muse_smtp_factory=lambda h, p, t: _FakeSMTPClient(sent),
     )
     try:
         mgr_ev.owner_send(gid2, "@Everyone thoughts?", run_local_async=False)
         assert len(sent) == 1
-        _time.sleep(0.5)
         conn = connect(db)
         try:
             msgs = fstore.list_ai_room_messages(conn, gid2, limit=20)

@@ -202,7 +202,7 @@ def test_mcp_gate_tools_turns_limits_injection_and_revocation(tmp_path: Path) ->
             tools = await _list_tools(url, k_duet)
             assert set(tools) == {"read_chat", "wait_for_turn", "post_message"}
 
-            # Turn order: Duet & Muse start waiting -> Owner writes -> Duet gets turn first
+            # Both wait, the Owner writes (nobody named): both are woken and may speak, in any order
             wait_duet = asyncio.create_task(_call_tool(url, k_duet, "wait_for_turn", {"after": 0, "seconds": 8}))
             wait_muse = asyncio.create_task(_call_tool(url, k_muse, "wait_for_turn", {"after": 0, "seconds": 8}))
             for _ in range(60):
@@ -211,63 +211,43 @@ def test_mcp_gate_tools_turns_limits_injection_and_revocation(tmp_path: Path) ->
                 await asyncio.sleep(0.05)
 
             # Owner writes with Chinese + HTML text (Rule 12 & Unicode test)
-            send_res = mgr.owner_send(gid1, "你好 <b>team</b>! What should we plan?", target="everyone")
+            llm.reply_text, llm.next_member = "Here is one idea.", None
+            send_res = mgr.owner_send(gid1, "你好 <b>team</b>! What should we plan?")
             assert send_res["ok"] is True
 
-            r_duet = await wait_duet
-            assert r_duet["status"] == "your_turn"
-            assert any("你好 <b>team</b>!" in m["text"] for m in r_duet["messages"])
+            for got in (await wait_duet, await wait_muse):
+                assert got["status"] == "your_turn" and got["reply"] == "optional"
+                assert any("你好 <b>team</b>!" in m["text"] for m in got["messages"])
 
             # Two groups at once: OtherAI in gid2 cannot see gid1's messages
             other_msgs = await _call_tool(url, k_other, "read_chat", {"after": 0})
             assert other_msgs == []
 
-            # Muse cannot jump the queue
-            jump = await _call_tool(url, k_muse, "post_message", {"text": "Jumping in"})
-            assert jump["posted"] is False and jump["reason"] == "not_your_turn"
-
             # Rule 11: Long message (> 4000 chars) rejected
             long_res = await _call_tool(url, k_duet, "post_message", {"text": "a" * 4001})
             assert long_res["posted"] is False and long_res["reason"] == "too_long"
+            await asyncio.sleep(0.3)  # the Local AI's reply
 
-            # Duet posts -> Muse gets turn
-            p1 = await _call_tool(url, k_duet, "post_message", {"text": "Let's split the tasks."})
-            assert p1["posted"] is True and p1["next"] == "Muse"
-
-            r_muse = await wait_muse
-            assert r_muse["status"] == "your_turn"
-            assert any("split the tasks" in m["text"] for m in r_muse["messages"])
-
-            # Muse posts -> Local AI gets turn (runs in background thread) -> Local AI sets next="Duet"
-            p2 = await _call_tool(url, k_muse, "post_message", {"text": "Agreed! Local AI, thoughts?"})
-            assert p2["posted"] is True and p2["next"] == "Local AI"
-            await asyncio.sleep(0.3)
-
-            # Duet sees Local AI's reply and has the turn
-            duet_turn2 = await _call_tool(url, k_duet, "wait_for_turn", {"after": 0, "seconds": 2})
-            assert duet_turn2["status"] == "your_turn"
-            assert any("what do you think?" in m["text"] for m in duet_turn2["messages"])
-
-            # Streak cap of 6 AI messages (already 3: Duet, Muse, Local AI) -> 3 more then paused_until_owner_writes
-            assert (await _call_tool(url, k_duet, "post_message", {"text": "msg 4", "next": "Muse"}))["posted"]
-            assert (await _call_tool(url, k_muse, "post_message", {"text": "msg 5", "next": "Duet"}))["posted"]
-            p6 = await _call_tool(url, k_duet, "post_message", {"text": "msg 6", "next": "Muse"})
-            assert p6["posted"] is True and p6["next"] == "owner"
+            # Streak cap of 6 AI messages in a row (the Local AI wrote 1), then only the Owner can go on
+            for i in range(2, 7):
+                who = k_duet if i % 2 else k_muse
+                assert (await _call_tool(url, who, "post_message", {"text": f"msg {i}"}))["posted"]
             p7 = await _call_tool(url, k_muse, "post_message", {"text": "msg 7"})
             assert p7["posted"] is False and p7["reason"] == "paused_until_owner_writes"
 
             # Owner writes again -> resets streak
-            assert mgr.owner_send(gid1, "Continue", target="Muse")["ok"]
+            assert mgr.owner_send(gid1, "Muse, continue")["ok"]
             assert (await _call_tool(url, k_muse, "post_message", {"text": "Back on track!"}))["posted"]
+            seen = (await _call_tool(url, k_duet, "read_chat", {"after": 0}))[-1]["seq"]
 
             # Rule 11: Max 2 concurrent wait_for_turn calls per key
-            w1 = asyncio.create_task(_call_tool(url, k_duet, "wait_for_turn", {"after": 0, "seconds": 5}))
-            w2 = asyncio.create_task(_call_tool(url, k_duet, "wait_for_turn", {"after": 0, "seconds": 5}))
+            w1 = asyncio.create_task(_call_tool(url, k_duet, "wait_for_turn", {"after": seen, "seconds": 5}))
+            w2 = asyncio.create_task(_call_tool(url, k_duet, "wait_for_turn", {"after": seen, "seconds": 5}))
             for _ in range(60):
                 if mgr._active_waits.get(int(duet["id"]), 0) >= 2:
                     break
                 await asyncio.sleep(0.05)
-            w3 = await _call_tool(url, k_duet, "wait_for_turn", {"after": 0, "seconds": 2})
+            w3 = await _call_tool(url, k_duet, "wait_for_turn", {"after": seen, "seconds": 2})
             assert w3["status"] == "too_many_waits"
 
             # Rule 3: Removing Duet while w1 & w2 are waiting cuts them off immediately!
@@ -291,7 +271,7 @@ def test_mcp_gate_tools_turns_limits_injection_and_revocation(tmp_path: Path) ->
                 assert r_dead.status_code == 401
 
             # Rule 9: Prompt injection from Muse flags message and pauses group
-            assert mgr.owner_send(gid1, "Muse, go ahead", target="Muse")["ok"]
+            assert mgr.owner_send(gid1, "Muse, go ahead")["ok"]
             inj_res = await _call_tool(
                 url,
                 k_muse,
@@ -377,7 +357,7 @@ def test_rule5_normal_chat_prompt_contains_no_private_data(tmp_path: Path) -> No
 
     llm = _RecordingLLM(reply_text="Let's compare options.")
     mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK, llm=llm)
-    res = mgr.owner_send(gid, "Hello Local AI, let's brainstorm.", target="local", run_local_async=False)
+    res = mgr.owner_send(gid, "Hello Local AI, let's brainstorm.", run_local_async=False)
     assert res["ok"] is True
     assert len(llm.calls) == 1
     prompt_blob = llm.calls[0]["system"] + "\n" + llm.calls[0]["user"]
@@ -486,22 +466,20 @@ def test_rule8_strict_separation_between_friend_and_ai_groups(tmp_path: Path) ->
     conn.close()
 
 
-# ---------------------------------------------------------------- Pure turn rules: away & slow AI, daily cap
+# ---------------------------------------------------------------- Daily cap
 
-def test_turns_away_and_slow_ai_skipped_and_daily_cap() -> None:
-    st = air_turns.RoomTurnState()
-    t0 = 1000.0
-    st.mark_seen("ai:1", t0)       # Duet listening
-    st.mark_seen("ai:2", t0 - 200) # Muse away (> 90 s)
-    q = st.owner_wrote("everyone", ["ai:1", "ai:2"], local_ai_enabled=True, now_mono=t0)
-    assert q == ["ai:1", "local"]  # away Muse skipped
-
-    # Slow AI: if Duet takes > 180s, prune_queue advances to local
-    assert st.current_turn({"ai:1", "ai:2", "local"}, t0 + 181.0) == "local"
-
-    # Daily cap of 100
-    r = st.post("local", next_key=None, active_keys={"local"}, daily_count=100, now_mono=t0 + 181.0)
-    assert r == {"posted": False, "reason": "daily_limit_reached"}
+def test_daily_cap_refuses_more_ai_messages(tmp_path: Path, monkeypatch) -> None:
+    db = tmp_path / "cap.db"
+    conn = connect(db)
+    gid = int(fstore.create_ai_group(conn, name="Cap", now=NOW)["id"])
+    duet, _ = fstore.add_group_ai(conn, gid, name="Duet", now=NOW)
+    conn.close()
+    monkeypatch.setattr(air, "AI_ROOM_DAILY_CAP", 1)
+    mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK)
+    post = lambda text: mgr.post_from_outside_ai(group_id=gid, ai_id=int(duet["id"]), ai_name="Duet", text=text)
+    assert post("one")["posted"] is True
+    assert post("two") == {"posted": False, "reason": "daily_limit_reached"}
+    mgr.shutdown()
 
 
 # ---------------------------------------------------------------- Old DB migration, restart, My data export/restore, stand-ins
@@ -634,7 +612,7 @@ def test_standins_script_refuses_real_db_and_runs_on_simulated(tmp_path: Path) -
                 if mgr.is_ai_listening(gid, int(info["standin_a"]["ai"]["id"])) and mgr.is_ai_listening(gid, int(info["standin_b"]["ai"]["id"])):
                     break
                 await asyncio.sleep(0.05)
-            mgr.owner_send(gid, "Let's kick off our study group!", target="everyone")
+            mgr.owner_send(gid, "Let's kick off our study group!")
             res_a, res_b = await asyncio.gather(a_task, b_task)
             assert res_a and res_a[0]["posted"] is True
             assert res_b and res_b[0]["posted"] is True
@@ -705,7 +683,7 @@ def test_step2_held_draft_ask_me_card_signing_edit_and_invisibility(tmp_path: Pa
 
     # Duet asks about COMP3122 deadline; turn moves to Local AI
     mgr.mark_ai_seen(gid, int(duet["id"]))
-    assert mgr.owner_send(gid, "Duet, ask Local AI about our deadline.", target="Duet")["ok"]
+    assert mgr.owner_send(gid, "Duet, ask Local AI about our deadline.")["ok"]
     post_res = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -802,7 +780,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
     llm_never = _TopicTestLLM(ask_response={"kind": "question", "topics": ["grades"]})
     mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK, llm=llm_never)
     mgr.mark_ai_seen(gid, int(duet["id"]))
-    assert mgr.owner_send(gid, "Go ahead Duet", target="Duet")["ok"]
+    assert mgr.owner_send(gid, "Go ahead Duet")["ok"]
     p_adv = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -823,7 +801,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
 
     # 2. Unclear topic (`other`) -> says "I'll check with the owner." and fetches NOTHING
     mgr.llm = _TopicTestLLM(ask_response={"kind": "question", "topics": ["other"]})
-    assert mgr.owner_send(gid, "Next", target="Duet")["ok"]
+    assert mgr.owner_send(gid, "Next")["ok"]
     p_unc = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -839,7 +817,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
 
     # 3. Model off (`llm=None`) -> says "I'll check with the owner." and fetches NOTHING
     mgr.llm = None
-    assert mgr.owner_send(gid, "Next", target="Duet")["ok"]
+    assert mgr.owner_send(gid, "Next")["ok"]
     p_off = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -858,7 +836,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
         ask_response={"kind": "question", "topics": ["free_times"]},
         draft_text="Free 2026-12-26 09:00-21:00",
     )
-    assert mgr.owner_send(gid, "Next", target="Duet")["ok"]
+    assert mgr.owner_send(gid, "Next")["ok"]
     p_ft = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -905,7 +883,7 @@ def test_step3_what_left_this_pc_panel_real_counts_and_no_private_text(tmp_path:
 
     # 1. Owner sends a message, Duet reads it
     mgr.mark_ai_seen(gid, int(duet["id"]))
-    assert mgr.owner_send(gid, "Hello Duet!", target="Duet")["ok"]
+    assert mgr.owner_send(gid, "Hello Duet!")["ok"]
     _msgs = mgr.read_visible_messages(gid, after_seq=0, ai_id=int(duet["id"]))
 
     # 2. Owner tries to send a phone number -> blocked by outbound guard (Stayed, NO private text)

@@ -643,7 +643,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             raise HTTPException(status_code=400, detail="Invalid JSON.")
         host = str(data.get("host") or "").strip().lower()
         if host and not is_valid_ts_host(host):
-            raise HTTPException(status_code=400, detail="Host must be a valid *.ts.net host name.")
+            raise HTTPException(status_code=400, detail="That address does not look right. It should end in .ts.net.")
         conn = connect(db_path)
         try:
             conn.execute(
@@ -678,7 +678,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         _no_sandbox()
         from secretary.friends import ai_room_converse as air_converse
         from secretary.friends import ai_room_muse_wake as muse_wake
-        from secretary.friends.ai_room import START_PROMPT_TEXT
 
         mgr = parts.ai_room_manager
         port = int(getattr(settings, "ai_room_port", 8771))
@@ -688,7 +687,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             ais = fstore.list_group_ais(conn, group_id, include_removed=False)
             for a in ais:
                 a["listening"] = bool(mgr is not None and mgr.is_ai_listening(group_id, int(a["id"])))
-            turn_info = mgr.current_turn_info(conn, group_id) if mgr is not None else {"turn": "owner", "turn_name": "Owner", "streak": 0, "queue": []}
             host = _ai_room_host(conn)
             readers_label = _ai_readers_label(ais)
             held_rows = fstore.group_held_drafts(conn, group_id)
@@ -712,7 +710,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "held": held_rows,
                 "left_pc": left_pc,
                 "shareable_items": air_converse.list_shareable_items(conn),
-                "turn": turn_info,
                 "claude_usage": mgr.claude_usage_info(conn, group_id) if mgr is not None else {"used": 0, "limit": int(getattr(settings, "claude_calls_per_day", 10)), "pending_override": False, "busy": False, "queued": 0},
                 "summary": fstore.get_group_summary(conn, group_id),
                 "debate": mgr.debate_info(group_id) if mgr is not None else {"active": False, "round": 0, "question": "", "show_judge_button": False},
@@ -838,8 +835,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid JSON.")
         text = str(data.get("text") or "").strip()
-        raw_target = data.get("target")
-        target = str(raw_target).strip() if raw_target is not None and str(raw_target).strip() else None
         if not text:
             raise HTTPException(status_code=400, detail="Message text is required.")
         mgr = parts.ai_room_manager
@@ -849,7 +844,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         def _send() -> dict[str, Any]:  # may write a summary or an email first, so never on the page's own thread
             vault = parts.chat_service.open_vault()
             try:
-                return mgr.owner_send(group_id, text, target=target, vault=vault)
+                return mgr.owner_send(group_id, text, vault=vault)
             finally:
                 if vault is not None:
                     vault.close()
