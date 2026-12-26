@@ -173,7 +173,7 @@ def test_secret_names_cannot_be_changed(env):
 def test_everyday_change_applies_at_once_and_can_be_undone(env):
     """Bosco, 27 Dec 2026: everyday settings change at once with undo; safety and privacy ones keep the card."""
     card, text = ask(env, "set digest time to 7:45")
-    assert "token_id" not in card and "digest time is now 07:45 (it was 07:30)" in text and "undo that" in text
+    assert "token_id" not in card and "the daily summary time is now 07:45 (it was 07:30)" in text and "undo that" in text
     assert prefs.load_routine(db(env), env.settings).digest_time.strftime("%H:%M") == "07:45"
     ask(env, "undo that")
     assert prefs.load_routine(db(env), env.settings).digest_time.strftime("%H:%M") == "07:30"

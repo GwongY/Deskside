@@ -5,6 +5,7 @@
 Every line runs through the same chat endpoint as the app, on a made-up calendar in a temporary folder. Code checks each
 reply: did it do the right kind of thing, and is it short, in the right language, without repeats, jargon or odd symbols.
 [Simulated]. Lines in one group are one conversation.
+The "fresh" groups are kept apart: do not write a prompt or a rule from them.
 """
 from __future__ import annotations
 
@@ -79,6 +80,26 @@ GROUPS: dict[str, list[tuple]] = {
         ("今個禮拜有咩要交", None, "no card"),
         ("rent when", r"5 Jan|Jan 5|01-05", "no card"),
         ("done paying it", None, None),
+    ],
+    # written after the first fixes and never used to write a prompt
+    "fresh_calendar": [
+        ("whats on 2moro", r"Lunch with May", "no card"),
+        ("when do i see the dentist", r"15:00", "no card"),
+        ("do i have time on thursday night", r"free|\d\d:\d\d", "no card"),
+        ("movie w jason sat 8pm", r"20:00", "card"),
+        ("搬個lunch去兩點", r"14:00", "card"),
+        ("dentist嗰個唔去喇", r"Dentist", "card"),
+        ("no not that one, the team thing", r"Team meeting", "card"),
+    ],
+    "fresh_talk": [
+        ("omg so stressed rn", None, "no card"),
+        ("你好廢呀", None, "no card"),
+        ("nvm", None, "no card"),
+        ("呢個app搞咩㗎", r"日曆|提醒", "no card"),
+        ("where do i type my sleep", r"Vault", "no card"),
+        ("dont text me before 9 in the morning", None, "no card", ("proactive_quiet_end", lambda v: v == "09:00")),
+        ("每日溫少啲書啦 一個鐘夠", None, "no card", ("study_max_hours", lambda v: v == 1)),
+        ("多謝晒", None, "no card"),
     ],
 }
 

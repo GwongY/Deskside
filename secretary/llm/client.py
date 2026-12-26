@@ -200,6 +200,12 @@ def inline_refs(schema: dict) -> dict:
     return resolve(schema)
 
 
+def every_field(schema: dict) -> None:
+    """For `ConfigDict(json_schema_extra=every_field)`: the model must write every field, null included. A grammar
+    lets it skip a field that has a default, and a small model then skips the title and the time it was asked for."""
+    schema["required"] = list(schema.get("properties", {}))
+
+
 _SCHEMA_UNSUPPORTED_HINTS = ("json_schema", "response_format", "grammar", "unsupported")
 
 

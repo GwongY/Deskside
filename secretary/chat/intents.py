@@ -258,7 +258,8 @@ class GeneralHelpIntent(_StrictBase):
     suggestions: list[Annotated[str, Field(max_length=120)]] = Field(default_factory=list, max_length=3)
     # "capabilities": the fixed "what can you do" list (chat/admin_intents.py) replaces the prompt
     # "health": answered locally from the encrypted vault (never logged or passed to the model)
-    topic: Literal["general", "capabilities", "health"] = "general"
+    # "small_talk": thanks, feelings, scolding: a short chat reply, never a search
+    topic: Literal["general", "capabilities", "health", "small_talk"] = "general"
 
 
 class ShowSettingsIntent(_StrictBase):
@@ -1866,10 +1867,10 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "\n"
         "Intent meanings and boundaries (fill only fields the user actually mentioned; leave others null/default):\n"
         "DEADLINES & STUDY:\n"
-        "- read_deadlines: asking what homework, assignments, quizzes, exams, labs, or tasks of their own are due, upcoming, moved, or urgent, not when a term, week, break or class starts or ends (set window_days: today=1, this week=7, next week/two weeks=14; course_code if named). NEVER use show_timeline for due dates.\n"
-        "- calendar: the user's own calendar and appointments: what is on (today, tomorrow, this week), when an appointment is, when they are free, a good time for something, whether things overlap, and adding, moving, changing or cancelling an event, meeting, meal, class or appointment ('what's on tomorrow', 'am I free Friday afternoon', 'dentist next Tuesday 3pm', 'move lunch to 1', 'cancel gym on Monday', '聽日有咩做', '星期五得唔得閒', '幫我改去五點').\n"
-        "- app_setting: wanting this app itself to behave differently from now on: when and how often it sends messages, quiet hours, the daily summary time, study hours, alerts, offline mode ('stop bugging me at night', 'send the summary earlier', 'too many messages', '夜晚唔好再嘈我', '早啲發摘要', '唔好再提我溫書'). Not for one event or one task.\n"
-        "- app_help: asking how to do something in this app or where something is ('how do I add my Google calendar?', 'where are my bills?', '點樣連email', '健康資料喺邊入').\n"
+        "- read_deadlines: asking what homework, assignments, quizzes, exams, labs, or tasks of their own are due, upcoming, moved, or urgent ('今個禮拜有咩要交', 'anything I have to do?'), not when a term, week, break or class starts or ends (set window_days: today=1, this week=7, next week/two weeks=14; course_code if named). NEVER use show_timeline for due dates.\n"
+        "- calendar: the user's own calendar and appointments: what is on or 'got anything' for a day (today, tomorrow, this week), when an appointment, a saved bill or a reminder is, when they are free, a good time for something, whether things overlap, and adding, moving, changing or cancelling an event, meeting, meal, class or appointment ('what's on tomorrow', 'am I free Friday afternoon', 'dentist next Tuesday 3pm', 'move lunch to 1', 'cancel gym on Monday', '聽日有咩做', '星期五得唔得閒', '幫我改去五點').\n"
+        "- app_setting: wanting this app itself to behave differently from now on: when, how often and what it sends to them or to Discord, quiet hours, the daily summary time, study hours, alerts, offline mode ('stop bugging me at night', 'send the summary earlier', 'too many messages', '夜晚唔好再嘈我', '早啲發摘要', '唔好再提我溫書'). Not for one event or one task.\n"
+        "- app_help: asking how to do something in this app, where something is kept in it, what it can do, or being lost in it ('what can you do', '點用㗎', 'how do I add my Google calendar?', 'where are my bills?', '點樣連email', '健康資料喺邊入').\n"
         "- plan_study: asking to plan, schedule, organize, or build a study/revision plan for upcoming work (set window_days: 7 or 14; course_code if named). NEVER use update_preferences for study plans.\n"
         "- list_opportunities: asking about competitions, scholarships, internships, hackathons, exchanges, or events.\n"
         "- show_opportunity: asking details about one specific opportunity (#id or title_hint); mark_interested: wanting to track/save one.\n"
@@ -1885,7 +1886,7 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- stage_draft: asking to draft/write an email without sending.\n"
         "- export_calendar: exporting a saved item or confirmed deadline as a calendar file (.ics) for another app (adding or changing an event is calendar; this produces a .ics file and always shows a preview/approval card first).\n"
         "- scout_opportunity: checking an opportunity link/timetable clash.\n"
-        "- mark_done / snooze_item: marking a task finished or delaying its reminder.\n"
+        "- mark_done / snooze_item: saying a task is finished, paid or handed in ('done with the essay', '交咗喇'), or delaying its reminder. title_hint = which task, taken from the recent conversation when they say 'it'.\n"
         "- check_message: asking whether stored email #id is safe/phishing (e.g. 'is email #12 safe?', '電郵 #12 安唔安全?'; never copy pasted email text into fields).\n"
         "- show_skipped: viewing emails skipped by the promo filter.\n"
         "- resolve_conflict: choosing which source date to trust ('email', 'lms', or 'timetable').\n"
@@ -1909,7 +1910,8 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "- show_profile: viewing profile or portfolio (profile_kind='profile'|'portfolio').\n"
         "- pause_agent: pausing/resuming collectors and alerts (paused=true|false).\n"
         "- agent_status: checking if the agent is running; show_digest: viewing the saved daily/weekly digest (14-day saved overview) ONLY when the user asks for their digest or saved summary without asking to look around, check today specifically, or ask what was skipped or waiting on them; show_settings: viewing settings; show_logs: viewing errors/audit/privacy/site runs.\n"
-        "- general_help: greetings, small talk, bare punctuation ('?'), or anything that does not match another intent."
+        "- small_talk: a message that asks for nothing: thanks, a greeting, how they feel, swearing, being annoyed with you, or only saying the last answer was wrong. When it also says what they want instead, use the intent for that.\n"
+        "- general_help: a request or question that does not match another intent, or bare punctuation ('?')."
     )
 
 

@@ -65,12 +65,16 @@ SYSTEM = (
     "to a lecturer, or a read-only finance summary.\n"
     "If a recent conversation is included, use it to understand a short follow-up such as yes. "
     "Do not invent a grade, date or other fact from that conversation.\n"
+    "If they are annoyed, tired or say the last answer was wrong: one short, plain apology or kind word, then ask for the one "
+    "thing you need to put it right, naming what the last message was about if the conversation shows it. Never argue, "
+    "never describe their feelings back to them, never list options.\n"
     "Rules:\n"
     "1. You can see none of the student's data. Never state or guess a date, time, number, amount, "
     "course code, deadline, grade or name of a task. Write no digits at all.\n"
     "2. Never say you have done, sent, added, paid, submitted or changed anything.\n"
     "3. No links, no markdown, no lists, no emoji.\n"
-    "4. Reply in Cantonese (Traditional Chinese) when reply_language is zh-HK, otherwise English.\n"
+    "4. When reply_language is zh-HK, write the way people in Hong Kong talk: Cantonese in Traditional Chinese (我哋, 唔, 係, 嘅), "
+    "never Mandarin or simplified characters. Otherwise English.\n"
 ) + UNTRUSTED_RULES
 # the same limits for someone who is not a student (secretary/user_kind.py): no school words
 PLAIN_SYSTEM = SYSTEM.replace(
@@ -80,6 +84,13 @@ PLAIN_SYSTEM = SYSTEM.replace(
     "to a lecturer, or a read-only finance summary",
     "what is coming up, a reminder, a question about their email or websites, or a read-only finance summary",
 ).replace("the student's", "the user's")
+
+
+# when the model's own words are refused: never the long help list
+PLAIN_REPLY = {"en": "Okay. Tell me in a few words what you want, and I will do it.",
+               "zh-HK": "收到。你簡單講一句想點，我幫你跟。"}
+# characters used only in simplified Chinese; a reply holding one is not what a Hong Kong reader expects
+_SIMPLIFIED = re.compile(r"[们这个说请问还为时间现来会对让给过没么吗]")
 
 
 class ChatReply(BaseModel):
@@ -126,4 +137,6 @@ def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"],
     cjk = len(_CJK.findall(text))
     if (lang == "en" and cjk) or (lang == "zh-HK" and not cjk):
         return None  # the model answered in the other language: the fixed text in the owner's language instead
+    if lang == "zh-HK" and _SIMPLIFIED.search(text):
+        return None
     return text

@@ -192,7 +192,7 @@ button.tag { border: 0; font-family: inherit; cursor: pointer; }
 
 /* Right column: Ask and Trust share one pane; the switch swaps them */
 .side { min-height: 0; overflow: hidden; }
-.pane { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; transition: opacity .32s ease, transform .28s cubic-bezier(.2, .8, .2, 1); }
+.pane { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; transition: opacity .32s ease, transform .28s cubic-bezier(.2, .8, .2, 1); }
 .pane:not(.on) { opacity: 0; visibility: hidden; transform: translateX(28px) scale(.985); transition: opacity .2s, transform .28s, visibility 0s .28s; }
 .sheet-head { display: none; }
 
@@ -477,11 +477,11 @@ select.field option { background: var(--bg); color: var(--text); }
   .page-in { padding: 26px 30px 30px; }
   .graph-view { grid-template-columns: minmax(0, 1fr) 320px; }
 }
-@media (max-width: 1000px) {
-  .brand { font-size: 17px; }
+@media (max-width: 1180px) {
   .topbar .left { gap: 14px; }
   #nav button { padding: 0 11px; }
 }
+@media (min-width: 880px) and (max-width: 1010px) { .brand { display: none; } }  /* room for the buttons */
 @media (max-width: 879px) {
   .side { background: var(--sheet); -webkit-backdrop-filter: blur(30px) saturate(170%) !important; backdrop-filter: blur(30px) saturate(170%) !important; }
   html.sheet-open #sheetbar { display: none; }

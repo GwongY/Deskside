@@ -88,3 +88,31 @@ def test_help_is_the_fixed_text_and_never_a_guess():
     assert app_guide.answer(FakeLLM(numbers=[1]), "點樣加日曆") == app_guide.GUIDE[0][2]
     assert app_guide.answer(FakeLLM(numbers=[0, 77]), "how do I fly") is None
     assert app_guide.answer(FakeLLM(numbers="x"), "how do I fly") is None
+
+
+def test_a_setting_that_already_has_that_value_says_so_in_the_owners_words(env):
+    zh = settings_chat.answer(env[0], pick("proactive_quiet_start", "22:00"), env[1], "夜晚十點後唔好再嘈我", now=NOW, model_ready=True)
+    assert "已經" in zh.summary_text and "22:00" in zh.summary_text and "proactive" not in zh.summary_text
+    en = settings_chat.answer(env[0], pick("digest_time", "07:30"), env[1], "summary at half seven", now=NOW, model_ready=True)
+    assert en.summary_text == "No change needed: the daily summary time is already 07:30."
+
+
+def test_every_everyday_setting_has_plain_words_in_both_languages():
+    for spec in settings_chat.changeable():
+        if spec.key.startswith(("proactive_", "study_", "digest_")):
+            en, zh = settings_chat.WORDS[spec.key]
+            assert en and zh and "proactive" not in en
+
+
+def test_the_model_must_write_every_field():
+    """A field with a default may be left out by a grammar, and the small model then dropped titles and times."""
+    from secretary.chat.calendar_chat import CalendarAsk
+
+    for schema in (settings_chat.SettingAsk, app_guide.GuidePick, CalendarAsk):
+        out = schema.model_json_schema()
+        assert set(out["required"]) == set(out["properties"])
+
+
+def test_a_message_that_asks_for_nothing_is_answered_and_never_searched():
+    env = FlatIntentCall(intent="small_talk", reply_language="zh-HK").to_envelope("你好廢呀")
+    assert env.parsed.topic == "small_talk" and env.confidence == 1.0  # 1.0: the agent loop leaves it alone

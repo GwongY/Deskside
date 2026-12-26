@@ -557,8 +557,14 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                         "time_known": bool(r["time_known"]), "weight": r["weight"],
                         "evidence_quote": r["evidence_quote"],
                     })
+                n, days = len(items), intent_obj.window_days
+                if any("一" <= c <= "鿿" for c in self._last_user_text or ""):
+                    said = f"未來 {days} 日有 {n} 項。" if n else f"未來 {days} 日冇嘢要做。"
+                else:
+                    span = "today" if days == 1 else f"in the next {days} days"
+                    said = f"{n} {'thing' if n == 1 else 'things'} coming up {span}." if n else f"Nothing is due {span}."
                 return IntentExecutionResult(
-                    summary_text=f"Found {len(items)} upcoming item(s) in the next {intent_obj.window_days} days.",
+                    summary_text=said,
                     card_tool_name="render_deadlines_card",
                     card_payload={"window_days": intent_obj.window_days, "items": items},
                     state_snapshot={"upcoming_count": len(items)},
@@ -566,7 +572,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
             if isinstance(intent_obj, CalendarIntent):
                 return calendar_chat.answer(conn, self.llm, intent_obj.text, zh=any("一" <= c <= "鿿" for c in intent_obj.text),
-                                            now=now.astimezone(self.settings.tz), model_ready=self._model_ready())
+                                            now=now.astimezone(self.settings.tz), model_ready=self._model_ready(),
+                                            recent=self._route_context)
 
             if isinstance(intent_obj, SettingWordsIntent):
                 return settings_chat.answer(conn, self.llm, self.settings, intent_obj.text, now=now, model_ready=self._model_ready())

@@ -5,10 +5,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from secretary.llm.client import every_field
 
 # (what it is about, English, Cantonese)
 GUIDE: tuple[tuple[str, str, str], ...] = (
+    ("what this app is, what it can do, where to start, being lost or confused",
+     "I look after your calendar, reminders, email and websites on this PC. Three good things to try: \"what's on tomorrow\", \"remind me to pay rent on 5 January\", or \"any important email?\". To connect your things, open Settings and press Open the setup guide.",
+     "我喺呢部電腦幫你睇住日曆、提醒、電郵同網站。可以試吓講：「聽日有咩做」、「1月5日提我交租」或者「有冇重要電郵」。想連接你啲嘢，去 Settings 撳「Open the setup guide」。"),
     ("connecting or importing a calendar (Google, Outlook, Apple)",
      "Open Schedule and press Connect a calendar. It shows where to find the private link in Google, Outlook or Apple. To bring in a file, press Bring in a calendar file.",
      "去 Schedule 撳「Connect a calendar」，嗰度會教你喺 Google、Outlook 或 Apple 邊度攞私人連結。有檔案就撳「Bring in a calendar file」。"),
@@ -55,6 +60,8 @@ GUIDE: tuple[tuple[str, str, str], ...] = (
 
 
 class GuidePick(BaseModel):
+    model_config = ConfigDict(json_schema_extra=every_field)
+
     numbers: list[int] = Field(default_factory=list, max_length=2)
 
 

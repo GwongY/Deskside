@@ -181,7 +181,7 @@ function loadHealthCard(host) {
     if (headTag) headTag.textContent = d.export_date ? ('Up to ' + d.export_date) : 'No data yet';
 
     function done(message) { statusLine.textContent = message || 'Saved.'; refresh(); }
-    var formBox = el('div'), add = btn('Add a day', 'primary');
+    var formBox = el('div', 'pd-form'), add = btn('Add a day', 'primary');
     add.onclick = function () { healthDayForm(formBox, null, done); };
     var addRow = el('div', 'pd-btns'); addRow.appendChild(add);
     body.appendChild(addRow); body.appendChild(formBox);

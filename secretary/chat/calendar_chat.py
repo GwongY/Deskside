@@ -12,9 +12,10 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from secretary.chat.agui_stream import IntentExecutionResult
+from secretary.llm.client import every_field
 from secretary.pipeline import calendar_book as book
 from secretary.pipeline.calendar_book import CalendarError
 from secretary.pipeline.deadlines import resolve_relative_date
@@ -27,6 +28,8 @@ _ZH_DAYS = "一二三四五六日"
 
 
 class CalendarAsk(BaseModel):
+    model_config = ConfigDict(json_schema_extra=every_field)
+
     action: Literal["show", "find_free_time", "show_clashes", "add", "move", "remove"]
     event_number: int | None = None
     title: str | None = None
@@ -53,6 +56,8 @@ _SYSTEM = (
     "event_number: for move and remove, the number of the event meant, from the numbered list. null when none fits.\n"
     "title: for add, a short name for the event in the owner's own words. For show, the event asked about, if one is named.\n"
     "every_time: true only when the message says every time or all of a repeating event.\n"
+    "The recent chat, when given, only explains words like 'it', 'the second one' or 'no, the other one'. The message decides.\n"
+    "Asking whether they are free is find_free_time. show_clashes is only for overlaps, or 'fix it' right after a clash was shown.\n"
 ) + UNTRUSTED_RULES
 
 
@@ -68,11 +73,12 @@ def _span(start: datetime, end: datetime, all_day: bool, zh: bool, *, day: bool 
     return f"{when}{start:%H:%M} {'至' if zh else 'to'} {last}{end:%H:%M}"
 
 
-def understand(llm: Any, text: str, listed: list[book.Occurrence], *, now: datetime) -> CalendarAsk:
+def understand(llm: Any, text: str, listed: list[book.Occurrence], *, now: datetime, recent: str = "") -> CalendarAsk:
     days = "\n".join(f"{d:%A} {d.isoformat()}{' (today)' if i == 0 else ' (tomorrow)' if i == 1 else ''}"
                      for i in range(15) for d in [now.date() + timedelta(days=i)])
     events = "\n".join(f"{n}. {o.title} | {_span(o.start, o.end, o.all_day, False)}" for n, o in enumerate(listed, 1))
     user = (f"Days:\n{days}\n\nEvents in the calendar:\n" + wrap_untrusted(events or "(none)", "calendar")
+            + ("\n\nRecent chat:\n" + wrap_untrusted(recent[-800:], "chat:history") if recent else "")
             + f"\n\nThe owner's message: {text[:600]}")
     return llm.complete_json(system=_SYSTEM, user=user, schema=CalendarAsk, step="calendar", private=True, max_tokens=250)
 
@@ -89,13 +95,14 @@ def _time(value: str | None) -> time | None:
     return time(int(m.group(1)), int(m.group(2))) if m and int(m.group(1)) < 24 and int(m.group(2)) < 60 else None
 
 
-def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: datetime, model_ready: bool) -> IntentExecutionResult:
+def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: datetime, model_ready: bool,
+           recent: str = "") -> IntentExecutionResult:
     """`now` is the owner's local time."""
     listed = [o for o in book.expand(conn, start=now, end=now + LOOK_AHEAD) if not o.suspicious][:MAX_LISTED]
     ask = CalendarAsk(action="show")
     if model_ready:
         try:
-            ask = understand(llm, text, listed, now=now)
+            ask = understand(llm, text, listed, now=now, recent=recent)
         except Exception:  # noqa: BLE001 - a model that fails leaves the plain list, never a guess
             pass
     said = resolve_relative_date(text, now.date())  # one day named in the owner's words wins over the model's
@@ -177,6 +184,19 @@ def _free(conn: sqlite3.Connection, ask: CalendarAsk, *, zh: bool, now: datetime
                                         days=(last - after.date()).days, a_day=20)
              if (lo is None or t.time() >= lo) and (hi is None or (t + length).time() <= hi)][:5]
     mins = int(length.total_seconds() // 60)
+    if ask.minutes is None and ask.from_date and first == last:  # "am I free Wednesday afternoon?": yes or no first
+        start = max(now, datetime.combine(first, lo or time(9), now.tzinfo))
+        end = datetime.combine(first, hi or time(22), now.tzinfo)
+        if start < end:
+            busy = [o for o in book.expand(conn, start=start, end=end) if not (o.all_day or o.suspicious)]
+            part = _span(start, end, False, zh)
+            if not busy and found:
+                return f"得閒，{part} 冇嘢安排。" if zh else f"Yes, you are free on {part}."
+            if busy:
+                on = "\n".join(f"- {_span(o.start, o.end, False, zh, day=False)} {o.title}" for o in busy[:5])
+                head = f"{part} 有：\n{on}" if zh else f"Not completely. On {part} you have:\n{on}"
+                rest = _times(found[:3], length, zh)
+                return head + (("\n\n仲得閒：\n" if zh else "\n\nStill free:\n") + rest if found else "")
     if not found:
         return f"嗰段時間冇連續 {mins} 分鐘嘅空檔。" if zh else f"There is no free slot of {mins} minutes then."
     return (f"呢啲時間有 {mins} 分鐘空檔：\n" if zh else f"You are free for {mins} minutes at:\n") + _times(found, length, zh)

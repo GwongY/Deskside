@@ -26,11 +26,11 @@ function aiSetupBox(host, opts) {
       go.hidden = d.running || d.installed || !d.supported || d.busy; go.disabled = false; hold.hidden = !d.running || d.phase === 'starting'; hold.disabled = false;
       var externalUp = !d.installed && !d.running && !d.can_resume && d.server_up && what === 'main';
       go.className = externalUp ? 'btn' : 'btn primary';
-      go.textContent = d.can_resume ? 'Continue' : externalUp ? ('Download managed copy (' + gb(d.total_bytes) + ')') : (opts.label || 'Set up the AI');
+      go.textContent = d.can_resume ? 'Continue' : externalUp ? ('Download anyway (' + gb(d.total_bytes) + ')') : (opts.label || 'Set up the AI');
       if (d.installed) { text.textContent = opts.doneText || 'The AI is set up. It loads by itself when you chat or when mail waits.'; small.textContent = ''; }
       else if (externalUp) {
-        text.textContent = 'An AI model is already running on this PC, so you can skip this step and use it right away.';
-        small.textContent = 'Want this app to manage its own copy instead? You can download ' + gb(d.total_bytes) + ' below.';
+        text.textContent = 'An AI is already running on this PC, so there is nothing to do here. Press Next.';
+        small.textContent = 'Only if you want this app to have its own copy:';
       }
       else if (!d.supported) { text.textContent = 'The one-button setup works on Windows and on Macs with an Apple chip.'; small.textContent = ''; }
       else if (d.running) {

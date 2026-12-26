@@ -147,3 +147,30 @@ def test_a_restored_calendar_asks_for_its_link_and_takes_it_back(conn, settings)
     assert "link again" in book.sources(conn)[0]["last_error"]
     assert calendar_sync.connect(conn, settings, GOOGLE, now=NOW, get=lambda u: ics(GYM))["source_id"] == sid
     assert len(book.sources(conn)) == 1 and book.sources(conn)[0]["last_error"] is None
+
+
+def test_am_i_free_is_answered_yes_or_no_first(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from secretary.chat import calendar_chat
+    from secretary.pipeline import calendar_book as book
+    from secretary.store.db import connect
+
+    conn = connect(tmp_path / "s.db")
+    now = datetime(2026, 12, 28, 9, 0, tzinfo=ZoneInfo("Asia/Hong_Kong"))
+    at = now.replace(day=30, hour=13)
+    book.apply_change(conn, "add", fields=book.check_fields(title="Dentist", start=at, end=at.replace(minute=50)), now=now)
+
+    class LLM:
+        def complete_json(self, *, schema, **_kw):
+            return schema(action="find_free_time", from_date=day, to_date=day, start_time="12:00", end_time="18:00")
+
+    day = "2026-12-29"
+    ask = lambda text, zh=False: calendar_chat.answer(conn, LLM(), text, zh=zh, now=now, model_ready=True).summary_text  # noqa: E731
+    assert ask("am i free then") == "Yes, you are free on Tue 29 Dec, 12:00 to 18:00."
+    assert ask("嗰日得唔得閒", True).startswith("得閒")
+    day = "2026-12-30"
+    busy = ask("am i free then")
+    assert busy.startswith("Not completely") and "13:00 to 13:50 Dentist" in busy and "Still free" in busy
+    conn.close()

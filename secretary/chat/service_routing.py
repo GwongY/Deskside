@@ -38,7 +38,7 @@ from secretary.chat.routing import (
     _T3_DEFAULT_ALTERNATIVES, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _TODAY_BROAD_RE, _TODAY_ONLY_RE, _VCODE_REFUSAL, _ZH_RE,
     _heuristic_route, _is_nameless_why_search, _names_site, _off_topic_route, _score, _send_hint,
 )
-from secretary.chat.smalltalk import chat_reply, greeting_reply
+from secretary.chat.smalltalk import PLAIN_REPLY, chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
 from secretary import user_kind
@@ -584,7 +584,7 @@ class RoutingMixin:
         default_help = GeneralHelpIntent.model_fields["clarification_prompt"].default
         if (
             isinstance(envelope.parsed, GeneralHelpIntent)
-            and envelope.parsed.topic == "general"
+            and envelope.parsed.topic in ("general", "small_talk")
             and envelope.parsed.clarification_prompt == default_help
             and not detect_send_request(user_text)
         ):
@@ -593,6 +593,8 @@ class RoutingMixin:
             student = await asyncio.to_thread(self._is_student)
             reply = await asyncio.to_thread(
                 chat_reply, self.llm, user_text, lang, self._route_context, student) or greeting_reply(user_text, lang)
+            if not reply and envelope.parsed.topic == "small_talk":
+                reply = PLAIN_REPLY[lang]
             if reply:
                 envelope = IntentEnvelope(
                     parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),

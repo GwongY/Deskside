@@ -87,7 +87,7 @@ _VCODE_REFUSAL = {
 }
 
 _IntentName = Literal[
-    "read_deadlines", "calendar", "app_setting", "app_help", "search_memory", "list_opportunities", "plan_study", "finance_summary",
+    "read_deadlines", "calendar", "app_setting", "app_help", "small_talk", "search_memory", "list_opportunities", "plan_study", "finance_summary",
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
@@ -168,6 +168,9 @@ class FlatIntentCall(BaseModel):
             parsed = SettingWordsIntent(text=raw_text[:600])
         elif self.intent == "app_help":
             parsed = AppHelpIntent(text=raw_text[:600])
+        elif self.intent == "small_talk":
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=self.reply_language, topic="small_talk"),
+                                  reply_language=self.reply_language, confidence=1.0)
         elif self.intent == "search_memory":
             parsed = SearchMemoryIntent(query=(self.query or raw_text)[:200])
         elif self.intent == "list_opportunities":

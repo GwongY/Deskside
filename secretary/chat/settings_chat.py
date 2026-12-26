@@ -11,20 +11,60 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from secretary import settings_edit
 from secretary.chat.agui_stream import IntentExecutionResult
+from secretary.llm.client import every_field
 
 # files, addresses and model details are set on the Settings page: nobody says them in a sentence
 _BY_WORDS = {"bool", "int", "float", "clock", "days", "choice"}
 _TECHNICAL = {"llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort", "llm_planner_thinking", "computer_use_mode",
               "discord_minimal"}
-_FORM = {"bool": "on or off", "int": "a number", "float": "a number", "clock": "a time like 07:30",
+_FORM = {"bool": "on or off", "int": "a number", "float": "a number", "clock": "HH:MM, 24 hours",
          "days": "days like mon-fri, mon,thu, daily, weekends or none"}
 
 
+# what the owner reads instead of the setting's name: (English, Cantonese)
+WORDS: dict[str, tuple[str, str]] = {
+    "digest_time": ("the daily summary time", "每日摘要時間"),
+    "digest_days": ("the days you get the daily summary", "收每日摘要嘅日子"),
+    "window_days": ("how far ahead I look for due dates", "提早幾多日睇死線"),
+    "opps_days": ("the days you get opportunities", "收機會消息嘅日子"),
+    "collect_interval_min": ("how often I check for new mail", "幾耐查一次新電郵"),
+    "gmail_max_messages": ("how many emails I read each time", "每次讀幾多封電郵"),
+    "discord_detail": ("how much I say on Discord", "Discord 訊息有幾詳細"),
+    "notes_in_discord": ("answers from your notes on Discord", "喺 Discord 用你啲筆記答你"),
+    "weekly_grades": ("grades in the weekly Discord message", "每星期 Discord 訊息入面嘅成績"),
+    "egress_enforce": ("blocking unexpected connections", "封鎖唔明連線"),
+    "offline_mode": ("offline mode", "離線模式"),
+    "email_send_max_per_day": ("the most emails you can send from here in a day", "每日最多寄幾多封電郵"),
+    "study_window_start": ("the earliest study time", "最早溫書時間"),
+    "study_window_end": ("the latest study time", "最夜溫書時間"),
+    "study_days": ("your study days", "溫書日子"),
+    "study_max_hours": ("the most study in a day", "每日最多溫書時間"),
+    "study_block_minutes": ("the length of one study block", "每節溫書時間"),
+    "study_gap_minutes": ("the break between study blocks", "每節之間休息時間"),
+    "study_prefer": ("your favourite study time", "鍾意溫書嘅時段"),
+    "study_finish_buffer": ("how long before a deadline to finish", "死線前幾耐要做完"),
+    "study_skip_holidays": ("no study on public holidays", "公眾假期唔溫書"),
+    "proactive_enabled": ("messages I send by myself", "我自己主動發嘅訊息"),
+    "proactive_start": ("the message when it is time to start something", "提你開始做嘢嘅訊息"),
+    "proactive_gap": ("the message about free time today", "講你今日有空檔嘅訊息"),
+    "proactive_missed": ("the message about missed study", "漏咗溫書嘅訊息"),
+    "proactive_updates": ("the message about new grades or documents", "新成績或者文件嘅訊息"),
+    "proactive_clash": ("the warning when two events clash", "撞期提示"),
+    "proactive_event": ("the reminder before an event", "活動之前嘅提醒"),
+    "proactive_daily_limit": ("the most messages I send by myself in a day", "我每日最多主動發幾多個訊息"),
+    "proactive_quiet_start": ("when quiet hours begin", "夜晚幾點開始唔嘈你"),
+    "proactive_quiet_end": ("when quiet hours end", "朝早幾點先再搵你"),
+}
+_QUIET = ("proactive_quiet_start", "proactive_quiet_end")
+
+
 class SettingAsk(BaseModel):
+    model_config = ConfigDict(json_schema_extra=every_field)
+
     setting_number: int | None = None
     new_value: str | None = None
 
@@ -44,7 +84,7 @@ _SYSTEM = (
     "setting_number: the number from the list, or null when no setting in the list does what they ask.\n"
     "new_value: written the way the list says. For 'earlier', 'later', 'more' or 'fewer' without a number, change the current "
     "value a little (30 minutes, or 1). When they are annoyed by messages that come by themselves and do not say when, turn "
-    "proactive messages off; when they say night or sleep, change the quiet hours.\n"
+    "messages I send by myself off; when they say night or sleep, change when quiet hours begin or end.\n"
 )
 
 
@@ -54,7 +94,7 @@ def understand(conn: sqlite3.Connection, llm: Any, settings: Any, text: str) -> 
     for n, s in enumerate(specs, 1):
         now = s.show(settings_edit.current_value(conn, settings, s))
         form = "one of " + ", ".join(s.choices) if s.kind == "choice" else _FORM[s.kind]
-        lines.append(f"{n}. {s.label} ({form}; now {now})")
+        lines.append(f"{n}. {WORDS.get(s.key, (s.label,))[0]} ({form}; now {now})")
     ask = llm.complete_json(system=_SYSTEM, user="Settings:\n" + "\n".join(lines) + f"\n\nThe owner's message: {text[:400]}",
                             schema=SettingAsk, step="setting", private=True, max_tokens=80)
     if not ask.setting_number or not 0 < ask.setting_number <= len(specs) or not (ask.new_value or "").strip():
@@ -67,8 +107,26 @@ def _reply(text: str, offer: dict[str, Any] | None = None) -> IntentExecutionRes
                                  card_payload={"action": "setting", "message": text}, offer=offer)
 
 
+def _value(spec: settings_edit.Spec, value: Any, zh: bool) -> str:
+    shown = spec.show(value)
+    return {"on": "開", "off": "關"}.get(shown, shown) if zh else shown
+
+
+def _already(conn: sqlite3.Connection, settings: Any, spec: settings_edit.Spec, zh: bool) -> str:
+    if spec.key in _QUIET:
+        a, b = (settings_edit.current_value(conn, settings, settings_edit._BY_KEY[k]) for k in _QUIET)
+        return (f"而家夜晚 {a} 至朝早 {b} 我已經唔會主動搵你。想再早啲，就講個時間。" if zh else
+                f"I already send nothing by myself from {a} to {b}. Tell me a time if you want it earlier.")
+    en, cn = WORDS.get(spec.key, (spec.label, spec.label))
+    now = _value(spec, settings_edit.current_value(conn, settings, spec), zh)
+    return f"{cn}本身已經係 {now}。" if zh else f"No change needed: {en} is already {now}."
+
+
 def change(conn: sqlite3.Connection, settings: Any, name: str, value: str, *, zh: bool, now: datetime) -> IntentExecutionResult:
+    found = settings_edit.find_spec(name)
     try:
+        if found is not None and found.parse(value) == settings_edit.current_value(conn, settings, found):
+            return _reply(_already(conn, settings, found, zh))
         planned = settings_edit.plan_change(conn, settings, name, value)
         if not is_everyday(planned):
             return _reply("呢個設定同安全或者私隱有關，睇啱先撳 Approve。" if zh
@@ -80,12 +138,13 @@ def change(conn: sqlite3.Connection, settings: Any, name: str, value: str, *, zh
     except settings_edit.SettingEditError as exc:
         return _reply(str(exc))
     spec = settings_edit._BY_KEY[planned.key]
-    old, new = spec.show(planned.old), spec.show(planned.new)
+    old, new = _value(spec, planned.old, zh), _value(spec, planned.new, zh)
+    en, cn = WORDS.get(spec.key, (spec.label, spec.label))
     if zh:
         later = "下次開 app 先會生效。" if spec.restart else ""
-        return _reply(f"改好咗：{spec.label} 由 {old} 改做 {new}。{later}講「undo that」可以改返。")
+        return _reply(f"改好咗：{cn}由 {old} 改做 {new}。{later}想改返就講「undo that」。")
     later = " It starts the next time you open the app." if spec.restart else ""
-    return _reply(f"Done: {spec.label} is now {new} (it was {old}).{later} Say \"undo that\" to change it back.")
+    return _reply(f"Done: {en} is now {new} (it was {old}).{later} Say \"undo that\" to change it back.")
 
 
 def answer(conn: sqlite3.Connection, llm: Any, settings: Any, text: str, *, now: datetime, model_ready: bool) -> IntentExecutionResult:
