@@ -640,7 +640,7 @@ select.field option { background: var(--bg); color: var(--text); }
 #v-friends .glass, #v-friends .card { background: transparent; box-shadow: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
-.f-avatar-picker { position: absolute; top: 38px; left: 0; z-index: 50; max-width: 240px; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 10px; background: var(--glass-strong); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4), inset 0 0 0 1px var(--line); }
+.f-avatar-picker { position: fixed; z-index: 999; width: 236px; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-radius: 12px; background: #0f172a; border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6); }
 .f-avatar-opt { width: 28px; height: 28px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; border: 1px solid var(--line); background: var(--field); cursor: pointer; padding: 0; color: var(--text); }
 .f-avatar-opt:hover { border-color: var(--action); }
 .fmsg-row { display: flex; align-items: flex-start; gap: 10px; max-width: 88%; }

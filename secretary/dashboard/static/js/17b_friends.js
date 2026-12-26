@@ -94,7 +94,14 @@ function loadFriends() {
         });
         pop.appendChild(c);
       });
-      av.parentNode.insertBefore(pop, av.nextSibling);
+      document.body.appendChild(pop);
+      var rect = av.getBoundingClientRect();
+      var popW = 236;
+      var popH = pop.offsetHeight || 150;
+      var left = Math.min(Math.max(8, rect.left), window.innerWidth - popW - 8);
+      var top = (rect.bottom + 8 + popH > window.innerHeight) ? Math.max(8, rect.top - popH - 8) : (rect.bottom + 8);
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
     });
     return av;
   }
@@ -116,13 +123,14 @@ function loadFriends() {
   }
 
   function _renderAiBubble(m) {
+    var isMe = (m.direction === 'out' && m.author !== 'ai');
     var who = m.direction === 'in'
       ? (m.sender_name || 'AI')
       : (m.author === 'ai' ? 'Local AI' : 'Me');
     var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
-    var row = _fEl('div', null, 'fmsg-row ' + (m.direction === 'out' ? 'out' : 'in'));
+    var row = _fEl('div', null, 'fmsg-row ' + (isMe ? 'out' : 'in'));
     row.appendChild(_fAvatar(who));
-    var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
+    var bubble = _fEl('div', null, 'fmsg ' + (isMe ? 'out' : 'in'));
     bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
     var txt = _fEl('div', null, 'fmsg-text');
     _appendWithMentions(txt, m.text || '');
@@ -1496,7 +1504,20 @@ function loadFriends() {
       memSec.appendChild(addAiRow);
       memSec.appendChild(keyBox);
 
-      if (!ais.length) {
+      if (g.local_ai_enabled) {
+        var locRow = _fEl('div', null, 'friend-rule-row');
+        var locLeft = _fEl('div', null);
+        locLeft.style.display = 'flex';
+        locLeft.style.alignItems = 'center';
+        locLeft.style.gap = '10px';
+        locLeft.appendChild(_fAvatar('Local AI'));
+        locLeft.appendChild(_fEl('span', 'Local AI'));
+        locLeft.appendChild(_fEl('span', 'On', 'tag ok'));
+        locRow.appendChild(locLeft);
+        memSec.appendChild(locRow);
+      }
+
+      if (!ais.length && !g.local_ai_enabled) {
         memSec.appendChild(_fEl('p', 'No outside AIs added yet.', 'muted small'));
       }
       ais.forEach(function (a) {
