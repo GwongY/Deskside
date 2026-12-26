@@ -620,6 +620,7 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; flex: 0 0 auto; height: 42px; }
 .f-pane-right .friends-send-row, .f-pane-right .friends-invite-row { flex-direction: column; align-items: stretch; gap: 8px; }
 .f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.3; height: auto; font-size: 16px; padding: 4px 10px; margin: 0; border-radius: var(--r); }
+.f-pane-left button .tag { white-space: nowrap; flex: none; }
 .f-pane-right .tag { white-space: nowrap; flex-shrink: 0; }
 .f-pane-right .friend-rule-row { position: relative; }
 .f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
