@@ -14,7 +14,7 @@ from typing import Any
 from secretary.bot.messages import visible
 from secretary.config import Settings
 from secretary.dashboard.setup_status import connected
-from secretary.pipeline import briefing, deadlines, mail_warn, proactive, uncertainty
+from secretary.pipeline import briefing, calendar_book, deadlines, mail_warn, proactive, uncertainty
 from secretary.prefs import load_interests
 from secretary.store import repo
 
@@ -149,6 +149,12 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "moved_from": _local(r["previous_due_at"], settings).isoformat() if r["previous_due_at"] else None,
         **source_brief(conn, int(r["id"]), settings),
     } for r in rows]
+    local = now.astimezone(settings.tz)
+    listed = {(w["title"].casefold(), w["start"]) for w in week}
+    week += [{"title": o.title, "kind": "event", "start": o.start.isoformat(), "all_day": o.all_day, "moved_from": None}
+             for o in calendar_book.expand(conn, start=local, end=local + timedelta(days=WEEK_DAYS))
+             if not o.suspicious and (o.title.casefold(), o.start.isoformat()) not in listed]
+    week.sort(key=lambda w: datetime.fromisoformat(w["start"]))
     return {
         "now": now.astimezone(settings.tz).isoformat(timespec="seconds"),
         "data_label": settings.data_label,

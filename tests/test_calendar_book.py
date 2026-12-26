@@ -364,3 +364,12 @@ def test_an_all_day_event_keeps_its_last_day_and_can_be_moved_by_chat(conn):
     assert approve(conn, say(conn, "move the trip one day later", action="move", event_number=1, from_date="2026-12-30"))["ok"]
     o = book.expand(conn, start=NOW, end=NOW + timedelta(days=9))[0]
     assert (o.start.day, o.end.day, o.all_day) == (30, 2, True)
+
+
+def test_home_lists_the_calendar_with_everything_else_this_week(conn, settings):
+    from secretary.dashboard.home import build_home
+
+    add(conn, "Lunch", 29, 13)
+    add(conn, "Trip", 30, 0, all_day=True)
+    week = build_home(conn, settings, now=NOW, quarantine_count=0)["week"]
+    assert [(w["title"], w["kind"], w["all_day"]) for w in week] == [("Lunch", "event", False), ("Trip", "event", True)]

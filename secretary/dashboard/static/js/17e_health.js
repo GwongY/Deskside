@@ -188,10 +188,6 @@ function loadHealthCard(host) {
 
     if (!d.has_data) {
       body.appendChild(el('div', 'muted small', 'Type a day yourself, or tell the chat, for example "I slept 7 hours last night".'));
-      body.appendChild(el('div', 'muted small', 'You can also export your data from the iPhone Health app (Apple Watch feeds the same export):'));
-      var ol = el('ol', 'small');
-      (d.export_steps || []).forEach(function (step) { ol.appendChild(el('li', null, step)); });
-      body.appendChild(ol);
     } else {
       body.appendChild(el('div', 'muted small', 'Last 14 days, up to ' + d.export_date + '. ' + (d.disclaimer || '')));
       if (d.in_bed_only_days > 0) {
@@ -208,16 +204,21 @@ function loadHealthCard(host) {
       table([
         ['Measure', 'label'],
         ['Latest', 'latest'],
-        ['14-day avg', 'avg'],
-        ['Your usual (28 d before)', 'usual']
+        ['14-day average', 'avg'],
+        ['Your usual', 'usual']
       ], mRows, body);
       healthTypedList(body, d.typed_days || [], formBox, done);
     }
 
+    var phone = moreBlock(body, 'Bring in from an iPhone', 'Hide');
+    phone.appendChild(el('p', 'muted small', 'This also brings in what an Apple Watch recorded.'));
+    var ol = el('ol', 'small');
+    (d.export_steps || []).forEach(function (step) { ol.appendChild(el('li', null, step)); });
+    phone.appendChild(ol);
     var acts = el('div', 'pd-btns'); acts.style.marginTop = '10px';
     var pick = document.createElement('input');
     pick.type = 'file'; pick.accept = '.zip,.xml,application/zip,text/xml,application/xml'; pick.style.display = 'none';
-    var upBtn = btn('Upload export.zip / export.xml', 'primary');
+    var upBtn = btn('Choose the file', 'primary');
     upBtn.onclick = function () { pick.value = ''; pick.click(); };
     pick.onchange = function () {
       var f = pick.files && pick.files[0]; if (!f) return;
@@ -234,7 +235,7 @@ function loadHealthCard(host) {
         });
       }).catch(function () { statusLine.textContent = 'Could not upload that file.'; });
     };
-    acts.appendChild(upBtn); acts.appendChild(pick);
+    acts.appendChild(upBtn); acts.appendChild(pick); phone.appendChild(acts); acts = el('div', 'pd-btns');
 
     if (d.drop_dir_configured) {
       var scanBtn = btn('Scan Health folder');

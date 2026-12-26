@@ -136,29 +136,30 @@ function loadVaultLock(host) {
     var scopeLabel = d.scope === 'full' ? 'Full app' : 'Vault only (Home & Chat stay open)';
     var headTag = el('span', 'tag ' + (enabled ? 'ok' : 'quiet'), enabled ? (d.locked ? 'Locked' : 'Unlocked') : 'No PIN');
     var sh = s.querySelector('.sec-head'); var oldTag = sh.querySelector('.tag'); if (oldTag) oldTag.remove(); sh.appendChild(headTag);
-    kvl({
-      'PIN lock': enabled ? 'On' : 'Off (only this computer account can open your data)',
-      'Lock scope': enabled ? scopeLabel : 'Not set',
+    var facts = {
+      'What it locks': enabled ? scopeLabel : 'Not set',
       'Messages and dates': d.campus_db_encrypted ? 'Encrypted' : 'Not encrypted (opens without PIN)',
       'Finance vault': d.finance_db_encrypted ? 'Encrypted' : 'Not created yet',
       'Auto-lock': enabled ? (d.auto_lock_minutes > 0 ? d.auto_lock_minutes + ' min idle' : 'Manual only (0)') : 'Off',
-      'Drop-folder shredding': d.shred_drop === false ? 'Off' : 'On (bank files are erased after reading)',
-      'Folder permissions': d.acl_hardened ? 'Restricted to your user account' : 'Standard user folder'
-    }, body);
+      'Bank files after reading': d.shred_drop === false ? 'Kept' : 'Erased',
+      'Who can open the data folder': d.acl_hardened ? 'Only your user account' : 'The usual Windows rules'
+    };
+    body.appendChild(el('p', 'muted', enabled ? 'Your bank, health and personal details open only with your PIN.' : 'Anyone using this computer account can open your bank, health and personal details. A PIN stops that.'));
     var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
     if (!enabled) {
-      body.appendChild(el('p', 'muted small', 'Lock only the sensitive Vault (finance, HKID, saved secrets) with a 4–6 digit PIN. Home, Schedule, Ask, and deadlines stay open without a PIN. If you forget the PIN, encrypted Vault data cannot be recovered.'));
+      var box = moreBlock(body, 'Set a PIN', 'Not now');
+      box.appendChild(el('p', 'muted small', 'Home, Schedule and chat stay open without it. Write the PIN down: if you forget it, nobody can get the locked data back.'));
       var f = el('form'); f.autocomplete = 'off'; f.style.display = 'grid'; f.style.gap = '8px'; f.style.marginTop = '10px';
-      var p1 = el('input', 'field'); p1.type = 'password'; p1.inputMode = 'numeric'; p1.placeholder = '4–6 digit PIN (or longer passphrase)'; p1.setAttribute('aria-label', 'New PIN'); p1.autocomplete = 'new-password';
-      var p2 = el('input', 'field'); p2.type = 'password'; p2.inputMode = 'numeric'; p2.placeholder = 'Confirm PIN'; p2.setAttribute('aria-label', 'Confirm PIN'); p2.autocomplete = 'new-password';
+      var p1 = el('input', 'field'); p1.type = 'password'; p1.inputMode = 'numeric'; p1.placeholder = 'PIN, 4 digits or more'; p1.setAttribute('aria-label', 'New PIN'); p1.autocomplete = 'new-password';
+      var p2 = el('input', 'field'); p2.type = 'password'; p2.inputMode = 'numeric'; p2.placeholder = 'The same PIN again'; p2.setAttribute('aria-label', 'Confirm PIN'); p2.autocomplete = 'new-password';
       var mins = el('input', 'field'); mins.type = 'number'; mins.min = '0'; mins.max = '1440'; mins.value = String(d.auto_lock_minutes !== undefined ? d.auto_lock_minutes : 0); mins.setAttribute('aria-label', 'Auto-lock minutes (0 for manual)');
-      var row = el('div', 'pd-btns'), go = btn('Lock Vault with PIN', 'primary'); go.type = 'submit';
-      row.appendChild(go); f.appendChild(p1); f.appendChild(p2); f.appendChild(el('div', 'muted small', 'Idle auto-lock minutes (0 = manual lock only):')); f.appendChild(mins); f.appendChild(row); body.appendChild(f); body.appendChild(msg);
+      var row = el('div', 'pd-btns'), go = btn('Lock with this PIN', 'primary'); go.type = 'submit';
+      row.appendChild(go); f.appendChild(p1); f.appendChild(p2); f.appendChild(el('div', 'muted small', 'Lock by itself after this many minutes (0 = never):')); f.appendChild(mins); f.appendChild(row); box.appendChild(f); body.appendChild(msg);
       f.onsubmit = function (ev) {
         ev.preventDefault();
-        if (p1.value.length < 4) { msg.textContent = 'PIN or passphrase must be at least 4 characters.'; return; }
+        if (p1.value.length < 4) { msg.textContent = 'Use at least 4 digits.'; return; }
         if (p1.value !== p2.value) { msg.textContent = 'PINs do not match.'; return; }
-        go.disabled = true; msg.textContent = 'Encrypting Vault...';
+        go.disabled = true; msg.textContent = 'Locking…';
         sendJSON('POST', '/api/vault/lock/setup', {passphrase: p1.value, auto_lock_minutes: parseInt(mins.value || '0', 10), scope: 'vault'}).then(function (r) {
           p1.value = ''; p2.value = ''; go.disabled = false;
           if (!r.httpOk) { msg.textContent = r.message || 'Could not enable PIN lock.'; return; }
@@ -176,28 +177,28 @@ function loadVaultLock(host) {
       var chg = moreBlock(body, 'Change PIN', 'Hide PIN form');
       var cf = el('form'); cf.autocomplete = 'off'; cf.style.display = 'grid'; cf.style.gap = '8px';
       var oldp = el('input', 'field'); oldp.type = 'password'; oldp.inputMode = 'numeric'; oldp.placeholder = 'Current PIN'; oldp.setAttribute('aria-label', 'Current PIN');
-      var newp = el('input', 'field'); newp.type = 'password'; newp.inputMode = 'numeric'; newp.placeholder = 'New 4–6 digit PIN (or passphrase)'; newp.setAttribute('aria-label', 'New PIN');
+      var newp = el('input', 'field'); newp.type = 'password'; newp.inputMode = 'numeric'; newp.placeholder = 'New PIN, 4 digits or more'; newp.setAttribute('aria-label', 'New PIN');
       var cm = el('input', 'field'); cm.type = 'number'; cm.min = '0'; cm.max = '1440'; cm.value = String(d.auto_lock_minutes !== undefined ? d.auto_lock_minutes : 0); cm.setAttribute('aria-label', 'Auto-lock minutes');
       var cgo = btn('Update PIN', 'primary'); cgo.type = 'submit';
-      cf.appendChild(oldp); cf.appendChild(newp); cf.appendChild(el('div', 'muted small', 'Idle auto-lock minutes (0 = manual lock only):')); cf.appendChild(cm); cf.appendChild(cgo); chg.appendChild(cf);
+      cf.appendChild(oldp); cf.appendChild(newp); cf.appendChild(el('div', 'muted small', 'Lock by itself after this many minutes (0 = never):')); cf.appendChild(cm); cf.appendChild(cgo); chg.appendChild(cf);
       cf.onsubmit = function (ev) {
         ev.preventDefault();
         if (newp.value.length < 4) { msg.textContent = 'New PIN must be at least 4 characters.'; return; }
-        cgo.disabled = true; msg.textContent = 'Re-keying Vault...';
+        cgo.disabled = true; msg.textContent = 'Changing the PIN…';
         sendJSON('POST', '/api/vault/lock/change', {old_passphrase: oldp.value, new_passphrase: newp.value, auto_lock_minutes: parseInt(cm.value || '0', 10)}).then(function (r) {
           oldp.value = ''; newp.value = ''; cgo.disabled = false;
           if (!r.httpOk) { msg.textContent = r.message || 'Could not update PIN.'; return; }
           msg.textContent = 'PIN updated.'; draw(r);
         });
       };
-      var dis = moreBlock(body, 'Disable PIN lock', 'Hide disable form');
-      dis.appendChild(el('p', 'muted small', 'This reverts your Vault to device-bound storage (other programs on your computer account could read it).'));
+      var dis = moreBlock(body, 'Turn off the PIN', 'Keep the PIN');
+      dis.appendChild(el('p', 'muted small', 'Without a PIN, anyone using this computer account can open your bank, health and personal details.'));
       var df = el('form'); df.autocomplete = 'off'; df.style.display = 'grid'; df.style.gap = '8px';
-      var dp = el('input', 'field'); dp.type = 'password'; dp.inputMode = 'numeric'; dp.placeholder = 'Current PIN to disable'; dp.setAttribute('aria-label', 'Current PIN to disable');
-      var dgo = btn('Disable PIN lock'); dgo.type = 'submit';
+      var dp = el('input', 'field'); dp.type = 'password'; dp.inputMode = 'numeric'; dp.placeholder = 'Current PIN'; dp.setAttribute('aria-label', 'Current PIN to disable');
+      var dgo = btn('Turn off the PIN'); dgo.type = 'submit';
       df.appendChild(dp); df.appendChild(dgo); dis.appendChild(df);
       df.onsubmit = function (ev) {
-        ev.preventDefault(); dgo.disabled = true; msg.textContent = 'Disabling PIN lock...';
+        ev.preventDefault(); dgo.disabled = true; msg.textContent = 'Turning it off…';
         sendJSON('POST', '/api/vault/lock/disable', {passphrase: dp.value}).then(function (r) {
           dp.value = ''; dgo.disabled = false;
           if (!r.httpOk) { msg.textContent = r.message || 'Could not disable PIN lock.'; return; }
@@ -206,6 +207,7 @@ function loadVaultLock(host) {
       };
       body.appendChild(msg);
     }
+    kvl(facts, moreBlock(body, 'How it is protected', 'Hide'));
   }
   getJSON('/api/vault/lock').then(function (d) {
     lockScope = d.scope || 'vault';
@@ -217,10 +219,9 @@ function loadVaultLock(host) {
 
 function loadVault() {
   var host = $('p-vault'); clear(host);
-  loadVaultLock(host);
-  var fin = sec(host, 'Finance', 'Read only, totals only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
+  if (typeof loadHealthCard === 'function') loadHealthCard(host);
+  var fin = sec(host, 'Money', 'Read only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
   getJSON('/api/finance').then(function (d) {
-    if (d.label) finBody.appendChild(el('div', 'muted small', d.label));
     if (!d.configured) { empty(finBody, 'The finance vault is not set up on this PC.' + (d.reason ? ' ' + d.reason : '')); return; }
     // plain words up front; the raw summary and vault fields go under "Show technical details"
     var sm = d.summary || {}, bills = sm.bills_due_7d || {}, an = sm.anomalies || {}, plain = {};
@@ -235,11 +236,10 @@ function loadVault() {
   }).catch(function (e) { loadError(finBody, e); });
   var finTech = el('div');
 
-  if (typeof loadHealthCard === 'function') loadHealthCard(host);
-
   loadMailWarnings(host);
 
   var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
+  loadVaultLock(host);
   var tech = moreBlock(host, 'Show technical details', 'Hide technical details', 'Messages held as suspicious, and developer info.');
   host = tech; host.appendChild(finTech);
   var qs = sec(host, 'Held back', null), qBody = el('div'); qs.appendChild(qBody);

@@ -14,7 +14,7 @@ function setDataLabel(label) {
   if (!label) return;
   label = String(label).toLowerCase();
   S.dataLabel = label; S.simulated = label === 'simulated';
-  var t = $('data-tag'); t.hidden = false; t.textContent = S.simulated ? 'Simulated data' : 'Real data';
+  var t = $('data-tag'); t.hidden = !S.simulated; t.textContent = 'Simulated data';
   $$('[data-attack]').forEach(function (b) { b.hidden = !S.simulated; });
 }
 /* ---------------------------------------------------------------- where a date came from (U1) */
@@ -242,7 +242,7 @@ function renderHome(h) {
     row.appendChild(day);
     row.appendChild(el('div', 'title', w.title));
     row.appendChild(el('div', 'meta', cap(w.kind)));
-    row.appendChild(el('div', 'time', fmtTime(w.start)));
+    row.appendChild(el('div', 'time', w.all_day ? 'All day' : fmtTime(w.start)));
     if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
     if (w.kind === 'deadline') sourceBlock(w).forEach(function (n) { row.appendChild(n); });
     rows.appendChild(row);
