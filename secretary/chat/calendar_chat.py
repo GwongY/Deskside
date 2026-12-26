@@ -10,6 +10,7 @@ import re
 import sqlite3
 from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
@@ -285,7 +286,7 @@ def _offer(conn: sqlite3.Connection, action: str, event_id: int | None, *, start
             "diff_summary": "\n".join(lines), "question": "Change your calendar?", "approve_label": "Approve", "cancel_label": "Cancel"}
 
 
-def execute(conn: sqlite3.Connection, target: str, args: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+def execute(conn: sqlite3.Connection, target: str, args: dict[str, Any], *, now: datetime, tz: ZoneInfo | None = None) -> dict[str, Any]:
     """After the owner pressed Approve: `args` is the server's signed copy."""
     event_id = int(target) or None
     ev = book.get(conn, event_id) if event_id else None
@@ -293,7 +294,7 @@ def execute(conn: sqlite3.Connection, target: str, args: dict[str, Any], *, now:
         return {"ok": False, "message": "That event changed since the card was shown, so I did nothing. Please ask again."}
     only_on = date.fromisoformat(args["only_on"]) if args.get("only_on") else None
     try:
-        book.apply_change(conn, str(args["action"]), event_id=event_id, fields=dict(args.get("fields") or {}), only_on=only_on, now=now)
+        book.apply_change(conn, str(args["action"]), event_id=event_id, fields=dict(args.get("fields") or {}), only_on=only_on, now=now, tz=tz)
     except CalendarError as exc:
         return {"ok": False, "message": str(exc)}
     title = (args.get("fields") or {}).get("title") or (ev["title"] if ev else "the event")

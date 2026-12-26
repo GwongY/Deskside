@@ -56,7 +56,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         conn = connect(db_path)
         try:
             eid = calendar_book.apply_change(conn, action, event_id=event_id, fields=fields_of(payload) if payload else None,
-                                             only_on=only_on, now=_now())
+                                             only_on=only_on, now=_now(), tz=settings.tz)
             return {"ok": True, "id": eid}
         except CalendarError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

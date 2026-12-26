@@ -6,6 +6,12 @@ function calField(form, label, input) {
   var l = el('label', 'cal-field'); l.appendChild(el('span', 'muted', label)); l.appendChild(input); form.appendChild(l); return input;
 }
 function calInput(type, value) { var i = el('input', 'field'); i.type = type; i.value = value || ''; return i; }
+/* The last day of an event that lasts several days, after its first day moved. */
+function calLast(ev, day) {
+  if (!ev || !ev.last_day) return null;
+  var gap = Date.parse(ev.last_day) - Date.parse(ev.day);
+  return new Date(Date.parse(day) + gap).toISOString().slice(0, 10);
+}
 function calSay(box, text) { box.textContent = text || ''; }
 
 /* Add or change one event. `ev` is null for a new one; `on` is the day that was pressed. */
@@ -57,7 +63,7 @@ function calForm(ev, on, done) {
     if (!day.value) { calSay(msg, 'Choose a day.'); day.focus(); return; }
     var body = {title: title.value, day: day.value, start: start.value || null, end: start.value ? (end.value || null) : null, place: place.value,
                 notes: ev ? ev.notes : '', repeat: onlyOn() ? '' : repeat.value, only_on: onlyOn(),
-                last_day: ev && ev.last_day && day.value === ev.day ? ev.last_day : null};
+                last_day: calLast(ev, day.value)};
     finish(sendJSON(ev ? 'PUT' : 'POST', '/api/calendar/events' + (ev ? '/' + ev.id : ''), body));
   };
   setTimeout(function () { title.focus(); }, 0);

@@ -33,8 +33,23 @@ _WINDOWS_ZONES = {
     "tokyo standard time": "Asia/Tokyo", "korea standard time": "Asia/Seoul", "gmt standard time": "Europe/London",
     "w. europe standard time": "Europe/Berlin", "romance standard time": "Europe/Paris", "eastern standard time": "America/New_York",
     "central standard time": "America/Chicago", "pacific standard time": "America/Los_Angeles",
-    "aus eastern standard time": "Australia/Sydney", "india standard time": "Asia/Kolkata", "utc": "UTC",
+    "mountain standard time": "America/Denver", "atlantic standard time": "America/Halifax", "e. south america standard time": "America/Sao_Paulo",
+    "aus eastern standard time": "Australia/Sydney", "w. australia standard time": "Australia/Perth", "new zealand standard time": "Pacific/Auckland",
+    "india standard time": "Asia/Kolkata", "se asia standard time": "Asia/Bangkok", "west asia standard time": "Asia/Karachi",
+    "arabian standard time": "Asia/Dubai", "arab standard time": "Asia/Riyadh", "nepal standard time": "Asia/Kathmandu",
+    "myanmar standard time": "Asia/Yangon", "sri lanka standard time": "Asia/Colombo", "bangladesh standard time": "Asia/Dhaka",
+    "israel standard time": "Asia/Jerusalem", "turkey standard time": "Europe/Istanbul", "russian standard time": "Europe/Moscow",
+    "central europe standard time": "Europe/Budapest", "central european standard time": "Europe/Warsaw", "gtb standard time": "Europe/Bucharest",
+    "fle standard time": "Europe/Helsinki", "greenwich standard time": "Atlantic/Reykjavik", "south africa standard time": "Africa/Johannesburg",
+    "egypt standard time": "Africa/Cairo", "hawaiian standard time": "Pacific/Honolulu", "alaskan standard time": "America/Anchorage",
+    "utc": "UTC",
 }
+# Outlook also writes the long names, "(UTC-05:00) Eastern Time (US & Canada)": these change their clocks, the rest go by the offset.
+_LONG_ZONES = {"eastern time": "America/New_York", "central time": "America/Chicago", "mountain time": "America/Denver",
+               "pacific time": "America/Los_Angeles", "london": "Europe/London", "amsterdam": "Europe/Berlin", "brussels": "Europe/Paris",
+               "sydney": "Australia/Sydney", "auckland": "Pacific/Auckland"}
+_LINE_RE = re.compile(r'((?:[^":]|"[^"]*")*):(.*)$', re.S)
+_DAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
 
 class CalendarError(ValueError):
@@ -74,6 +89,15 @@ def _plain(value: str, limit: int) -> str:
 
 def _zone(name: str, default: ZoneInfo) -> ZoneInfo:
     name = name.strip().strip('"')
+    if offset := re.match(r"\((?:UTC|GMT)(?:([+-])(\d\d):(\d\d))?\)\s*(.*)", name):
+        sign, hours, minutes, places = offset.groups()
+        for words, zone in _LONG_ZONES.items():
+            if words in places.casefold():
+                return ZoneInfo(zone)
+        if sign and minutes == "30":
+            name = "Asia/Kolkata" if (sign, hours) == ("+", "05") else ""
+        else:
+            name = f"Etc/GMT{'-' if sign == '+' else '+'}{int(hours)}" if sign and int(hours) else "UTC"  # POSIX signs are the other way round
     try:
         return ZoneInfo(_WINDOWS_ZONES.get(name.casefold(), name)) if name else default
     except (ZoneInfoNotFoundError, ValueError, OSError):
@@ -83,7 +107,7 @@ def _zone(name: str, default: ZoneInfo) -> ZoneInfo:
 def _when(params: str, value: str, default: ZoneInfo) -> tuple[datetime, bool, ZoneInfo] | None:
     """(time, all day, zone) of one DTSTART-like value, or None when it cannot be read."""
     value = value.strip()
-    tzid = re.search(r"TZID=([^;:]+)", params, re.I)
+    tzid = re.search(r'TZID=("[^"]*"|[^;:]+)', params, re.I)
     zone = _zone(tzid.group(1), default) if tzid else default
     try:
         if re.fullmatch(r"\d{8}", value):
@@ -91,7 +115,7 @@ def _when(params: str, value: str, default: ZoneInfo) -> tuple[datetime, bool, Z
         if value.endswith("Z"):
             return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).astimezone(default), False, default
         return datetime.strptime(value, "%Y%m%dT%H%M%S").replace(tzinfo=zone), False, zone
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -123,7 +147,10 @@ def parse_ics(data: bytes, *, tz: ZoneInfo) -> tuple[str, list[dict[str, Any]]]:
         if up == "BEGIN:VEVENT":
             cur, depth = [], 0
         elif up == "END:VEVENT" and cur is not None:
-            ev = _event(cur, tz)
+            try:
+                ev = _event(cur, tz)
+            except (ValueError, OverflowError):  # one impossible date must not lose the rest of the calendar
+                ev = None
             if ev is not None:
                 events.append(ev)
                 if len(events) > MAX_EVENTS:
@@ -133,8 +160,8 @@ def parse_ics(data: bytes, *, tz: ZoneInfo) -> tuple[str, list[dict[str, Any]]]:
             depth += 1
         elif cur is not None and up.startswith("END:"):
             depth -= 1
-        elif ":" in line:
-            head, value = line.split(":", 1)
+        elif (m := _LINE_RE.match(line)) is not None:
+            head, value = m.groups()
             key, _, params = head.partition(";")
             if cur is not None and depth == 0:
                 cur.append((key.strip().upper(), params, value))
@@ -156,10 +183,17 @@ def _event(lines: list[tuple[str, str, str]], tz: ZoneInfo) -> dict[str, Any] | 
     if start is None:
         return None
     begin, all_day, zone = start
+    rule = first.get("RRULE", ("", ""))[1].strip()[:300]
+    if rule and first["DTSTART"][1].strip().endswith("Z"):  # its days of the week are counted in UTC
+        zone = ZoneInfo("UTC")
+        begin = begin.astimezone(zone)
+    rule = ";".join(sorted(filter(None, rule.split(";")), key=lambda p: not p.upper().startswith("FREQ=")))  # FREQ first
     end = _when(*first["DTEND"], tz) if "DTEND" in first else None
     length = (end[0] - begin) if end is not None else _duration(first.get("DURATION", ("", ""))[1])
     if length is None or length <= timedelta(0):
         length = timedelta(days=1) if all_day else timedelta(hours=1)
+    if not 1900 <= begin.year <= 2200 or length > timedelta(days=3660):
+        return None
     rid = _when(*first["RECURRENCE-ID"], tz) if "RECURRENCE-ID" in first else None
     title = _plain(first.get("SUMMARY", ("", ""))[1], 200) or "(no title)"
     place = _plain(first.get("LOCATION", ("", ""))[1], 200)
@@ -167,7 +201,7 @@ def _event(lines: list[tuple[str, str, str]], tz: ZoneInfo) -> dict[str, Any] | 
     uid = first.get("UID", ("", ""))[1].strip()[:300] or f"{title}|{begin.isoformat()}"
     return {
         "uid": uid, "recur_of": rid[0].isoformat() if rid else "", "title": title, "start_at": begin.isoformat(),
-        "end_at": (begin + length).isoformat(), "all_day": all_day, "tz": str(zone), "rrule": first.get("RRULE", ("", ""))[1].strip()[:300],
+        "end_at": (begin + length).isoformat(), "all_day": all_day, "tz": str(zone), "rrule": rule,
         "exdates": exdates, "place": place, "notes": notes,
         "busy": first.get("TRANSP", ("", ""))[1].strip().upper() != "TRANSPARENT" and not all_day,
         "cancelled": first.get("STATUS", ("", ""))[1].strip().upper() == "CANCELLED",
@@ -220,11 +254,28 @@ def import_file(conn: sqlite3.Connection, data: bytes, *, file_name: str, tz: Zo
     if not events:
         raise CalendarError("That calendar file has no events in it.")
     name = name or re.sub(r"\.ics$", "", " ".join(file_name.split()), flags=re.I)[:80] or "Imported calendar"
-    row = conn.execute("SELECT id FROM calendar_source WHERE kind = 'file' AND name = ?", (name,)).fetchone()
-    sid = int(row["id"]) if row else add_source(conn, name=name, kind="file", now=now)
+    sid = same_calendar(conn, events, kind="file")
+    if sid is None:
+        taken = {s["name"] for s in sources(conn)}
+        name = next(n for n in (name, *(f"{name[:70]} ({i})" for i in range(2, 10_000))) if n not in taken)
+        sid = add_source(conn, name=name, kind="file", now=now)
+    else:
+        name = next(s["name"] for s in sources(conn) if s["id"] == sid)
     counts = save_feed(conn, sid, events, now=now)
     repo.audit(conn, "owner", "calendar_import", {"source_id": sid, **counts}, now=now)
     return {"source_id": sid, "name": name, **counts}
+
+
+def same_calendar(conn: sqlite3.Connection, events: list[dict[str, Any]], *, kind: str, skip: set[int] = frozenset()) -> int | None:  # type: ignore[assignment]
+    """The calendar already here that these events are a newer copy of: most of the events are the same ones. Names are
+    no proof (every invitation is called invite.ics)."""
+    new = {e["uid"] for e in events}
+    best, found = 0.5, None
+    for s in sources(conn):
+        old = {r["uid"] for r in conn.execute("SELECT uid FROM calendar_event WHERE source_id = ?", (s["id"],))}
+        if s["kind"] == kind and s["id"] not in skip and old and (share := len(new & old) / min(len(new), len(old))) > best:
+            best, found = share, int(s["id"])
+    return found
 
 
 def add_source(conn: sqlite3.Connection, *, name: str, kind: str, now: datetime) -> int:
@@ -290,37 +341,69 @@ def get(conn: sqlite3.Connection, event_id: int) -> dict[str, Any] | None:
     return dict(r) if r else None
 
 
-def _skip_day(conn: sqlite3.Connection, ev: dict[str, Any], on: date, now: datetime) -> None:
-    begin = datetime.fromisoformat(ev["start_at"]).astimezone(ZoneInfo(ev["tz"]))
-    out = [*json.loads(ev["exdates"] or "[]"), datetime.combine(on, begin.timetz().replace(tzinfo=None), begin.tzinfo).isoformat()]
+def _skip_day(conn: sqlite3.Connection, ev: dict[str, Any], on: date, now: datetime, tz: ZoneInfo | None) -> None:
+    """`on` is the day as the owner sees it (`tz`), which can be another day where the event was made."""
+    tz = tz or ZoneInfo(ev["tz"])
+    day = datetime.combine(on, time(0), tz)
+    hit = [t for t in _starts(ev, day, day + timedelta(days=1)) if t.astimezone(tz).date() == on]
+    if not hit:
+        raise CalendarError("That event is not on that day.")
+    out = [*json.loads(ev["exdates"] or "[]"), *(t.isoformat() for t in hit)]
     conn.execute("UPDATE calendar_event SET exdates = ?, edited = 1, updated_at = ? WHERE id = ?", (json.dumps(out), repo.utc_iso(now), ev["id"]))
     conn.commit()
 
 
-def change_event(conn: sqlite3.Connection, event_id: int, fields: dict[str, Any], *, now: datetime, only_on: date | None = None) -> int:
+def _same_rule(conn: sqlite3.Connection, ev: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
+    """A repeating event whose times change but not how it repeats: it stays in its own zone and keeps its "until", and its
+    days, skipped days and the days moved in the calendar it came from move along."""
+    zone = ZoneInfo(fields["tz"] if fields["all_day"] != bool(ev["all_day"]) else ev["tz"])
+    old, new, end = (datetime.fromisoformat(x).astimezone(zone) for x in (ev["start_at"], fields["start_at"], fields["end_at"]))
+    shift = new.replace(tzinfo=None) - old.replace(tzinfo=None)
+    days = (new.date() - old.date()).days
+
+    def later(m: re.Match[str]) -> str:
+        return m.group(1) + _DAYS[(_DAYS.index(m.group(2)) + days) % 7]
+
+    rule = ev["rrule"].upper()
+    rule = re.sub(r"(?<=BYDAY=)[^;]+", lambda m: re.sub(r"([+-]?\d*)(MO|TU|WE|TH|FR|SA|SU)", later, m.group(0)), rule)
+    if days:
+        rule = re.sub(rf"BYMONTHDAY={old.day}(?=;|$)", f"BYMONTHDAY={new.day}", rule)
+        rule = re.sub(rf"BYMONTH={old.month}(?=;|$)", f"BYMONTH={new.month}", rule)
+    skipped = json.loads(ev["exdates"] or "[]")
+    if ev["uid"]:
+        skipped += [r["recur_of"] for r in conn.execute(
+            "SELECT recur_of FROM calendar_event WHERE source_id IS ? AND uid = ? AND recur_of != ''", (ev["source_id"], ev["uid"]))]
+    moved = [(datetime.fromisoformat(x).astimezone(zone).replace(tzinfo=None) + shift).replace(tzinfo=zone).isoformat() for x in skipped]
+    return {**fields, "start_at": new.isoformat(), "end_at": end.isoformat(), "tz": str(zone), "rrule": rule,
+            "exdates": list(dict.fromkeys(moved))}
+
+
+def change_event(conn: sqlite3.Connection, event_id: int, fields: dict[str, Any], *, now: datetime, only_on: date | None = None,
+                 tz: ZoneInfo | None = None) -> int:
     """Change an event, or with `only_on` just that day of a repeating one (which becomes an event of its own)."""
     ev = get(conn, event_id)
     if ev is None:
         raise CalendarError("That event is no longer in the calendar.")
+    if ev["suspicious"]:  # text from someone else's file is still not to be trusted after the owner moves the event
+        fields = {**fields, "suspicious": bool(detect_injection(f"{fields['title']}\n{fields['place']}\n{fields['notes']}"))}
     if only_on is not None and ev["rrule"]:
-        _skip_day(conn, ev, only_on, now)
+        _skip_day(conn, ev, only_on, now, tz)
         return add_event(conn, {**fields, "rrule": ""}, now=now)
-    keep = {} if fields["rrule"] else {"exdates": []}
-    if fields["rrule"] and ev["rrule"].startswith(fields["rrule"]):
-        fields = {**fields, "rrule": ev["rrule"], "exdates": json.loads(ev["exdates"] or "[]")}  # keep "until" and days
+    if fields["rrule"] and ev["rrule"].upper().startswith(fields["rrule"]):
+        fields = _same_rule(conn, ev, fields)
     conn.execute(f"UPDATE calendar_event SET {', '.join(c + ' = ?' for c in _COLS)}, edited = 1, updated_at = ? WHERE id = ?",
-                 (*_values({**fields, **keep}), repo.utc_iso(now), event_id))
+                 (*_values(fields), repo.utc_iso(now), event_id))
     conn.commit()
     return event_id
 
 
-def remove_event(conn: sqlite3.Connection, event_id: int, *, now: datetime, only_on: date | None = None) -> None:
+def remove_event(conn: sqlite3.Connection, event_id: int, *, now: datetime, only_on: date | None = None, tz: ZoneInfo | None = None) -> None:
     """Take an event (or one day of a repeating one) off the calendar. It is hidden, so Undo can bring it back."""
     ev = get(conn, event_id)
     if ev is None:
         raise CalendarError("That event is no longer in the calendar.")
     if only_on is not None and ev["rrule"]:
-        _skip_day(conn, ev, only_on, now)
+        _skip_day(conn, ev, only_on, now, tz)
         return
     conn.execute("UPDATE calendar_event SET hidden = 1, updated_at = ? WHERE id = ?", (repo.utc_iso(now), event_id))
     conn.commit()
@@ -341,22 +424,24 @@ def restore(conn: sqlite3.Connection, state: dict[str, Any]) -> None:
 
 
 def apply_change(conn: sqlite3.Connection, action: str, *, event_id: int | None = None, fields: dict[str, Any] | None = None,
-                 only_on: date | None = None, now: datetime) -> int:
+                 only_on: date | None = None, now: datetime, tz: ZoneInfo | None = None) -> int:
     """One change by the owner (from the page, or a card they approved), with audit and Undo. Returns the event's id."""
     from secretary import undo
 
-    new_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM calendar_event").fetchone()[0])
-    ids = sorted({i for i in (event_id, new_id) if i is not None})
+    ids = [event_id] if event_id is not None else []
     before = snapshot(conn, ids)
     if action == "add":
         done = add_event(conn, fields or {}, now=now)
     elif event_id is None:
         raise CalendarError("I don't know which event you mean.")
     elif action == "remove":
-        remove_event(conn, event_id, now=now, only_on=only_on)
+        remove_event(conn, event_id, now=now, only_on=only_on, tz=tz)
         done = event_id
     else:
-        done = change_event(conn, event_id, fields or {}, now=now, only_on=only_on)
+        done = change_event(conn, event_id, fields or {}, now=now, only_on=only_on, tz=tz)
+    if done not in ids:  # Undo takes the new event away again
+        ids.append(done)
+        before["rows"][str(done)] = None
     repo.audit(conn, "owner", "calendar_change", {"action": action, "event_id": done}, now=now)
     undo.finish(undo.Tracker("calendar_change", {"ids": ids}, before), conn, now=now)
     repo.mark_study_plan_stale(conn, now=now)
@@ -375,7 +460,9 @@ def _starts(ev: dict[str, Any], start: datetime, end: datetime) -> list[datetime
 
     def local_until(m: re.Match[str]) -> str:  # the rule runs on wall-clock time, so its last day must too
         w = _when("", m.group(1), begin.tzinfo)  # type: ignore[arg-type]
-        return "UNTIL=" + (w[0].replace(hour=23, minute=59) if w and w[1] else w[0] if w else wall).strftime("%Y%m%dT%H%M%S")
+        if w is None:  # Outlook writes the year 9999 for "no end"
+            return "UNTIL=22000101T000000"
+        return "UNTIL=" + (w[0].replace(hour=23, minute=59) if w[1] else w[0]).strftime("%Y%m%dT%H%M%S")
 
     try:
         found = rrulestr(re.sub(r"UNTIL=([0-9TZ]+)", local_until, rule), dtstart=wall)
@@ -400,9 +487,10 @@ def expand(conn: sqlite3.Connection, *, start: datetime, end: datetime) -> list[
     except sqlite3.OperationalError:  # a database from before this table, opened read-only
         return []
     moved = {(r["source_id"], r["uid"], datetime.fromisoformat(r["recur_of"]).astimezone(timezone.utc)) for r in rows if r["recur_of"]}
+    gone = {(r["source_id"], r["uid"]) for r in rows if r["hidden"] and r["rrule"] and r["uid"]}
     out: list[Occurrence] = []
     for r in rows:
-        if r["hidden"] or r["cancelled"]:
+        if r["hidden"] or r["cancelled"] or (r["recur_of"] and (r["source_id"], r["uid"]) in gone):  # its whole series was removed
             continue
         length = datetime.fromisoformat(r["end_at"]) - datetime.fromisoformat(r["start_at"])
         for t in _starts(r, start, end):

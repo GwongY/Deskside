@@ -1471,7 +1471,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         if action_type == "calendar_change":
             conn = connect(self.db_path)
             try:
-                return calendar_chat.execute(conn, str(target), arguments, now=self._now())
+                return calendar_chat.execute(conn, str(target), arguments, now=self._now(), tz=self.settings.tz)
             finally:
                 conn.close()
         if action_type == "approve_lecture_host":

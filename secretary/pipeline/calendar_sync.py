@@ -24,9 +24,12 @@ from secretary.store import repo
 
 EVERY = timedelta(minutes=30)
 MAX_LINKS = 10
+NO_LINK = "Paste this calendar's link again to keep it up to date."
 # Where Google, Apple and Microsoft hand out calendar links. Any other address needs the owner to add it on the page.
 KNOWN_HOSTS = ("calendar.google.com", "outlook.live.com", "outlook.office365.com", "outlook.office.com", ".icloud.com")
-LINK_RE = re.compile(r"(?:webcal|https?)://\S+", re.I)
+# An address ends at a space, a quote, a bracket or Chinese text ("...basic.ics幫我加"); "https://" may be missing.
+LINK_RE = re.compile(r"(?:(?:webcal|https?)://|\b(?=(?:calendar\.google|outlook\.(?:live|office|office365)|p\d+-caldav\.icloud)\.com/))"
+                     r"[^\s<>\"'`()\[\]{}\u3000-\u303f\u3400-\u9fff\uff00-\uffef]+", re.I)
 
 
 def clean_link(link: str) -> str:
@@ -57,9 +60,15 @@ def is_known(url: str) -> bool:
 def find_link(text: str) -> str | None:
     """A calendar link pasted into the chat, or None. Only addresses that can be nothing else."""
     for m in LINK_RE.finditer(text or ""):
-        url = m.group(0).rstrip(".,;!?)。，")
-        path = urlsplit(url).path.lower()
-        if url.lower().startswith("webcal://") or path.endswith(".ics") or "/calendar/ical/" in path:
+        url = m.group(0).rstrip(".,;!?")
+        url = url if "://" in url else "https://" + url
+        try:
+            path = urlsplit(url).path.lower()
+            known = is_known(url)
+        except ValueError:
+            continue
+        if (url.lower().startswith("webcal://") or path.endswith(".ics") or "/calendar/ical/" in path
+                or known and re.search(r"/published/|/calendar/[^/]{16,}", path)):
             return url
     return None
 
@@ -123,7 +132,10 @@ def connect(conn: sqlite3.Connection, settings: Any, link: str, *, name: str = "
     except (httpx.HTTPError, OSError, ValueError) as exc:
         raise CalendarError(_why(exc)) from None  # the original error can hold the address
     name = " ".join(name.split())[:80] or found or "Connected calendar"
-    sid = calendar_book.add_source(conn, name=name, kind="link", now=now)
+    # after a restore the events are here but the link is not: the same calendar takes its link back
+    sid = calendar_book.same_calendar(conn, events, kind="link", skip=set(have))
+    if sid is None:
+        sid = calendar_book.add_source(conn, name=name, kind="link", now=now)
     secret_store.save_calendar_link(settings, sid, url, now=now)
     counts = calendar_book.save_feed(conn, sid, events, now=now)
     repo.audit(conn, "owner", "calendar_connected", {"source_id": sid, "events": counts["events"]}, now=now)
@@ -140,12 +152,16 @@ def sync(conn: sqlite3.Connection, settings: Any, *, now: datetime, force: bool 
     for s in calendar_book.sources(conn):
         url = links.get(int(s["id"]))
         last = s["last_sync_at"]
+        if s["kind"] == "link" and url is None and s["last_error"] != NO_LINK:
+            conn.execute("UPDATE calendar_source SET last_error = ? WHERE id = ?", (NO_LINK, s["id"]))
+            conn.commit()
         if s["kind"] != "link" or url is None or (not force and last and now - datetime.fromisoformat(last) < EVERY):
             continue
         try:
             calendar_book.save_feed(conn, int(s["id"]), calendar_book.parse_ics(get(url), tz=settings.tz)[1], now=now)
             done += 1
-        except (httpx.HTTPError, OSError, ValueError) as exc:  # the events read last time stay
+        except Exception as exc:  # noqa: BLE001 - the events read last time stay, and mail and sites are still read
+            conn.rollback()
             conn.execute("UPDATE calendar_source SET last_sync_at = ?, last_error = ? WHERE id = ?",
                          (repo.utc_iso(now), _why(exc), s["id"]))
             conn.commit()
