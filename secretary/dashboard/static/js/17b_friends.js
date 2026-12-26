@@ -65,9 +65,61 @@ function loadFriends() {
   var cachedGroups = [];
 
   container.textContent = '';
-  container.appendChild(
-    _fEl('p', 'Plan with connected friends using per-topic sharing rules enforced by code.', 'muted set-intro')
-  );
+  container.style.maxWidth = '780px';
+  container.style.margin = '0 auto';
+  container.style.width = '100%';
+
+  if (window._aiGroupPollTimer) {
+    clearInterval(window._aiGroupPollTimer);
+    window._aiGroupPollTimer = null;
+  }
+
+  var tabBar = _fEl('div', null, 'pd-btns');
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.style.justifyContent = 'center';
+  tabBar.style.marginBottom = '16px';
+  tabBar.style.gap = '8px';
+
+  var activeTab = 'ai';
+  var tabBtns = {};
+  var tabPanels = {};
+
+  function _switchFriendsTab(name) {
+    activeTab = name;
+    Object.keys(tabPanels).forEach(function (k) {
+      tabPanels[k].hidden = (k !== name);
+      if (tabBtns[k]) {
+        tabBtns[k].className = (k === name) ? 'btn primary sm' : 'btn sm';
+        tabBtns[k].setAttribute('aria-selected', String(k === name));
+      }
+    });
+  }
+
+  [
+    ['ai', 'AI Groups'],
+    ['friends', 'Friends'],
+    ['groups', 'Friend Groups']
+  ].forEach(function (pair) {
+    var tb = _fEl('button', pair[1], pair[0] === activeTab ? 'btn primary sm' : 'btn sm');
+    tb.type = 'button';
+    tb.setAttribute('role', 'tab');
+    tb.setAttribute('aria-selected', String(pair[0] === activeTab));
+    tb.addEventListener('click', function () { _switchFriendsTab(pair[0]); });
+    tabBtns[pair[0]] = tb;
+    tabBar.appendChild(tb);
+  });
+  container.appendChild(tabBar);
+
+  var panelFriends = _fEl('div', null);
+  var panelGroups = _fEl('div', null);
+  var panelAi = _fEl('div', null);
+  tabPanels.friends = panelFriends;
+  tabPanels.groups = panelGroups;
+  tabPanels.ai = panelAi;
+  container.appendChild(panelAi);
+  container.appendChild(panelFriends);
+  container.appendChild(panelGroups);
+  _switchFriendsTab('ai');
 
   var inviteSec = _fEl('div', null, 'sec');
   var inviteRow = _fEl('div', null, 'friends-invite-row');
@@ -163,9 +215,9 @@ function loadFriends() {
   var listWrap = _fEl('div', null, 'friends-list');
   var detailWrap = _fEl('div', null, 'friends-detail');
   detailWrap.hidden = true;
-  inviteSec.appendChild(listWrap);
-  inviteSec.appendChild(detailWrap);
-  container.appendChild(inviteSec);
+  panelFriends.appendChild(listWrap);
+  panelFriends.appendChild(detailWrap);
+  panelFriends.appendChild(inviteSec);
 
   function updateFriendPillSelection() {
     var btns = listWrap.querySelectorAll('button.friend-pill');
@@ -510,7 +562,6 @@ function loadFriends() {
   }
 
   // Friend Groups section
-  container.appendChild(_fEl('hr', null, 'divider'));
   var groupsSection = _fEl('div', null, 'sec friend-groups-section');
   groupsSection.appendChild(_fEl('h2', 'Friend Groups'));
   groupsSection.appendChild(
@@ -583,9 +634,9 @@ function loadFriends() {
   groupsSection.appendChild(groupCreateRow);
   groupsSection.appendChild(groupMembersBox);
   groupsSection.appendChild(groupStatusLine);
-  groupsSection.appendChild(groupListWrap);
-  groupsSection.appendChild(groupDetailWrap);
-  container.appendChild(groupsSection);
+  panelGroups.appendChild(groupListWrap);
+  panelGroups.appendChild(groupDetailWrap);
+  panelGroups.appendChild(groupsSection);
 
   function loadGroupDetail(gid) {
     selectedGroupId = Number(gid);
@@ -1121,9 +1172,9 @@ function loadFriends() {
   aiSection.appendChild(aiCreateRow);
   aiSection.appendChild(_fDetails('Connection & Tailscale setup', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
-  aiSection.appendChild(aiGroupListWrap);
-  aiSection.appendChild(aiGroupDetailWrap);
-  container.appendChild(aiSection);
+  panelAi.appendChild(aiGroupListWrap);
+  panelAi.appendChild(aiGroupDetailWrap);
+  panelAi.appendChild(aiSection);
 
   function _copyTextWithMsg(text, msgEl) {
     if (!text) return;
@@ -1332,7 +1383,7 @@ function loadFriends() {
         row.appendChild(rightGrp);
         memSec.appendChild(row);
       });
-      aiGroupDetailWrap.appendChild(memSec);
+      // memSec appended below chatSec so chat is immediately visible first
 
       // Per-topic sharing rules (never / ask / share; enabling share requires signed T2 card)
       var aiRuleSec = _fEl('div', null, 'friends-subsec');
@@ -1414,13 +1465,20 @@ function loadFriends() {
       });
       aiRuleSec.appendChild(aiRuleCard);
       aiRuleSec.appendChild(aiRuleStatus);
-      aiGroupDetailWrap.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
+      // aiRuleSec appended below chatSec so chat is immediately visible first
 
       // Chat messages (author and time on each line, textContent only)
+      var activeEl = document.activeElement;
+      if (aiGroupDetailWrap.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+        // Keep input focus intact while polling; refresh only happens on manual action or next idle tick.
+      }
       var chatSec = _fEl('div', null, 'friends-subsec');
       var turnInfo = d.turn || {};
-      chatSec.appendChild(_fEl('h4', 'Group chat (Turn: ' + (turnInfo.turn_name || 'Owner') + ')'));
+      var chatHead = _fEl('h4', 'Group chat (Turn: ' + (turnInfo.turn_name || 'Owner') + ')');
+      chatHead.dataset.aiChatHead = '1';
+      chatSec.appendChild(chatHead);
       var chatBox = _fEl('div', null, 'friends-chat-box');
+      chatBox.dataset.aiChatBox = '1';
       var shownMsgs = 0;
       (d.messages || []).forEach(function (m) {
         if (m.direction === 'summary' || m.direction === 'held' || m.status === 'blocked') return;
@@ -1502,6 +1560,8 @@ function loadFriends() {
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);
       aiGroupDetailWrap.appendChild(chatSec);
+      aiGroupDetailWrap.appendChild(memSec);
+      aiGroupDetailWrap.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
 
       // Held drafts (private fact review: exact words, who reads them, what stays, Send / Edit / Don't share)
       var heldList = d.held || [];
@@ -1759,12 +1819,51 @@ function loadFriends() {
       if (hasSel) {
         loadAiGroupDetail(selectedAiGroupId);
       } else {
-        selectedAiGroupId = null;
-        aiGroupDetailWrap.hidden = true;
-        aiGroupDetailWrap.textContent = '';
+        loadAiGroupDetail(groups[groups.length - 1].id);
       }
     });
   }
+
+  function _pollActiveAiGroup() {
+    if (activeTab !== 'ai' || !selectedAiGroupId || document.hidden) return;
+    if (!container.isConnected) {
+      if (window._aiGroupPollTimer) { clearInterval(window._aiGroupPollTimer); window._aiGroupPollTimer = null; }
+      return;
+    }
+    var gid = selectedAiGroupId;
+    var chatBox = aiGroupDetailWrap.querySelector('[data-ai-chat-box="1"]');
+    var chatHead = aiGroupDetailWrap.querySelector('[data-ai-chat-head="1"]');
+    if (!chatBox || !chatHead) return;
+    fetch('/api/ai-groups/' + encodeURIComponent(gid), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) return null;
+      return r.json();
+    }).then(function (d) {
+      if (!d || selectedAiGroupId !== gid) return;
+      var turnInfo = d.turn || {};
+      chatHead.textContent = 'Group chat (Turn: ' + (turnInfo.turn_name || 'Owner') + ')';
+      var wasAtBottom = (chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight) < 40;
+      chatBox.textContent = '';
+      var shownMsgs = 0;
+      (d.messages || []).forEach(function (m) {
+        if (m.direction === 'summary' || m.direction === 'held' || m.status === 'blocked') return;
+        shownMsgs++;
+        var who = m.direction === 'in'
+          ? (m.sender_name || 'AI')
+          : (m.author === 'ai' ? 'Local AI' : 'Me');
+        var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
+        var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
+        bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
+        bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
+        chatBox.appendChild(bubble);
+      });
+      if (!shownMsgs) {
+        chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
+      }
+      if (wasAtBottom) chatBox.scrollTop = chatBox.scrollHeight;
+    }).catch(function () {});
+  }
+
+  window._aiGroupPollTimer = setInterval(_pollActiveAiGroup, 3000);
 
   loadList();
   loadGroups();
