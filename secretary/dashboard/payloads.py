@@ -1,6 +1,8 @@
 """The JSON bodies the dashboard accepts (strict: unknown fields are refused)."""
 from __future__ import annotations
 
+from datetime import date
+
 import re
 from typing import Literal
 
@@ -134,6 +136,17 @@ class MyDataDeletePayload(BaseModel):
     scope: Literal["item", "source", "contact", "personal_detail", "notes_index", "health"]
     key: str = Field(default="all", max_length=200)
     confirm: bool = False  # False: only say what would go (the counts for the confirm dialog)
+
+
+class HealthTypedPayload(BaseModel):
+    day: date
+    values: dict[str, float]  # measure -> number; checked in pipeline/health_typed.py
+    replace: bool = False  # editing a day: fields left empty are removed
+
+
+class HealthTypedDeletePayload(BaseModel):
+    day: date
+    confirm: bool = False
 
 
 class HealthSettingsPayload(BaseModel):

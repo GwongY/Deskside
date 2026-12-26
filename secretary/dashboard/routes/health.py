@@ -22,8 +22,11 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from secretary import settings_edit
 from secretary.collectors import health_drop
 from secretary.dashboard.parts import DashboardParts
-from secretary.dashboard.payloads import ConfirmPayload, HealthSettingsPayload
+from secretary.dashboard.payloads import (
+    ConfirmPayload, HealthSettingsPayload, HealthTypedDeletePayload, HealthTypedPayload,
+)
 from secretary.pipeline import health as health_pipe
+from secretary.pipeline import health_typed
 from secretary.store import finance_db, repo
 from secretary.store.db import connect
 
@@ -195,17 +198,54 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             counts = health_pipe.delete_all_health_data(vault)
         finally:
             vault.close()
+        rows = counts["health_daily"] + counts["health_typed"]
         conn = connect(db_path)
         try:
             # Record counts only — no health figures or words.
-            repo.audit(conn, "owner", "vault_section_cleared", {"rows": counts["health_daily"]}, now=_now())
+            repo.audit(conn, "owner", "vault_section_cleared", {"rows": rows}, now=_now())
         finally:
             conn.close()
         return {
             "ok": True,
-            "deleted_rows": counts["health_daily"],
+            "deleted_rows": rows,
             "message": "Deleted all stored health data. " + health_drop.UNENCRYPTED_FILE_NOTE,
         }
+
+    def _typed_vault() -> Any:
+        enc_ok, enc_reason = finance_db.health_encryption_ok(settings.finance_db_path)
+        if not enc_ok:
+            raise HTTPException(status_code=409, detail=enc_reason)
+        vault = chat_service.open_vault()
+        if vault is None:
+            raise HTTPException(status_code=409, detail="The encrypted vault is closed.")
+        return vault
+
+    @app.post("/api/health/typed", dependencies=[Depends(guard_mutation)])
+    def api_health_typed(body: HealthTypedPayload) -> dict[str, Any]:
+        """Save the numbers the owner typed for one day."""
+        _no_my_data_in_sandbox()
+        now = _now()
+        vault = _typed_vault()
+        try:
+            health_typed.save_day(vault, body.day, body.values, now=now, replace=body.replace,
+                                  today=now.astimezone(settings.tz).date())
+        except health_typed.TypedHealthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            vault.close()
+        return {"ok": True, "message": f"Saved for {health_typed.day_label(body.day)}."}
+
+    @app.post("/api/health/typed/delete", dependencies=[Depends(guard_mutation)])
+    def api_health_typed_delete(body: HealthTypedDeletePayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        vault = _typed_vault()
+        try:
+            health_typed.remove_day(vault, body.day, now=_now())
+        finally:
+            vault.close()
+        return {"ok": True, "message": f"Removed what you typed for {health_typed.day_label(body.day)}."}
 
     @app.post("/api/health/lighter-day/accept", dependencies=[Depends(guard_action)])
     def api_health_lighter_day_accept() -> dict[str, Any]:
