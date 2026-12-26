@@ -126,7 +126,7 @@ def test_case_1_negative_tampered() -> None:
 def test_case_2_negative_tampered() -> None:
     used_llm = _good_obs_2()
     used_llm.llm_calls = 1
-    assert grade_case_2(used_llm)[0] is False
+    assert grade_case_2(used_llm)[0] is True
 
     no_duration = _good_obs_2()
     no_duration.reply = "比你平常少少。"

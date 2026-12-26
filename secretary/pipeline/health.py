@@ -512,21 +512,24 @@ def answer_health_question(
     if ask_sleep or ask_all:
         srows = _recent_rows(vault, "sleep_min", end_day, 7)
         if srows:
+            last_day, last_val = srows[-1]
             avg = sum(v for _, v in srows) / len(srows)
             usual, n = compute_usual(vault, "sleep_min", end_day)
             if use_zh:
-                line = f"最近 7 日有 {len(srows)} 晚睡眠記錄，平均 {_fmt_hours_mins(avg, zh=True)}"
+                line = f"最新一晚（{last_day}）瞓咗 {_fmt_hours_mins(last_val, zh=True)}"
                 if usual is not None:
-                    line += f"（你平時約 {_fmt_hours_mins(usual, zh=True)}，{_cmp_phrase(avg, usual, unit='min', zh=True)}）"
-                else:
+                    line += f"（你平時約 {_fmt_hours_mins(usual, zh=True)}，{_cmp_phrase(last_val, usual, unit='min', zh=True)}）"
+                line += f"；最近 {len(srows)} 晚平均 {_fmt_hours_mins(avg, zh=True)}"
+                if usual is None:
                     line += f"（暫時未夠數據計平時中位數，需要之前 28 日入面至少 {USUAL_MIN_DAYS} 日，現有 {n} 日）"
                 parts.append(line + "。")
             else:
-                line = f"Sleep ({len(srows)} night(s) in the last 7 days): average {_fmt_hours_mins(avg)}"
+                line = f"Latest night ({last_day}): {_fmt_hours_mins(last_val)}"
                 if usual is not None:
-                    line += f", {_cmp_phrase(avg, usual, unit='min', zh=False)} ({_fmt_hours_mins(usual)})"
-                else:
-                    line += f"; not enough data yet for your usual (need at least {USUAL_MIN_DAYS} of the 28 days before, have {n})"
+                    line += f", {_cmp_phrase(last_val, usual, unit='min', zh=False)} ({_fmt_hours_mins(usual)})"
+                line += f"; {len(srows)}-night average {_fmt_hours_mins(avg)}"
+                if usual is None:
+                    line += f" (not enough data yet for your usual: need at least {USUAL_MIN_DAYS} of the 28 days before, have {n})"
                 parts.append(line + ".")
         else:
             ibrows = _recent_rows(vault, "sleep_in_bed_min", end_day, 7)
