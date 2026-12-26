@@ -598,9 +598,18 @@ select.field option { background: var(--bg); color: var(--text); }
 .friends-rail .friends-list, .friends-rail .friend-groups-list { display: flex; flex-direction: column; gap: 8px; }
 .friends-rail .friend-pill { width: 100%; justify-content: space-between; }
 .friends-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-.friends-main .friends-chat-box { max-height: 54vh; min-height: 280px; }
+.friends-main .friends-chat-box { max-height: 62vh; min-height: 360px; }
 .friends-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; width: 100%; }
 .friends-rail .sec, .friends-inspector .friends-subsec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.f-avatar { width: 28px; height: 28px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; }
+.fmsg-row { display: flex; align-items: flex-start; gap: 8px; max-width: 88%; }
+.fmsg-row.out { align-self: flex-end; flex-direction: row-reverse; }
+.fmsg-row.in { align-self: flex-start; }
+.fmsg-row .fmsg { max-width: 100%; }
+.f-chatbar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 999px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.f-chatbar input.field { border: 0; background: transparent; box-shadow: none; flex: 1; min-width: 0; height: 38px; padding: 0 8px; }
+.f-attach-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--text2); }
+.f-tabs-left { display: flex; flex-wrap: nowrap; justify-content: flex-start; gap: 6px; margin-bottom: 14px; }
 @media (max-width: 1120px) {
   .friends-ws-3, .friends-ws-2, .friends-detail-grid { grid-template-columns: 1fr; }
 }

@@ -26,6 +26,46 @@ function loadFriends() {
     return det;
   }
 
+  function _fAvatar(name) {
+    var palette = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#db2777', '#059669', '#4f46e5', '#dc2626'];
+    var s = String(name || '?').trim();
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    var av = document.createElement('span');
+    av.className = 'f-avatar';
+    av.style.background = palette[h % palette.length];
+    av.textContent = s ? s.charAt(0).toUpperCase() : '?';
+    av.title = s;
+    av.setAttribute('aria-hidden', 'true');
+    return av;
+  }
+
+  function _renderAiBubble(m) {
+    var who = m.direction === 'in'
+      ? (m.sender_name || 'AI')
+      : (m.author === 'ai' ? 'Local AI' : 'Me');
+    var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
+    var row = _fEl('div', null, 'fmsg-row ' + (m.direction === 'out' ? 'out' : 'in'));
+    row.appendChild(_fAvatar(who));
+    var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
+    bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
+    bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
+    row.appendChild(bubble);
+    return row;
+  }
+
+  function _parseMentionTarget(text, ais, localEnabled) {
+    var m = /^\s*@([^\s,.:;!?]+(?:\s+AI)?)/i.exec(String(text || ''));
+    if (!m) return 'everyone';
+    var q = m[1].trim().toLowerCase();
+    if (localEnabled && (q === 'local' || q === 'local ai' || q === 'local_ai')) return 'local';
+    for (var i = 0; i < (ais || []).length; i++) {
+      var nm = String(ais[i].name || '').trim().toLowerCase();
+      if (nm && (nm === q || nm.indexOf(q) === 0)) return 'ai:' + ais[i].id;
+    }
+    return 'everyone';
+  }
+
   function _statusTagCls(status) {
     if (status === 'active') return 'tag ok';
     if (status === 'waiting' || status === 'paused') return 'tag notice';
@@ -65,8 +105,9 @@ function loadFriends() {
   var cachedGroups = [];
 
   container.textContent = '';
-  container.style.maxWidth = '1480px';
-  container.style.margin = '0 auto';
+  container.style.maxWidth = 'none';
+  container.style.margin = '0';
+  container.style.padding = '0 12px';
   container.style.width = '100%';
 
   if (window._aiGroupPollTimer) {
@@ -74,11 +115,8 @@ function loadFriends() {
     window._aiGroupPollTimer = null;
   }
 
-  var tabBar = _fEl('div', null, 'pd-btns');
+  var tabBar = _fEl('div', null, 'f-tabs-left');
   tabBar.setAttribute('role', 'tablist');
-  tabBar.style.justifyContent = 'center';
-  tabBar.style.marginBottom = '16px';
-  tabBar.style.gap = '8px';
 
   var activeTab = 'ai';
   var tabBtns = {};
@@ -158,29 +196,6 @@ function loadFriends() {
   var statusLine = _fEl('div', '', 'pl-msg');
   statusLine.setAttribute('role', 'status');
   statusLine.setAttribute('aria-live', 'polite');
-
-  var friendsEnabledState = false;
-  var friendsToggleRow = _fEl('div', null, 'pd-btns');
-  var friendsToggleBtn = _fEl('button', 'Turn on Friends', 'btn primary sm');
-  friendsToggleBtn.type = 'button';
-  friendsToggleBtn.addEventListener('click', function () {
-    friendsToggleBtn.disabled = true;
-    fetch('/api/friends/toggle', {
-      method: 'POST', headers: _fHeaders(),
-      body: JSON.stringify({ enabled: !friendsEnabledState })
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (body) {
-        friendsToggleBtn.disabled = false;
-        if (!r.ok) { statusLine.textContent = body.detail || 'Could not update Friends setting.'; return; }
-        loadList();
-      });
-    }).catch(function () {
-      friendsToggleBtn.disabled = false;
-      statusLine.textContent = 'Could not update Friends setting.';
-    });
-  });
-  friendsToggleRow.appendChild(friendsToggleBtn);
-  inviteSec.appendChild(friendsToggleRow);
 
   inviteBtn.addEventListener('click', function () {
     statusLine.textContent = '';
@@ -951,14 +966,7 @@ function loadFriends() {
       return r.json();
     }).then(function (d) {
       if (!d) return;
-      friendsEnabledState = Boolean(d.enabled);
-      friendsToggleBtn.textContent = friendsEnabledState ? 'Friends: On (Turn off)' : 'Turn on Friends';
-      friendsToggleBtn.className = friendsEnabledState ? 'btn sm' : 'btn primary sm';
-      if (!d.enabled) {
-        statusLine.textContent = 'Friends is off. Click "Turn on Friends" to start.';
-      } else {
-        statusLine.textContent = '';
-      }
+      statusLine.textContent = '';
       var friends = d.friends || [];
       cachedFriends = friends;
       renderMemberCheckboxes();
@@ -1000,29 +1008,6 @@ function loadFriends() {
   var aiStatusLine = _fEl('div', '', 'pl-msg');
   aiStatusLine.setAttribute('role', 'status');
   aiStatusLine.setAttribute('aria-live', 'polite');
-
-  var aiEnabledState = false;
-  var aiToggleRow = _fEl('div', null, 'pd-btns');
-  var aiToggleBtn = _fEl('button', 'Turn on AI Groups', 'btn primary sm');
-  aiToggleBtn.type = 'button';
-  aiToggleBtn.addEventListener('click', function () {
-    aiToggleBtn.disabled = true;
-    fetch('/api/ai-groups/toggle', {
-      method: 'POST', headers: _fHeaders(),
-      body: JSON.stringify({ enabled: !aiEnabledState })
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (body) {
-        aiToggleBtn.disabled = false;
-        if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not update AI Groups setting.'; return; }
-        loadAiGroups();
-      });
-    }).catch(function () {
-      aiToggleBtn.disabled = false;
-      aiStatusLine.textContent = 'Could not update AI Groups setting.';
-    });
-  });
-  aiToggleRow.appendChild(aiToggleBtn);
-  aiSection.appendChild(aiToggleRow);
 
   var aiCreateRow = _fEl('div', null, 'friend-group-create-row');
   var aiGroupNameInput = document.createElement('input');
@@ -1350,6 +1335,7 @@ function loadFriends() {
         leftGrp.style.gap = '10px';
         leftGrp.style.minWidth = '0';
         var label = a.name + (a.provider ? ' (' + a.provider + ')' : '');
+        leftGrp.appendChild(_fAvatar(a.name));
         leftGrp.appendChild(_fEl('span', label));
         if (a.listening) {
           leftGrp.appendChild(_fEl('span', 'Listening', 'tag ok'));
@@ -1501,58 +1487,71 @@ function loadFriends() {
       (d.messages || []).forEach(function (m) {
         if (m.direction === 'summary' || m.direction === 'held' || m.status === 'blocked') return;
         shownMsgs++;
-        var who = m.direction === 'in'
-          ? (m.sender_name || 'AI')
-          : (m.author === 'ai' ? 'Local AI' : 'Me');
-        var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
-        var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
-        bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
-        bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
-        chatBox.appendChild(bubble);
+        chatBox.appendChild(_renderAiBubble(m));
       });
       if (!shownMsgs) {
         chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
       }
       chatSec.appendChild(chatBox);
 
-      var sendRow = _fEl('div', null, 'friends-send-row');
-      var targetSel = document.createElement('select');
-      targetSel.className = 'field';
-      targetSel.setAttribute('aria-label', 'Send to');
-      var optAll = document.createElement('option');
-      optAll.value = 'everyone';
-      optAll.textContent = 'Everyone';
-      targetSel.appendChild(optAll);
-      ais.forEach(function (a) {
-        var o = document.createElement('option');
-        o.value = 'ai:' + a.id;
-        o.textContent = a.name;
-        targetSel.appendChild(o);
+      var attachedFile = null;
+      var attachChip = _fEl('div', null, 'f-attach-chip');
+      attachChip.hidden = true;
+      var fileIn = document.createElement('input');
+      fileIn.type = 'file';
+      fileIn.accept = 'image/*,.pdf,.doc,.docx,.txt,.md';
+      fileIn.hidden = true;
+      fileIn.addEventListener('change', function () {
+        attachedFile = (fileIn.files && fileIn.files[0]) ? fileIn.files[0] : null;
+        attachChip.textContent = '';
+        if (attachedFile) {
+          attachChip.hidden = false;
+          attachChip.appendChild(_fEl('span', '📎 ' + attachedFile.name));
+          var rm = _fEl('button', '×', 'btn sm');
+          rm.type = 'button';
+          rm.style.padding = '0 6px';
+          rm.addEventListener('click', function () {
+            attachedFile = null;
+            fileIn.value = '';
+            attachChip.hidden = true;
+          });
+          attachChip.appendChild(rm);
+        } else {
+          attachChip.hidden = true;
+        }
       });
-      if (g.local_ai_enabled) {
-        var oLoc = document.createElement('option');
-        oLoc.value = 'local';
-        oLoc.textContent = 'Local AI';
-        targetSel.appendChild(oLoc);
-      }
+
+      var sendRow = _fEl('div', null, 'f-chatbar');
+      var attachBtn = _fEl('button', '📎', 'btn sm');
+      attachBtn.type = 'button';
+      attachBtn.title = 'Attach photo or document';
+      attachBtn.setAttribute('aria-label', 'Attach photo or document');
+      attachBtn.addEventListener('click', function () { fileIn.click(); });
       var msgIn = document.createElement('input');
       msgIn.type = 'text';
       msgIn.className = 'field';
-      msgIn.placeholder = 'Write to the AI group...';
+      msgIn.placeholder = 'Message... (@Muse, @Duet, @Local AI)';
       msgIn.setAttribute('aria-label', 'Message to AI group');
-      var sendBtn = _fEl('button', 'Send', 'btn primary');
+      var sendBtn = _fEl('button', 'Send', 'btn primary sm');
       sendBtn.type = 'button';
       var sendMsg = _fEl('div', '', 'pl-msg');
       sendMsg.setAttribute('role', 'status');
       sendMsg.setAttribute('aria-live', 'polite');
 
       function doAiSend() {
-        if (!msgIn.value.trim()) return;
+        var raw = msgIn.value.trim();
+        if (!raw && !attachedFile) return;
+        var target = _parseMentionTarget(raw, ais, Boolean(g.local_ai_enabled));
+        var bodyText = raw;
+        if (attachedFile) {
+          var kind = (attachedFile.type || '').indexOf('image/') === 0 ? 'Photo' : 'Document';
+          bodyText = (raw ? raw + '\n' : '') + '[' + kind + ' attached on owner PC: ' + attachedFile.name + ']';
+        }
         sendMsg.textContent = '';
         sendBtn.disabled = true;
         fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/send', {
           method: 'POST', headers: _fHeaders(),
-          body: JSON.stringify({ text: msgIn.value, target: targetSel.value })
+          body: JSON.stringify({ text: bodyText, target: target })
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (body) {
             sendBtn.disabled = false;
@@ -1561,6 +1560,9 @@ function loadFriends() {
               return;
             }
             msgIn.value = '';
+            attachedFile = null;
+            fileIn.value = '';
+            attachChip.hidden = true;
             loadAiGroupDetail(gid);
           });
         }).catch(function () {
@@ -1572,9 +1574,11 @@ function loadFriends() {
       msgIn.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter') { ev.preventDefault(); doAiSend(); }
       });
-      sendRow.appendChild(targetSel);
+      sendRow.appendChild(attachBtn);
+      sendRow.appendChild(fileIn);
       sendRow.appendChild(msgIn);
       sendRow.appendChild(sendBtn);
+      chatSec.appendChild(attachChip);
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);
       var aiDetailGrid = _fEl('div', null, 'friends-detail-grid');
@@ -1815,9 +1819,6 @@ function loadFriends() {
       return r.json();
     }).then(function (d) {
       if (!d) return;
-      aiEnabledState = Boolean(d.enabled);
-      aiToggleBtn.textContent = aiEnabledState ? 'AI Groups: On (Turn off)' : 'Turn on AI Groups';
-      aiToggleBtn.className = aiEnabledState ? 'btn sm' : 'btn primary sm';
       aiHostInput.value = d.host || '';
       var portLabel = d.port_open ? ('Port ' + d.port + ' open') : ('Port ' + d.port + ' closed');
       aiSetupInfo.textContent = portLabel + ' · ' + (d.exposure_note || '');
@@ -1871,14 +1872,7 @@ function loadFriends() {
       (d.messages || []).forEach(function (m) {
         if (m.direction === 'summary' || m.direction === 'held' || m.status === 'blocked') return;
         shownMsgs++;
-        var who = m.direction === 'in'
-          ? (m.sender_name || 'AI')
-          : (m.author === 'ai' ? 'Local AI' : 'Me');
-        var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
-        var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
-        bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
-        bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
-        chatBox.appendChild(bubble);
+        chatBox.appendChild(_renderAiBubble(m));
       });
       if (!shownMsgs) {
         chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
