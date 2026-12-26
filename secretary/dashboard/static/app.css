@@ -616,8 +616,11 @@ select.field option { background: var(--bg); color: var(--text); }
 .friends-rail .sec, .f-pane-left .sec, .friends-inspector .friends-subsec:first-child, .f-pane-right .friends-subsec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .f-pane-right .friend-rule-row { flex-direction: column; align-items: stretch; gap: 8px; }
 .f-pane-right .pd-btns { flex-wrap: wrap; }
-.f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; }
+.f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; flex: 0 0 auto; height: 42px; }
 .f-pane-right .friends-send-row, .f-pane-right .friends-invite-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.4; height: auto; }
+.f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); }
+.f-left-meta .friends-controls { display: flex; flex-wrap: wrap; gap: 6px; }
 .f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
 .f-avatar-picker { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 10px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); margin-top: 6px; }

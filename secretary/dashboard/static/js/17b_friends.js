@@ -1379,20 +1379,11 @@ function loadFriends() {
       var ais = d.ais || [];
       var setup = d.setup || {};
 
-      // Fixed privacy banner + group header/controls moved into right inspector so center is pure chat
-      var metaSec = _fEl('div', null, 'friends-subsec');
-      metaSec.appendChild(
-        _fEl('p', d.banner || 'Every AI in this group sends what it reads to the company that runs it.', 'tag notice')
-      );
-      var head = _fEl('div', null, 'friends-detail-head');
-      var titleBox = _fEl('div', null, 'friends-detail-title');
-      titleBox.appendChild(_fEl('h3', g.name || 'AI Group'));
-      titleBox.appendChild(_fEl('span', g.status || 'active', _statusTagCls(g.status)));
-      if (d.has_simulated) {
-        titleBox.appendChild(_fEl('span', '[Simulated]', 'tag notice'));
-      }
-      head.appendChild(titleBox);
-
+      // Group controls moved to left panel (group name already shown there); only privacy notice stays on right
+      var oldLeftMeta = aiPaneLeft.querySelector('#f-ai-left-meta');
+      if (oldLeftMeta) oldLeftMeta.remove();
+      var leftMeta = _fEl('div', null, 'f-left-meta');
+      leftMeta.id = 'f-ai-left-meta';
       var controls = _fEl('div', null, 'friends-controls');
       var pauseBtn = _fEl('button', g.status === 'paused' ? 'Resume' : 'Pause', 'btn sm');
       pauseBtn.type = 'button';
@@ -1421,11 +1412,16 @@ function loadFriends() {
       controls.appendChild(pauseBtn);
       controls.appendChild(localBtn);
       controls.appendChild(delBtn);
-      head.appendChild(controls);
-      metaSec.appendChild(head);
+      leftMeta.appendChild(controls);
       if (g.paused_reason) {
-        metaSec.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
+        leftMeta.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
       }
+      aiPaneLeft.insertBefore(leftMeta, aiSection);
+
+      var metaSec = _fEl('div', null, 'friends-subsec');
+      metaSec.appendChild(
+        _fEl('p', d.banner || 'Every AI in this group sends what it reads to the company that runs it.', 'tag notice')
+      );
 
       // Outside AI members & key management
       var memSec = _fEl('div', null, 'friends-subsec');
@@ -1646,7 +1642,7 @@ function loadFriends() {
       var turnInfo = d.turn || {};
       var chatHead = _fEl('div', 'Turn: ' + (turnInfo.turn_name || 'Owner'), 'muted small');
       chatHead.dataset.aiChatHead = '1';
-      metaSec.appendChild(chatHead);
+      leftMeta.appendChild(chatHead);
       var chatBox = _fEl('div', null, 'friends-chat-box');
       chatBox.dataset.aiChatBox = '1';
       var shownMsgs = 0;
@@ -2021,7 +2017,7 @@ function loadFriends() {
     }
     var gid = selectedAiGroupId;
     var chatBox = aiGroupDetailWrap.querySelector('[data-ai-chat-box="1"]');
-    var chatHead = aiPaneRight.querySelector('[data-ai-chat-head="1"]');
+    var chatHead = aiPaneLeft.querySelector('[data-ai-chat-head="1"]');
     if (!chatBox) return;
     fetch('/api/ai-groups/' + encodeURIComponent(gid), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) return null;
