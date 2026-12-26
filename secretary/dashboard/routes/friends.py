@@ -542,6 +542,14 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             conn.close()
 
+    @app.get("/api/ai-groups/tailscale-status")
+    async def api_ai_groups_tailscale_status() -> dict[str, Any]:
+        _no_sandbox()
+        from secretary.friends.tailscale_check import check_tailscale
+
+        port = int(getattr(settings, "ai_room_port", 8771))
+        return check_tailscale(port=port)
+
     @app.post("/api/ai-groups/host", dependencies=[Depends(guard_mutation)])
     async def api_ai_groups_set_host(request: Request) -> dict[str, Any]:
         _no_sandbox()

@@ -969,8 +969,93 @@ function loadFriends() {
     });
   });
 
+  var aiTsCheckBtn = _fEl('button', 'Check Tailscale status', 'btn sm');
+  aiTsCheckBtn.type = 'button';
+  var aiTsPanel = _fEl('div', null, 'friend-held-row');
+  aiTsPanel.hidden = true;
+  aiTsCheckBtn.addEventListener('click', function () {
+    aiTsCheckBtn.disabled = true;
+    aiTsPanel.hidden = false;
+    aiTsPanel.textContent = '';
+    aiTsPanel.appendChild(_fEl('p', 'Checking Tailscale status (read-only)...', 'muted small'));
+    fetch('/api/ai-groups/tailscale-status', { cache: 'no-store' }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        aiTsCheckBtn.disabled = false;
+        aiTsPanel.textContent = '';
+        if (!r.ok || !d) {
+          aiTsPanel.appendChild(_fEl('p', 'Could not check Tailscale status.', 'small'));
+          return;
+        }
+        aiTsPanel.appendChild(_fEl('p', d.summary || '', 'small'));
+        if (d.dns_name) {
+          var hostUseRow = _fEl('div', null, 'pd-btns');
+          hostUseRow.appendChild(_fEl('span', 'Detected host: ' + d.dns_name, 'muted small'));
+          var useBtn = _fEl('button', 'Use host', 'btn sm');
+          useBtn.type = 'button';
+          useBtn.addEventListener('click', function () {
+            aiHostInput.value = d.dns_name;
+            aiStatusLine.textContent = 'Host filled — click Save host to store it.';
+          });
+          hostUseRow.appendChild(useBtn);
+          aiTsPanel.appendChild(hostUseRow);
+        }
+        (d.steps || []).forEach(function (st) {
+          var row = _fEl('div', null, 'friend-rule-row');
+          var lbl = _fEl('div', null, 'friend-rule-label');
+          lbl.appendChild(_fEl('span', (st.ok ? '✓ ' : '✗ ') + (st.label || ''), 'small'));
+          lbl.appendChild(_fEl('span', st.detail || '', 'muted small'));
+          row.appendChild(lbl);
+          var acts = _fEl('div', null, 'pd-btns');
+          if (st.command) {
+            var cBtn = _fEl('button', 'Copy command', 'btn sm');
+            cBtn.type = 'button';
+            cBtn.addEventListener('click', function () {
+              _copyTextWithMsg(st.command, aiStatusLine);
+            });
+            acts.appendChild(cBtn);
+          }
+          if (st.link && /^https:\/\/(login\.)?tailscale\.com\//.test(st.link)) {
+            var a = document.createElement('a');
+            a.className = 'btn sm';
+            a.href = st.link;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.textContent = 'Open Tailscale';
+            acts.appendChild(a);
+          }
+          if (acts.childNodes.length) row.appendChild(acts);
+          aiTsPanel.appendChild(row);
+        });
+        if (d.open_cmd) {
+          var cmdRow = _fEl('div', null, 'pd-btns');
+          cmdRow.appendChild(_fEl('span', 'Open: ' + d.open_cmd, 'muted small'));
+          var copyOpen = _fEl('button', 'Copy open command', 'btn sm');
+          copyOpen.type = 'button';
+          copyOpen.addEventListener('click', function () { _copyTextWithMsg(d.open_cmd, aiStatusLine); });
+          cmdRow.appendChild(copyOpen);
+          aiTsPanel.appendChild(cmdRow);
+        }
+        if (d.close_cmd) {
+          var closeRow = _fEl('div', null, 'pd-btns');
+          closeRow.appendChild(_fEl('span', 'Close: ' + d.close_cmd, 'muted small'));
+          var copyClose = _fEl('button', 'Copy close command', 'btn sm');
+          copyClose.type = 'button';
+          copyClose.addEventListener('click', function () { _copyTextWithMsg(d.close_cmd, aiStatusLine); });
+          closeRow.appendChild(copyClose);
+          aiTsPanel.appendChild(closeRow);
+        }
+      });
+    }).catch(function () {
+      aiTsCheckBtn.disabled = false;
+      aiTsPanel.textContent = '';
+      aiTsPanel.appendChild(_fEl('p', 'Could not check Tailscale status.', 'small'));
+    });
+  });
+
   aiSection.appendChild(aiCreateRow);
   aiSection.appendChild(aiHostRow);
+  aiSection.appendChild(aiTsCheckBtn);
+  aiSection.appendChild(aiTsPanel);
   aiSection.appendChild(aiSetupInfo);
   aiSection.appendChild(aiStatusLine);
   aiSection.appendChild(aiGroupListWrap);
