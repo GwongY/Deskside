@@ -1252,6 +1252,103 @@ function loadFriends() {
       chatSec.appendChild(sendMsg);
       aiGroupDetailWrap.appendChild(chatSec);
 
+      // Held drafts (private fact review: exact words, who reads them, what stays, Send / Edit / Don't share)
+      var heldList = d.held || [];
+      if (heldList.length) {
+        var heldSec = _fEl('div', null, 'friends-subsec');
+        heldSec.appendChild(_fEl('h4', 'Held drafts waiting for your approval'));
+        heldList.forEach(function (h) {
+          var card = _fEl('div', null, 'friend-held-row');
+          var topicNote = h.task ? ('Topic: ' + h.task) : 'Private fact draft';
+          card.appendChild(_fEl('div', topicNote, 'muted small'));
+          var exactEl = _fEl('p', h.text || '');
+          card.appendChild(exactEl);
+          card.appendChild(_fEl('p', 'Who will read these words: ' + (h.readers || ''), 'muted small'));
+          card.appendChild(_fEl('p', h.what_stays || 'Your timetable, mail and event names stay on this PC.', 'muted small'));
+          var cardStatus = _fEl('p', '', 'muted small');
+          var editWrap = _fEl('div', null);
+          editWrap.hidden = true;
+          var editArea = document.createElement('textarea');
+          editArea.className = 'field';
+          editArea.rows = 3;
+          editArea.value = h.text || '';
+          editArea.setAttribute('aria-label', 'Edit held draft text');
+          var newCardBtn = _fEl('button', 'Create new approval card', 'btn sm');
+          newCardBtn.type = 'button';
+          editWrap.appendChild(editArea);
+          editWrap.appendChild(newCardBtn);
+
+          var signedBox = _fEl('div', null);
+          signedBox.hidden = true;
+
+          function showSignedProposal(prop) {
+            signedBox.textContent = '';
+            signedBox.hidden = false;
+            signedBox.appendChild(_fEl('p', 'Exact words to send: ' + (prop.exact_text || '')));
+            signedBox.appendChild(_fEl('p', 'Who will read them: ' + (prop.readers || ''), 'muted small'));
+            signedBox.appendChild(_fEl('p', prop.what_stays || 'Your timetable, mail and event names stay on this PC.', 'muted small'));
+            var confirmBtn = _fEl('button', 'Confirm and send these words', 'btn primary sm');
+            confirmBtn.type = 'button';
+            confirmBtn.addEventListener('click', function () {
+              confirmBtn.disabled = true;
+              fetch('/api/approvals/confirm', {
+                method: 'POST', headers: _fHeaders(),
+                body: JSON.stringify({
+                  token_id: prop.token_id, signature: prop.signature,
+                  action_type: prop.action_type, target: prop.target,
+                  arguments: prop.arguments, diff_acknowledged: true
+                })
+              }).then(function (ar) {
+                return ar.json().catch(function () { return {}; }).then(function (ad) {
+                  if (!ar.ok) { confirmBtn.disabled = false; cardStatus.textContent = ad.detail || 'Approval failed.'; return; }
+                  loadAiGroupDetail(gid);
+                });
+              });
+            });
+            signedBox.appendChild(confirmBtn);
+          }
+
+          function proposeDraft(textOverride) {
+            cardStatus.textContent = '';
+            fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id) + '/propose', {
+              method: 'POST', headers: _fHeaders(),
+              body: JSON.stringify(textOverride != null ? { text: textOverride } : {})
+            }).then(function (r) {
+              return r.json().catch(function () { return {}; }).then(function (prop) {
+                if (!r.ok) { cardStatus.textContent = prop.detail || 'Could not prepare approval card.'; return; }
+                showSignedProposal(prop);
+              });
+            });
+          }
+
+          var btns = _fEl('div', null, 'pd-btns');
+          var sendWordsBtn = _fEl('button', 'Send these words', 'btn primary sm');
+          sendWordsBtn.type = 'button';
+          sendWordsBtn.addEventListener('click', function () { proposeDraft(null); });
+          var editBtn = _fEl('button', 'Edit', 'btn sm');
+          editBtn.type = 'button';
+          editBtn.addEventListener('click', function () { editWrap.hidden = !editWrap.hidden; signedBox.hidden = true; });
+          newCardBtn.addEventListener('click', function () { proposeDraft(editArea.value); });
+          var dropBtn = _fEl('button', "Don't share", 'btn sm');
+          dropBtn.type = 'button';
+          dropBtn.addEventListener('click', function () {
+            dropBtn.disabled = true;
+            fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id) + '/drop', {
+              method: 'POST', headers: _fHeaders(), body: JSON.stringify({})
+            }).then(function () { loadAiGroupDetail(gid); });
+          });
+          btns.appendChild(sendWordsBtn);
+          btns.appendChild(editBtn);
+          btns.appendChild(dropBtn);
+          card.appendChild(btns);
+          card.appendChild(editWrap);
+          card.appendChild(signedBox);
+          card.appendChild(cardStatus);
+          heldSec.appendChild(card);
+        });
+        aiGroupDetailWrap.appendChild(heldSec);
+      }
+
       // Share from my app (only title, date, course -> signed T2 card)
       var shareSec = _fEl('div', null, 'friends-subsec');
       shareSec.appendChild(_fEl('h4', 'Share from my app'));
@@ -1317,6 +1414,52 @@ function loadFriends() {
         shareSec.appendChild(shareCard);
       }
       aiGroupDetailWrap.appendChild(shareSec);
+
+      // What left this PC panel (built by code from stored rows & audit entries only)
+      var lp = d.left_pc || {};
+      var leftSec = _fEl('div', null, 'friends-subsec');
+      leftSec.appendChild(_fEl('h4', 'What left this PC'));
+      var lpLeft = lp.left || {};
+      var readByAi = lpLeft.read_by_ai || [];
+      var leftLabel = readByAi.length
+        ? readByAi.map(function (x) {
+            return x.name + (x.provider ? ' (' + x.provider + ')' : '') + ': ' + String(x.messages_read || 0) + ' messages read';
+          }).join(' · ')
+        : 'No outside AI has read messages in this group yet.';
+      leftSec.appendChild(_fEl('p', 'Left — ' + leftLabel, 'small'));
+      var approvedFacts = lpLeft.approved_private_facts || [];
+      if (approvedFacts.length) {
+        approvedFacts.forEach(function (af) {
+          leftSec.appendChild(_fEl('p', 'Approved private fact (' + (af.time || '') + '): ' + (af.text || ''), 'small'));
+        });
+      } else {
+        leftSec.appendChild(_fEl('p', 'Approved private facts shared: 0', 'muted small'));
+      }
+      var lpStayed = lp.stayed || {};
+      var refusedKinds = Object.keys(lpStayed.refused_by_topic || {}).map(function (k) {
+        return k + ': ' + String(lpStayed.refused_by_topic[k]);
+      }).join(', ');
+      var blockedKinds = Object.keys(lpStayed.held_back_by_kind || {}).map(function (k) {
+        return k + ': ' + String(lpStayed.held_back_by_kind[k]);
+      }).join(', ');
+      leftSec.appendChild(_fEl(
+        'p',
+        'Stayed — Refused requests: ' + String(lpStayed.refused_requests || 0) + (refusedKinds ? ' (' + refusedKinds + ')' : '') +
+        ' · Held back messages: ' + String(lpStayed.held_back_messages || 0) + (blockedKinds ? ' (' + blockedKinds + ')' : '') +
+        ' · Pending drafts: ' + String(lpStayed.pending_held_drafts || 0),
+        'small'
+      ));
+      var lpWay = lp.way_in || {};
+      var keyNames = (lpWay.ais_with_key || []).map(function (x) {
+        return x.name + (x.provider ? ' (' + x.provider + ')' : '');
+      }).join(', ');
+      leftSec.appendChild(_fEl(
+        'p',
+        'Way in — Port ' + String(lpWay.port || 8771) + ' is ' + (lpWay.port_open ? 'open' : 'closed') +
+        ' · AIs with a key: ' + (keyNames || 'none'),
+        'muted small'
+      ));
+      aiGroupDetailWrap.appendChild(leftSec);
 
       // Setup instructions per AI & Tailscale Funnel
       var setupSec = _fEl('div', null, 'friends-subsec');

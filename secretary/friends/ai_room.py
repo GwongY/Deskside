@@ -364,6 +364,7 @@ class AIRoomManager:
         ai_name: str,
         text: str,
         next_member: str | None = None,
+        schedule_local: bool = True,
     ) -> dict[str, Any]:
         body = (text or "").strip()
         if not body:
@@ -468,9 +469,9 @@ class AIRoomManager:
             conn.close()
 
         self.notify_group(group_id)
-        if nxt_key == LOCAL_MEMBER_KEY:
+        if schedule_local and nxt_key == LOCAL_MEMBER_KEY:
             self.schedule_local_ai_turn(group_id, trigger_msg_id=mid, trigger_text=body)
-        return {"posted": True, "seq": seq, "next": nxt_name, "next_key": nxt_key}
+        return {"posted": True, "seq": seq, "message_id": mid, "next": nxt_name, "next_key": nxt_key}
 
     def owner_send(
         self,
@@ -814,6 +815,121 @@ class AIRoomManager:
         )
         self.notify_group(group_id)
         return {"posted": True, "seq": seq, "message_id": mid, "next": res.get("next", "owner")}
+
+
+def build_left_pc_panel(
+    conn: Any,
+    group_id: int,
+    *,
+    port_open: bool,
+    port: int,
+) -> dict[str, Any]:
+    """Build the 'What left this PC' panel from stored rows and audit entries ONLY (never sample numbers).
+
+    - Left: messages each outside AI has read, and each approved private fact with exact words and time.
+    - Stayed: count of refused requests and held-back messages, by kind, NEVER with private text.
+    - Way in: port open or closed, and which active AIs hold a key.
+    """
+    gid = int(group_id)
+    all_ais = fstore.list_group_ais(conn, gid, include_removed=True)
+    active_ais = [a for a in all_ais if not a.get("removed_at")]
+
+    read_by_ai: list[dict[str, Any]] = []
+    for a in all_ais:
+        last_seq = int(a.get("last_read_seq") or 0)
+        if last_seq > 0:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM friend_group_message "
+                "WHERE group_id = ? AND direction IN ('in', 'out') AND status IN ('sent', 'received') AND seq > 0 AND seq <= ?",
+                (gid, last_seq),
+            ).fetchone()
+            read_count = int(row[0]) if row else 0
+        else:
+            read_count = 0
+        if not a.get("removed_at") or read_count > 0:
+            read_by_ai.append(
+                {
+                    "id": int(a["id"]),
+                    "name": str(a["name"]),
+                    "provider": str(a.get("provider") or ""),
+                    "messages_read": read_count,
+                    "active": not bool(a.get("removed_at")),
+                }
+            )
+
+    approved_private_facts: list[dict[str, Any]] = []
+    refused_requests = 0
+    refused_by_topic: dict[str, int] = {}
+    held_back_messages = 0
+    held_back_by_kind: dict[str, int] = {}
+
+    audit_rows = conn.execute(
+        "SELECT event, detail, ts FROM audit "
+        "WHERE event IN ('ai_room_private_fact_shared', 'ai_room_private_refused', 'ai_room_message_blocked') "
+        "ORDER BY id DESC"
+    ).fetchall()
+    for r in audit_rows:
+        try:
+            det = json.loads(str(r["detail"] or "{}"))
+        except ValueError:
+            continue
+        if int(det.get("group_id") or 0) != gid:
+            continue
+        ev = str(r["event"])
+        if ev == "ai_room_private_fact_shared":
+            approved_private_facts.append(
+                {
+                    "text": str(det.get("text") or ""),
+                    "time": str(det.get("time") or r["ts"] or ""),
+                    "source_kind": str(det.get("source_kind") or ""),
+                }
+            )
+        elif ev == "ai_room_private_refused":
+            refused_requests += 1
+            for t in (det.get("topics") or ["private"]):
+                key = str(t)
+                refused_by_topic[key] = refused_by_topic.get(key, 0) + 1
+        elif ev == "ai_room_message_blocked":
+            held_back_messages += 1
+            kinds = det.get("kinds") or [det.get("reason") or "privacy_guard"]
+            for k in kinds:
+                key = str(k)
+                held_back_by_kind[key] = held_back_by_kind.get(key, 0) + 1
+
+    held_counts = conn.execute(
+        "SELECT status, COUNT(*) AS c FROM friend_group_message "
+        "WHERE group_id = ? AND direction = 'held' GROUP BY status",
+        (gid,),
+    ).fetchall()
+    held_status_map = {str(r["status"]): int(r["c"]) for r in held_counts}
+
+    return {
+        "left": {
+            "read_by_ai": read_by_ai,
+            "approved_private_facts": approved_private_facts,
+        },
+        "stayed": {
+            "refused_requests": refused_requests,
+            "refused_by_topic": refused_by_topic,
+            "held_back_messages": held_back_messages,
+            "held_back_by_kind": held_back_by_kind,
+            "pending_held_drafts": held_status_map.get("held", 0),
+            "dropped_held_drafts": held_status_map.get("dropped", 0),
+        },
+        "way_in": {
+            "port_open": bool(port_open),
+            "port": int(port),
+            "ais_with_key": [
+                {
+                    "id": int(a["id"]),
+                    "name": str(a["name"]),
+                    "provider": str(a.get("provider") or ""),
+                    "is_simulated": bool(int(a.get("is_simulated") or 0)),
+                }
+                for a in active_ais
+            ],
+        },
+    }
 
 
 def build_ai_room_app(

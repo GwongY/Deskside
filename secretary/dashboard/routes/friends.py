@@ -599,12 +599,26 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 a["listening"] = bool(mgr is not None and mgr.is_ai_listening(group_id, int(a["id"])))
             turn_info = mgr.current_turn_info(conn, group_id) if mgr is not None else {"turn": "owner", "turn_name": "Owner", "streak": 0, "queue": []}
             host = _ai_room_host(conn)
+            readers_label = _ai_readers_label(ais)
+            held_rows = fstore.group_held_drafts(conn, group_id)
+            for h in held_rows:
+                h["readers"] = readers_label
+                h["what_stays"] = air_converse.WHAT_STAYS_TEXT
+            from secretary.friends.ai_room import START_PROMPT_TEXT, build_left_pc_panel
+
+            left_pc = build_left_pc_panel(
+                conn,
+                group_id,
+                port_open=bool(mgr is not None and mgr.is_running),
+                port=port,
+            )
             return {
                 "group": grp,
                 "ais": ais,
                 "has_simulated": any(int(a.get("is_simulated") or 0) for a in ais),
                 "messages": fstore.list_group_messages(conn, group_id),
-                "held": fstore.group_held_drafts(conn, group_id),
+                "held": held_rows,
+                "left_pc": left_pc,
                 "shareable_items": air_converse.list_shareable_items(conn),
                 "turn": turn_info,
                 "start_prompt": START_PROMPT_TEXT,
@@ -786,6 +800,100 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "readers": readers,
                 "exact_text": exact_text,
             }
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/{group_id}/held/{held_id}/propose", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_held_propose(group_id: int, held_id: str, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        from secretary.friends import ai_room_converse as air_converse
+        from secretary.friends.ai_room import _format_blocked_reason
+        from secretary.safety import outbound
+
+        if approval_broker is None:
+            raise HTTPException(status_code=503, detail="Approval broker unavailable.")
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+        edited_text = str(data.get("text") or "").strip()
+        conn = connect(db_path)
+        vault = parts.chat_service.open_vault()
+        try:
+            grp = _get_ai_group_or_404(conn, group_id)
+            held = conn.execute(
+                "SELECT id, text, task, reply_to, status FROM friend_group_message "
+                "WHERE id = ? AND group_id = ? AND direction = 'held' AND status = 'held'",
+                (str(held_id), int(group_id)),
+            ).fetchone()
+            if held is None:
+                raise HTTPException(status_code=404, detail="Held draft not found.")
+            exact_text = edited_text or str(held["text"] or "").strip()
+            if not exact_text or len(exact_text) > 4000:
+                raise HTTPException(status_code=400, detail="Draft text must be 1 to 4000 characters.")
+            verdict = outbound.check_outbound(conn, vault, exact_text, channel="ai_room")
+            if not verdict.ok or verdict.hits:
+                repo.audit(
+                    conn,
+                    "owner",
+                    "ai_room_message_blocked",
+                    {"group_id": int(group_id), "author": "ai", "reason": "held_draft_propose_blocked", "kinds": verdict.kinds},
+                    now=_now(),
+                )
+                raise HTTPException(status_code=400, detail=_format_blocked_reason(verdict.kinds))
+            ais = fstore.list_group_ais(conn, group_id, include_removed=False)
+            readers = _ai_readers_label(ais)
+            reply_to = str(held["reply_to"] or "")
+            proposal = approval_broker.propose(
+                action_type="ai_room_send_draft",
+                target=f"{group_id}:{held_id}",
+                arguments={
+                    "group_id": int(group_id),
+                    "group_name": str(grp["name"]),
+                    "reply_to": reply_to,
+                    "readers": readers,
+                    "what_stays": air_converse.WHAT_STAYS_TEXT,
+                    "text": exact_text,
+                },
+                diff_summary=f"Share private fact to AI group {grp['name']}: {exact_text[:120]}",
+            )
+            return {
+                "token_id": proposal.token_id,
+                "signature": proposal.signature,
+                "action_type": proposal.action_type,
+                "target": proposal.target,
+                "arguments": proposal.arguments,
+                "expires_at": proposal.expires_at,
+                "readers": readers,
+                "what_stays": air_converse.WHAT_STAYS_TEXT,
+                "exact_text": exact_text,
+            }
+        finally:
+            conn.close()
+            if vault is not None:
+                vault.close()
+
+    @app.post("/api/ai-groups/{group_id}/held/{held_id}/drop", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_held_drop(group_id: int, held_id: str) -> dict[str, Any]:
+        _no_sandbox()
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            held = conn.execute(
+                "SELECT id FROM friend_group_message WHERE id = ? AND group_id = ? AND direction = 'held' AND status = 'held'",
+                (str(held_id), int(group_id)),
+            ).fetchone()
+            if held is None:
+                raise HTTPException(status_code=404, detail="Held draft not found.")
+            fstore.update_group_message_status(conn, str(held_id), status="dropped")
+            repo.audit(
+                conn,
+                "owner",
+                "ai_room_held_draft_dropped",
+                {"group_id": int(group_id), "held_id": str(held_id)},
+                now=_now(),
+            )
+            return {"ok": True}
         finally:
             conn.close()
 
