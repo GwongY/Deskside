@@ -622,10 +622,10 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
 .f-left-meta .friends-controls { display: flex; flex-wrap: wrap; gap: 6px; }
 .f-pane-left .friend-held-row, .f-pane-right .friend-held-row { background: transparent; box-shadow: none; border-top: 1px solid var(--line); border-radius: 0; padding: 10px 0; }
-.f-pane-center .friends-chat-box { flex: 1; min-height: 180px; max-height: none; overflow-y: auto; border: 0; box-shadow: none; background: transparent; padding: 8px 4px 104px; }
-.f-pane-center .f-chatbar { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); width: min(760px, calc(100vw - 48px)); z-index: 40; margin-top: 0; background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), inset 0 0 0 1px var(--line); }
-.f-attach-chip { position: fixed; bottom: 78px; left: 50%; transform: translateX(-50%); z-index: 41; margin-top: 0; }
-.f-mention-pop { position: fixed; bottom: 76px; left: 50%; transform: translateX(-50%); width: min(320px, calc(100vw - 48px)); z-index: 45; display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 12px; background: var(--glass); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--line); }
+.f-pane-center .friends-chat-box { flex: 1; min-height: 180px; max-height: none; overflow-y: auto; border: 0; box-shadow: none; background: transparent; padding: 8px 4px 16px; }
+.f-pane-center .f-chatbar { position: relative; margin: 8px auto 0; max-width: 780px; width: 100%; z-index: 40; flex-shrink: 0; background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), inset 0 0 0 1px var(--line); }
+.f-attach-chip { align-self: flex-start; margin: 6px 0 0; }
+.f-mention-pop { position: relative; width: min(320px, 100%); z-index: 45; display: flex; flex-direction: column; gap: 2px; padding: 6px; margin-top: 6px; border-radius: 12px; background: var(--glass); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--line); }
 .f-mention-pop[hidden] { display: none !important; }
 .f-mention-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: transparent; border: 0; color: var(--text); font-size: 14px; font-weight: 500; cursor: pointer; text-align: left; width: 100%; }
 .f-mention-item:hover, .f-mention-item.active { background: var(--action); color: #fff; }
