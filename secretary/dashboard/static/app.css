@@ -619,8 +619,13 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; flex: 0 0 auto; height: 42px; }
 .f-pane-right .friends-send-row, .f-pane-right .friends-invite-row { flex-direction: column; align-items: stretch; gap: 8px; }
 .f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.4; height: auto; }
-.f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); }
+.f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
 .f-left-meta .friends-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.f-pane-left .friend-held-row, .f-pane-right .friend-held-row { background: transparent; box-shadow: none; border-top: 1px solid var(--line); border-radius: 0; padding: 10px 0; }
+.f-pane-center .friends-chat-box { flex: 1; min-height: 180px; max-height: none; overflow-y: auto; border: 0; box-shadow: none; background: transparent; padding: 8px 4px 104px; }
+.f-pane-center .f-chatbar { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); width: min(760px, calc(100vw - 48px)); z-index: 40; margin-top: 0; background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), inset 0 0 0 1px var(--line); }
+.f-pane-center .f-attach-chip { position: fixed; bottom: 78px; left: 50%; transform: translateX(-50%); z-index: 41; margin-top: 0; }
+#v-friends .glass, #v-friends .card { background: transparent; box-shadow: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
 .f-avatar-picker { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 10px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); margin-top: 6px; }
