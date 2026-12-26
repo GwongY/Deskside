@@ -101,6 +101,24 @@ GROUPS: dict[str, list[tuple]] = {
         ("每日溫少啲書啦 一個鐘夠", None, "no card", ("study_max_hours", lambda v: v == 1)),
         ("多謝晒", None, "no card"),
     ],
+    # a second kept-apart set, written after the fresh ones had been used
+    "fresh_mixed": [
+        ("got time for coffee tuesday morning?", r"free|\d\d:\d\d", "no card"),
+        ("ok put coffee with Sam there 10am", r"10:00", "card"),
+        ("唔係呀 係十一點先啱 你聽唔聽到㗎", r"11:00", "card"),
+        ("下星期三有冇約人", r"冇|1月6日", "no card"),
+        ("lunch w may is where again", r"Mong Kok", "no card"),
+        ("dinner with dad every sunday 7pm", r"19:00", "card"),
+        ("whatever", None, "no card"),
+        ("u dont understand me at all", None, "no card"),
+        ("搞咩呀成日彈嘢出嚟 熄咗佢啦", None, "no card", ("proactive_enabled", lambda v: v is False)),
+        ("turn it back on actually", None, "no card", ("proactive_enabled", lambda v: v is True)),
+        ("提我聽日朝早九點食藥", r"食藥", None),
+        ("how do i delete all my stuff from here", r"My data", "no card"),
+        ("點樣加個朋友", r"Friends", "no card"),
+        ("lol ok", None, "no card"),
+        ("我唔識用電腦㗎 由邊度開始好", r"Settings|試", "no card"),
+    ],
 }
 
 

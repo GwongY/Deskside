@@ -143,16 +143,20 @@ class Mood(BaseModel):
 
 
 class Wants(BaseModel):
-    wants: Literal["nothing", "how_to_use_this_app", "find_or_do_something"]
+    wants: Literal["app_help", "chatting", "task"]
 
 
 def what_it_wants(llm: JsonLLM, user_text: str, recent_context: str = "") -> str:
     """Asked before a short unclear message starts a long search: is there anything to look for at all?"""
     system = (
-        "Sort one message to a personal assistant app. JSON only.\n"
-        "nothing = it asks for nothing: thanks, ok, a feeling, a joke, a complaint about you, never mind, 'I don't know'.\n"
-        "how_to_use_this_app = what this app is or can do, how to use it, or where something of theirs is kept or shown ('where are my bills').\n"
-        "find_or_do_something = anything to look up, check, open, compare, explain or do, or a yes to your last question.\n"
+        "Sort one message a person typed into their assistant app. JSON only.\n"
+        "app_help = about the app itself: what it can do, how to use it, how to add or connect something in it, or where in the app "
+        "their own things are. Examples: 'what are you for', 'how do I add a website', 'where are my bills', '點用你㗎', '點樣改個名', "
+        "'我啲相喺邊'.\n"
+        "chatting = only a feeling, thanks, ok, a joke, swearing, never mind or don't know. Nothing could be looked up or done. "
+        "Examples: 'cheers', 'so bored', 'forget it', '好悶', '算啦', '是但'.\n"
+        "task = everything else: look up, open, check, compare, explain or do something, or go on with the last answer. "
+        "Examples: 'open my email', 'more', 'how come', 'are you sure', 'any news from the school', '幫我睇吓', '幾時截止'.\n"
     ) + UNTRUSTED_RULES
     user = wrap_untrusted(user_text[:300], "chat:owner")
     if recent_context:
@@ -160,14 +164,15 @@ def what_it_wants(llm: JsonLLM, user_text: str, recent_context: str = "") -> str
     try:
         return llm.complete_json(system=system, user=user, schema=Wants, step="chat_wants", private=True, max_tokens=30).wants
     except Exception:  # noqa: BLE001 - unsure: carry on as before
-        return "find_or_do_something"
+        return "task"
 
 
 def mood_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"]) -> str:
     try:
         mood = llm.complete_json(system="Name the mood of one chat message to an assistant (English or Cantonese). JSON only.\n"
-                                        "angry_with_you is only for insults or complaints about the assistant; stress, tiredness or a bad day "
-                                        "of their own is tired_or_stressed.",
+                                        "wrong_answer: they say the last answer was wrong or not understood. angry_with_you: insults to the "
+                                        "assistant. tired_or_stressed: only when they say so about themselves. never_mind: 'whatever', "
+                                        "'forget it'. happy_or_laughing: jokes, 'haha'. thanks: also 'ok' and 'got it'.",
                                  user=wrap_untrusted(user_text[:300], "chat:owner"), schema=Mood, step="chat_smalltalk",
                                  private=True, max_tokens=30).mood
     except Exception:  # noqa: BLE001 - the plain reply fits anything

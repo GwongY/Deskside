@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from secretary.chat.said_time import SAID_TIME
 from secretary.prefs import parse_days
 from secretary.safety.personal_detail import detect_personal_details
 
@@ -1869,7 +1870,7 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "DEADLINES & STUDY:\n"
         "- read_deadlines: asking what homework, assignments, quizzes, exams, labs, or tasks of their own are due, upcoming, moved, or urgent ('今個禮拜有咩要交'), not when a term, week, break or class starts or ends (set window_days: today=1, this week=7, next week/two weeks=14; course_code if named). NEVER use show_timeline for due dates.\n"
         "- calendar: the user's own calendar and appointments: what is on, 'got anything' or 'what do I have to do' for a day or a week, when an appointment, a saved bill or a reminder is, when they are free, a good time for something, whether things overlap, and adding, moving, changing or cancelling an event, meeting, meal, class, outing or appointment. A thing with a day and a time and no question is a new event ('barber sat 3pm'). ('what's on tomorrow', 'am I free Friday afternoon', 'dentist next Tuesday 3pm', 'move lunch to 1', 'cancel gym on Monday', '聽日有咩做', '星期五得唔得閒', '幫我改去五點').\n"
-        "- app_setting: wanting this app itself to behave differently from now on: when, how often and what it sends to them or to Discord, quiet hours, the daily summary time, study hours, alerts, offline mode ('put my marks in the weekly Discord message', 'stop bugging me at night', 'send the summary earlier', 'too many messages', '夜晚唔好再嘈我', '早啲發摘要', '唔好再提我溫書'). Not for one event or one task.\n"
+        "- app_setting: wanting this app itself to behave differently from now on: when, how often and what it sends to them or to Discord, quiet hours, the daily summary time, study hours, alerts, offline mode ('stop popping up all the time', 'put my marks in the weekly Discord message', 'stop bugging me at night', 'send the summary earlier', 'too many messages', '夜晚唔好再嘈我', '早啲發摘要', '唔好再提我溫書'). Not for one event or one task.\n"
         "- app_help: asking how to do something in this app, where something is kept in it, what it can do, or being lost in it ('what can you do', '你識做咩', '點用㗎', 'where do I see my spending', 'how do I add my Google calendar?', 'where are my bills?', '點樣連email', '健康資料喺邊入').\n"
         "- plan_study: asking to plan, schedule, organize, or build a study/revision plan for upcoming work (set window_days: 7 or 14; course_code if named). NEVER use update_preferences for study plans.\n"
         "- list_opportunities: asking about competitions, scholarships, internships, hackathons, exchanges, or events.\n"
@@ -1937,7 +1938,7 @@ _REMIND_RES = (
                r"\s+(?P<when>" + _WHEN_START + r".{0,70}?)\s*[.!?]*\s*$", re.I),
 )
 _REMIND_ZH = re.compile(r"^\s*(?:請|麻煩)?提(?:醒|我)我?\s*(?P<rest>.{2,120}?)\s*$")
-_ZH_WHEN = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月\d{1,2}[日號]|聽日|後日|今日|(?:下|今|呢)?(?:個)?(?:星期|禮拜)[一二三四五六日天]")
+_ZH_WHEN = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月\d{1,2}[日號]|聽日|後日|今日|今晚|聽晚|(?:下|今|呢)?(?:個)?(?:星期|禮拜)[一二三四五六日天]")
 
 
 def detect_reminder_request(text: str) -> AddReminderIntent | None:
@@ -1958,11 +1959,13 @@ def detect_reminder_request(text: str) -> AddReminderIntent | None:
     z = _REMIND_ZH.match(raw)
     if z:
         rest = z.group("rest")
-        w = _ZH_WHEN.search(rest)
-        if w:
-            what = (rest[:w.start()] + rest[w.end():]).strip(" ，,：:要去")
-            if what:
-                return AddReminderIntent(what=what[:120], when_text=w.group(0), reply_language="zh-HK")
+        found = [w for rx in (_ZH_WHEN, SAID_TIME) if (w := rx.search(rest))]  # "聽日朝早九點食藥" is due at 09:00
+        when = [w.group(0).strip() for w in found]
+        taken = {i for w in found for i in range(*w.span())}
+        rest = "".join(c for i, c in enumerate(rest) if i not in taken)
+        what = rest.strip(" ，,：:要去")
+        if when and what:
+            return AddReminderIntent(what=what[:120], when_text=" ".join(when), reply_language="zh-HK")
     return None
 
 

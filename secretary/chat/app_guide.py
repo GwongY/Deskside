@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from secretary.chat.admin_intents import CAPABILITIES_RE
 from secretary.llm.client import every_field
 
 # (what it is about, English, Cantonese)
@@ -66,6 +67,8 @@ class GuidePick(BaseModel):
 
 
 def answer(llm: Any, text: str) -> str | None:
+    if CAPABILITIES_RE.match(text):  # also a button on the page: always the same short answer
+        return GUIDE[0][2 if re.search(r"[一-鿿]", text) else 1]
     listed = "\n".join(f"{n}. {what}" for n, (what, *_rest) in enumerate(GUIDE, 1))
     try:
         pick = llm.complete_json(

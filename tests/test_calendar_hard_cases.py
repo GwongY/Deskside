@@ -174,3 +174,32 @@ def test_am_i_free_is_answered_yes_or_no_first(tmp_path):
     busy = ask("am i free then")
     assert busy.startswith("Not completely") and "13:00 to 13:50 Dentist" in busy and "Still free" in busy
     conn.close()
+
+
+def test_correcting_a_new_event_before_it_is_added_changes_the_card(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from secretary.chat import calendar_chat
+    from secretary.store.db import connect
+
+    conn = connect(tmp_path / "s.db")
+    now = datetime(2026, 12, 28, 9, 0, tzinfo=ZoneInfo("Asia/Hong_Kong"))
+
+    class LLM:
+        def __init__(self, **says):
+            self.says = says
+
+        def complete_json(self, *, schema, **_kw):
+            return schema(**self.says)
+
+    first = calendar_chat.answer(conn, LLM(is_question=False, action="add", title="Coffee with Sam", from_date="2026-12-29", start_time="10:00",
+                                           end_time="10:10", minutes=10), "coffee with Sam tuesday 10am", zh=False, now=now, model_ready=True)
+    fields = first.offer["arguments"]["fields"]
+    assert fields["end_at"][11:16] == "11:00"  # "10am" says when it starts, not that it takes ten minutes
+    again = calendar_chat.answer(conn, LLM(is_question=False, action="move", start_time="11:00"), "唔係呀 係十一點", zh=True, now=now,
+                                 model_ready=True, draft=fields)
+    got = again.offer["arguments"]
+    assert got["action"] == "add" and got["fields"]["title"] == "Coffee with Sam"
+    assert got["fields"]["start_at"][:16] == "2026-12-29T11:00" and got["fields"]["end_at"][11:16] == "12:00"
+    conn.close()

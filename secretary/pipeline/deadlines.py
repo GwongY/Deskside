@@ -176,7 +176,7 @@ _RELATIVE_RE = re.compile(
     "|".join((
         r"(?P<dayafter>\bday\s+after\s+tomorrow\b|大後日|大后日|大後天|大后天)",
         r"(?P<twodays>後日|后日|後天|后天)",
-        r"(?P<tomorrow>\btomorrow\b|聽日|听日|明天|明日)",
+        r"(?P<tomorrow>\btomorrow\b|聽日|听日|明天|明日|聽晚|听晚|明晚)",
         r"(?P<today>\btoday\b|\btonight\b|今日|今天|今晚)",
         rf"(?P<enday_nextweek>\b(?:{_EN_FULL_DAY})\s+next\s+week\b)",
         rf"(?P<ennext>\bnext\s+(?:{_EN_ANY_DAY})\b\.?)",

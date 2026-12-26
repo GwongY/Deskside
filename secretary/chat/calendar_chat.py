@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict
 
 from secretary.chat.agui_stream import IntentExecutionResult
+from secretary.chat.said_time import said_time
 from secretary.llm.client import every_field
 from secretary.pipeline import calendar_book as book
 from secretary.pipeline.calendar_book import CalendarError
@@ -59,7 +60,8 @@ _SYSTEM = (
     "event_number: for move and remove, the number of the event meant, from the numbered list. null when none fits.\n"
     "title: for add, a short name for the event in the owner's own words, without the day, the time or words like 'add'. For show, the event asked about, if one is named.\n"
     "every_time: true only when the message says every time or all of a repeating event.\n"
-    "The recent chat, when given, only explains words like 'it', 'the second one' or 'no, the other one'. The message decides; 'no, the other one' keeps the action of the last answer.\n"
+    "The recent chat, when given, only explains words like 'it', 'the second one' or 'no, the other one'. The message decides; 'no, the other one' keeps the action of the last answer. When the last answer "
+    "offered a new event that is not added yet and they correct it, use add again with the whole corrected event.\n"
     "Asking whether they are free is find_free_time. show_clashes is only for overlaps, or 'fix it' right after a clash was shown.\n"
 ) + UNTRUSTED_RULES
 
@@ -87,27 +89,7 @@ def understand(llm: Any, text: str, listed: list[book.Occurrence], *, now: datet
 
 
 _SHORT = re.compile(r"\b(?:tmrw?|tmw|2mr|2mrw|2moro+w?|tomoz)\b", re.I)
-_ZH_HOUR = {c: n for n, c in enumerate("一二三四五六七八九十", 1)} | {"兩": 2, "十一": 11, "十二": 12}
-_SAID_TIME = re.compile(
-    r"(?P<part>朝早|早上|上晝|上午|下晝|下午|晏晝|夜晚|今晚|聽晚|晚上)?\s*(?P<zh>十[一二]|[一二兩三四五六七八九十]|\d{1,2})\s*點(?P<half>半)?"
-    r"|\b(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)\b|\b(?P<h2>\d{1,2}):(?P<m2>\d{2})\b", re.I)
-
-
-def _said_time(text: str) -> time | None:
-    """The one clock time in the owner's words, or None when there is none or more than one."""
-    found = list(_SAID_TIME.finditer(text))
-    if len(found) != 1:
-        return None
-    m = found[0]
-    if m["zh"]:
-        hour, minute = _ZH_HOUR.get(m["zh"]) or int(m["zh"]), 30 if m["half"] else 0
-        if hour < 12 and (m["part"] in ("下晝", "下午", "晏晝", "夜晚", "今晚", "聽晚", "晚上") or (not m["part"] and hour < 8)):
-            hour += 12  # nobody says 兩點 for two in the morning
-    elif m["ap"]:
-        hour, minute = int(m["h"]) % 12 + (12 if m["ap"].lower() == "pm" else 0), int(m["m"] or 0)
-    else:
-        hour, minute = int(m["h2"]), int(m["m2"])
-    return time(hour, minute) if hour < 24 and minute < 60 else None
+_SAID_LENGTH = re.compile(r"\d\s*(?:m|min|h|hr|hour)|\b(?:min|minute|hour|hr)s?\b|\bhalf\b|鐘|分", re.I)
 
 
 def _named(text: str, listed: list[book.Occurrence], on: date | None) -> book.Occurrence | None:
@@ -137,8 +119,8 @@ def _time(value: str | None) -> time | None:
 
 
 def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: datetime, model_ready: bool,
-           recent: str = "") -> IntentExecutionResult:
-    """`now` is the owner's local time."""
+           recent: str = "", draft: dict[str, Any] | None = None) -> IntentExecutionResult:
+    """`now` is the owner's local time. `draft` holds the fields of a new event on a card that was not approved yet."""
     listed = [o for o in book.expand(conn, start=now, end=now + LOOK_AHEAD) if not o.suspicious][:MAX_LISTED]
     ask = CalendarAsk(action="show")
     if model_ready:
@@ -149,10 +131,14 @@ def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: date
     said = resolve_relative_date(_SHORT.sub("tomorrow", text), now.date())  # one day named in the owner's words wins over the model's
     if said is not None and ask.action != "move":
         ask.from_date = ask.to_date = said.isoformat()
-    if not ask.is_question and ask.action == "show" and ask.title and said is not None and _said_time(text):
+    if not ask.is_question and ask.action == "show" and ask.title and said is not None and said_time(text):
         ask.action = "add"  # "barber sat 3pm": a name, a day and a time, and not a question
     if ask.action == "show_clashes" and (one := _named(text, listed, said)) is not None:
         ask.action, ask.title = "show", one.title  # about one event: its day, with any clash under it
+    if not _SAID_LENGTH.search(text):
+        ask.minutes = None  # "10am" is not ten minutes
+    if said_time(text):
+        ask.end_time = None  # one time was given: when it starts
     try:
         if ask.action == "show_clashes":
             return _clashes(conn, zh=zh, now=now)
@@ -160,7 +146,7 @@ def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: date
             return _result(_free(conn, ask, zh=zh, now=now))
         if ask.action == "show":
             return _result(_show(conn, ask, zh=zh, now=now))
-        at, theirs = _said_time(text), _time(ask.start_time)  # the hour in the owner's words wins over the model's
+        at, theirs = said_time(text), _time(ask.start_time)  # the hour in the owner's words wins over the model's
         if at is not None and (theirs is None or (theirs.hour % 12, theirs.minute) != (at.hour % 12, at.minute)
                                or (theirs != at and not 7 <= theirs.hour < 21)):
             ask.start_time, ask.end_time = f"{at:%H:%M}", None
@@ -168,7 +154,7 @@ def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: date
             meant = listed[ask.event_number - 1] if ask.event_number and 0 < ask.event_number <= len(listed) else None
             if meant is None or meant.title != named.title:
                 ask.event_number = listed.index(named) + 1
-        return _change(conn, ask, listed, zh=zh, now=now)
+        return _change(conn, ask, listed, zh=zh, now=now, draft=draft)
     except CalendarError as exc:
         return _result(str(exc))
 
@@ -270,7 +256,8 @@ def _clashes(conn: sqlite3.Connection, *, zh: bool, now: datetime) -> IntentExec
     return _result(text, _offer(conn, "move", move.event_id, start=times[0], end=times[0] + length, on=move.start.date(), zh=zh))
 
 
-def _change(conn: sqlite3.Connection, ask: CalendarAsk, listed: list[book.Occurrence], *, zh: bool, now: datetime) -> IntentExecutionResult:
+def _change(conn: sqlite3.Connection, ask: CalendarAsk, listed: list[book.Occurrence], *, zh: bool, now: datetime,
+            draft: dict[str, Any] | None = None) -> IntentExecutionResult:
     day, at, until = _date(ask.from_date), _time(ask.start_time), _time(ask.end_time)
     if ask.action == "add":
         title = " ".join((ask.title or "").split())
@@ -286,6 +273,16 @@ def _change(conn: sqlite3.Connection, ask: CalendarAsk, listed: list[book.Occurr
         return _result("睇啱先撳 Approve，我先會加。" if zh else "Check it and press Approve to add it.",
                        _offer(conn, "add", None, fields=fields, zh=zh))
     occ = listed[ask.event_number - 1] if ask.event_number and 0 < ask.event_number <= len(listed) else None
+    if occ is None and draft and ask.action == "move" and (day or at):  # "no, eleven": the event on the card just shown
+        was, ends = (datetime.fromisoformat(draft[k]).astimezone(now.tzinfo) for k in ("start_at", "end_at"))
+        start = datetime.combine(day or was.date(), at or was.time(), now.tzinfo)
+        whole = bool(draft["all_day"]) and at is None
+        length = timedelta(hours=1) if draft["all_day"] and at else ends - was
+        fields = book.check_fields(title=draft["title"], start=start, end=None if whole else _end(start, until, ask.minutes, length),
+                                   all_day=whole, place=ask.place or draft["place"],
+                                   repeat=next((k for k, v in book.REPEATS.items() if v and v == draft["rrule"]), ""))
+        return _result("改咗張卡，睇啱先撳 Approve。" if zh else "I changed the card. Check it and press Approve to add it.",
+                       _offer(conn, "add", None, fields=fields, zh=zh))
     if occ is None:
         return _result("我搵唔到你講邊件事。講埋個名同日期，例如「將星期五個睇牙改去五點」。" if zh else
                        "I could not tell which event you mean. Say its name and day, for example \"move Friday's dentist to 5pm\".")

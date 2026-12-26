@@ -13,7 +13,7 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-**27 Dec 2026, overnight.** All offline tests pass (3,297 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 50 of 52 messages handled well, twice in a row (the first run of the night was 21 of 37). Known misses: "where my bank stuff" starts a search instead of pointing to Vault, and "study less every day" plans instead of changing the setting.
+**27 Dec 2026, overnight.** All offline tests pass (3,316 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
 
 New since 25 Dec:
 - **AI group:** Local AI, Claude and outside AIs in one chat, no turns, debate, daily limits, Muse wake email (built, never sent for real).

@@ -122,6 +122,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._session_waiting: list[str] = []
         self._recent_turns: list[tuple[str, str]] = []
         self._last_user_text = ""
+        self._calendar_draft: tuple[datetime, dict[str, Any]] | None = None  # the new event on the last card
         self._last_via = "chat"
         self._health_pending: tuple[datetime, date, str] | None = None  # a typed number waiting for "yes, delete"
         self._health_confirmed: tuple[date, str] | None = None
@@ -151,6 +152,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             return
         if self._recent_turns and self._recent_turns[-1] == (u, a):
             return
+        if self._recent_turns and self._recent_turns[-1][0] == u and a.startswith(self._recent_turns[-1][1]):
+            self._recent_turns.pop()  # the same reply, now with the words of its card
         self._recent_turns.append((u, a))
         if len(self._recent_turns) > 3:
             self._recent_turns = self._recent_turns[-3:]
@@ -574,9 +577,16 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 )
 
             if isinstance(intent_obj, CalendarIntent):
-                return calendar_chat.answer(conn, self.llm, intent_obj.text, zh=any("一" <= c <= "鿿" for c in intent_obj.text),
+                asked, draft = self._calendar_draft or (None, None)
+                self._calendar_draft = None
+                if asked is None or self._now() - asked > timedelta(minutes=10):
+                    draft = None
+                out = calendar_chat.answer(conn, self.llm, intent_obj.text, zh=any("一" <= c <= "鿿" for c in intent_obj.text),
                                             now=now.astimezone(self.settings.tz), model_ready=self._model_ready(),
-                                            recent=self._route_context)
+                                            recent=self._route_context, draft=draft)
+                if out.offer and out.offer["arguments"]["action"] == "add":
+                    self._calendar_draft = (self._now(), dict(out.offer["arguments"]["fields"]))
+                return out
 
             if isinstance(intent_obj, SettingWordsIntent):
                 return settings_chat.answer(conn, self.llm, self.settings, intent_obj.text, now=now, model_ready=self._model_ready())

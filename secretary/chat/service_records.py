@@ -418,6 +418,7 @@ class RecordsMixin:
         day = due.astimezone(self.settings.tz)
         when = f"{day:%a} {day.day} {day:%b %Y}" + (f" {day:%H:%M}" if time_known else "")  # no %-d on Windows
         if zh:
+            when = f"{day.month}月{day.day}日（星期{'一二三四五六日'[day.weekday()]}）" + (f" {day:%H:%M}" if time_known else "")
             return f"加咗提醒 #{iid}：{intent.what}，{when}。會同其他死線一齊提你；做完講「done #{iid}」。"
         return (f"Added reminder #{iid}: {intent.what}, due {when}. It shows with your deadlines and alerts "
                 f"(Discord too); say \"done #{iid}\" when it's done.")

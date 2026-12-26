@@ -14,7 +14,7 @@ from secretary import explain, requestlog
 from secretary.bot import messages
 from secretary.chat import profile_edit
 from secretary.chat.admin_intents import (
-    ADMIN_CARD_INTENTS, ADMIN_CHANGE_INTENTS, MODEL_CHANGE_REFUSAL, TAB_PRESET, detect_admin_change,
+    ADMIN_CARD_INTENTS, ADMIN_CHANGE_INTENTS, CAPABILITIES_RE, MODEL_CHANGE_REFUSAL, TAB_PRESET, detect_admin_change,
     detect_admin_request,
 )
 from secretary.chat.intents import (
@@ -373,7 +373,11 @@ class RoutingMixin:
             named = await asyncio.to_thread(self._named_site_goal, user_text, lang)  # "open eStudent and ..."
             if named is not None:
                 return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
-        envelope = await self._route(user_text)
+            envelope = await self._route(user_text)
+        elif CAPABILITIES_RE.match(user_text.strip()):
+            envelope = IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
+        else:
+            envelope = await self._route(user_text)
         if isinstance(envelope.parsed, ADMIN_CHANGE_INTENTS):
             # a settings or site change the code did not read from the owner's own words: never staged
             envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=MODEL_CHANGE_REFUSAL),
@@ -584,9 +588,9 @@ class RoutingMixin:
         if (isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and len(user_text) <= 60
                 and re.search(r"[^\W\d_]", user_text) and not self._waiting_user_task_id and not self._paused_task_id):
             wants = await asyncio.to_thread(what_it_wants, self.llm, user_text, self._route_context)
-            if wants == "how_to_use_this_app":
+            if wants == "app_help":
                 return IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
-            if wants == "nothing":
+            if wants == "chatting" and not re.search(r"[?？]", user_text):  # a question is never brushed off
                 envelope = envelope.model_copy(update={"parsed": GeneralHelpIntent(reply_language=lang, topic="small_talk")})
         if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "small_talk":
             reply = greeting_reply(user_text, lang) or await asyncio.to_thread(mood_reply, self.llm, user_text, lang)

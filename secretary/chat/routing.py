@@ -288,9 +288,11 @@ class FlatIntentCall(BaseModel):
                     reply_language=self.reply_language,
                     confidence=1.0,
                 )
+            if not fname and not body:  # "how do I add a friend?": about the app, not a message to someone
+                return IntentEnvelope(parsed=AppHelpIntent(text=raw_text[:600]), reply_language=self.reply_language, confidence=1.0)
             prompt = (
                 "請講明你想傳畀邊位朋友，同埋想傳嘅訊息內容。"
-                if self.reply_language == "zh-HK"
+                if _ZH_RE.search(raw_text)
                 else "Tell me which friend to message and what you want to say."
             )
             return IntentEnvelope(

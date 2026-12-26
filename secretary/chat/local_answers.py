@@ -9,6 +9,7 @@ from typing import Any
 from secretary.bot import messages
 from secretary.chat.intents import EditSiteIntent
 from secretary.chat.routing import _number, _score
+from secretary.chat.said_time import SAID_TIME, said_time
 from secretary.collectors.sites import SiteError
 from secretary.store import repo
 
@@ -78,7 +79,8 @@ def reminder_due(when_text: str, *, now: datetime, tz: Any) -> tuple[datetime | 
 
     v = re.sub(r"^\s*(?:on|by|at|before)\s+", "", when_text or "", flags=re.I).strip(" .,")
     today = now.astimezone(tz).date()
-    clock = _extract_clock_time(v)
+    t = said_time(v)
+    clock = (t.hour, t.minute) if t is not None else _extract_clock_time(v)
     day = None
     m = _IN_N_RE.search(v)
     if m:
@@ -96,6 +98,8 @@ def reminder_due(when_text: str, *, now: datetime, tz: Any) -> tuple[datetime | 
             day = day.replace(year=today.year + 1)
     if day is None:
         day = resolve_relative_date(v, today, skip_if_explicit=True)
+    if day is None and re.fullmatch(rf"\s*(?:{SAID_TIME.pattern})\s*", v, re.I) and clock is not None:
+        day = today if clock > (now.astimezone(tz).hour, now.astimezone(tz).minute) else today + timedelta(days=1)
     if day is None:
         if not re.search(r"\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec", v, re.I):
             return None, False

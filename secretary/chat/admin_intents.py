@@ -178,7 +178,7 @@ CAPABILITIES_EN = (
     "- Deadlines and plans: \"what's due this week\", \"plan my week\", \"mark #12 done\", \"snooze #12\".\n"
     "- Mail: \"is email #12 safe?\", \"draft a question about #12\", \"email Dr Lee about #12: ...\" (you approve it).\n"
     "- Settings: \"show my settings\", \"what model am I using\", \"set digest time to 07:30\", "
-    "\"turn on offline mode\" (each change shows a card with the old and new value; safety settings are marked).\n"
+    "\"turn on offline mode\" (everyday ones change at once and can be undone; safety and privacy ones show a card first).\n"
     "- Logs: \"show recent errors\", \"what did you do today\", \"show the audit log for canvas\", \"privacy report\", "
     "\"why didn't the Canvas run work\".\n"
     "- Sites: \"show my sites\", \"add my HKU Moodle\", \"add this tab as eStudent\", \"add Canvas for CityU\", "
@@ -203,7 +203,7 @@ CAPABILITIES_EN = (
 CAPABILITIES_ZH = (
     "我可以喺對話入面幫你：\n"
     "- 死線同計劃：「今個星期要交咩」、「plan my week」、「mark #12 done」。\n"
-    "- 設定：「show my settings」、「set digest time to 07:30」（每個改動都會出卡片俾你批准）。\n"
+    "- 設定：「show my settings」、「set digest time to 07:30」（普通設定即刻改，可以改返；同安全或者私隱有關嘅先出卡俾你批准）。\n"
     "- 紀錄：「show recent errors」、「你今日做咗咩」、「privacy report」。\n"
     "- 網站：「show my sites」、「add my HKU Moodle」、「add this tab as eStudent」、「add my eStudent https://...」。"
     "你自己打嘅 https 網址即刻加（7 日內講「undo that」可以取消）；我由名或者分頁搵到嘅網址，同埋額外網域，會先出卡俾你批准。\n"
@@ -239,7 +239,7 @@ PLAIN_CAPABILITIES_ZH = (
     "- 設定：「show my settings」、「set digest time to 07:30」。\n"
     "我唔會幫你付款、登入、打密碼或者確認預訂。"
 )
-_CAPABILITIES = re.compile(_POLITE + r"(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|help|what\s+are\s+your\s+"
+CAPABILITIES_RE = re.compile(_POLITE + r"(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|help|what\s+are\s+your\s+"
                            r"(?:abilities|features|commands)|list\s+(?:your\s+)?commands|commands)" + _TAIL
                            + r"|^\s*(?:你可以做(?:啲)?(?:咩|乜嘢|什麼)|你識做(?:啲)?咩)\s*[?？]?\s*$", re.I)
 
@@ -565,7 +565,7 @@ def detect_admin_request(text: str, site_names: Collection[str] = ()) -> IntentU
     if not t or len(t) > MAX_COMMAND_CHARS or "\n" in t:
         return None  # a pasted email or page is never read as a command
     zh = bool(_ZH.search(t))
-    if _CAPABILITIES.match(t):
+    if CAPABILITIES_RE.match(t):
         return GeneralHelpIntent(reply_language="zh-HK" if zh else "en", topic="capabilities",
                                  clarification_prompt="Here is what I can do by chat.")
     for fn in (lambda: _recipe(t, site_names), lambda: _add_site(t), lambda: _site_edit(t, site_names),
