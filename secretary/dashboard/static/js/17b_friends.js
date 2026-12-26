@@ -115,12 +115,110 @@ function loadFriends() {
     window._aiGroupPollTimer = null;
   }
 
+  var topBar = _fEl('div', null, 'f-topbar');
+  var topBarLeft = _fEl('div', null, 'f-topbar-left');
+
+  var leftOpen = true;
+  var rightOpen = true;
+  var leftWidth = 250;
+  var rightWidth = 320;
+  try {
+    var savedLo = localStorage.getItem('cs.fr.leftOpen');
+    var savedRo = localStorage.getItem('cs.fr.rightOpen');
+    var savedLw = parseInt(localStorage.getItem('cs.fr.leftW') || '', 10);
+    var savedRw = parseInt(localStorage.getItem('cs.fr.rightW') || '', 10);
+    if (savedLo === '0') leftOpen = false;
+    if (savedRo === '0') rightOpen = false;
+    if (savedLw >= 180 && savedLw <= 460) leftWidth = savedLw;
+    if (savedRw >= 220 && savedRw <= 540) rightWidth = savedRw;
+  } catch (_e) {}
+
+  var toggleLeftBtn = _fEl('button', '◧', 'f-icon-btn');
+  toggleLeftBtn.type = 'button';
+  toggleLeftBtn.title = 'Hide / show left panel';
+  toggleLeftBtn.setAttribute('aria-label', 'Hide or show left panel');
+
+  var toggleRightBtn = _fEl('button', '◨', 'f-icon-btn');
+  toggleRightBtn.type = 'button';
+  toggleRightBtn.title = 'Hide / show right panel';
+  toggleRightBtn.setAttribute('aria-label', 'Hide or show right panel');
+
   var tabBar = _fEl('div', null, 'f-tabs-left');
   tabBar.setAttribute('role', 'tablist');
 
   var activeTab = 'ai';
   var tabBtns = {};
   var tabPanels = {};
+
+  var aiShell = _fEl('div', null, 'f-split-shell');
+  var aiPaneLeft = _fEl('div', null, 'f-pane-left');
+  var aiResizerL = _fEl('div', null, 'f-resizer');
+  var aiPaneCenter = _fEl('div', null, 'f-pane-center');
+  var aiResizerR = _fEl('div', null, 'f-resizer');
+  var aiPaneRight = _fEl('div', null, 'f-pane-right');
+
+  function _applyPaneState() {
+    aiShell.style.setProperty('--f-left-w', leftWidth + 'px');
+    aiShell.style.setProperty('--f-right-w', rightWidth + 'px');
+    aiPaneLeft.hidden = !leftOpen;
+    aiResizerL.hidden = !leftOpen;
+    aiPaneRight.hidden = !rightOpen;
+    aiResizerR.hidden = !rightOpen;
+    if (typeof friendsRail !== 'undefined') {
+      friendsRail.hidden = !leftOpen;
+      friendsGrid.style.gridTemplateColumns = leftOpen ? (leftWidth + 'px minmax(0, 1fr)') : 'minmax(0, 1fr)';
+    }
+    if (typeof groupsRail !== 'undefined') {
+      groupsRail.hidden = !leftOpen;
+      groupsGrid.style.gridTemplateColumns = leftOpen ? (leftWidth + 'px minmax(0, 1fr)') : 'minmax(0, 1fr)';
+    }
+    toggleLeftBtn.setAttribute('aria-pressed', String(leftOpen));
+    toggleRightBtn.setAttribute('aria-pressed', String(rightOpen));
+    toggleRightBtn.hidden = (activeTab !== 'ai');
+  }
+
+  function _wireResizer(handle, side) {
+    handle.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault();
+      var startX = ev.clientX;
+      var startW = side === 'left' ? leftWidth : rightWidth;
+      handle.classList.add('dragging');
+      handle.setPointerCapture(ev.pointerId);
+      function onMove(mv) {
+        var dx = mv.clientX - startX;
+        if (side === 'left') {
+          leftWidth = Math.max(180, Math.min(460, startW + dx));
+          aiShell.style.setProperty('--f-left-w', leftWidth + 'px');
+        } else {
+          rightWidth = Math.max(220, Math.min(540, startW - dx));
+          aiShell.style.setProperty('--f-right-w', rightWidth + 'px');
+        }
+      }
+      function onUp() {
+        handle.classList.remove('dragging');
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        try {
+          localStorage.setItem(side === 'left' ? 'cs.fr.leftW' : 'cs.fr.rightW', String(side === 'left' ? leftWidth : rightWidth));
+        } catch (_e) {}
+      }
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+    });
+  }
+  _wireResizer(aiResizerL, 'left');
+  _wireResizer(aiResizerR, 'right');
+
+  toggleLeftBtn.addEventListener('click', function () {
+    leftOpen = !leftOpen;
+    try { localStorage.setItem('cs.fr.leftOpen', leftOpen ? '1' : '0'); } catch (_e) {}
+    _applyPaneState();
+  });
+  toggleRightBtn.addEventListener('click', function () {
+    rightOpen = !rightOpen;
+    try { localStorage.setItem('cs.fr.rightOpen', rightOpen ? '1' : '0'); } catch (_e) {}
+    _applyPaneState();
+  });
 
   function _switchFriendsTab(name) {
     activeTab = name;
@@ -131,6 +229,7 @@ function loadFriends() {
         tabBtns[k].setAttribute('aria-selected', String(k === name));
       }
     });
+    _applyPaneState();
   }
 
   [
@@ -146,7 +245,11 @@ function loadFriends() {
     tabBtns[pair[0]] = tb;
     tabBar.appendChild(tb);
   });
-  container.appendChild(tabBar);
+  topBarLeft.appendChild(toggleLeftBtn);
+  topBarLeft.appendChild(tabBar);
+  topBar.appendChild(topBarLeft);
+  topBar.appendChild(toggleRightBtn);
+  container.appendChild(topBar);
 
   var panelFriends = _fEl('div', null);
   var panelGroups = _fEl('div', null);
@@ -1169,15 +1272,16 @@ function loadFriends() {
   aiSection.appendChild(aiCreateRow);
   aiSection.appendChild(_fDetails('Connection & Tailscale setup', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
-  var aiGrid = _fEl('div', null, 'friends-ws-2');
-  var aiRail = _fEl('div', null, 'friends-rail');
-  aiRail.appendChild(aiGroupListWrap);
-  aiRail.appendChild(aiSection);
-  var aiMain = _fEl('div', null, 'friends-main');
-  aiMain.appendChild(aiGroupDetailWrap);
-  aiGrid.appendChild(aiRail);
-  aiGrid.appendChild(aiMain);
-  panelAi.appendChild(aiGrid);
+  aiPaneLeft.appendChild(aiGroupListWrap);
+  aiPaneLeft.appendChild(aiSection);
+  aiPaneCenter.appendChild(aiGroupDetailWrap);
+  aiShell.appendChild(aiPaneLeft);
+  aiShell.appendChild(aiResizerL);
+  aiShell.appendChild(aiPaneCenter);
+  aiShell.appendChild(aiResizerR);
+  aiShell.appendChild(aiPaneRight);
+  panelAi.appendChild(aiShell);
+  _applyPaneState();
 
   function _copyTextWithMsg(text, msgEl) {
     if (!text) return;
@@ -1581,15 +1685,12 @@ function loadFriends() {
       chatSec.appendChild(attachChip);
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);
-      var aiDetailGrid = _fEl('div', null, 'friends-detail-grid');
-      var aiCenterCol = _fEl('div', null, 'friends-main');
-      var aiRightCol = _fEl('div', null, 'friends-inspector');
-      aiCenterCol.appendChild(chatSec);
-      aiRightCol.appendChild(memSec);
-      aiRightCol.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
-      aiDetailGrid.appendChild(aiCenterCol);
-      aiDetailGrid.appendChild(aiRightCol);
-      aiGroupDetailWrap.appendChild(aiDetailGrid);
+      aiGroupDetailWrap.appendChild(chatSec);
+      aiPaneRight.textContent = '';
+      aiPaneRight.appendChild(memSec);
+      aiPaneRight.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
+      var aiCenterCol = aiGroupDetailWrap;
+      var aiRightCol = aiPaneRight;
 
       // Held drafts (private fact review: exact words, who reads them, what stays, Send / Edit / Don't share)
       var heldList = d.held || [];
