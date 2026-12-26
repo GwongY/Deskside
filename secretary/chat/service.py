@@ -1302,6 +1302,30 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
                 if vault is not None:
                     vault.close()
+        if action_type in ("ai_room_share_item", "ai_room_send_draft"):
+            vault = self.open_vault()
+            try:
+                from secretary.friends.ai_room import AIRoomManager
+
+                gid = int(arguments.get("group_id", 0))
+                text = str(arguments.get("text") or "").strip()
+                reply_to = str(arguments.get("reply_to") or "").strip() or None
+                held_id = str(target).split(":", 1)[1] if (action_type == "ai_room_send_draft" and ":" in str(target)) else None
+                mgr = getattr(self, "ai_room_manager", None)
+                if mgr is None:
+                    mgr = AIRoomManager(db_path=str(self.db_path), now_fn=self._now, tz=self.settings.tz, llm=self.llm)
+                return mgr.post_owner_approved_share(
+                    gid,
+                    text,
+                    source_kind="held_draft" if action_type == "ai_room_send_draft" else "share_item",
+                    reply_to=reply_to,
+                    held_id=held_id,
+                    author="ai" if action_type == "ai_room_send_draft" else "human",
+                    vault=vault,
+                )
+            finally:
+                if vault is not None:
+                    vault.close()
         if action_type == "save_skill":
             conn = connect(self.db_path)
             try:

@@ -139,6 +139,20 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Sent to every active member of this friend group over A2A.", True, rows,
                        "Only this exact text goes out after passing the outbound privacy guard.")
 
+    if kind == "ai_room_share_item":
+        rows = [_field("AI Group", args.get("group_name") or args.get("group_id") or ""),
+                _field("Who will read this", args.get("readers") or "Outside AIs in this group"),
+                _field("Exact text", args.get("text") or "")]
+        return _result("Posted to this AI group chat. Outside AIs in the group can read it.", True, rows,
+                       "Only this exact title, date, and course text is posted after passing the outbound privacy guard.")
+
+    if kind == "ai_room_send_draft":
+        rows = [_field("AI Group", args.get("group_name") or args.get("group_id") or ""),
+                _field("Who will read this", args.get("readers") or "Outside AIs in this group"),
+                _field("Exact words", args.get("text") or "")]
+        return _result("Posted to this AI group chat. Outside AIs in the group can read it.", True, rows,
+                       "Your timetable, mail and event names stay on this PC. Only these exact words are posted.")
+
     if kind == "friend_set_rule":
         rows = [_field("Friend", args.get("friend_name") or args.get("friend_id") or ""),
                 _field("Topic", args.get("topic") or ""),

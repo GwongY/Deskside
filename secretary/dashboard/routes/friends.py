@@ -481,3 +481,323 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {"ok": True, "plan": row}
         finally:
             conn.close()
+
+    # ------------------------------------------------------------ AI Groups (kind='ai')
+
+    def _ai_room_host(conn: Any) -> str:
+        r = conn.execute("SELECT value FROM setting WHERE key = 'ai_room_host'").fetchone()
+        if r and str(r["value"] or "").strip():
+            return str(r["value"]).strip()
+        return str(getattr(settings, "ai_room_host", "") or "").strip()
+
+    def _ai_readers_label(ais: list[dict[str, Any]]) -> str:
+        parts_list: list[str] = []
+        for a in ais:
+            name = str(a.get("name") or "AI")
+            prov = str(a.get("provider") or "").strip()
+            parts_list.append(f"{name}, by {prov}." if prov else f"{name}.")
+        return " ".join(parts_list) if parts_list else "Outside AIs in this group."
+
+    def _get_ai_group_or_404(conn: Any, group_id: int) -> dict[str, Any]:
+        grp = fstore.get_group(conn, group_id)
+        if grp is None or str(grp.get("kind") or "friends") != "ai":
+            raise HTTPException(status_code=404, detail="AI group not found.")
+        return grp
+
+    @app.get("/api/ai-groups")
+    async def api_ai_groups_list() -> dict[str, Any]:
+        _no_sandbox()
+        from secretary.friends.ai_room import START_PROMPT_TEXT
+
+        mgr = parts.ai_room_manager
+        port = int(getattr(settings, "ai_room_port", 8771))
+        conn = connect(db_path)
+        try:
+            host = _ai_room_host(conn)
+            groups = fstore.list_groups(conn, kind="ai")
+            enriched = []
+            for g in groups:
+                gid = int(g["id"])
+                ais = fstore.list_group_ais(conn, gid, include_removed=False)
+                enriched.append({
+                    **g,
+                    "ais": ais,
+                    "has_simulated": any(int(a.get("is_simulated") or 0) for a in ais),
+                    "held_count": len(fstore.group_held_drafts(conn, gid)),
+                })
+            return {
+                "enabled": bool(getattr(settings, "ai_room_enabled", False)),
+                "offline_mode": bool(getattr(settings, "offline_mode", False)),
+                "port_open": bool(mgr is not None and mgr.is_running),
+                "port": port,
+                "host": host,
+                "mcp_url": f"https://{host}/mcp" if host else f"https://<pc>.<tailnet>.ts.net/mcp",
+                "funnel_open_cmd": f"tailscale funnel --bg {port}",
+                "funnel_close_cmd": "tailscale funnel --https=443 off",
+                "friend_serve_note": "Tailscale cannot use port 443 for both Funnel and Serve, so friend chat over tailscale serve must use --https=8443.",
+                "exposure_note": "While Funnel is open, anyone on the internet can reach this one port and gets 401 without a key. It works only while this PC, the app, and Funnel are on.",
+                "start_prompt": START_PROMPT_TEXT,
+                "groups": enriched,
+            }
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/host", dependencies=[Depends(guard_mutation)])
+    async def api_ai_groups_set_host(request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        from secretary.friends.ai_room import is_valid_ts_host
+
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        host = str(data.get("host") or "").strip().lower()
+        if host and not is_valid_ts_host(host):
+            raise HTTPException(status_code=400, detail="Host must be a valid *.ts.net host name.")
+        conn = connect(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO setting(key, value) VALUES ('ai_room_host', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (host,),
+            )
+            conn.commit()
+            return {"ok": True, "host": host, "mcp_url": f"https://{host}/mcp" if host else ""}
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups", dependencies=[Depends(guard_mutation)])
+    async def api_ai_groups_create(request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        name = str(data.get("name") or "").strip()[:120]
+        if not name:
+            raise HTTPException(status_code=400, detail="Group name is required.")
+        conn = connect(db_path)
+        try:
+            grp = fstore.create_ai_group(conn, name=name, now=_now())
+            return {"ok": True, "group": grp, "ais": []}
+        finally:
+            conn.close()
+
+    @app.get("/api/ai-groups/{group_id}")
+    async def api_ai_group_detail(group_id: int) -> dict[str, Any]:
+        _no_sandbox()
+        from secretary.friends import ai_room_converse as air_converse
+        from secretary.friends.ai_room import START_PROMPT_TEXT
+
+        mgr = parts.ai_room_manager
+        port = int(getattr(settings, "ai_room_port", 8771))
+        conn = connect(db_path)
+        try:
+            grp = _get_ai_group_or_404(conn, group_id)
+            ais = fstore.list_group_ais(conn, group_id, include_removed=False)
+            for a in ais:
+                a["listening"] = bool(mgr is not None and mgr.is_ai_listening(group_id, int(a["id"])))
+            turn_info = mgr.current_turn_info(conn, group_id) if mgr is not None else {"turn": "owner", "turn_name": "Owner", "streak": 0, "queue": []}
+            host = _ai_room_host(conn)
+            return {
+                "group": grp,
+                "ais": ais,
+                "has_simulated": any(int(a.get("is_simulated") or 0) for a in ais),
+                "messages": fstore.list_group_messages(conn, group_id),
+                "held": fstore.group_held_drafts(conn, group_id),
+                "shareable_items": air_converse.list_shareable_items(conn),
+                "turn": turn_info,
+                "start_prompt": START_PROMPT_TEXT,
+                "banner": "Every AI in this group sends what it reads to the company that runs it.",
+                "setup": {
+                    "host": host,
+                    "mcp_url": f"https://{host}/mcp" if host else "https://<pc>.<tailnet>.ts.net/mcp",
+                    "port": port,
+                    "port_open": bool(mgr is not None and mgr.is_running),
+                    "funnel_open_cmd": f"tailscale funnel --bg {port}",
+                    "funnel_close_cmd": "tailscale funnel --https=443 off",
+                    "claude": "Settings -> Connectors -> add a custom connector with the address above -> choose API key, sent as Authorization: Bearer.",
+                    "muse": "Ask Meta Muse in chat to build a custom connector to the address above, and give the key only in its secure credentials prompt.",
+                    "friend_serve_note": "Tailscale cannot use port 443 for both Funnel and Serve, so friend chat over tailscale serve must move to --https=8443.",
+                    "exposure_note": "Anyone on the internet can reach this one port and gets 401 without a key. It works only while this PC, the app, and Funnel are on.",
+                },
+            }
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/{group_id}/ais", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_add_ai(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        name = str(data.get("name") or "").strip()[:80]
+        provider = str(data.get("provider") or "").strip()[:60]
+        if not name:
+            raise HTTPException(status_code=400, detail="AI name is required.")
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            row, raw_key = fstore.add_group_ai(
+                conn, group_id, name=name, provider=provider, is_simulated=False, now=_now()
+            )
+            return {"ok": True, "ai": row, "key": raw_key}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/{group_id}/ais/{ai_id}/rotate-key", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_rotate_key(group_id: int, ai_id: int) -> dict[str, Any]:
+        _no_sandbox()
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            row, raw_key = fstore.rotate_group_ai_key(conn, group_id, ai_id, now=_now())
+            if row is None:
+                raise HTTPException(status_code=404, detail="AI member not found.")
+        finally:
+            conn.close()
+        if parts.ai_room_manager is not None:
+            parts.ai_room_manager.notify_key_change(group_id, ai_id, removed=False)
+        return {"ok": True, "ai": row, "key": raw_key}
+
+    @app.post("/api/ai-groups/{group_id}/ais/{ai_id}/remove", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_remove_ai(group_id: int, ai_id: int) -> dict[str, Any]:
+        _no_sandbox()
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            ok = fstore.remove_group_ai(conn, group_id, ai_id, now=_now())
+            if not ok:
+                raise HTTPException(status_code=404, detail="AI member not found.")
+        finally:
+            conn.close()
+        if parts.ai_room_manager is not None:
+            parts.ai_room_manager.notify_key_change(group_id, ai_id, removed=True)
+        return {"ok": True}
+
+    @app.post("/api/ai-groups/{group_id}/pause", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_pause(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+        pause = bool(data.get("paused", True))
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            fstore.update_group_status(
+                conn,
+                group_id,
+                status="paused" if pause else "active",
+                paused_reason="Paused by owner." if pause else None,
+                now=_now(),
+            )
+        finally:
+            conn.close()
+        if parts.ai_room_manager is not None:
+            parts.ai_room_manager.notify_group(group_id)
+        return {"ok": True, "status": "paused" if pause else "active"}
+
+    @app.post("/api/ai-groups/{group_id}/local-ai", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_local_ai(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        enabled = bool(data.get("enabled", False))
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            grp = fstore.set_group_local_ai_enabled(conn, group_id, enabled, now=_now())
+        finally:
+            conn.close()
+        if parts.ai_room_manager is not None:
+            parts.ai_room_manager.notify_local_ai_toggle(group_id, enabled)
+        return {"ok": True, "local_ai_enabled": bool(grp and int(grp.get("local_ai_enabled") or 0))}
+
+    @app.post("/api/ai-groups/{group_id}/send", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_send(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        text = str(data.get("text") or "").strip()
+        target = str(data.get("target") or "everyone").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Message text is required.")
+        mgr = parts.ai_room_manager
+        if mgr is None:
+            raise HTTPException(status_code=503, detail="AI room manager unavailable.")
+        vault = parts.chat_service.open_vault()
+        try:
+            res = mgr.owner_send(group_id, text, target=target, vault=vault)
+            if not res.get("ok"):
+                raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not send message."))
+            return res
+        finally:
+            if vault is not None:
+                vault.close()
+
+    @app.post("/api/ai-groups/{group_id}/share-item/propose", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_share_item_propose(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        from secretary.friends import ai_room_converse as air_converse
+
+        if approval_broker is None:
+            raise HTTPException(status_code=503, detail="Approval broker unavailable.")
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        item_id = int(data.get("item_id") or 0)
+        conn = connect(db_path)
+        try:
+            grp = _get_ai_group_or_404(conn, group_id)
+            item = air_converse.get_shareable_item(conn, item_id)
+            if item is None:
+                raise HTTPException(status_code=404, detail="Shareable item not found.")
+            exact_text = air_converse.format_shared_item(item)
+            ais = fstore.list_group_ais(conn, group_id, include_removed=False)
+            readers = _ai_readers_label(ais)
+            proposal = approval_broker.propose(
+                action_type="ai_room_share_item",
+                target=f"{group_id}:item:{item_id}",
+                arguments={
+                    "group_id": int(group_id),
+                    "group_name": str(grp["name"]),
+                    "readers": readers,
+                    "text": exact_text,
+                },
+                diff_summary=f"Share to AI group {grp['name']}: {exact_text[:120]}",
+            )
+            return {
+                "token_id": proposal.token_id,
+                "signature": proposal.signature,
+                "action_type": proposal.action_type,
+                "target": proposal.target,
+                "arguments": proposal.arguments,
+                "expires_at": proposal.expires_at,
+                "readers": readers,
+                "exact_text": exact_text,
+            }
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/{group_id}/delete", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_delete(group_id: int) -> dict[str, Any]:
+        _no_sandbox()
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            fstore.delete_group(conn, group_id)
+        finally:
+            conn.close()
+        if parts.ai_room_manager is not None:
+            parts.ai_room_manager.notify_group(group_id)
+        return {"ok": True}

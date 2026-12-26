@@ -151,6 +151,8 @@ def send_group_message(
     group = fstore.get_group(conn, group_id)
     if group is None or group["status"] != "active":
         return False, "", "Group is not active or is paused."
+    if str(group.get("kind") or "friends") != "friends":
+        return False, "", "Friend group sending is not allowed for an AI group."
 
     members = [m for m in fstore.list_group_members(conn, group_id) if m["status"] == "active"]
     if not members:

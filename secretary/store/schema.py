@@ -479,14 +479,17 @@ CREATE TABLE IF NOT EXISTS friend_plan (
 );
 
 CREATE TABLE IF NOT EXISTS friend_group (
-  id             INTEGER PRIMARY KEY,
-  group_key      TEXT NOT NULL UNIQUE,
-  name           TEXT NOT NULL,
-  status         TEXT NOT NULL DEFAULT 'active'
-                 CHECK (status IN ('active','paused','archived')),
-  paused_reason  TEXT,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL
+  id               INTEGER PRIMARY KEY,
+  group_key        TEXT NOT NULL UNIQUE,
+  name             TEXT NOT NULL,
+  kind             TEXT NOT NULL DEFAULT 'friends'
+                   CHECK (kind IN ('friends','ai')),
+  local_ai_enabled INTEGER NOT NULL DEFAULT 0,
+  status           TEXT NOT NULL DEFAULT 'active'
+                   CHECK (status IN ('active','paused','archived')),
+  paused_reason    TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS friend_group_member (
@@ -496,10 +499,26 @@ CREATE TABLE IF NOT EXISTS friend_group_member (
   PRIMARY KEY (group_id, friend_id)
 );
 
+CREATE TABLE IF NOT EXISTS friend_group_ai (
+  id             INTEGER PRIMARY KEY,
+  group_id       INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  name           TEXT NOT NULL,
+  provider       TEXT NOT NULL DEFAULT '',
+  key_hash       TEXT NOT NULL DEFAULT '',
+  is_simulated   INTEGER NOT NULL DEFAULT 0,
+  last_seen_at   TEXT,
+  last_read_seq  INTEGER NOT NULL DEFAULT 0,
+  removed_at     TEXT,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_friend_group_ai_group ON friend_group_ai(group_id);
+
 CREATE TABLE IF NOT EXISTS friend_group_message (
   id                TEXT PRIMARY KEY,
   group_id          INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
   sender_friend_id  INTEGER REFERENCES friend(id) ON DELETE SET NULL,
+  sender_ai_id      INTEGER REFERENCES friend_group_ai(id) ON DELETE SET NULL,
+  seq               INTEGER NOT NULL DEFAULT 0,
   direction         TEXT NOT NULL CHECK (direction IN ('in','out','held','summary')),
   author            TEXT NOT NULL CHECK (author IN ('human','ai','system')),
   kind              TEXT NOT NULL DEFAULT 'chat' CHECK (kind IN ('chat','plan','status')),
@@ -602,4 +621,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("grade", "first_seen_at", "TEXT"),
     ("lecture_recording", "coverage_note", "TEXT"),
     ("lecture_recording", "notified_at", "TEXT"),
+    ("friend_group", "kind", "TEXT NOT NULL DEFAULT 'friends'"),
+    ("friend_group", "local_ai_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("friend_group_message", "sender_ai_id", "INTEGER"),
+    ("friend_group_message", "seq", "INTEGER NOT NULL DEFAULT 0"),
 )

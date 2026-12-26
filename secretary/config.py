@@ -138,6 +138,9 @@ class Settings(BaseSettings):
     friends_enabled: bool = False  # off by default: with it off, no friend listener port is opened
     friends_port: int = 8770
     friends_address: str = ""  # address put in invites; empty means http://127.0.0.1:<friends_port>
+    ai_room_enabled: bool = False  # off by default: with it off, no AI group MCP port is opened
+    ai_room_port: int = 8771
+    ai_room_host: str = ""  # saved *.ts.net host name for Tailscale Funnel (empty = loopback only in tests)
 
     @field_validator("email_send_mode", mode="before")
     @classmethod

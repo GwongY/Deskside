@@ -890,6 +890,486 @@ function loadFriends() {
     });
   }
 
+  // ------------------------------------------------------------ AI Groups (Claude Duet, Meta Muse, stand-ins)
+  var aiSection = _fEl('div', null, 'sec');
+  aiSection.appendChild(_fEl('h2', 'AI Groups'));
+  aiSection.appendChild(
+    _fEl('p', 'Host a group chat on this PC with your Local AI and outside AIs (such as Claude Duet and Meta Muse) over MCP.', 'muted small')
+  );
+  var aiStatusLine = _fEl('div', '', 'pl-msg');
+  aiStatusLine.setAttribute('role', 'status');
+  aiStatusLine.setAttribute('aria-live', 'polite');
+
+  var aiCreateRow = _fEl('div', null, 'friend-group-create-row');
+  var aiGroupNameInput = document.createElement('input');
+  aiGroupNameInput.type = 'text';
+  aiGroupNameInput.className = 'field';
+  aiGroupNameInput.placeholder = 'New AI group name';
+  aiGroupNameInput.setAttribute('aria-label', 'New AI group name');
+  var aiCreateBtn = _fEl('button', 'New AI group', 'btn primary');
+  aiCreateBtn.type = 'button';
+  aiCreateRow.appendChild(aiGroupNameInput);
+  aiCreateRow.appendChild(aiCreateBtn);
+
+  var aiHostRow = _fEl('div', null, 'friend-group-create-row');
+  var aiHostInput = document.createElement('input');
+  aiHostInput.type = 'text';
+  aiHostInput.className = 'field';
+  aiHostInput.placeholder = 'Tailscale host (e.g. my-pc.tailnet.ts.net)';
+  aiHostInput.setAttribute('aria-label', 'Tailscale host name');
+  var aiHostSaveBtn = _fEl('button', 'Save host', 'btn sm');
+  aiHostSaveBtn.type = 'button';
+  aiHostRow.appendChild(aiHostInput);
+  aiHostRow.appendChild(aiHostSaveBtn);
+
+  var aiSetupInfo = _fEl('div', null, 'muted small');
+  var aiGroupListWrap = _fEl('div', null, 'friend-groups-list');
+  var aiGroupDetailWrap = _fEl('div', null, 'friend-group-detail');
+  aiGroupDetailWrap.hidden = true;
+
+  var selectedAiGroupId = null;
+  var aiGroupDetailSeq = 0;
+
+  aiCreateBtn.addEventListener('click', function () {
+    aiStatusLine.textContent = '';
+    var nm = aiGroupNameInput.value.trim();
+    if (!nm) { aiStatusLine.textContent = 'Enter a name for the AI group.'; return; }
+    aiCreateBtn.disabled = true;
+    fetch('/api/ai-groups', {
+      method: 'POST', headers: _fHeaders(), body: JSON.stringify({ name: nm })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) {
+        aiCreateBtn.disabled = false;
+        if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not create AI group.'; return; }
+        aiGroupNameInput.value = '';
+        if (body.group && body.group.id) selectedAiGroupId = Number(body.group.id);
+        loadAiGroups();
+      });
+    }).catch(function () {
+      aiCreateBtn.disabled = false;
+      aiStatusLine.textContent = 'Could not create AI group.';
+    });
+  });
+
+  aiHostSaveBtn.addEventListener('click', function () {
+    aiStatusLine.textContent = '';
+    aiHostSaveBtn.disabled = true;
+    fetch('/api/ai-groups/host', {
+      method: 'POST', headers: _fHeaders(), body: JSON.stringify({ host: aiHostInput.value.trim() })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) {
+        aiHostSaveBtn.disabled = false;
+        if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not save host.'; return; }
+        aiStatusLine.textContent = body.host ? ('Saved host: ' + body.host) : 'Cleared saved host.';
+        loadAiGroups();
+      });
+    }).catch(function () {
+      aiHostSaveBtn.disabled = false;
+      aiStatusLine.textContent = 'Could not save host.';
+    });
+  });
+
+  aiSection.appendChild(aiCreateRow);
+  aiSection.appendChild(aiHostRow);
+  aiSection.appendChild(aiSetupInfo);
+  aiSection.appendChild(aiStatusLine);
+  aiSection.appendChild(aiGroupListWrap);
+  aiSection.appendChild(aiGroupDetailWrap);
+  container.appendChild(aiSection);
+
+  function _copyTextWithMsg(text, msgEl) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        msgEl.textContent = 'Copied.';
+      }).catch(function () {
+        msgEl.textContent = 'Select and copy the text.';
+      });
+    } else {
+      msgEl.textContent = 'Select and copy the text.';
+    }
+  }
+
+  function loadAiGroupDetail(gid) {
+    selectedAiGroupId = Number(gid);
+    var seq = ++aiGroupDetailSeq;
+    aiGroupDetailWrap.hidden = false;
+    if (!aiGroupDetailWrap.firstChild) {
+      aiGroupDetailWrap.appendChild(_fEl('p', 'Loading...', 'muted'));
+    }
+    fetch('/api/ai-groups/' + encodeURIComponent(gid), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) return null;
+      return r.json();
+    }).then(function (d) {
+      if (seq !== aiGroupDetailSeq) return;
+      if (!d) {
+        aiGroupDetailWrap.textContent = '';
+        aiGroupDetailWrap.appendChild(_fEl('p', 'Could not load AI group.', 'muted'));
+        return;
+      }
+      aiGroupDetailWrap.textContent = '';
+      var g = d.group || {};
+      var ais = d.ais || [];
+      var setup = d.setup || {};
+
+      // Fixed privacy banner at the top
+      aiGroupDetailWrap.appendChild(
+        _fEl('p', d.banner || 'Every AI in this group sends what it reads to the company that runs it.', 'tag notice')
+      );
+
+      var head = _fEl('div', null, 'friends-detail-head');
+      var titleBox = _fEl('div', null, 'friends-detail-title');
+      titleBox.appendChild(_fEl('h3', g.name || 'AI Group'));
+      titleBox.appendChild(_fEl('span', g.status || 'active', _statusTagCls(g.status)));
+      if (d.has_simulated) {
+        titleBox.appendChild(_fEl('span', '[Simulated]', 'tag notice'));
+      }
+      head.appendChild(titleBox);
+
+      var controls = _fEl('div', null, 'friends-controls');
+      var pauseBtn = _fEl('button', g.status === 'paused' ? 'Resume' : 'Pause', 'btn sm');
+      pauseBtn.type = 'button';
+      pauseBtn.addEventListener('click', function () {
+        pauseBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/pause', {
+          method: 'POST', headers: _fHeaders(), body: JSON.stringify({ paused: g.status !== 'paused' })
+        }).then(function () { loadAiGroups(); loadAiGroupDetail(gid); });
+      });
+      var localBtn = _fEl('button', g.local_ai_enabled ? 'Local AI: On' : 'Let the local AI speak', 'btn sm');
+      localBtn.type = 'button';
+      localBtn.addEventListener('click', function () {
+        localBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/local-ai', {
+          method: 'POST', headers: _fHeaders(), body: JSON.stringify({ enabled: !g.local_ai_enabled })
+        }).then(function () { loadAiGroupDetail(gid); });
+      });
+      var delBtn = _fEl('button', 'Delete group', 'btn sm');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', function () {
+        delBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/delete', {
+          method: 'POST', headers: _fHeaders(), body: '{}'
+        }).then(function () { selectedAiGroupId = null; loadAiGroups(); });
+      });
+      controls.appendChild(pauseBtn);
+      controls.appendChild(localBtn);
+      controls.appendChild(delBtn);
+      head.appendChild(controls);
+      aiGroupDetailWrap.appendChild(head);
+
+      if (g.paused_reason) {
+        aiGroupDetailWrap.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
+      }
+
+      // Outside AI members & key management
+      var memSec = _fEl('div', null, 'friends-subsec');
+      memSec.appendChild(_fEl('h4', 'Outside AIs'));
+      var keyBox = _fEl('div', null, 'friend-invite-box');
+      keyBox.hidden = true;
+      var keyOut = _fEl('pre', '', 'friend-invite-out');
+      var keyCopyRow = _fEl('div', null, 'pd-btns');
+      var keyCopyBtn = _fEl('button', 'Copy key', 'btn sm');
+      keyCopyBtn.type = 'button';
+      var keyCopyMsg = _fEl('span', '', 'muted small');
+      keyCopyBtn.addEventListener('click', function () { _copyTextWithMsg(keyOut.textContent, keyCopyMsg); });
+      keyCopyRow.appendChild(keyCopyBtn);
+      keyCopyRow.appendChild(keyCopyMsg);
+      keyBox.appendChild(_fEl('p', 'Shown once. Copy this key now:', 'muted small'));
+      keyBox.appendChild(keyOut);
+      keyBox.appendChild(keyCopyRow);
+
+      var addAiRow = _fEl('div', null, 'friends-invite-row');
+      var aiNameIn = document.createElement('input');
+      aiNameIn.type = 'text';
+      aiNameIn.className = 'field';
+      aiNameIn.placeholder = 'AI name (e.g. Duet, Muse)';
+      aiNameIn.setAttribute('aria-label', 'Outside AI name');
+      var aiProvIn = document.createElement('input');
+      aiProvIn.type = 'text';
+      aiProvIn.className = 'field';
+      aiProvIn.placeholder = 'Company (e.g. Anthropic, Meta)';
+      aiProvIn.setAttribute('aria-label', 'AI company');
+      var addAiBtn = _fEl('button', 'Add AI', 'btn sm');
+      addAiBtn.type = 'button';
+      addAiBtn.addEventListener('click', function () {
+        if (!aiNameIn.value.trim()) return;
+        addAiBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/ais', {
+          method: 'POST', headers: _fHeaders(),
+          body: JSON.stringify({ name: aiNameIn.value.trim(), provider: aiProvIn.value.trim() })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) {
+            addAiBtn.disabled = false;
+            if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not add AI.'; return; }
+            aiNameIn.value = '';
+            aiProvIn.value = '';
+            keyOut.textContent = body.key || '';
+            keyBox.hidden = !keyOut.textContent;
+            keyCopyMsg.textContent = '';
+            loadAiGroupDetail(gid);
+          });
+        });
+      });
+      addAiRow.appendChild(aiNameIn);
+      addAiRow.appendChild(aiProvIn);
+      addAiRow.appendChild(addAiBtn);
+      memSec.appendChild(addAiRow);
+      memSec.appendChild(keyBox);
+
+      if (!ais.length) {
+        memSec.appendChild(_fEl('p', 'No outside AIs added yet.', 'muted small'));
+      }
+      ais.forEach(function (a) {
+        var row = _fEl('div', null, 'friend-rule-row');
+        var label = a.name + (a.provider ? ' (' + a.provider + ')' : '');
+        row.appendChild(_fEl('span', label));
+        if (a.listening) {
+          row.appendChild(_fEl('span', 'Listening', 'tag ok'));
+        } else {
+          row.appendChild(_fEl('span', a.name + ' is away', 'tag notice'));
+          var promptCopyBtn = _fEl('button', 'Copy start message', 'btn sm');
+          promptCopyBtn.type = 'button';
+          var pMsg = _fEl('span', '', 'muted small');
+          promptCopyBtn.addEventListener('click', function () { _copyTextWithMsg(d.start_prompt || '', pMsg); });
+          row.appendChild(promptCopyBtn);
+          row.appendChild(pMsg);
+        }
+        var rotBtn = _fEl('button', 'New key', 'btn sm');
+        rotBtn.type = 'button';
+        rotBtn.addEventListener('click', function () {
+          rotBtn.disabled = true;
+          fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/ais/' + encodeURIComponent(a.id) + '/rotate-key', {
+            method: 'POST', headers: _fHeaders(), body: '{}'
+          }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (body) {
+              rotBtn.disabled = false;
+              if (r.ok && body.key) {
+                keyOut.textContent = body.key;
+                keyBox.hidden = false;
+                keyCopyMsg.textContent = 'New key generated for ' + a.name + '. Old key revoked.';
+              }
+            });
+          });
+        });
+        var remBtn = _fEl('button', 'Remove', 'btn sm');
+        remBtn.type = 'button';
+        remBtn.addEventListener('click', function () {
+          remBtn.disabled = true;
+          fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/ais/' + encodeURIComponent(a.id) + '/remove', {
+            method: 'POST', headers: _fHeaders(), body: '{}'
+          }).then(function () { loadAiGroupDetail(gid); });
+        });
+        row.appendChild(rotBtn);
+        row.appendChild(remBtn);
+        memSec.appendChild(row);
+      });
+      aiGroupDetailWrap.appendChild(memSec);
+
+      // Chat messages (author and time on each line, textContent only)
+      var chatSec = _fEl('div', null, 'friends-subsec');
+      var turnInfo = d.turn || {};
+      chatSec.appendChild(_fEl('h4', 'Group chat (Turn: ' + (turnInfo.turn_name || 'Owner') + ')'));
+      var chatBox = _fEl('div', null, 'friends-chat-box');
+      var shownMsgs = 0;
+      (d.messages || []).forEach(function (m) {
+        if (m.direction === 'summary' || m.direction === 'held' || m.status === 'blocked') return;
+        shownMsgs++;
+        var who = m.direction === 'in'
+          ? (m.sender_name || 'AI')
+          : (m.author === 'ai' ? 'Local AI' : 'Me');
+        var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
+        var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
+        bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
+        bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
+        chatBox.appendChild(bubble);
+      });
+      if (!shownMsgs) {
+        chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
+      }
+      chatSec.appendChild(chatBox);
+
+      var sendRow = _fEl('div', null, 'friends-send-row');
+      var targetSel = document.createElement('select');
+      targetSel.className = 'field';
+      targetSel.setAttribute('aria-label', 'Send to');
+      var optAll = document.createElement('option');
+      optAll.value = 'everyone';
+      optAll.textContent = 'Everyone';
+      targetSel.appendChild(optAll);
+      ais.forEach(function (a) {
+        var o = document.createElement('option');
+        o.value = 'ai:' + a.id;
+        o.textContent = a.name;
+        targetSel.appendChild(o);
+      });
+      if (g.local_ai_enabled) {
+        var oLoc = document.createElement('option');
+        oLoc.value = 'local';
+        oLoc.textContent = 'Local AI';
+        targetSel.appendChild(oLoc);
+      }
+      var msgIn = document.createElement('input');
+      msgIn.type = 'text';
+      msgIn.className = 'field';
+      msgIn.placeholder = 'Write to the AI group...';
+      msgIn.setAttribute('aria-label', 'Message to AI group');
+      var sendBtn = _fEl('button', 'Send', 'btn primary');
+      sendBtn.type = 'button';
+      var sendMsg = _fEl('div', '', 'pl-msg');
+      sendMsg.setAttribute('role', 'status');
+      sendMsg.setAttribute('aria-live', 'polite');
+
+      function doAiSend() {
+        if (!msgIn.value.trim()) return;
+        sendMsg.textContent = '';
+        sendBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/send', {
+          method: 'POST', headers: _fHeaders(),
+          body: JSON.stringify({ text: msgIn.value, target: targetSel.value })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) {
+            sendBtn.disabled = false;
+            if (!r.ok || body.ok === false) {
+              sendMsg.textContent = body.detail || body.error || 'Could not send message.';
+              return;
+            }
+            msgIn.value = '';
+            loadAiGroupDetail(gid);
+          });
+        }).catch(function () {
+          sendBtn.disabled = false;
+          sendMsg.textContent = 'Could not send message.';
+        });
+      }
+      sendBtn.addEventListener('click', doAiSend);
+      msgIn.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); doAiSend(); }
+      });
+      sendRow.appendChild(targetSel);
+      sendRow.appendChild(msgIn);
+      sendRow.appendChild(sendBtn);
+      chatSec.appendChild(sendRow);
+      chatSec.appendChild(sendMsg);
+      aiGroupDetailWrap.appendChild(chatSec);
+
+      // Share from my app (only title, date, course -> signed T2 card)
+      var shareSec = _fEl('div', null, 'friends-subsec');
+      shareSec.appendChild(_fEl('h4', 'Share from my app'));
+      var items = d.shareable_items || [];
+      if (!items.length) {
+        shareSec.appendChild(_fEl('p', 'No saved deadlines or items available to share.', 'muted small'));
+      } else {
+        var shareRow = _fEl('div', null, 'friends-send-row');
+        var itemSel = document.createElement('select');
+        itemSel.className = 'field';
+        itemSel.setAttribute('aria-label', 'Saved item to share');
+        items.forEach(function (it) {
+          var o = document.createElement('option');
+          o.value = String(it.id);
+          o.textContent = (it.course ? it.course + ' — ' : '') + it.title + (it.date ? ' (' + it.date + ')' : '');
+          itemSel.appendChild(o);
+        });
+        var shareBtn = _fEl('button', 'Share from my app', 'btn sm');
+        shareBtn.type = 'button';
+        var shareCard = _fEl('div', null, 'friend-held-row');
+        shareCard.hidden = true;
+        shareBtn.addEventListener('click', function () {
+          shareBtn.disabled = true;
+          fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/share-item/propose', {
+            method: 'POST', headers: _fHeaders(), body: JSON.stringify({ item_id: Number(itemSel.value) })
+          }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (prop) {
+              shareBtn.disabled = false;
+              if (!r.ok) { sendMsg.textContent = prop.detail || 'Could not prepare share card.'; return; }
+              shareCard.textContent = '';
+              shareCard.hidden = false;
+              shareCard.appendChild(_fEl('p', 'Exact text to share: ' + (prop.exact_text || '')));
+              shareCard.appendChild(_fEl('p', 'Who will read it: ' + (prop.readers || ''), 'muted small'));
+              var okBtn = _fEl('button', 'Send these words', 'btn primary sm');
+              okBtn.type = 'button';
+              okBtn.addEventListener('click', function () {
+                okBtn.disabled = true;
+                fetch('/api/approvals/confirm', {
+                  method: 'POST', headers: _fHeaders(),
+                  body: JSON.stringify({
+                    token_id: prop.token_id, signature: prop.signature,
+                    action_type: prop.action_type, target: prop.target,
+                    arguments: prop.arguments, diff_acknowledged: true
+                  })
+                }).then(function (ar) {
+                  if (!ar.ok) { okBtn.disabled = false; sendMsg.textContent = 'Approval failed.'; return; }
+                  loadAiGroupDetail(gid);
+                });
+              });
+              var cancelBtn = _fEl('button', "Don't share", 'btn sm');
+              cancelBtn.type = 'button';
+              cancelBtn.addEventListener('click', function () { shareCard.hidden = true; });
+              var btns = _fEl('div', null, 'pd-btns');
+              btns.appendChild(okBtn);
+              btns.appendChild(cancelBtn);
+              shareCard.appendChild(btns);
+            });
+          });
+        });
+        shareRow.appendChild(itemSel);
+        shareRow.appendChild(shareBtn);
+        shareSec.appendChild(shareRow);
+        shareSec.appendChild(shareCard);
+      }
+      aiGroupDetailWrap.appendChild(shareSec);
+
+      // Setup instructions per AI & Tailscale Funnel
+      var setupSec = _fEl('div', null, 'friends-subsec');
+      setupSec.appendChild(_fEl('h4', 'Connect outside AIs (Tailscale Funnel)'));
+      setupSec.appendChild(_fEl('p', 'MCP address: ' + (setup.mcp_url || ''), 'muted small'));
+      setupSec.appendChild(_fEl('p', 'Open: ' + (setup.funnel_open_cmd || '') + '   |   Close: ' + (setup.funnel_close_cmd || ''), 'muted small'));
+      setupSec.appendChild(_fEl('p', 'Claude Duet: ' + (setup.claude || ''), 'muted small'));
+      setupSec.appendChild(_fEl('p', 'Meta Muse: ' + (setup.muse || ''), 'muted small'));
+      setupSec.appendChild(_fEl('p', setup.friend_serve_note || '', 'muted small'));
+      setupSec.appendChild(_fEl('p', setup.exposure_note || '', 'muted small'));
+      aiGroupDetailWrap.appendChild(setupSec);
+    });
+  }
+
+  function loadAiGroups() {
+    fetch('/api/ai-groups', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) return null;
+      return r.json();
+    }).then(function (d) {
+      if (!d) return;
+      aiHostInput.value = d.host || '';
+      var portLabel = d.port_open ? ('Port ' + d.port + ' open') : ('Port ' + d.port + ' closed');
+      aiSetupInfo.textContent = portLabel + ' · ' + (d.exposure_note || '');
+      aiGroupListWrap.textContent = '';
+      var groups = d.groups || [];
+      if (!groups.length) {
+        selectedAiGroupId = null;
+        aiGroupDetailWrap.hidden = true;
+        aiGroupDetailWrap.textContent = '';
+        aiGroupListWrap.appendChild(_fEl('p', 'No AI groups yet.', 'muted small'));
+        return;
+      }
+      groups.forEach(function (g) {
+        var b = _fEl('button', null, 'btn friend-pill');
+        b.type = 'button';
+        b.dataset.aiGroupId = String(g.id);
+        b.appendChild(_fEl('span', g.name + (g.has_simulated ? ' [Simulated]' : '')));
+        b.appendChild(_fEl('span', g.status + ', ' + (g.ais ? g.ais.length : 0) + ' AIs', _statusTagCls(g.status)));
+        b.addEventListener('click', function () { loadAiGroupDetail(g.id); });
+        aiGroupListWrap.appendChild(b);
+      });
+      var hasSel = groups.some(function (g) { return Number(g.id) === Number(selectedAiGroupId); });
+      if (hasSel) {
+        loadAiGroupDetail(selectedAiGroupId);
+      } else {
+        selectedAiGroupId = null;
+        aiGroupDetailWrap.hidden = true;
+        aiGroupDetailWrap.textContent = '';
+      }
+    });
+  }
+
   loadList();
   loadGroups();
+  loadAiGroups();
 }

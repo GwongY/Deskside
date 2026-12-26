@@ -89,6 +89,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         stop_fl = getattr(app.state, "stop_friends_listener", None)
         if callable(stop_fl):
             stop_fl()
+        stop_air = getattr(app.state, "stop_ai_room", None)
+        if callable(stop_air):
+            stop_air()
         if parts.codes_notifier is not None:
             parts.codes_notifier.clear_all()
         st = vault_lock.status(data_dir, db_path=Path(db_path), finance_db_path=Path(settings.finance_db_path))

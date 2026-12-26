@@ -40,3 +40,4 @@ class DashboardParts:
     codes_watcher: Any = None
     codes_clipboard: Any = None
     codes_notifier: Any = None
+    ai_room_manager: Any = None

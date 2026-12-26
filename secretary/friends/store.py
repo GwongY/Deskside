@@ -4,7 +4,10 @@ API keys are NEVER stored in SQLite; they live sealed in `secret_store`.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -329,10 +332,16 @@ def create_group(
     return get_group(conn, gid) or {"id": gid, "group_key": gkey, "name": name}
 
 
-def list_groups(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT * FROM friend_group WHERE status != 'archived' ORDER BY id DESC"
-    ).fetchall()
+def list_groups(conn: sqlite3.Connection, *, kind: str | None = "friends") -> list[dict[str, Any]]:
+    if kind is None:
+        rows = conn.execute(
+            "SELECT * FROM friend_group WHERE status != 'archived' ORDER BY id DESC"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM friend_group WHERE status != 'archived' AND kind = ? ORDER BY id DESC",
+            (str(kind),),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -373,8 +382,11 @@ def list_group_members(conn: sqlite3.Connection, group_id: int) -> list[dict[str
 
 
 def add_group_member(conn: sqlite3.Connection, group_id: int, friend_id: int, *, now: datetime) -> bool:
-    if get_group(conn, group_id) is None or get_friend(conn, friend_id) is None:
+    grp = get_group(conn, group_id)
+    if grp is None or get_friend(conn, friend_id) is None:
         return False
+    if str(grp.get("kind") or "friends") != "friends":
+        return False  # Rule 8: no friends in an AI group
     conn.execute(
         "INSERT OR IGNORE INTO friend_group_member(group_id, friend_id, added_at) VALUES (?, ?, ?)",
         (int(group_id), int(friend_id), utc_iso(now)),
@@ -410,6 +422,8 @@ def insert_group_message(
     text: str,
     now: datetime,
     sender_friend_id: int | None = None,
+    sender_ai_id: int | None = None,
+    seq: int = 0,
     kind: str = "chat",
     task: str = "",
     facts: list[str] | None = None,
@@ -421,13 +435,15 @@ def insert_group_message(
 ) -> bool:
     cur = conn.execute(
         """INSERT OR IGNORE INTO friend_group_message
-           (id, group_id, sender_friend_id, direction, author, kind, text, task, facts_json,
+           (id, group_id, sender_friend_id, sender_ai_id, seq, direction, author, kind, text, task, facts_json,
             flagged, flag_reason, reply_to, status, created_at, sent_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             msg_id,
             int(group_id),
             int(sender_friend_id) if sender_friend_id is not None else None,
+            int(sender_ai_id) if sender_ai_id is not None else None,
+            int(seq),
             direction,
             author,
             kind,
@@ -465,8 +481,10 @@ def update_group_message_status(
 
 def list_group_messages(conn: sqlite3.Connection, group_id: int, *, limit: int = 80) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT m.*, f.name AS sender_name FROM friend_group_message m "
+        "SELECT m.*, COALESCE(a.name, f.name) AS sender_name, a.provider AS sender_ai_provider "
+        "FROM friend_group_message m "
         "LEFT JOIN friend f ON f.id = m.sender_friend_id "
+        "LEFT JOIN friend_group_ai a ON a.id = m.sender_ai_id "
         "WHERE m.group_id = ? ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
         (int(group_id), int(limit)),
     ).fetchall()
@@ -514,13 +532,14 @@ def group_held_drafts(conn: sqlite3.Connection, group_id: int | None = None) -> 
 
 
 def pending_group_incoming(conn: sqlite3.Connection, *, limit: int = 20) -> list[dict[str, Any]]:
-    """Return unprocessed incoming group messages for active groups, oldest first."""
+    """Return unprocessed incoming group messages for active friend groups (never AI groups), oldest first."""
     return [
         dict(r)
         for r in conn.execute(
             "SELECT m.* FROM friend_group_message m "
             "JOIN friend_group g ON g.id = m.group_id "
-            "WHERE m.direction = 'in' AND m.status = 'received' AND m.flagged = 0 AND g.status = 'active' "
+            "WHERE g.kind = 'friends' AND m.direction = 'in' AND m.status = 'received' AND m.flagged = 0 "
+            "AND g.status = 'active' "
             "AND NOT EXISTS (SELECT 1 FROM friend_group_message r WHERE r.reply_to = m.id) "
             "ORDER BY m.created_at ASC, m.rowid ASC LIMIT ?",
             (int(limit),),
@@ -535,7 +554,7 @@ def due_group_outbox(conn: sqlite3.Connection, *, now: datetime) -> list[dict[st
         for r in conn.execute(
             "SELECT m.* FROM friend_group_message m "
             "JOIN friend_group g ON g.id = m.group_id "
-            "WHERE m.direction = 'out' AND m.status = 'queued' AND g.status = 'active' "
+            "WHERE g.kind = 'friends' AND m.direction = 'out' AND m.status = 'queued' AND g.status = 'active' "
             "AND m.created_at >= ? ORDER BY m.created_at ASC",
             (cutoff,),
         ).fetchall()
@@ -543,14 +562,14 @@ def due_group_outbox(conn: sqlite3.Connection, *, now: datetime) -> list[dict[st
 
 
 def recent_group_messages_all(conn: sqlite3.Connection, *, limit: int = 15) -> list[dict[str, Any]]:
-    """Return recent friend_group_message rows across all groups (including flagged ones) for chat context."""
+    """Return recent friend_group_message rows across friend groups (never AI groups) for chat context."""
     rows = conn.execute(
         "SELECT m.*, g.name AS group_name, g.status AS group_status, g.paused_reason AS group_paused_reason, "
         "f.name AS sender_name "
         "FROM friend_group_message m "
         "JOIN friend_group g ON g.id = m.group_id "
         "LEFT JOIN friend f ON f.id = m.sender_friend_id "
-        "WHERE m.direction IN ('in', 'out', 'summary') "
+        "WHERE g.kind = 'friends' AND m.direction IN ('in', 'out', 'summary') "
         "ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
         (int(limit),),
     ).fetchall()
@@ -660,3 +679,198 @@ def confirm_group_plan(
     conn.commit()
     updated = conn.execute("SELECT * FROM friend_group_plan WHERE id = ?", (int(plan_id),)).fetchone()
     return dict(updated) if updated else None
+
+
+# ---------------------------------------------------------------- AI groups (kind='ai')
+
+def hash_ai_key(raw_key: str) -> str:
+    return hashlib.sha256((raw_key or "").encode("utf-8")).hexdigest()
+
+
+def generate_ai_key() -> str:
+    return "cs_" + secrets.token_urlsafe(32)
+
+
+def create_ai_group(conn: sqlite3.Connection, *, name: str, now: datetime) -> dict[str, Any]:
+    ts = utc_iso(now)
+    gkey = str(uuid.uuid4())
+    clean_name = (name or "").strip()[:120] or "AI Group"
+    cur = conn.execute(
+        "INSERT INTO friend_group(group_key, name, kind, local_ai_enabled, status, created_at, updated_at) "
+        "VALUES (?, ?, 'ai', 0, 'active', ?, ?)",
+        (gkey, clean_name, ts, ts),
+    )
+    gid = int(cur.lastrowid)
+    conn.commit()
+    return get_group(conn, gid) or {"id": gid, "group_key": gkey, "name": clean_name, "kind": "ai"}
+
+
+def delete_group(conn: sqlite3.Connection, group_id: int) -> bool:
+    cur = conn.execute("DELETE FROM friend_group WHERE id = ?", (int(group_id),))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def set_group_local_ai_enabled(
+    conn: sqlite3.Connection, group_id: int, enabled: bool, *, now: datetime
+) -> dict[str, Any] | None:
+    conn.execute(
+        "UPDATE friend_group SET local_ai_enabled = ?, updated_at = ? WHERE id = ? AND kind = 'ai'",
+        (1 if enabled else 0, utc_iso(now), int(group_id)),
+    )
+    conn.commit()
+    return get_group(conn, group_id)
+
+
+def add_group_ai(
+    conn: sqlite3.Connection,
+    group_id: int,
+    *,
+    name: str,
+    now: datetime,
+    provider: str = "",
+    is_simulated: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """Add an outside AI to an AI group. Refuses friend groups (Rule 8). Returns `(ai_row_without_key_hash, raw_key)`."""
+    grp = get_group(conn, group_id)
+    if grp is None:
+        raise ValueError("Group not found.")
+    if str(grp.get("kind") or "friends") != "ai":
+        raise ValueError("Outside AIs cannot be added to a friend group.")
+    clean_name = (name or "").strip()[:80]
+    if not clean_name:
+        raise ValueError("AI name is required.")
+    raw_key = generate_ai_key()
+    khash = hash_ai_key(raw_key)
+    ts = utc_iso(now)
+    cur = conn.execute(
+        "INSERT INTO friend_group_ai(group_id, name, provider, key_hash, is_simulated, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (int(group_id), clean_name, (provider or "").strip()[:60], khash, 1 if is_simulated else 0, ts),
+    )
+    ai_id = int(cur.lastrowid)
+    conn.execute("UPDATE friend_group SET updated_at = ? WHERE id = ?", (ts, int(group_id)))
+    conn.commit()
+    row = get_group_ai(conn, ai_id) or {"id": ai_id, "group_id": int(group_id), "name": clean_name}
+    return row, raw_key
+
+
+def _sanitize_ai_row(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    out.pop("key_hash", None)
+    return out
+
+
+def get_group_ai(conn: sqlite3.Connection, ai_id: int) -> dict[str, Any] | None:
+    r = conn.execute("SELECT * FROM friend_group_ai WHERE id = ?", (int(ai_id),)).fetchone()
+    return _sanitize_ai_row(dict(r)) if r else None
+
+
+def list_group_ais(
+    conn: sqlite3.Connection, group_id: int, *, include_removed: bool = False
+) -> list[dict[str, Any]]:
+    if include_removed:
+        rows = conn.execute(
+            "SELECT * FROM friend_group_ai WHERE group_id = ? ORDER BY id ASC", (int(group_id),)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM friend_group_ai WHERE group_id = ? AND removed_at IS NULL ORDER BY id ASC",
+            (int(group_id),),
+        ).fetchall()
+    return [_sanitize_ai_row(dict(r)) for r in rows]
+
+
+def rotate_group_ai_key(
+    conn: sqlite3.Connection, group_id: int, ai_id: int, *, now: datetime
+) -> tuple[dict[str, Any] | None, str]:
+    r = conn.execute(
+        "SELECT id FROM friend_group_ai WHERE id = ? AND group_id = ? AND removed_at IS NULL",
+        (int(ai_id), int(group_id)),
+    ).fetchone()
+    if r is None:
+        return None, ""
+    raw_key = generate_ai_key()
+    khash = hash_ai_key(raw_key)
+    conn.execute("UPDATE friend_group_ai SET key_hash = ? WHERE id = ?", (khash, int(ai_id)))
+    conn.execute("UPDATE friend_group SET updated_at = ? WHERE id = ?", (utc_iso(now), int(group_id)))
+    conn.commit()
+    return get_group_ai(conn, ai_id), raw_key
+
+
+def remove_group_ai(conn: sqlite3.Connection, group_id: int, ai_id: int, *, now: datetime) -> bool:
+    ts = utc_iso(now)
+    cur = conn.execute(
+        "UPDATE friend_group_ai SET removed_at = ?, key_hash = '' WHERE id = ? AND group_id = ? AND removed_at IS NULL",
+        (ts, int(ai_id), int(group_id)),
+    )
+    conn.execute("UPDATE friend_group SET updated_at = ? WHERE id = ?", (ts, int(group_id)))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def find_active_group_ai_by_key(conn: sqlite3.Connection, raw_key: str) -> dict[str, Any] | None:
+    """Constant-time lookup of an active outside AI by bearer key using SHA-256 + hmac.compare_digest."""
+    if not raw_key or not raw_key.strip():
+        return None
+    cand = hash_ai_key(raw_key.strip())
+    rows = conn.execute(
+        "SELECT a.*, g.status AS group_status, g.kind AS group_kind, g.name AS group_name "
+        "FROM friend_group_ai a JOIN friend_group g ON g.id = a.group_id "
+        "WHERE a.removed_at IS NULL AND a.key_hash != '' AND g.kind = 'ai'"
+    ).fetchall()
+    matched: dict[str, Any] | None = None
+    for r in rows:
+        stored = str(r["key_hash"] or "")
+        if stored and hmac.compare_digest(stored, cand):
+            matched = dict(r)
+    return _sanitize_ai_row(matched) if matched else None
+
+
+def touch_group_ai_seen(
+    conn: sqlite3.Connection, ai_id: int, *, now: datetime, read_seq: int | None = None
+) -> None:
+    ts = utc_iso(now)
+    if read_seq is not None:
+        conn.execute(
+            "UPDATE friend_group_ai SET last_seen_at = ?, last_read_seq = MAX(last_read_seq, ?) WHERE id = ?",
+            (ts, int(read_seq), int(ai_id)),
+        )
+    else:
+        conn.execute("UPDATE friend_group_ai SET last_seen_at = ? WHERE id = ?", (ts, int(ai_id)))
+    conn.commit()
+
+
+def next_group_seq(conn: sqlite3.Connection, group_id: int) -> int:
+    r = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) AS mx FROM friend_group_message WHERE group_id = ?", (int(group_id),)
+    ).fetchone()
+    return int(r["mx"] if r else 0) + 1
+
+
+def list_ai_room_messages(
+    conn: sqlite3.Connection, group_id: int, *, after_seq: int = 0, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Return ONLY visible group messages (never held, summary, or blocked) ordered by seq ASC."""
+    rows = conn.execute(
+        "SELECT m.id, m.seq, m.direction, m.author, m.sender_ai_id, m.text, m.created_at, "
+        "a.name AS sender_ai_name "
+        "FROM friend_group_message m "
+        "LEFT JOIN friend_group_ai a ON a.id = m.sender_ai_id "
+        "WHERE m.group_id = ? AND m.seq > ? AND m.direction IN ('in', 'out') "
+        "AND m.status IN ('received', 'sent') AND m.flagged = 0 "
+        "ORDER BY m.seq DESC LIMIT ?",
+        (int(group_id), int(after_seq), int(limit)),
+    ).fetchall()
+    return [dict(r) for r in reversed(rows)]
+
+
+def ai_room_sent_today(conn: sqlite3.Connection, group_id: int, *, now: datetime) -> int:
+    day_prefix = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    row = conn.execute(
+        "SELECT COUNT(*) FROM friend_group_message "
+        "WHERE group_id = ? AND author = 'ai' AND direction IN ('in', 'out') "
+        "AND status IN ('received', 'sent') AND flagged = 0 AND created_at LIKE ?",
+        (int(group_id), f"{day_prefix}%"),
+    ).fetchone()
+    return int(row[0]) if row else 0

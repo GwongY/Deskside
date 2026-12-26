@@ -116,6 +116,7 @@ def create_dashboard_app(
         boot_state["unlocked_init_done"] = True
         codes_watcher.sync_accounts()
         _start_friends_listener_if_ready()
+        _start_ai_room_if_ready()
 
     if sandbox_public:
         settings_edit.apply_overrides_from_db(settings)
@@ -161,6 +162,50 @@ def create_dashboard_app(
         require_egress=codes_require_egress,
     )
     friends_runtime: dict[str, Any] = {"server": None, "thread": None}
+    from secretary.friends.ai_room import AIRoomManager, start_ai_room_thread, stop_ai_room_server
+
+    ai_room_manager = AIRoomManager(
+        db_path=str(db_path),
+        now_fn=_clock_now,
+        tz=settings.tz,
+        llm=llm,
+        vault_fn=chat_service.open_vault,
+    )
+    chat_service.ai_room_manager = ai_room_manager  # type: ignore[attr-defined]
+
+    def _saved_ai_room_host() -> str:
+        try:
+            _c = connect(db_path)
+            try:
+                r = _c.execute("SELECT value FROM setting WHERE key = 'ai_room_host'").fetchone()
+                if r and str(r["value"] or "").strip():
+                    return str(r["value"]).strip()
+            finally:
+                _c.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return str(getattr(settings, "ai_room_host", "") or "").strip()
+
+    def _start_ai_room_if_ready() -> None:
+        if (
+            sandbox_public
+            or bool(getattr(settings, "offline_mode", False))
+            or not bool(getattr(settings, "ai_room_enabled", False))
+        ):
+            return
+        if vault_lock.is_locked(data_dir) or vault_lock.is_campus_locked(data_dir):
+            return
+        if ai_room_manager.is_running:
+            return
+        start_ai_room_thread(
+            ai_room_manager,
+            port=int(getattr(settings, "ai_room_port", 8771)),
+            allowed_host_fn=_saved_ai_room_host,
+            allow_loopback_host=False,
+        )
+
+    def _stop_ai_room() -> None:
+        stop_ai_room_server(ai_room_manager)
 
     def _on_friend_incoming(friend_id: int, msg_id: str) -> None:
         if sandbox_public or vault_lock.is_locked(data_dir) or vault_lock.is_campus_locked(data_dir):
@@ -312,6 +357,7 @@ def create_dashboard_app(
                         if hm is not None:
                             hm.cancel()
                         _stop_friends_listener()
+                        _stop_ai_room()
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -367,6 +413,7 @@ def create_dashboard_app(
         if not sandbox_public and getattr(settings, "friends_enabled", False):
             _start_friends_listener_if_ready()
             friends_bg = asyncio.create_task(friends_bg_loop())
+        _start_ai_room_if_ready()
 
         if not sandbox_public:
             await asyncio.to_thread(codes_watcher.sync_accounts)
@@ -387,6 +434,7 @@ def create_dashboard_app(
             if hm is not None:
                 hm.cancel()
             _stop_friends_listener()
+            _stop_ai_room()
             if friends_bg is not None:
                 friends_bg.cancel()
             if task is not None and not task.done():
@@ -414,6 +462,8 @@ def create_dashboard_app(
     app.state.codes_clipboard = codes_clipboard
     app.state.codes_notifier = notifier
     app.state.stop_friends_listener = _stop_friends_listener
+    app.state.stop_ai_room = _stop_ai_room
+    app.state.ai_room_manager = ai_room_manager
 
     # One set of cross-site guards for every mutating route (docs/HARDENING_BATCH2_SPEC.md D1). A web page open
     # in the same browser can reach 127.0.0.1, so each POST/PUT/PATCH/DELETE needs the header and own Origin.
@@ -526,6 +576,7 @@ def create_dashboard_app(
         codes_watcher=codes_watcher,
         codes_clipboard=codes_clipboard,
         codes_notifier=notifier,
+        ai_room_manager=ai_room_manager,
     )
     for group in (lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes):
         group.register(app, parts)

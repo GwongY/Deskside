@@ -205,6 +205,8 @@ def process_incoming_group_message(
     group = fstore.get_group(conn, group_id)
     if group is None or group["status"] != "active":
         return {"status": "ignored", "reason": "group_not_active"}
+    if str(group.get("kind") or "friends") != "friends":
+        return {"status": "ignored", "reason": "not_friend_group"}
 
     row = conn.execute(
         "SELECT * FROM friend_group_message WHERE id = ? AND group_id = ?",
@@ -395,6 +397,9 @@ def propose_group_meeting(
     transport: Any | None = None,
 ) -> tuple[bool, str, str]:
     """Fetch owner's own free_times ranges (no labels) and fan out a group meeting-time request."""
+    group = fstore.get_group(conn, group_id)
+    if group is None or str(group.get("kind") or "friends") != "friends":
+        return False, "", "Not a friend group."
     members = fstore.list_group_members(conn, group_id)
     member_ids = [int(m["id"]) for m in members]
     rules = frules.intersect_group_rules(conn, member_ids)
@@ -490,7 +495,7 @@ async def flush_and_process_tick(
                 return {"sent": sent_count, "processed": processed_count}
             gid = int(gmsg["group_id"])
             grp = fstore.get_group(conn, gid)
-            if not grp or grp["status"] != "active":
+            if not grp or grp["status"] != "active" or str(grp.get("kind") or "friends") != "friends":
                 continue
             active_members = [m for m in fstore.list_group_members(conn, gid) if m["status"] == "active"]
             if not active_members:

@@ -216,7 +216,7 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
-                  "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
+                  "friend_group", "friend_group_member", "friend_group_ai", "friend_group_message", "friend_group_plan",
                   "watch", "proactive_sent", "lecture_course", "lecture_recording")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 _VAULT_HEALTH_TABLES = ("health_daily", "health_meta")
@@ -232,7 +232,11 @@ def _rows(conn: Any, table: str) -> list[dict[str, Any]]:
     # raw_item bodies kept in account vaults are exported as their real text (docs/LOYAL_UPGRADES_SPEC.md B4)
     sql = (f"SELECT {repo._raw_cols(conn)} FROM raw_item r ORDER BY 1" if table == "raw_item"
            else f"SELECT * FROM {table} ORDER BY 1")
-    return [{k: _plain(r[k]) for k in r.keys()} for r in conn.execute(sql)]
+    out = [{k: _plain(r[k]) for k in r.keys()} for r in conn.execute(sql)]
+    if table == "friend_group_ai":
+        for row in out:
+            row.pop("key_hash", None)  # never export AI keys or key hashes
+    return out
 
 
 class ExportError(ValueError):
@@ -257,7 +261,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "lessons_corrections": {"label": "Lessons and corrections", "tables": ("lesson", "correction")},
     "skills": {"label": "Skills", "tables": ("skill",)},
     "friends": {"label": "Friends", "tables": ("friend", "friend_rule", "friend_message", "friend_plan",
-                                               "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan")},
+                                               "friend_group", "friend_group_member", "friend_group_ai", "friend_group_message", "friend_group_plan")},
     "sites_grades": {"label": "Sites and grades", "tables": ("site", "grade", "watch")},
     "lectures": {"label": "Lecture recordings and courses", "tables": ("lecture_course", "lecture_recording")},
     "history": {"label": "Activity history and logs",
@@ -533,7 +537,7 @@ _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "correction", "lesson",
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
-                  "friend_group", "friend_group_member", "friend_group_message", "friend_group_plan",
+                  "friend_group", "friend_group_member", "friend_group_ai", "friend_group_message", "friend_group_plan",
                   "watch", "proactive_sent", "lecture_course", "lecture_recording")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
@@ -814,6 +818,8 @@ def execute_restore(conn: sqlite3.Connection, vault: Any | None, file_bytes: byt
                 else:
                     if t == "friend":
                         row = {**row, "status": "disconnected", "local_confirmed": 0, "peer_confirmed": 0}
+                    elif t == "friend_group_ai":
+                        row = {**row, "key_hash": "", "removed_at": row.get("removed_at") or repo.utc_iso(now)}
                     _insert(conn, t, row, replace=t in _KEY_TABLES)
         # rows made on the fresh database (a wipe receipt, say) go after the restored history
         for t in _NO_ID_REINSERT:

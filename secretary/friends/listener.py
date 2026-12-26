@@ -99,6 +99,11 @@ class FriendExecutor(AgentExecutor):
                         now=now,
                         group_key=meta.group_id,
                     )
+                elif str(grp.get("kind") or "friends") != "friends":
+                    await queue.enqueue_event(
+                        new_data_message({"error": "not_a_friend_group"}, context_id=ctx.context_id)
+                    )
+                    return
                 else:
                     fstore.add_group_member(conn, int(grp["id"]), fid, now=now)
                 group_db_id = int(grp["id"])
