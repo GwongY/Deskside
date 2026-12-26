@@ -79,7 +79,7 @@ MAX_SECONDS = 300.0
 MAX_CARDS = 3
 MAX_NO_PROGRESS = 3
 MAX_REPAIR_TRIES = 3
-THINKING_MAX_TOKENS = 3000  # a useful reply took at most 2,300 tokens in 208 measured calls; past that it is going in circles
+THINKING_MAX_TOKENS = 1400  # capped to prevent long thinking spirals while leaving room for multi-step reasoning
 MAX_SLOW_PAGES = 2  # page loads per task that may time out and be tried again (opening a page changes nothing)
 MAX_LOOK_FURTHER = 2  # times a "not there" answer is sent back while likely pages are unopened
 MAX_REPEAT_REMINDERS = 2  # times per task the planner is told "you already did that" before the loop stops
@@ -389,6 +389,17 @@ MAX_PLANNER_CHARS = 30_000  # about 9K tokens: leaves room for the reply in a 16
 def _ledger_block(ledger: TaskLedger) -> str:
     """The step list for the planner. It repeats page and mail text, so it is wrapped like any observation."""
     return f"{_LEDGER_HEAD}\n{wrap_untrusted(ledger.to_planner_summary(), source='ledger')}"
+
+
+def _with_live_ledger(messages: list[dict[str, Any]], ledger: TaskLedger) -> list[dict[str, Any]]:
+    """Attach the current ledger only to the outgoing final user message so stored history stays append-only."""
+    if not messages or not ledger.entries:
+        return messages
+    last = messages[-1]
+    content = str(last.get("content") or "")
+    if last.get("role") != "user" or _LEDGER_HEAD in content:
+        return messages
+    return [*messages[:-1], {**last, "content": f"{content}\n\n{_ledger_block(ledger)}"}]
 
 
 def _messages_for_planner(messages: list[dict[str, Any]], *, keep_reasoning: int = 2,
@@ -760,8 +771,9 @@ def _answer_so_far(state: AgentTaskState, ctx: ToolContext, plan_fn: PlannerFn) 
             e.status == "ok" and e.tool in _FOUND_BY for e in state.ledger.entries):
         return ""
     try:
-        out, _ = plan_fn(_messages_for_planner([*state.messages, {"role": "user", "content": (
-            f"{_STOP_NOW}\nThe owner's message to answer: {state.owner_request[:600]}")}]), state.steps_taken + 1)
+        out, _ = plan_fn(_messages_for_planner(_with_live_ledger([*state.messages, {"role": "user", "content": (
+            f"{_STOP_NOW}\nThe owner's message to answer: {state.owner_request[:600]}")}], state.ledger),
+            keep_reasoning=99), state.steps_taken + 1)
         tool, args = validate_planner_call(out if isinstance(out, PlannerCall) else parse_planner_output(str(out)))
         if tool != "finish" or not isinstance(args, FinishArgs):
             return _found_for(state.owner_request, state.ledger)
@@ -1062,7 +1074,10 @@ def _run_loop(
             while True:
                 t0 = clock()
                 try:
-                    out, assistant_msg = plan_fn(_messages_for_planner(state.messages), step_num)
+                    out, assistant_msg = plan_fn(
+                        _messages_for_planner(_with_live_ledger(state.messages, state.ledger), keep_reasoning=99),
+                        step_num,
+                    )
                     state.step_times_s.append(round(clock() - t0, 3))
                     if isinstance(out, PlannerCall):
                         raw_call = out
@@ -1353,7 +1368,7 @@ def _run_loop(
             state.messages.append({
                 "role": "user",
                 "content": f"Step {step_num} stale ({tool_name}): {verdict.reason}\n"
-                           f"{_ledger_block(state.ledger)}\n\n" + _stale_words(state, getattr(valid_args, "target", "browser")),
+                           + _stale_words(state, getattr(valid_args, "target", "browser")),
             })
             continue
 
@@ -1679,8 +1694,7 @@ def _run_loop(
                      "show — do not run more searches or open more pages.")
         state.messages.append({
             "role": "user",
-            "content": f"Step {step_num} result ({tool_name}, {status_lbl}):\n{cleaned.wrapped}\n\n"
-                       f"{_ledger_block(state.ledger)}{hint}\n\nChoose the next tool call.",
+            "content": f"Step {step_num} result ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{hint}\n\nChoose the next tool call.",
         })
 
 
@@ -1880,8 +1894,7 @@ def resume_agent_loop(
         extra_hint = " Call look first to check what happened; do NOT repeat it." if status_lbl == "uncertain" else ""
         state.messages.append({
             "role": "user",
-            "content": f"Owner approved step {pending['step']} ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{extra_hint}\n\n"
-                       f"{_ledger_block(state.ledger)}\n\nChoose the next tool call.",
+            "content": f"Owner approved step {pending['step']} ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{extra_hint}\n\nChoose the next tool call.",
         })
         state.status = "running"
 

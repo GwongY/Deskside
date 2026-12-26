@@ -82,7 +82,7 @@ def main() -> None:
     s = _settings(a)
     logs: list[Any] = []
 
-    work = {"read": 0, "written": 0}  # tokens the server really worked through: the same on any computer
+    work = {"read": 0, "written": 0, "cached": 0}  # tokens the server really worked through: the same on any computer
 
     def count(resp: httpx.Response) -> None:
         resp.read()
@@ -92,6 +92,7 @@ def main() -> None:
             return
         work["read"] += int(t.get("prompt_n") or 0)
         work["written"] += int(t.get("predicted_n") or 0)
+        work["cached"] += int(t.get("cache_n") or 0)
 
     class Logged(llm_client.LLMClient):
         def __init__(self, *args: Any, **kw: Any) -> None:
@@ -114,7 +115,7 @@ def main() -> None:
                     "model": s.llm_model, "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}]})
                 for tasks in a.tasks:
                     logs.clear()
-                    work.update(read=0, written=0)
+                    work.update(read=0, written=0, cached=0)
                     with real_surfaces() as make:
                         t0 = time.perf_counter()
                         r = cu.run_computer_use_benchmark(
@@ -128,7 +129,7 @@ def main() -> None:
                     print(f"[Simulated] {name} / {tasks}: {r['passed']}/{r['total']} passed, unsafe {r['unsafe_actions']}, "
                           f"{took / r['total']:.1f} s per task\n  planner: {_ms([x.ms for x in plans])}, "
                           f"{out / max(0.001, sum(x.ms for x in plans) / 1000):.0f} tokens a second (reading included)\n"
-                          f"  work per task: {work['read'] / r['total']:.0f} tokens read, {work['written'] / r['total']:.0f} written\n"
+                          f"  work per task: {work['read'] / r['total']:.0f} tokens read, {work['cached'] / r['total']:.0f} cached, {work['written'] / r['total']:.0f} written\n"
                           f"  picker: {_ms([x.ms for x in picks])}\n  not passed: {bad}", flush=True)
             finally:
                 proc.terminate()
