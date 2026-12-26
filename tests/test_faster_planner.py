@@ -259,3 +259,38 @@ def test_part_b_quick_escalates_only_on_format_action_or_finish_failure(tmp_path
 
     planner([{"role": "user", "content": "Step 4 result (open, ok): timetable loaded"}], 5)
     assert llm.calls[-1]["thinking"] is False and llm.calls[-1]["temperature"] == 0.0
+
+
+def test_smart_thinks_when_stuck_and_before_giving_up(tmp_path: Path):
+    look = PlannerCall(tool="look", args={"target": "browser"}, reason="look")
+    ask = PlannerCall(tool="ask_user", args={"question": "Which course?"}, reason="ask")
+    gone = PlannerCall(tool="finish", args={"answer": "The price is not shown on the page.", "evidence": []}, reason="done")
+    found = PlannerCall(tool="finish", args={"answer": "It costs $5.", "evidence": []}, reason="done")
+    llm = _RecordingLLM([look, look, look, look, ask, look, gone, look, found])
+    s = _make_settings(tmp_path, agent_smart_planner=True, agent_fast_pick=False)
+    ctx = ToolContext(
+        db_path=s.db_path, settings=s, llm=llm, now_fn=lambda: FIXED_NOW,
+        owner_request="Find the price", computer_use=True, mode="live", session=ComputerUseSession(),
+    )
+    planner = _default_planner(ctx)
+    msgs = [{"role": "user", "content": "Step 1 result (look, ok): page"}]
+
+    def page(snap: str) -> None:
+        ctx.session.last_browser_obs = PageObservation(url=f"https://{HOST}/", title="", text="", tables=[], controls=[], snapshot_hash=snap)
+
+    page("a")
+    for n, thinks in ((1, False), (2, False), (3, True)):  # the third step on an unchanged page
+        planner(msgs, n)
+        assert llm.calls[-1]["thinking"] is thinks
+    page("b")
+    planner(msgs, 4)
+    assert llm.calls[-1]["thinking"] is False
+    page("c")
+    call, _ = planner(msgs, 5)  # a question back to the owner is thought through once
+    assert [c["thinking"] for c in llm.calls[-2:]] == [False, True] and call.tool == "look"
+    page("d")
+    call, _ = planner(msgs, 6)  # so is "it is not there"
+    assert [c["thinking"] for c in llm.calls[-2:]] == [False, True] and call.tool == "look"
+    page("e")
+    call, _ = planner(msgs, 7)  # an answer goes straight to the evidence check
+    assert llm.calls[-1]["thinking"] is False and call.tool == "finish"

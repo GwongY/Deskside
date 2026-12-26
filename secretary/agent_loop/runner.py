@@ -288,6 +288,11 @@ def _quick_escalate(messages: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _worth_thinking(call: PlannerCall) -> bool:
+    """A question back to the owner or "it is not there" ends the search, so it is only taken after thinking once."""
+    return call.tool == "ask_user" or (call.tool == "finish" and bool(_NOT_FOUND_RE.search(str(call.args.get("answer") or ""))))
+
+
 def _default_planner(ctx: ToolContext) -> PlannerFn:
     llm = ctx.llm
     thinking = bool(getattr(ctx.settings, "llm_planner_thinking", True))
@@ -295,10 +300,13 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
         200,
         int(getattr(ctx.settings, "agent_planner_thinking_tokens", THINKING_MAX_TOKENS) or THINKING_MAX_TOKENS),
     )
-    quick_planner = bool(getattr(ctx.settings, "agent_quick_planner", False))
+    smart_planner = bool(getattr(ctx.settings, "agent_smart_planner", False))
+    quick_planner = smart_planner or bool(getattr(ctx.settings, "agent_quick_planner", False))
     model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
     base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
     picks_in_a_row = 0
+    same_page = 0  # steps in a row that left the page as it was
+    page_before = ""
 
     def _call(messages: list[dict[str, Any]], step_num: int) -> tuple[PlannerCall, dict[str, Any]]:
         # After repeated malformed replies the last one is asked for without thinking, at temperature 0.
@@ -307,7 +315,14 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
             think = thinking and (not last_try) and _quick_escalate(messages)
         else:
             think = thinking and not last_try
-        nonlocal picks_in_a_row
+        nonlocal picks_in_a_row, same_page, page_before
+        if smart_planner:
+            obs = getattr(getattr(ctx, "session", None), "last_browser_obs", None)
+            page_now = str(getattr(obs, "snapshot_hash", "") or "")
+            same_page = same_page + 1 if page_now and page_now == page_before else 0
+            page_before = page_now
+            if same_page >= 2 and thinking and not last_try:
+                think, same_page = True, 0
         quick = fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
                                  model_override=model_override, base_url_override=base_url_override)
         if quick is not None and quick.call is not None:
@@ -331,7 +346,9 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
                 )
 
             if not think:
-                return _turn(False)
+                out = _turn(False)
+                if not (smart_planner and thinking and not last_try and _worth_thinking(out[0])):
+                    return out
             try:
                 return _turn(True)
             except (LLMOutputError, ValidationError, ValueError):
