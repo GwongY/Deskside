@@ -432,12 +432,14 @@ def insert_group_message(
     reply_to: str | None = None,
     status: str = "sent",
     sent_at: str | None = None,
+    sender_label: str = "",
+    is_late: bool = False,
 ) -> bool:
     cur = conn.execute(
         """INSERT OR IGNORE INTO friend_group_message
            (id, group_id, sender_friend_id, sender_ai_id, seq, direction, author, kind, text, task, facts_json,
-            flagged, flag_reason, reply_to, status, created_at, sent_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            flagged, flag_reason, reply_to, status, sender_label, is_late, created_at, sent_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             msg_id,
             int(group_id),
@@ -454,6 +456,8 @@ def insert_group_message(
             flag_reason,
             reply_to,
             status,
+            str(sender_label or "")[:80],
+            1 if is_late else 0,
             utc_iso(now),
             sent_at,
         ),
@@ -854,8 +858,8 @@ def list_ai_room_messages(
 ) -> list[dict[str, Any]]:
     """Return ONLY visible group messages (never held, summary, or blocked) ordered by seq ASC."""
     rows = conn.execute(
-        "SELECT m.id, m.seq, m.direction, m.author, m.sender_ai_id, m.text, m.created_at, "
-        "a.name AS sender_ai_name "
+        "SELECT m.id, m.seq, m.direction, m.author, m.kind, m.sender_ai_id, m.sender_label, m.is_late, "
+        "m.text, m.created_at, a.name AS sender_ai_name "
         "FROM friend_group_message m "
         "LEFT JOIN friend_group_ai a ON a.id = m.sender_ai_id "
         "WHERE m.group_id = ? AND m.seq > ? AND m.direction IN ('in', 'out') "
@@ -947,3 +951,104 @@ def set_ai_group_rule(
     )
     conn.commit()
     return get_ai_group_rules(conn, group_id)
+
+
+# ---------------------------------------------------------------- Claude CLI call usage log (Spec §10)
+
+def log_claude_call(
+    conn: sqlite3.Connection,
+    *,
+    group_id: int,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    duration_s: float,
+    ok: bool,
+    now: datetime,
+) -> int:
+    """Log one Claude CLI call without ever storing the packet or prompt text."""
+    cur = conn.execute(
+        "INSERT INTO claude_call_log(group_id, ts, model, input_tokens, output_tokens, duration_s, ok) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            int(group_id),
+            utc_iso(now),
+            str(model or "sonnet")[:32],
+            int(input_tokens or 0),
+            int(output_tokens or 0),
+            float(duration_s or 0.0),
+            1 if ok else 0,
+        ),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def claude_calls_today(conn: sqlite3.Connection, *, now: datetime) -> int:
+    """Count Claude CLI calls logged today (UTC day prefix, matching daily cap convention)."""
+    day_prefix = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    row = conn.execute(
+        "SELECT COUNT(*) FROM claude_call_log WHERE ts LIKE ?",
+        (f"{day_prefix}%",),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+# ---------------------------------------------------------------- Running summary (Spec §6)
+
+def get_group_summary(conn: sqlite3.Connection, group_id: int) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT group_id, text, last_seq, updated_by, updated_at "
+        "FROM friend_group_summary WHERE group_id = ?",
+        (int(group_id),),
+    ).fetchone()
+    if row is None:
+        return {"group_id": int(group_id), "text": "", "last_seq": 0, "updated_by": "", "updated_at": ""}
+    return dict(row)
+
+
+def upsert_group_summary(
+    conn: sqlite3.Connection,
+    *,
+    group_id: int,
+    text: str,
+    last_seq: int,
+    updated_by: str,
+    now: datetime,
+) -> dict[str, Any]:
+    ts = utc_iso(now)
+    conn.execute(
+        "INSERT INTO friend_group_summary(group_id, text, last_seq, updated_by, updated_at) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(group_id) DO UPDATE SET "
+        "text = excluded.text, last_seq = excluded.last_seq, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+        (int(group_id), str(text or "").strip(), int(last_seq), str(updated_by or "local_ai")[:32], ts),
+    )
+    conn.commit()
+    return get_group_summary(conn, int(group_id))
+
+
+# ---------------------------------------------------------------- Muse email wake log (Spec §9)
+
+def log_muse_wake_email(
+    conn: sqlite3.Connection,
+    *,
+    group_id: int,
+    ok: bool,
+    now: datetime,
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO muse_wake_log(group_id, ts, ok) VALUES (?, ?, ?)",
+        (int(group_id), utc_iso(now), 1 if ok else 0),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def muse_wake_emails_today(conn: sqlite3.Connection, *, now: datetime) -> int:
+    day_prefix = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    row = conn.execute(
+        "SELECT COUNT(*) FROM muse_wake_log WHERE ts LIKE ?",
+        (f"{day_prefix}%",),
+    ).fetchone()
+    return int(row[0]) if row else 0

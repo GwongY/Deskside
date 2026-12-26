@@ -31,6 +31,7 @@ from starlette.responses import JSONResponse
 
 from secretary.friends import ai_room_claude as air_claude
 from secretary.friends import ai_room_converse as air_converse
+from secretary.friends import ai_room_muse_wake as air_muse_wake
 from secretary.friends import store as fstore
 from secretary.friends.ai_room_turns import (
     AI_ROOM_DAILY_CAP,
@@ -46,6 +47,7 @@ from secretary.friends.ai_room_turns import (
     TURN_TIMEOUT_S,
     RoomTurnState,
     ai_member_key,
+    is_duet_ai,
     parse_mentions,
     resolve_member_ref,
     route_owner_message,
@@ -170,6 +172,11 @@ class AIRoomManager:
         claude_timeout_s: float | None = None,
         claude_calls_per_day: int = 10,
         claude_cmd_override: list[str] | None = None,
+        muse_wake_config: air_muse_wake.MuseWakeConfig | None = None,
+        muse_emailed_timeout_s: float = air_muse_wake.MUSE_EMAILED_TIMEOUT_S,
+        muse_wake_cooldown_s: float = air_muse_wake.MUSE_WAKE_COOLDOWN_S,
+        muse_everyone_claude_wait_s: float = air_muse_wake.MUSE_EVERYONE_CLAUDE_WAIT_S,
+        muse_smtp_factory: Callable[[str, int, float], Any] | None = None,
         mono_fn: Callable[[], float] | None = None,
         free_reply: bool = False,
     ) -> None:
@@ -192,11 +199,19 @@ class AIRoomManager:
         )
         self.claude_calls_per_day = max(int(claude_calls_per_day), 0)
         self.claude_cmd_override = claude_cmd_override
+        self.muse_wake_config = muse_wake_config or air_muse_wake.MuseWakeConfig(mode="off")
+        self.muse_emailed_timeout_s = float(muse_emailed_timeout_s)
+        self.muse_wake_cooldown_s = float(muse_wake_cooldown_s)
+        self.muse_everyone_claude_wait_s = float(muse_everyone_claude_wait_s)
+        self.muse_smtp_factory = muse_smtp_factory
         self.mono_fn = mono_fn or time.monotonic
 
         self._lock = threading.Lock()
         self._turns: dict[int, RoomTurnState] = {}
         self._timers: dict[int, threading.Timer] = {}
+        self._muse_wait_timers: dict[int, threading.Timer] = {}
+        self._muse_emailed_until: dict[tuple[int, str], float] = {}
+        self._muse_last_email_mono: dict[int, float] = {}
         self._waiters: dict[int, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
         self._active_waits: dict[int, int] = {}
         self._local_running: set[int] = set()
@@ -206,6 +221,7 @@ class AIRoomManager:
         self._claude_proc: Any | None = None
         self._claude_ctx: dict[int, dict[str, Any]] = {}
         self._claude_pending_override: dict[int, dict[str, Any]] = {}
+        self._debates: dict[int, dict[str, Any]] = {}
         self.server: Any | None = None
         self.thread: threading.Thread | None = None
         self.port: int | None = None
@@ -222,11 +238,19 @@ class AIRoomManager:
             self._turns[gid] = st
         return st
 
-    def _timeout_kwargs(self) -> dict[str, float]:
+    def _timeout_kwargs(self, group_id: int | None = None) -> dict[str, float]:
+        muse_to = self.muse_timeout_s
+        if group_id is not None:
+            gid = int(group_id)
+            now_m = self.mono_fn()
+            for (g, _k), deadline in list(self._muse_emailed_until.items()):
+                if g == gid and now_m <= deadline:
+                    muse_to = max(muse_to, self.muse_emailed_timeout_s)
+                    break
         return {
             "listening_window_s": self.listening_window_s,
             "local_timeout_s": self.local_timeout_s,
-            "muse_timeout_s": self.muse_timeout_s,
+            "muse_timeout_s": muse_to,
             "claude_timeout_s": self.claude_timeout_s,
         }
 
@@ -235,15 +259,24 @@ class AIRoomManager:
         if t is not None:
             t.cancel()
 
+    def _cancel_muse_wait_timer_locked(self, group_id: int) -> None:
+        t = self._muse_wait_timers.pop(int(group_id), None)
+        if t is not None:
+            t.cancel()
+
     def _arm_turn_timer_locked(self, group_id: int, front_key: str | None) -> None:
         gid = int(group_id)
         self._cancel_turn_timer_locked(gid)
         if not front_key or front_key == "owner":
             return
+        muse_to = self.muse_timeout_s
+        deadline = self._muse_emailed_until.get((gid, front_key))
+        if deadline is not None and self.mono_fn() <= deadline:
+            muse_to = max(deadline - self.mono_fn(), 0.01)
         delay = timeout_for_member(
             front_key,
             local_timeout_s=self.local_timeout_s,
-            muse_timeout_s=self.muse_timeout_s,
+            muse_timeout_s=muse_to,
             claude_timeout_s=self.claude_timeout_s,
         )
         t = threading.Timer(max(delay, 0.01) + 0.02, self._on_turn_timeout_timer, args=(gid,))
@@ -263,6 +296,9 @@ class AIRoomManager:
             for t in list(self._timers.values()):
                 t.cancel()
             self._timers.clear()
+            for t in list(self._muse_wait_timers.values()):
+                t.cancel()
+            self._muse_wait_timers.clear()
             self._claude_queue.clear()
             proc = self._claude_proc
         if proc is not None:
@@ -311,7 +347,7 @@ class AIRoomManager:
         now_mono = self.mono_fn()
         with self._lock:
             st = self._state(group_id)
-            st.prune_queue(active_keys, now_mono, **self._timeout_kwargs())
+            st.prune_queue(active_keys, now_mono, **self._timeout_kwargs(group_id))
             timed_out_keys = st.pop_timed_out()
             new_front = st.queue[0] if st.queue else "owner"
             if timed_out_keys:
@@ -339,7 +375,19 @@ class AIRoomManager:
             conn.close()
         if skipped:
             self.notify_group(group_id)
-            if schedule_next:
+            debate_muse_timed_out = False
+            with self._lock:
+                deb = self._debates.get(int(group_id))
+                if deb and deb.get("active") and deb.get("stage") == "muse":
+                    mk = deb.get("muse_key")
+                    st = self._state(group_id)
+                    if mk and mk not in st.queue:
+                        deb["muse_missing"] = True
+                        deb["stage"] = "summary"
+                        debate_muse_timed_out = True
+            if debate_muse_timed_out:
+                self._finish_debate_summary(group_id, muse_missing=True)
+            elif schedule_next:
                 self._trigger_front_member(group_id, new_front)
         return skipped
 
@@ -480,7 +528,14 @@ class AIRoomManager:
             self.notify_group(group_id)
             if cur == LOCAL_MEMBER_KEY:
                 self.schedule_local_ai_turn(group_id)
-        return cur == ai_member_key(ai_id)
+        mkey = ai_member_key(ai_id)
+        if cur == mkey:
+            return True
+        with self._lock:
+            deadline = self._muse_emailed_until.get((int(group_id), mkey))
+            if deadline is not None and self.mono_fn() <= deadline:
+                return True
+        return False
 
     def has_new_for_ai(self, group_id: int, ai_id: int, after_seq: int) -> bool:
         conn = connect(self.db_path)
@@ -644,16 +699,29 @@ class AIRoomManager:
                             eff_next = text_mentioned_key
                             st.ai_to_ai_hops += 1
                             st.explicit_targets.add(eff_next)
+                    emailed_deadline = self._muse_emailed_until.get((int(group_id), member_key))
                     res = st.post(
                         member_key,
                         next_key=eff_next,
                         active_keys=active_keys,
                         daily_count=daily_count,
                         now_mono=now_mono,
-                        **self._timeout_kwargs(),
+                        **self._timeout_kwargs(group_id),
                         streak_cap=AI_ROOM_STREAK_CAP,
                         daily_cap=AI_ROOM_DAILY_CAP,
                     )
+                    if not res.get("posted") and emailed_deadline is not None:
+                        self._muse_emailed_until.pop((int(group_id), member_key), None)
+                        self._cancel_muse_wait_timer_locked(group_id)
+                        if now_mono <= emailed_deadline:
+                            # Emailed Muse answered within 5-minute hold (even if Owner/Local AI carried on)
+                            res = {"posted": True, "next": st.queue[0] if st.queue else "owner"}
+                        else:
+                            # After 5 minutes: accept late answer, marked late, does not trigger anyone
+                            res = {"posted": True, "late": True, "next": "owner"}
+                    elif res.get("posted") and emailed_deadline is not None:
+                        self._muse_emailed_until.pop((int(group_id), member_key), None)
+                        self._cancel_muse_wait_timer_locked(group_id)
                 timed_out_keys = st.pop_timed_out()
                 is_late = bool(res.get("late"))
                 if res.get("posted") and not is_late:
@@ -687,8 +755,32 @@ class AIRoomManager:
             conn.close()
 
         self.notify_group(group_id)
+        self.maybe_update_summary(group_id, force=False)
         if is_late:
             return {"posted": True, "late": True, "seq": seq, "message_id": mid, "next": "owner", "next_key": "owner"}
+
+        # Spec §5: Debate mode progression when Muse replies
+        debate_finish = False
+        with self._lock:
+            deb = self._debates.get(int(group_id))
+            if deb and deb.get("active") and deb.get("stage") == "muse" and member_key == deb.get("muse_key"):
+                st = self._state(group_id)
+                if int(deb.get("round") or 1) < 2:
+                    deb["round"] = 2
+                    deb["stage"] = "local"
+                    st.owner_wrote_queue([LOCAL_MEMBER_KEY], now_mono=self.mono_fn(), explicit_keys={LOCAL_MEMBER_KEY})
+                    self._arm_turn_timer_locked(group_id, LOCAL_MEMBER_KEY)
+                    nxt_key = LOCAL_MEMBER_KEY
+                    nxt_name = "Local AI"
+                else:
+                    deb["stage"] = "summary"
+                    debate_finish = True
+                    nxt_key = "owner"
+                    nxt_name = "Owner"
+        if debate_finish:
+            self._finish_debate_summary(group_id, muse_missing=False)
+            return {"posted": True, "seq": seq, "message_id": mid, "next": "Owner", "next_key": "owner", "debate_finished": True}
+
         if schedule_local and nxt_key == LOCAL_MEMBER_KEY:
             self.schedule_local_ai_turn(group_id, trigger_msg_id=mid, trigger_text=body)
         elif nxt_key == CLAUDE_MEMBER_KEY:
@@ -707,6 +799,16 @@ class AIRoomManager:
         body = (text or "").strip()
         if not body or len(body) > MAX_MESSAGE_CHARS:
             return {"ok": False, "error": f"Message must be between 1 and {MAX_MESSAGE_CHARS} characters."}
+
+        # Spec §5: /stop ends any debate, clears queue, and cancels a running Claude call
+        if body.lower() == "/stop" or body.lower().startswith("/stop "):
+            return self.stop_room(group_id)
+
+        # Spec §5: /debate <question>
+        is_debate_cmd = body.lower() == "/debate" or body.lower().startswith("/debate ")
+        debate_question = body[7:].strip() if is_debate_cmd else ""
+        if is_debate_cmd and not debate_question:
+            return {"ok": False, "error": "Usage: /debate <question>"}
 
         now = self.now_fn()
         conn = connect(self.db_path)
@@ -746,55 +848,98 @@ class AIRoomManager:
 
             ai_keys = [ai_member_key(int(a["id"])) for a in ais]
             local_on = bool(int(grp.get("local_ai_enabled") or 0))
-            mentioned, claude_model = parse_mentions(body, ais=ais, local_ai_enabled=local_on, from_owner=True)
-            use_mention_routing = (target is None) or (str(target).strip().lower() in ("", "auto")) or bool(mentioned)
-
-            with self._lock:
-                if use_mention_routing:
-                    routed_q, claude_model = route_owner_message(body, ais=ais, local_ai_enabled=local_on)
+            if is_debate_cmd:
+                muse_key = self._find_muse_key(ais)
+                claude_model = "sonnet"
+                with self._lock:
+                    self._debates[int(group_id)] = {
+                        "active": True,
+                        "question": debate_question,
+                        "muse_key": muse_key,
+                        "round": 1,
+                        "stage": "local",
+                        "muse_missing": muse_key is None,
+                        "show_judge_button": False,
+                    }
+                    routed_q = [LOCAL_MEMBER_KEY] + ([muse_key] if muse_key else [])
                     q = self._state(group_id).owner_wrote_queue(
                         routed_q,
                         now_mono=self.mono_fn(),
                         explicit_keys=set(routed_q),
                     )
-                else:
-                    if str(target).strip().lower() == "everyone":
-                        resolved_target: str | None = "everyone"
-                        # If owner casually addressed one outside AI by name (e.g. "hi muse", "duet, ..."), route only to that AI.
-                        low_body = body.strip().lower()
-                        for a in ais:
-                            nm = str(a.get("name") or "").strip().lower()
-                            if nm and re.match(
-                                rf"^(?:hi|hey|hello|yo|ok|okay|thanks|thank you)?[\s,]*(?:@{re.escape(nm)}|{re.escape(nm)})\b",
-                                low_body,
-                            ):
-                                resolved_target = ai_member_key(int(a["id"]))
-                                break
+                    first_key = q[0] if q else "owner"
+                    self._arm_turn_timer_locked(group_id, first_key if first_key != "owner" else None)
+                first_name = self._display_name_for_key(first_key, ais)
+                queue_names = [self._display_name_for_key(k, ais) for k in q]
+            else:
+                mentioned, claude_model = parse_mentions(body, ais=ais, local_ai_enabled=local_on, from_owner=True)
+                use_mention_routing = (target is None) or (str(target).strip().lower() in ("", "auto")) or bool(mentioned)
+
+                with self._lock:
+                    if use_mention_routing:
+                        routed_q, claude_model = route_owner_message(body, ais=ais, local_ai_enabled=local_on)
+                        q = self._state(group_id).owner_wrote_queue(
+                            routed_q,
+                            now_mono=self.mono_fn(),
+                            explicit_keys=set(routed_q),
+                        )
                     else:
-                        resolved_target = resolve_member_ref(target, ais=ais, local_ai_enabled=local_on)
-                        if resolved_target == "__unknown__":
-                            resolved_target = "everyone"
-                    q = self._state(group_id).owner_wrote(
-                        resolved_target,
-                        ai_keys,
-                        local_ai_enabled=local_on,
-                        now_mono=self.mono_fn(),
-                        listening_window_s=self.listening_window_s,
-                    )
-                if CLAUDE_MEMBER_KEY in q:
-                    self._claude_ctx[int(group_id)] = {
-                        "question": body,
-                        "model": claude_model,
-                        "owner_seq": seq,
-                    }
-                first_key = q[0] if q else "owner"
-                self._arm_turn_timer_locked(group_id, first_key if first_key != "owner" else None)
-            first_name = self._display_name_for_key(first_key, ais)
-            queue_names = [self._display_name_for_key(k, ais) for k in q]
+                        if str(target).strip().lower() == "everyone":
+                            resolved_target: str | None = "everyone"
+                            # If owner casually addressed one outside AI by name (e.g. "hi muse", "duet, ..."), route only to that AI.
+                            low_body = body.strip().lower()
+                            for a in ais:
+                                nm = str(a.get("name") or "").strip().lower()
+                                if nm and re.match(
+                                    rf"^(?:hi|hey|hello|yo|ok|okay|thanks|thank you)?[\s,]*(?:@{re.escape(nm)}|{re.escape(nm)})\b",
+                                    low_body,
+                                ):
+                                    resolved_target = ai_member_key(int(a["id"]))
+                                    break
+                        else:
+                            resolved_target = resolve_member_ref(target, ais=ais, local_ai_enabled=local_on)
+                            if resolved_target == "__unknown__":
+                                resolved_target = "everyone"
+                        q = self._state(group_id).owner_wrote(
+                            resolved_target,
+                            ai_keys,
+                            local_ai_enabled=local_on,
+                            now_mono=self.mono_fn(),
+                            listening_window_s=self.listening_window_s,
+                        )
+                    if CLAUDE_MEMBER_KEY in q:
+                        self._claude_ctx[int(group_id)] = {
+                            "question": body,
+                            "model": claude_model,
+                            "owner_seq": seq,
+                        }
+                        deb = self._debates.get(int(group_id))
+                        if deb:
+                            deb["show_judge_button"] = False
+                    first_key = q[0] if q else "owner"
+                    self._arm_turn_timer_locked(group_id, first_key if first_key != "owner" else None)
+                first_name = self._display_name_for_key(first_key, ais)
+                queue_names = [self._display_name_for_key(k, ais) for k in q]
+            muse_key_for_wake = self._find_muse_key(ais)
+            should_wake_muse = bool(muse_key_for_wake and muse_key_for_wake in q)
+            everyone_has_claude = bool(CLAUDE_MEMBER_KEY in q)
         finally:
             conn.close()
 
         self.notify_group(group_id)
+        self.maybe_update_summary(group_id, force=False)
+        if should_wake_muse and muse_key_for_wake:
+            wake_res = self._maybe_wake_muse(
+                group_id,
+                muse_key_for_wake,
+                from_owner_or_debate=True,
+                everyone_has_claude=everyone_has_claude,
+                is_debate=is_debate_cmd,
+            )
+            if wake_res.get("skipped") and first_key == muse_key_for_wake:
+                with self._lock:
+                    st = self._state(group_id)
+                    first_key = st.queue[0] if st.queue else "owner"
         self._trigger_front_member(group_id, first_key, trigger_msg_id=mid, trigger_text=body, run_async=run_local_async)
         return {"ok": True, "message_id": mid, "seq": seq, "next": first_name, "next_key": first_key, "queue": queue_names, "claude_model": claude_model}
 
@@ -1069,7 +1214,27 @@ class AIRoomManager:
             now=now,
         )
         self.notify_group(group_id)
+        self.maybe_update_summary(group_id, force=False)
         nxt_key = "owner" if is_late else str(res.get("next") or "owner")
+        # Spec §5: Debate mode progression after Local AI speaks
+        if not is_late:
+            finish_missing_muse = False
+            with self._lock:
+                deb = self._debates.get(int(group_id))
+                if deb and deb.get("active") and deb.get("stage") == "local":
+                    mk = deb.get("muse_key")
+                    if mk:
+                        deb["stage"] = "muse"
+                        st = self._state(group_id)
+                        st.owner_wrote_queue([mk], now_mono=self.mono_fn(), explicit_keys={mk})
+                        self._arm_turn_timer_locked(group_id, mk)
+                        nxt_key = mk
+                    else:
+                        deb["stage"] = "summary"
+                        finish_missing_muse = True
+                        nxt_key = "owner"
+            if finish_missing_muse:
+                self._finish_debate_summary(group_id, muse_missing=True)
         if not is_late and nxt_key == CLAUDE_MEMBER_KEY:
             self.schedule_claude_turn(group_id, run_async=True)
         out_res: dict[str, Any] = {"posted": True, "seq": seq, "message_id": mid, "next": nxt_key}
@@ -1233,6 +1398,10 @@ class AIRoomManager:
         now = self.now_fn()
         vault = self.vault_fn() if self.vault_fn else None
 
+        # Spec §6: update running summary just before a Claude call if any messages are newer than the summary.
+        summary_row = self.maybe_update_summary(gid, force=True)
+        summary_text = str(summary_row.get("text") or "").strip()
+
         conn = connect(self.db_path)
         try:
             grp = fstore.get_group(conn, gid)
@@ -1242,7 +1411,6 @@ class AIRoomManager:
             ais = fstore.list_group_ais(conn, gid)
             ai_names = {int(a["id"]): str(a["name"]) for a in ais}
             raw_msgs = fstore.list_ai_room_messages(conn, gid, limit=25)
-            summary_text = ""
             recent_msgs: list[dict[str, Any]] = []
             for m in raw_msgs:
                 if owner_seq and int(m.get("seq") or 0) == owner_seq:
@@ -1370,6 +1538,310 @@ class AIRoomManager:
         self.notify_group(gid)
         if not is_late and nxt_key != "owner":
             self._trigger_front_member(gid, nxt_key, trigger_msg_id=mid, trigger_text=res.text, run_async=True)
+
+    # ---------------------------------------------------------------- Running summary (Spec §6)
+
+    def save_owner_summary(self, group_id: int, text: str) -> dict[str, Any]:
+        """Save Owner's edited running summary. Owner's edits win and cover up to the current max seq."""
+        gid = int(group_id)
+        now = self.now_fn()
+        conn = connect(self.db_path)
+        try:
+            msgs = fstore.list_ai_room_messages(conn, gid, limit=5)
+            max_seq = max((int(m.get("seq") or 0) for m in msgs), default=0)
+            cur = fstore.get_group_summary(conn, gid)
+            last_seq = max(int(cur.get("last_seq") or 0), max_seq)
+            saved = fstore.upsert_group_summary(
+                conn,
+                group_id=gid,
+                text=(text or "").strip(),
+                last_seq=last_seq,
+                updated_by="owner",
+                now=now,
+            )
+        finally:
+            conn.close()
+        self.notify_group(gid)
+        return saved
+
+    def maybe_update_summary(self, group_id: int, *, force: bool = False) -> dict[str, Any]:
+        """Update running summary via Local AI after every 10 new messages, or before a Claude call if force=True.
+
+        Keeps the previous summary if generation fails. Never overwrites a concurrent Owner edit.
+        """
+        gid = int(group_id)
+        now = self.now_fn()
+        conn = connect(self.db_path)
+        try:
+            cur = fstore.get_group_summary(conn, gid)
+            last_seq = int(cur.get("last_seq") or 0)
+            ais = fstore.list_group_ais(conn, gid)
+            ai_names = {int(a["id"]): str(a["name"]) for a in ais}
+            raw_msgs = fstore.list_ai_room_messages(conn, gid, after_seq=last_seq, limit=100)
+        finally:
+            conn.close()
+
+        new_msgs: list[dict[str, Any]] = []
+        max_seq = last_seq
+        for m in raw_msgs:
+            s = int(m.get("seq") or 0)
+            if s > max_seq:
+                max_seq = s
+            if m.get("author") == "system":
+                continue
+            sender_label = str(m.get("sender_label") or "").strip()
+            if m.get("direction") == "in":
+                sender = ai_names.get(int(m.get("ai_id") or 0), "AI")
+            elif sender_label:
+                sender = sender_label
+            elif m.get("author") == "ai":
+                sender = "Local AI"
+            else:
+                sender = "Owner"
+            new_msgs.append({"from": sender, "text": str(m.get("text") or "")})
+
+        if not new_msgs:
+            return cur
+        if not force and len(new_msgs) < air_converse.SUMMARY_UPDATE_EVERY:
+            return cur
+
+        updated_text = air_converse.generate_running_summary(
+            self.llm,
+            existing_summary=str(cur.get("text") or ""),
+            new_messages=new_msgs,
+        )
+        if not updated_text:
+            return cur
+
+        conn = connect(self.db_path)
+        try:
+            latest = fstore.get_group_summary(conn, gid)
+            if latest.get("updated_by") == "owner" and latest.get("updated_at") != cur.get("updated_at"):
+                return latest
+            saved = fstore.upsert_group_summary(
+                conn,
+                group_id=gid,
+                text=updated_text,
+                last_seq=max_seq,
+                updated_by="local_ai",
+                now=now,
+            )
+        finally:
+            conn.close()
+        return saved
+
+    # ---------------------------------------------------------------- Debate mode & /stop (Spec §5)
+
+    @staticmethod
+    def _find_muse_key(ais: list[dict[str, Any]]) -> str | None:
+        non_duet = [a for a in ais if not is_duet_ai(a)]
+        for a in non_duet:
+            if "muse" in str(a.get("name") or "").lower():
+                return ai_member_key(int(a["id"]))
+        if non_duet:
+            return ai_member_key(int(non_duet[0]["id"]))
+        return None
+
+    def debate_info(self, group_id: int) -> dict[str, Any]:
+        with self._lock:
+            deb = dict(self._debates.get(int(group_id)) or {})
+        return {
+            "active": bool(deb.get("active")),
+            "round": int(deb.get("round") or 0),
+            "question": str(deb.get("question") or ""),
+            "show_judge_button": bool(deb.get("show_judge_button")),
+        }
+
+    def stop_room(self, group_id: int) -> dict[str, Any]:
+        """Spec §5: /stop ends any debate, clears the queue, and cancels a running Claude call."""
+        gid = int(group_id)
+        self._claude_cancel.set()
+        with self._lock:
+            self._debates.pop(gid, None)
+            self._state(gid).yield_to_owner()
+            self._cancel_turn_timer_locked(gid)
+            self._cancel_muse_wait_timer_locked(gid)
+            self._claude_pending_override.pop(gid, None)
+            self._claude_queue = deque(j for j in self._claude_queue if int(j.get("group_id") or 0) != gid)
+            proc = self._claude_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        self._post_system_msg(gid, "Stopped. Debate ended and queue cleared.")
+        return {"ok": True, "stopped": True}
+
+    def _finish_debate_summary(self, group_id: int, *, muse_missing: bool = False) -> None:
+        gid = int(group_id)
+        with self._lock:
+            deb = self._debates.get(gid) or {}
+            question = str(deb.get("question") or "").strip()
+        conn = connect(self.db_path)
+        try:
+            ais = fstore.list_group_ais(conn, gid)
+            ai_names = {int(a["id"]): str(a["name"]) for a in ais}
+            raw_msgs = fstore.list_ai_room_messages(conn, gid, limit=16)
+        finally:
+            conn.close()
+
+        recent: list[dict[str, Any]] = []
+        for m in raw_msgs:
+            if m.get("author") == "system":
+                continue
+            sl = str(m.get("sender_label") or "").strip()
+            if m.get("direction") == "in":
+                sender = ai_names.get(int(m.get("ai_id") or 0), "AI")
+            elif sl:
+                sender = sl
+            elif m.get("author") == "ai":
+                sender = "Local AI"
+            else:
+                sender = "Owner"
+            recent.append({"from": sender, "text": str(m.get("text") or "")})
+
+        summary_text = air_converse.generate_debate_summary(
+            self.llm,
+            question=question,
+            recent_messages=recent,
+            muse_missing=muse_missing,
+        )
+        now = self.now_fn()
+        conn = connect(self.db_path)
+        try:
+            seq = fstore.next_group_seq(conn, gid)
+            mid = str(uuid.uuid4())
+            fstore.insert_group_message(
+                conn,
+                msg_id=mid,
+                group_id=gid,
+                seq=seq,
+                direction="out",
+                author="ai",
+                text=summary_text[:MAX_MESSAGE_CHARS],
+                status="sent",
+                sent_at=repo.utc_iso(now),
+                now=now,
+            )
+        finally:
+            conn.close()
+        with self._lock:
+            deb = self._debates.get(gid)
+            if deb is not None:
+                deb["active"] = False
+                deb["stage"] = "done"
+                deb["show_judge_button"] = True
+            self._state(gid).yield_to_owner()
+            self._cancel_turn_timer_locked(gid)
+        self.notify_group(gid)
+
+    # ---------------------------------------------------------------- Muse email wake (Spec §9)
+
+    def _skip_muse_in_queue(self, group_id: int, muse_key: str) -> None:
+        gid = int(group_id)
+        nxt = "owner"
+        with self._lock:
+            st = self._state(gid)
+            if muse_key in st.queue:
+                st.queue = [k for k in st.queue if k != muse_key]
+                st.turn_started_mono = self.mono_fn() if st.queue else None
+            nxt = st.queue[0] if st.queue else "owner"
+            self._arm_turn_timer_locked(gid, nxt if nxt != "owner" else None)
+        self.notify_group(gid)
+
+    def _on_everyone_claude_wait_expired(self, group_id: int, muse_key: str) -> None:
+        """Spec §4.3 & §9: In @Everyone, Claude waits at most 60 s for an emailed Muse."""
+        gid = int(group_id)
+        run_claude = False
+        with self._lock:
+            self._muse_wait_timers.pop(gid, None)
+            st = self._state(gid)
+            if muse_key in st.queue and CLAUDE_MEMBER_KEY in st.queue:
+                # Move Claude ahead so it runs at 60 s while Muse's 5-min emailed hold remains active
+                st.queue = [k for k in st.queue if k != muse_key]
+                if st.queue and st.queue[0] == CLAUDE_MEMBER_KEY:
+                    st.turn_started_mono = self.mono_fn()
+                    self._arm_turn_timer_locked(gid, CLAUDE_MEMBER_KEY)
+                    run_claude = True
+        if run_claude:
+            self.notify_group(gid)
+            self.schedule_claude_turn(gid, run_async=True)
+
+    def _maybe_wake_muse(
+        self,
+        group_id: int,
+        muse_key: str,
+        *,
+        from_owner_or_debate: bool,
+        everyone_has_claude: bool = False,
+        is_debate: bool = False,
+    ) -> dict[str, Any]:
+        """Wake Muse by fixed-body email if MUSE_WAKE=email and Muse is not already waiting (Spec §9)."""
+        gid = int(group_id)
+        if not from_owner_or_debate or not self.muse_wake_config.enabled:
+            return {"emailed": False, "enabled": False}
+
+        now_mono = self.mono_fn()
+        with self._lock:
+            st = self._state(gid)
+            if st.is_listening(muse_key, now_mono, listening_window_s=air_muse_wake.MUSE_WAITING_WINDOW_S):
+                return {"emailed": False, "already_waiting": True}
+            last_email = self._muse_last_email_mono.get(gid)
+            if last_email is not None and (now_mono - last_email) < self.muse_wake_cooldown_s:
+                # Within 2-min cooldown: reuse existing wake, hold Muse's turn for 5 min
+                self._muse_emailed_until[(gid, muse_key)] = max(
+                    self._muse_emailed_until.get((gid, muse_key), 0.0),
+                    now_mono + self.muse_emailed_timeout_s,
+                )
+                if st.queue and st.queue[0] == muse_key:
+                    self._arm_turn_timer_locked(gid, muse_key)
+                return {"emailed": False, "cooldown": True}
+
+        now = self.now_fn()
+        conn = connect(self.db_path)
+        try:
+            sent_today = fstore.muse_wake_emails_today(conn, now=now)
+        finally:
+            conn.close()
+
+        if sent_today >= max(int(self.muse_wake_config.emails_per_day), 0):
+            self._post_system_msg(gid, f"Muse daily email limit reached ({sent_today} of {self.muse_wake_config.emails_per_day}), skipped.")
+            self._skip_muse_in_queue(gid, muse_key)
+            return {"emailed": False, "limit_reached": True, "skipped": True}
+
+        ok, err = air_muse_wake.send_muse_wake_email(
+            self.muse_wake_config,
+            smtp_factory=self.muse_smtp_factory,
+        )
+        conn = connect(self.db_path)
+        try:
+            fstore.log_muse_wake_email(conn, group_id=gid, ok=ok, now=now)
+        finally:
+            conn.close()
+
+        if not ok:
+            self._post_system_msg(gid, f"Could not email Muse ({err}), skipped.")
+            self._skip_muse_in_queue(gid, muse_key)
+            return {"emailed": False, "error": err, "skipped": True}
+
+        with self._lock:
+            self._muse_last_email_mono[gid] = now_mono
+            self._muse_emailed_until[(gid, muse_key)] = now_mono + self.muse_emailed_timeout_s
+            st = self._state(gid)
+            if st.queue and st.queue[0] == muse_key:
+                self._arm_turn_timer_locked(gid, muse_key)
+            if everyone_has_claude and not is_debate:
+                self._cancel_muse_wait_timer_locked(gid)
+                t = threading.Timer(
+                    max(self.muse_everyone_claude_wait_s, 0.01),
+                    self._on_everyone_claude_wait_expired,
+                    args=(gid, muse_key),
+                )
+                t.daemon = True
+                self._muse_wait_timers[gid] = t
+                t.start()
+        self._post_system_msg(gid, "Muse was emailed.")
+        return {"emailed": True}
 
 
 def build_left_pc_panel(

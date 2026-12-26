@@ -711,6 +711,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "left_pc": left_pc,
                 "shareable_items": air_converse.list_shareable_items(conn),
                 "turn": turn_info,
+                "claude_usage": mgr.claude_usage_info(conn, group_id) if mgr is not None else {"used": 0, "limit": int(getattr(settings, "claude_calls_per_day", 10)), "pending_override": False, "busy": False, "queued": 0},
+                "summary": fstore.get_group_summary(conn, group_id),
+                "debate": mgr.debate_info(group_id) if mgr is not None else {"active": False, "round": 0, "question": "", "show_judge_button": False},
                 "start_prompt": START_PROMPT_TEXT,
                 "banner": "Every AI in this group sends what it reads to the company that runs it.",
                 "setup": {
@@ -832,7 +835,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid JSON.")
         text = str(data.get("text") or "").strip()
-        target = str(data.get("target") or "everyone").strip()
+        raw_target = data.get("target")
+        target = str(raw_target).strip() if raw_target is not None and str(raw_target).strip() else None
         if not text:
             raise HTTPException(status_code=400, detail="Message text is required.")
         mgr = parts.ai_room_manager
@@ -847,6 +851,41 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             if vault is not None:
                 vault.close()
+
+    @app.post("/api/ai-groups/{group_id}/claude/call-anyway", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_claude_call_anyway(group_id: int) -> dict[str, Any]:
+        _no_sandbox()
+        mgr = parts.ai_room_manager
+        if mgr is None:
+            raise HTTPException(status_code=503, detail="AI room manager unavailable.")
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+        finally:
+            conn.close()
+        res = mgr.call_claude_anyway(group_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not override Claude limit."))
+        return res
+
+    @app.post("/api/ai-groups/{group_id}/summary", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_save_summary(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        text = str(data.get("text") or "").strip()
+        mgr = parts.ai_room_manager
+        if mgr is None:
+            raise HTTPException(status_code=503, detail="AI room manager unavailable.")
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+        finally:
+            conn.close()
+        saved = mgr.save_owner_summary(group_id, text)
+        return {"ok": True, "summary": saved}
 
     @app.post("/api/ai-groups/{group_id}/share-item/propose", dependencies=[Depends(guard_mutation)])
     async def api_ai_group_share_item_propose(group_id: int, request: Request) -> dict[str, Any]:

@@ -530,6 +530,8 @@ CREATE TABLE IF NOT EXISTS friend_group_message (
   reply_to          TEXT,
   status            TEXT NOT NULL DEFAULT 'sent'
                     CHECK (status IN ('received','queued','sent','blocked','held','approved','dropped')),
+  sender_label      TEXT NOT NULL DEFAULT '',
+  is_late           INTEGER NOT NULL DEFAULT 0,
   created_at        TEXT NOT NULL,
   sent_at           TEXT
 );
@@ -610,6 +612,37 @@ CREATE TABLE IF NOT EXISTS friend_group_ai_rule (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (group_id, topic)
 );
+
+-- Claude CLI usage log (never logs packet or prompt text; Spec §10).
+CREATE TABLE IF NOT EXISTS claude_call_log (
+  id            INTEGER PRIMARY KEY,
+  group_id      INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  ts            TEXT NOT NULL,
+  model         TEXT NOT NULL,
+  input_tokens  INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  duration_s    REAL NOT NULL DEFAULT 0,
+  ok            INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_claude_call_log_ts ON claude_call_log(ts);
+
+-- Running summary per AI group (Spec §6). Owner edits win; stores last covered seq.
+CREATE TABLE IF NOT EXISTS friend_group_summary (
+  group_id   INTEGER PRIMARY KEY REFERENCES friend_group(id) ON DELETE CASCADE,
+  text       TEXT NOT NULL DEFAULT '',
+  last_seq   INTEGER NOT NULL DEFAULT 0,
+  updated_by TEXT NOT NULL DEFAULT 'local_ai',
+  updated_at TEXT NOT NULL
+);
+
+-- Muse email wake daily count log (Spec §9; never stores credentials or chat text).
+CREATE TABLE IF NOT EXISTS muse_wake_log (
+  id       INTEGER PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  ts       TEXT NOT NULL,
+  ok       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_muse_wake_log_ts ON muse_wake_log(ts);
 """
 SCHEMA = SCHEMA + LECTURES_DDL
 
@@ -635,4 +668,6 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("friend_group", "local_ai_enabled", "INTEGER NOT NULL DEFAULT 0"),
     ("friend_group_message", "sender_ai_id", "INTEGER"),
     ("friend_group_message", "seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("friend_group_message", "sender_label", "TEXT NOT NULL DEFAULT ''"),
+    ("friend_group_message", "is_late", "INTEGER NOT NULL DEFAULT 0"),
 )

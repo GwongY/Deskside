@@ -1728,7 +1728,71 @@ function loadFriends() {
           .catch(function () { callAnywayBtn.disabled = false; });
       });
       claudeRow.appendChild(callAnywayBtn);
+      var judgeBtn = _fEl('button', 'Ask Claude to judge', 'btn sm');
+      judgeBtn.type = 'button';
+      judgeBtn.dataset.aiDebateJudge = '1';
+      judgeBtn.hidden = !(d.debate && d.debate.show_judge_button);
+      judgeBtn.addEventListener('click', function () {
+        judgeBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(g.id) + '/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '@Claude judge this' }),
+        })
+          .then(function () { openAiGroup(g.id); })
+          .catch(function () { judgeBtn.disabled = false; });
+      });
+      claudeRow.appendChild(judgeBtn);
       leftMeta.appendChild(claudeRow);
+
+      // Running summary panel (Spec §6): editable by Owner; Owner's edits win.
+      var summaryInfo = d.summary || { text: '', last_seq: 0, updated_by: '' };
+      var sumDetails = document.createElement('details');
+      sumDetails.style.marginTop = '6px';
+      var sumSum = _fEl('summary', 'Running summary' + (summaryInfo.last_seq ? ' (up to #' + summaryInfo.last_seq + ')' : ''), 'muted small');
+      sumSum.dataset.aiSummaryLabel = '1';
+      sumSum.style.cursor = 'pointer';
+      sumDetails.appendChild(sumSum);
+      var sumTa = document.createElement('textarea');
+      sumTa.rows = 5;
+      sumTa.className = 'input';
+      sumTa.style.width = '100%';
+      sumTa.style.marginTop = '4px';
+      sumTa.placeholder = 'Topic:\nDecided:\nOpen:\nFacts to check:';
+      sumTa.value = summaryInfo.text || '';
+      sumTa.dataset.aiSummaryInput = '1';
+      sumDetails.appendChild(sumTa);
+      var sumSaveRow = _fEl('div', null, 'muted small');
+      sumSaveRow.style.display = 'flex';
+      sumSaveRow.style.alignItems = 'center';
+      sumSaveRow.style.gap = '8px';
+      sumSaveRow.style.marginTop = '4px';
+      var sumSaveBtn = _fEl('button', 'Save summary', 'btn sm');
+      sumSaveBtn.type = 'button';
+      var sumStatus = _fEl('span', '', 'muted small');
+      sumSaveBtn.addEventListener('click', function () {
+        sumSaveBtn.disabled = true;
+        sumStatus.textContent = 'Saving...';
+        fetch('/api/ai-groups/' + encodeURIComponent(g.id) + '/summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: sumTa.value }),
+        })
+          .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+          .then(function (res) {
+            sumSaveBtn.disabled = false;
+            sumStatus.textContent = res.ok ? 'Saved (Owner edit)' : ((res.j && res.j.detail) || 'Save failed');
+            if (res.ok && res.j && res.j.summary) {
+              sumSum.textContent = 'Running summary' + (res.j.summary.last_seq ? ' (up to #' + res.j.summary.last_seq + ')' : '');
+            }
+          })
+          .catch(function () { sumSaveBtn.disabled = false; sumStatus.textContent = 'Save failed'; });
+      });
+      sumSaveRow.appendChild(sumSaveBtn);
+      sumSaveRow.appendChild(sumStatus);
+      sumDetails.appendChild(sumSaveRow);
+      leftMeta.appendChild(sumDetails);
+
       var chatBox = _fEl('div', null, 'friends-chat-box');
       chatBox.dataset.aiChatBox = '1';
       var shownMsgs = 0;
@@ -2185,6 +2249,19 @@ function loadFriends() {
         if (cb) {
           cb.hidden = !cu.pending_override;
           cb.disabled = false;
+        }
+      }
+      if (d.summary) {
+        var sl = aiPaneLeft.querySelector('[data-ai-summary-label="1"]');
+        if (sl) sl.textContent = 'Running summary' + (d.summary.last_seq ? ' (up to #' + d.summary.last_seq + ')' : '');
+        var si = aiPaneLeft.querySelector('[data-ai-summary-input="1"]');
+        if (si && document.activeElement !== si) si.value = d.summary.text || '';
+      }
+      if (d.debate) {
+        var jb = aiPaneLeft.querySelector('[data-ai-debate-judge="1"]');
+        if (jb) {
+          jb.hidden = !d.debate.show_judge_button;
+          jb.disabled = false;
         }
       }
       var wasAtBottom = (chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight) < 40;
