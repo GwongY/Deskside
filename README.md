@@ -291,9 +291,10 @@ The same words work in the desktop chat and in a Discord DM (owner only). "what 
 - **Settings, read:** "show my settings", "what model am I using", "is egress blocking on", "what's the
   digest time". Passwords, tokens and keys are only ever shown as "set" or "not set".
 - **Settings, change:** "set digest time to 07:30", "set the alert window to 10 days", "turn discord
-  minimal on", "set the model to nanbeige4.3-3b-q4_k_m", "set study max hours to 3". Every change shows
-  a card with the old and new value and waits for Approve. Safety settings (egress blocking, the model
-  address, retention, email sending, notes in Discord) say "Safety setting" on the card. Secrets,
+  minimal on", "set the model to nanbeige4.3-3b-q4_k_m", "set study max hours to 3". Your own
+  words work too: "stop bugging me at night", "summary come earlier". Everyday settings change at once and
+  can be undone. Safety settings (egress blocking, the model address, retention, email sending, notes in
+  Discord) show a card with the old and new value and wait for Approve. Secrets,
   built-in protections (outbound guard, quarantine, approval rules, allowlists) and anything that would
   allow paying, submitting or logging in cannot be changed by chat. Changes are stored on top of `.env`
   (table `setting`, keys `override.<name>`; `secretary/settings_edit.py` lists them), apply at once in
@@ -447,6 +448,23 @@ Set `NOTES_DIR` to a folder of `.md`, `.txt` and `.pdf` files, then ask "what do
 the answer must cite those passages, or you just see the passages. The folder is read-only. Chinese
 words of 2 characters (such as 細胞) are found by a bounded scan of up to 2,000 passages. By default Discord answers "open the
 desktop app" (see `NOTES_IN_DISCORD`).
+
+## Calendar
+
+Open **Schedule**. Your calendar takes events three ways, and all of them stay on this PC:
+
+- **Connect a calendar:** paste the private link that Google, Apple or Outlook gives you, once. The app reads it again by
+  itself and never writes back. The link works like a key, so it is locked away and never shown again.
+- **Bring in a calendar file:** any `.ics` file.
+- **Add an event**, or tell the chat: "haircut Friday 4pm", "move lunch to 2", "幫我改去五點". Chat always asks before it
+  changes something; every change can be undone.
+
+When two things overlap the app says so on Home, on Schedule and in Discord, and offers the nearest free times.
+
+## Health by hand
+
+**Vault**, **Add a day**: sleep, steps, exercise and heart rate, or say "I slept 7 hours last night". It is kept in the
+encrypted vault and never sent to Discord. An iPhone Health export can be brought in at the same place.
 
 ## Study plan
 

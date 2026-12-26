@@ -2,6 +2,8 @@
 
 Entry: Hong Kong AI Agents Challenge, Open Challenge – Student Stream (solo, Bosco Leung).
 Initial submission: PPT proposal + demo video, emailed to aiagent_contest@cyberport.hk before 3 Jan 2027.
+**This is the first plan, kept for its history.** It was changed since: the phone side is Discord, not Telegram; calendars are read from a private link or file; the app is for everyone, students first. The current state is in `docs/HANDOFF.md`.
+
 This spec is for an AI coding agent. Build in the phase order below; each phase must pass its checks before the next starts.
 
 ---
