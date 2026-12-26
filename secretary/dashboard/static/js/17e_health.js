@@ -235,7 +235,7 @@ function loadHealthCard(host) {
         });
       }).catch(function () { statusLine.textContent = 'Could not upload that file.'; });
     };
-    acts.appendChild(upBtn); acts.appendChild(pick); phone.appendChild(acts); acts = el('div', 'pd-btns');
+    acts.appendChild(upBtn); acts.appendChild(pick); phone.appendChild(acts); phone.appendChild(el('div', 'muted small', d.file_note || '')); acts = el('div', 'pd-btns');
 
     if (d.drop_dir_configured) {
       var scanBtn = btn('Scan Health folder');
@@ -270,7 +270,6 @@ function loadHealthCard(host) {
     body.appendChild(acts);
     body.appendChild(progWrap);
     body.appendChild(statusLine);
-    body.appendChild(el('div', 'muted small', d.file_note || ''));
     renderProgress(d.import_status);
     if (d.import_status && d.import_status.state === 'running') {
       clearTimeout(pollTimer);
