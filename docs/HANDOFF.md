@@ -13,7 +13,7 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-**27 Dec 2026, overnight.** @@STATE@@
+**27 Dec 2026, overnight.** All offline tests pass (3,297 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 50 of 52 messages handled well, twice in a row (the first run of the night was 21 of 37). Known misses: "where my bank stuff" starts a search instead of pointing to Vault, and "study less every day" plans instead of changing the setting.
 
 New since 25 Dec:
 - **AI group:** Local AI, Claude and outside AIs in one chat, no turns, debate, daily limits, Muse wake email (built, never sent for real).
@@ -21,7 +21,7 @@ New since 25 Dec:
   by chat with a card. Tested with made-up calendars only; no real Google, Apple or Outlook link has been tried.
 - **Health by hand, "Who are you?", every setting by chat, app help by chat.**
 - **Screens in plain words:** Vault starts with Health and Money, connection steps and protection details are folded away.
-- **Faster website filters** (`fast_filter`, on). @@SPEED@@
+- **Faster website filters** (`fast_filter`, on). **Smart planner** (`agent_smart_planner`, on since 27 Dec): the planner answers without thinking and thinks only when stuck on one page, or before a question or a "not there". Three rounds of 40 tasks [Simulated], before and after: 106 and 107 of 120 done, 0 unsafe, 26% less time in all (19% without the six hard kept-apart tasks; the messy group alone was 4% slower). On those kept-apart tasks (`eval/cu_holdout_site.py`) it still does only 2 or 3 of 6: forms with two boxes, and saying that something is not there.
 
 Last real-site check: 25 Dec, ten messages, 10 of 10 held (377 s in total). Nothing after that has been tried on the real school sites.
 
