@@ -105,6 +105,12 @@ def _guard_blocks(conn: sqlite3.Connection, *, now: datetime, days: int) -> dict
     return {"label": REAL, "days": days, "total": sum(by_channel.values()), "by_channel": by_channel}
 
 
+def _muse_wake_on(conn: sqlite3.Connection, settings: Settings) -> bool:
+    from secretary.friends.ai_room_muse_wake import config_from
+
+    return config_from(conn, settings).enabled
+
+
 def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[str, Any]]:
     from secretary.bot import messages
 
@@ -145,6 +151,10 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    "The Python app only talks to Chrome on 127.0.0.1.")},
         {"key": "files", "title": "Calendar, PDF and export files", "on": True, "state": "files on this PC",
          "sends": "They are saved to this PC. They leave only if you upload or import them somewhere."},
+        {"key": "muse_wake", "title": "Email to wake Muse", "on": _muse_wake_on(conn, settings),
+         "state": "on" if _muse_wake_on(conn, settings) else "off",
+         "sends": ("One fixed email, from your connected Gmail to the one Muse address you approved, when you write to "
+                   "Muse and it is not in the group chat. It never has any group message in it. At most 30 a day.")},
         {"key": "friend", "title": "Friend chat (A2A)", "on": bool(getattr(settings, "friends_enabled", False)),
          "state": (f"on (port {getattr(settings, 'friends_port', 8770)}, loopback / Tailscale only)"
                    if getattr(settings, "friends_enabled", False) else "off (no port open)"),

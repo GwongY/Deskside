@@ -163,17 +163,15 @@ def create_dashboard_app(
     )
     friends_runtime: dict[str, Any] = {"server": None, "thread": None}
     from secretary.friends.ai_room import AIRoomManager, start_ai_room_thread, stop_ai_room_server
-    from secretary.friends.ai_room_muse_wake import MuseWakeConfig
+    from secretary.friends import ai_room_muse_wake
 
-    muse_wake_cfg = MuseWakeConfig(
-        mode=str(getattr(settings, "muse_wake", "off") or "off"),
-        muse_email=str(getattr(settings, "muse_email", "") or ""),
-        emails_per_day=int(getattr(settings, "muse_emails_per_day", 30) or 30),
-        smtp_host=str(getattr(settings, "smtp_host", "") or ""),
-        smtp_port=int(getattr(settings, "smtp_port", 587) or 587),
-        smtp_user=str(getattr(settings, "smtp_user", "") or ""),
-        smtp_password=str(getattr(settings, "smtp_password", "") or ""),
-    )
+    def _muse_wake_config() -> ai_room_muse_wake.MuseWakeConfig:
+        _c = connect(db_path)
+        try:
+            return ai_room_muse_wake.config_from(_c, settings)
+        finally:
+            _c.close()
+
     ai_room_manager = AIRoomManager(
         db_path=str(db_path),
         now_fn=_clock_now,
@@ -181,7 +179,8 @@ def create_dashboard_app(
         llm=llm,
         vault_fn=chat_service.open_vault,
         claude_calls_per_day=settings.claude_calls_per_day,
-        muse_wake_config=muse_wake_cfg,
+        muse_wake_config=_muse_wake_config,
+        free_reply=True,
     )
     chat_service.ai_room_manager = ai_room_manager  # type: ignore[attr-defined]
 

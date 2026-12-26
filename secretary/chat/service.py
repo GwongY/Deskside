@@ -1312,11 +1312,24 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
                 if vault is not None:
                     vault.close()
+        if action_type == "muse_wake_allow":
+            from secretary.friends import ai_room_muse_wake as muse_wake
+
+            email = str(arguments.get("email") or "").strip()
+            if (not muse_wake.valid_address(email) or arguments.get("subject") != muse_wake.MUSE_WAKE_SUBJECT
+                    or arguments.get("body") != muse_wake.MUSE_WAKE_BODY):
+                return {"ok": False, "message": "This card is out of date. Please set it up again."}
+            conn = connect(self.db_path)
+            try:
+                muse_wake.save(conn, email=email, on=True)
+                repo.audit(conn, "owner", "muse_wake_allowed", {"via": "signed_t2_card"}, now=self._now())
+            finally:
+                conn.close()
+            return {"ok": True, "message": "Done. Muse gets an email when you write to it and it is not in the chat."}
         if action_type == "ai_room_allow_topic_share":
             conn = connect(self.db_path)
             try:
                 from secretary.friends import store as fstore
-                from secretary.store import repo
 
                 gid = int(arguments.get("group_id", 0))
                 topic = str(arguments.get("topic") or "").strip()

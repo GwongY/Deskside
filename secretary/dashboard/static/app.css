@@ -600,7 +600,7 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-right { flex: 0 0 var(--f-right-w, 330px); min-width: 260px; overflow-y: auto; padding: 12px 4px 16px 12px; display: flex; flex-direction: column; gap: 12px; scrollbar-width: thin; }
 .f-pane-left[hidden], .f-pane-right[hidden], .f-resizer[hidden] { display: none !important; }
 .f-resizer { flex: 0 0 8px; cursor: col-resize; position: relative; touch-action: none; user-select: none; }
-.f-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; border-radius: 2px; background: var(--line); transition: background 0.12s ease; }
+.f-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; border-radius: 0; background: var(--line); transition: background 0.12s ease; }
 .f-resizer:hover::after, .f-resizer.dragging::after { background: var(--action); }
 .friends-ws-3 { display: grid; grid-template-columns: 240px minmax(0, 1fr) 320px; gap: 18px; align-items: start; width: 100%; }
 .friends-ws-2 { display: grid; grid-template-columns: var(--f-left-w, 250px) minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; }
@@ -619,7 +619,7 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-right .pd-btns { flex-wrap: wrap; }
 .f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; flex: 0 0 auto; height: 42px; }
 .f-pane-right .friends-send-row, .f-pane-right .friends-invite-row { flex-direction: column; align-items: stretch; gap: 8px; }
-.f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.3; height: auto; font-size: 12px; padding: 4px 10px; margin: 0; border-radius: 8px; }
+.f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.3; height: auto; font-size: 16px; padding: 4px 10px; margin: 0; border-radius: var(--r); }
 .f-pane-right .tag { white-space: nowrap; flex-shrink: 0; }
 .f-pane-right .friend-rule-row { position: relative; }
 .f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
@@ -628,9 +628,9 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-center .friends-chat-box { flex: 1; min-height: 180px; max-height: none; overflow-y: auto; border: 0; box-shadow: none; background: transparent; padding: 8px 4px 16px; }
 .f-pane-center .f-chatbar { position: relative; margin: 8px auto 0; max-width: 780px; width: 100%; z-index: 40; flex-shrink: 0; background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), inset 0 0 0 1px var(--line); }
 .f-attach-chip { align-self: flex-start; margin: 6px 0 0; }
-.f-mention-pop { position: relative; width: min(320px, 100%); z-index: 45; display: flex; flex-direction: column; gap: 2px; padding: 6px; margin-top: 6px; border-radius: 12px; background: var(--glass); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--line); }
+.f-mention-pop { position: relative; width: min(320px, 100%); z-index: 45; display: flex; flex-direction: column; gap: 2px; padding: 6px; margin-top: 6px; border-radius: var(--r); background: var(--glass); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--line); }
 .f-mention-pop[hidden] { display: none !important; }
-.f-mention-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: transparent; border: 0; color: var(--text); font-size: 14px; font-weight: 500; cursor: pointer; text-align: left; width: 100%; }
+.f-mention-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: var(--r); background: transparent; border: 0; color: var(--text); font-size: 16px; font-weight: 500; cursor: pointer; text-align: left; width: 100%; }
 .f-mention-item:hover, .f-mention-item.active { background: var(--action); color: #fff; }
 .f-mention { color: #60a5fa; font-weight: 600; }
 .f-mention-input-wrap { position: relative; flex: 1; min-width: 0; height: 40px; display: flex; align-items: center; }
@@ -639,18 +639,18 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-chatbar .f-mention-input-wrap input.field { position: relative; width: 100%; height: 40px; padding: 0 8px; font: inherit; font-size: 16px; line-height: 40px; color: transparent; caret-color: var(--text); background: transparent; border: 0; box-shadow: none; }
 .f-chatbar .f-mention-input-wrap input.field::placeholder { color: var(--muted, #94a3b8); }
 #v-friends .glass, #v-friends .card { background: transparent; box-shadow: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
-.f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
+.f-avatar { width: 30px; height: 30px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
-.f-avatar-picker { position: fixed; z-index: 999; width: 236px; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-radius: 12px; background: #0f172a; border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6); }
-.f-avatar-opt { width: 28px; height: 28px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; border: 1px solid var(--line); background: var(--field); cursor: pointer; padding: 0; color: var(--text); }
+.f-avatar-picker { position: fixed; z-index: 999; width: 236px; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-radius: var(--r); background: #0f172a; border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6); }
+.f-avatar-opt { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; border: 1px solid var(--line); background: var(--field); cursor: pointer; padding: 0; color: var(--text); }
 .f-avatar-opt:hover { border-color: var(--action); }
 .fmsg-row { display: flex; align-items: flex-start; gap: 10px; max-width: 88%; }
 .fmsg-row.out { align-self: flex-end; flex-direction: row-reverse; }
 .fmsg-row.in { align-self: flex-start; }
 .fmsg-row .fmsg { max-width: 100%; }
-.f-chatbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 999px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); margin-top: 8px; flex-shrink: 0; width: 100%; }
+.f-chatbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); margin-top: 8px; flex-shrink: 0; width: 100%; }
 .f-chatbar input.field { border: 0; background: transparent; box-shadow: none; flex: 1; min-width: 0; height: 40px; padding: 0 8px; }
-.f-attach-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--text2); margin-top: 6px; }
+.f-attach-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--r); background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); font-size: 16px; color: var(--text2); margin-top: 6px; }
 .f-tabs-left { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; margin-bottom: 6px; }
 @media (max-width: 980px) {
   .f-split-shell { flex-direction: column; height: auto; overflow: visible; }

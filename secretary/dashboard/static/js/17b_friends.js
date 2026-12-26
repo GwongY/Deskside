@@ -1845,7 +1845,7 @@ function loadFriends() {
       var msgIn = document.createElement('input');
       msgIn.type = 'text';
       msgIn.className = 'field';
-      msgIn.placeholder = 'Message... (@Local, @Muse, @Claude, @Everyone, /debate, /stop)';
+      msgIn.placeholder = 'Message everyone, or type @ to pick someone';
       msgIn.setAttribute('aria-label', 'Message to AI group');
       inputWrap.appendChild(mentionMirror);
       inputWrap.appendChild(msgIn);
@@ -2175,17 +2175,92 @@ function loadFriends() {
       ));
       aiRightCol.appendChild(_fDetails('What left this PC', leftSec));
 
-      // Setup instructions per AI & Tailscale Funnel
+      aiRightCol.appendChild(_fDetails('Wake Muse by email', museWakeSection(d.muse_wake || {}, gid)));
+
       var setupSec = _fEl('div', null, 'friends-subsec');
-      setupSec.appendChild(_fEl('h4', 'Connect outside AIs (Tailscale Funnel)'));
-      setupSec.appendChild(_fEl('p', 'MCP address: ' + (setup.mcp_url || ''), 'muted small'));
+      setupSec.appendChild(_fEl('p', 'Claude: ' + (setup.claude || ''), 'small'));
+      setupSec.appendChild(_fEl('p', 'Muse: ' + (setup.muse || ''), 'small'));
+      setupSec.appendChild(_fEl('p', 'Address: ' + (setup.mcp_url || ''), 'muted small'));
       setupSec.appendChild(_fEl('p', 'Open: ' + (setup.funnel_open_cmd || '') + '   |   Close: ' + (setup.funnel_close_cmd || ''), 'muted small'));
-      setupSec.appendChild(_fEl('p', 'Claude Duet: ' + (setup.claude || ''), 'muted small'));
-      setupSec.appendChild(_fEl('p', 'Meta Muse: ' + (setup.muse || ''), 'muted small'));
       setupSec.appendChild(_fEl('p', setup.friend_serve_note || '', 'muted small'));
       setupSec.appendChild(_fEl('p', setup.exposure_note || '', 'muted small'));
-      aiRightCol.appendChild(_fDetails('How to connect Duet & Muse', setupSec));
+      aiRightCol.appendChild(_fDetails('Connect Claude or Muse', setupSec));
     });
+  }
+
+  // One-time setup: Muse's address, the exact fixed email, one approval. After that the app wakes Muse by itself.
+  function museWakeSection(state, gid) {
+    var box = _fEl('div', null, 'friends-subsec');
+    var line = _fEl('div', '', 'pl-msg');
+    line.setAttribute('role', 'status');
+    line.setAttribute('aria-live', 'polite');
+    function post(url, body) {
+      return fetch(url, { method: 'POST', headers: _fHeaders(), body: JSON.stringify(body) }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; });
+      }).catch(function () { return { ok: false, j: {} }; });
+    }
+    if (state.on) {
+      box.appendChild(_fEl('p', 'On. When you write to Muse and it is not here, the app emails ' + state.email + ' for you.', 'small'));
+      var off = _fEl('button', 'Turn off', 'btn sm');
+      off.type = 'button';
+      off.addEventListener('click', function () {
+        post('/api/ai-groups/muse-wake', { off: true }).then(function (r) {
+          if (r.ok) loadAiGroupDetail(gid); else line.textContent = 'Could not turn it off. Try again.';
+        });
+      });
+      box.appendChild(off);
+      box.appendChild(line);
+      return box;
+    }
+    box.appendChild(_fEl('p', 'Muse only reads the chat when something wakes it. The app can email it for you, so you never have to.', 'small'));
+    if (!state.gmail_ready) {
+      box.appendChild(_fEl('p', 'First connect your Gmail in Settings, Mail account.', 'small'));
+      return box;
+    }
+    var input = document.createElement('input');
+    input.type = 'email';
+    input.className = 'field';
+    input.placeholder = "Muse's email address";
+    input.setAttribute('aria-label', "Muse's email address");
+    input.value = state.email || '';
+    var next = _fEl('button', 'Next', 'btn primary sm');
+    next.type = 'button';
+    var card = _fEl('div', null, 'friends-subsec');
+    card.hidden = true;
+    next.addEventListener('click', function () {
+      line.textContent = '';
+      post('/api/ai-groups/muse-wake', { email: input.value.trim() }).then(function (r) {
+        if (!r.ok) { line.textContent = r.j.detail || 'Could not set it up. Try again.'; return; }
+        var p = r.j;
+        card.textContent = '';
+        card.appendChild(_fEl('p', 'The app will send only this email, only to this address:', 'small'));
+        card.appendChild(_fEl('p', 'From: ' + p.arguments.from_address, 'small'));
+        card.appendChild(_fEl('p', 'To: ' + p.arguments.email, 'small'));
+        card.appendChild(_fEl('p', 'Subject: ' + p.arguments.subject, 'small'));
+        card.appendChild(_fEl('p', p.arguments.body, 'small'));
+        card.appendChild(_fEl('p', 'Your messages are never in it. At most 30 a day.', 'muted small'));
+        var ok = _fEl('button', 'Allow', 'btn primary sm');
+        ok.type = 'button';
+        ok.addEventListener('click', function () {
+          ok.disabled = true;
+          post('/api/approvals/confirm', {
+            token_id: p.token_id, signature: p.signature, action_type: p.action_type, target: p.target,
+            arguments: p.arguments, diff_acknowledged: true
+          }).then(function (done) {
+            if (done.ok) { loadAiGroupDetail(gid); return; }
+            ok.disabled = false;
+            line.textContent = 'That did not work. Press Next again.';
+          });
+        });
+        card.appendChild(ok);
+        card.hidden = false;
+      });
+    });
+    box.appendChild(input);
+    box.appendChild(next);
+    box.appendChild(card);
+    box.appendChild(line);
+    return box;
   }
 
   function loadAiGroups() {

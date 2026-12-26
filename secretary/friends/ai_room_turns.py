@@ -415,6 +415,45 @@ def parse_mentions(
     return ordered, claude_model
 
 
+_GREETING = r"(?:hi|hey|hello|yo|ok|okay|thanks|thank you|morning|good morning|嗨|哈佬|喂|早晨|唔該)"
+
+
+def named_members(
+    text: str, *, ais: list[dict[str, object]], local_ai_enabled: bool, skip_key: str = ""
+) -> list[str]:
+    """Members called by name without an @: "hi Muse, ...", "Duet and Muse, ..." or "... , Muse?".
+
+    A name in the middle of a sentence ("what did Muse say") is only talk about that member. Claude is left out:
+    each Claude reply uses the owner's daily count, so it answers only to @Claude.
+    """
+    names: list[tuple[str, str]] = [("local ai", LOCAL_MEMBER_KEY)] if local_ai_enabled else []
+    for a in ais:
+        nm = str(a.get("name") or "").strip().casefold()
+        if nm and not a.get("removed_at"):
+            names.append((nm, ai_member_key(int(a["id"]))))  # type: ignore[arg-type]
+    if not names:
+        return []
+    names.sort(key=lambda n: len(n[0]), reverse=True)
+    one = "(?:" + "|".join(re.escape(n) for n, _ in names) + r")(?![a-z0-9'’])"
+    several = rf"{one}(?:\s*(?:,|、|&|and|同)\s*{one})*"
+    clean = strip_code_blocks(text).strip().casefold()
+    hits = [
+        re.match(rf"{_GREETING}[\s,，!！]*({several})", clean),
+        re.match(rf"({several})\s*(?:[,，:：!！?？]|$|[^\x00-\x7f])", clean),
+        re.match(rf"({several})\s+(?:can|could|would|will|what|how|why|when|where|who|which|do|does|did|please|pls)\b", clean),
+        re.search(rf"[,，]\s*({several})\s*[?？!！.。]*$", clean),
+    ]
+    out: list[str] = []
+    for m in hits:
+        if m is None:
+            continue
+        for found in re.findall(one, m.group(1)):
+            key = next(k for n, k in names if n == found)
+            if key != skip_key and key not in out:
+                out.append(key)
+    return out
+
+
 def route_owner_message(
     text: str,
     *,
@@ -423,7 +462,7 @@ def route_owner_message(
 ) -> tuple[list[str], str]:
     """Route an Owner message per Spec Section 4.
 
-    1. No mention -> Local AI only (if enabled).
+    1. No mention -> the member called by name, else Local AI only (if enabled).
     2. @Local, @Muse, @Claude -> only those members, in the order written.
     3. @Everyone -> Local AI, Muse (non-Duet outside AIs), then Claude (last).
     """
@@ -432,4 +471,7 @@ def route_owner_message(
     )
     if mentioned:
         return mentioned, claude_model
+    named = named_members(text, ais=ais, local_ai_enabled=local_ai_enabled)
+    if named:
+        return named, "sonnet"
     return ([LOCAL_MEMBER_KEY] if local_ai_enabled else []), "sonnet"

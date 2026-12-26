@@ -143,13 +143,6 @@ class Settings(BaseSettings):
     ai_room_port: int = 8771
     ai_room_host: str = ""  # saved *.ts.net host name for Tailscale Funnel (empty = loopback only in tests)
     claude_calls_per_day: int = 10  # env CLAUDE_CALLS_PER_DAY; at limit, Owner must press "Call anyway"
-    muse_wake: str = "off"  # env MUSE_WAKE = email|off (default off; Spec §9)
-    muse_email: str = ""  # env MUSE_EMAIL; only address the server may ever email for Muse wake
-    muse_emails_per_day: int = 30  # env MUSE_EMAILS_PER_DAY
-    smtp_host: str = ""  # env SMTP_HOST
-    smtp_port: int = 587  # env SMTP_PORT
-    smtp_user: str = ""  # env SMTP_USER
-    smtp_password: str = ""  # env SMTP_PASSWORD (never logged, shown, or committed)
 
     @field_validator("email_send_mode", mode="before")
     @classmethod

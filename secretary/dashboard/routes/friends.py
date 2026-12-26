@@ -676,6 +676,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     async def api_ai_group_detail(group_id: int) -> dict[str, Any]:
         _no_sandbox()
         from secretary.friends import ai_room_converse as air_converse
+        from secretary.friends import ai_room_muse_wake as muse_wake
         from secretary.friends.ai_room import START_PROMPT_TEXT
 
         mgr = parts.ai_room_manager
@@ -714,6 +715,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "claude_usage": mgr.claude_usage_info(conn, group_id) if mgr is not None else {"used": 0, "limit": int(getattr(settings, "claude_calls_per_day", 10)), "pending_override": False, "busy": False, "queued": 0},
                 "summary": fstore.get_group_summary(conn, group_id),
                 "debate": mgr.debate_info(group_id) if mgr is not None else {"active": False, "round": 0, "question": "", "show_judge_button": False},
+                "muse_wake": {**muse_wake.saved(conn), "gmail_ready": bool(settings.gmail_configured)},
                 "start_prompt": START_PROMPT_TEXT,
                 "banner": "Every AI in this group sends what it reads to the company that runs it.",
                 "setup": {
@@ -1057,6 +1059,40 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             conn.close()
+
+    @app.post("/api/ai-groups/muse-wake", dependencies=[Depends(guard_mutation)])
+    async def api_muse_wake(request: Request) -> dict[str, Any]:
+        """{"email"} gives a signed card with the exact fixed email; {"off": true} switches it off at once."""
+        _no_sandbox()
+        from secretary.friends import ai_room_muse_wake as muse_wake
+
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        if data.get("off"):
+            conn = connect(db_path)
+            try:
+                muse_wake.save(conn, email=muse_wake.saved(conn)["email"], on=False)
+            finally:
+                conn.close()
+            return {"ok": True, "on": False}
+        email = str(data.get("email") or "").strip()
+        if not muse_wake.valid_address(email):
+            raise HTTPException(status_code=400, detail="Please type Muse's full email address.")
+        if not settings.gmail_configured:
+            raise HTTPException(status_code=409, detail="Connect your Gmail first, in Settings, Mail account.")
+        if approval_broker is None:
+            raise HTTPException(status_code=503, detail="Approval broker unavailable.")
+        proposal = approval_broker.propose(
+            action_type="muse_wake_allow",
+            target=email,
+            arguments={"email": email, "from_address": settings.gmail_address.strip(),
+                       "subject": muse_wake.MUSE_WAKE_SUBJECT, "body": muse_wake.MUSE_WAKE_BODY},
+            diff_summary="Let the app wake Muse by email",
+        )
+        return {"token_id": proposal.token_id, "signature": proposal.signature, "action_type": proposal.action_type,
+                "target": proposal.target, "arguments": proposal.arguments, "expires_at": proposal.expires_at}
 
     @app.post("/api/ai-groups/{group_id}/rules/propose-share", dependencies=[Depends(guard_mutation)])
     async def api_ai_group_propose_share_rule(group_id: int, request: Request) -> dict[str, Any]:

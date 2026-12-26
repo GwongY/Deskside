@@ -153,6 +153,12 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Posted to this AI group chat. Outside AIs in the group can read it.", True, rows,
                        "Your timetable, mail and event names stay on this PC. Only these exact words are posted.")
 
+    if kind == "muse_wake_allow":
+        rows = [_field("From", args.get("from_address") or ""), _field("To", args.get("email") or ""),
+                _field("Subject", args.get("subject") or ""), _field("Message", args.get("body") or "")]
+        return _result("Gmail sends this fixed email to Muse when you write to Muse and it is not in the chat.", True, rows,
+                       "Your group messages are never in the email. At most 30 a day. You can switch it off any time.")
+
     if kind == "ai_room_allow_topic_share":
         rows = [_field("AI Group", args.get("group_name") or args.get("group_id") or ""),
                 _field("Topic", args.get("topic") or ""),
