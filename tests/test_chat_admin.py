@@ -170,26 +170,28 @@ def test_secret_names_cannot_be_changed(env):
 
 # ================================================================== 2. changing settings
 
-def test_ordinary_change_is_a_card_with_old_and_new_then_applies(env):
-    card, _ = ask(env, "set digest time to 7:45")
-    assert card["tier"] == "T2" and card["action_type"] == "change_setting" and card["target"] == "setting:digest_time"
-    assert "Change digest time from 07:30 to 07:45?" in card["diff_summary"]
-    assert "Safety setting" not in card["diff_summary"]
-    assert card["arguments"]["old_value"] == "07:30" and card["arguments"]["new_value"] == "07:45"
-    assert settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("digest_time")) == "07:30"
-    done = approve(env, card)
-    assert done.status_code == 200 and done.json()["result"]["ok"] is True
-    assert settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("digest_time")) == "07:45"
-    assert approve(env, card).status_code == 403  # single use
+def test_everyday_change_applies_at_once_and_can_be_undone(env):
+    """Bosco, 27 Dec 2026: everyday settings change at once with undo; safety and privacy ones keep the card."""
+    card, text = ask(env, "set digest time to 7:45")
+    assert "token_id" not in card and "digest time is now 07:45 (it was 07:30)" in text and "undo that" in text
     assert prefs.load_routine(db(env), env.settings).digest_time.strftime("%H:%M") == "07:45"
+    ask(env, "undo that")
+    assert prefs.load_routine(db(env), env.settings).digest_time.strftime("%H:%M") == "07:30"
+
+
+def test_a_safety_change_applies_only_once_after_approval(env):
+    card, _ = ask(env, "turn egress blocking off")
+    assert approve(env, card).json()["result"]["ok"] is True
+    assert approve(env, card).status_code == 403  # single use
 
 
 def test_tampered_new_value_is_refused(env):
-    card, _ = ask(env, "set digest time to 7:45")
+    card, _ = ask(env, "set message retention to 60")
     bad = json.loads(json.dumps(card["arguments"]))
-    bad["new_value"] = "03:00"
+    bad["new_value"] = 365
+    before = settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("message retention"))
     assert approve(env, card, arguments=bad).status_code == 403
-    assert settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("digest_time")) == "07:30"
+    assert settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("message retention")) == before
 
 
 def test_safety_setting_card_names_old_and_new_and_waits(env):
@@ -237,13 +239,13 @@ def test_bad_values_are_refused_before_a_card(env):
 
 
 def test_stale_card_changes_nothing(env):
-    card, _ = ask(env, "set digest time to 7:45")
+    card, _ = ask(env, "set message retention to 60")
     conn = db(env)
-    prefs.update_routine(conn, env.settings, time_str="09:00")
+    repo.set_setting(conn, "override.retention_raw_days", "90")
     conn.close()
     r = approve(env, card)
     assert r.status_code == 200 and r.json()["result"]["ok"] is False
-    assert settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("digest_time")) == "09:00"
+    assert settings_edit.current_value(db(env), env.settings, settings_edit.find_spec("message retention")) == 90
 
 
 def test_change_is_in_what_i_did_and_can_be_undone(env):
@@ -261,10 +263,9 @@ def test_change_is_in_what_i_did_and_can_be_undone(env):
 
 
 def test_routine_change_undo(env):
-    card, _ = ask(env, "set digest time to 8pm")
-    assert card["arguments"]["new_value"] == "20:00"
-    approve(env, card)
+    ask(env, "set digest time to 8pm")
     conn = db(env)
+    assert settings_edit.current_value(conn, env.settings, settings_edit.find_spec("digest_time")) == "20:00"
     uid = conn.execute("SELECT id FROM undo_entry WHERE kind = 'setting_change'").fetchone()["id"]
     assert undo.undo(conn, uid, now=NOW).ok
     assert settings_edit.current_value(conn, env.settings, settings_edit.find_spec("digest_time")) == "07:30"
@@ -743,10 +744,10 @@ def test_discord_change_is_a_card_even_in_minimal_mode(dsettings):
     repo.set_setting(conn, "discord_detail", "minimal")
     conn.close()
     bot = make_bot(dsettings)
-    m = dm("set digest time to 7:45")
+    m = dm("turn egress blocking off")
     asyncio.run(bot.on_message(m))
     text, kw = m.channel.sent[0]
-    assert "07:30" in text and "07:45" in text and kw.get("view") is not None
+    assert "from on to off" in text and kw.get("view") is not None
 
 
 def test_discord_stranger_is_ignored(dsettings):

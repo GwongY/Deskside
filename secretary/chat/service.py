@@ -24,11 +24,11 @@ from secretary import (
     corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, user_kind, watch as watch_mod,
 )
 from secretary.bot import commands, messages
-from secretary.chat import calendar_chat
+from secretary.chat import app_guide, calendar_chat, settings_chat
 from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
-    CalendarIntent, ConnectCalendarIntent,
+    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, SettingWordsIntent,
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent, FriendMessageIntent,
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
@@ -567,6 +567,18 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             if isinstance(intent_obj, CalendarIntent):
                 return calendar_chat.answer(conn, self.llm, intent_obj.text, zh=any("一" <= c <= "鿿" for c in intent_obj.text),
                                             now=now.astimezone(self.settings.tz), model_ready=self._model_ready())
+
+            if isinstance(intent_obj, SettingWordsIntent):
+                return settings_chat.answer(conn, self.llm, self.settings, intent_obj.text, now=now, model_ready=self._model_ready())
+
+            if isinstance(intent_obj, ApplySettingIntent):
+                return settings_chat.change(conn, self.settings, intent_obj.name, intent_obj.value, zh=intent_obj.zh, now=now)
+
+            if isinstance(intent_obj, AppHelpIntent):
+                zh = any("一" <= c <= "鿿" for c in intent_obj.text)
+                text = app_guide.answer(self.llm, intent_obj.text) if self._model_ready() else None
+                return self._text_result(text or capabilities_text("zh-HK" if zh else "en", student=user_kind.is_student(conn)),
+                                         "app_help")
 
             if isinstance(intent_obj, ConnectCalendarIntent):
                 return self._connect_calendar(conn, intent_obj.link, now)

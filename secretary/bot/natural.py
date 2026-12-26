@@ -582,7 +582,7 @@ class NaturalChat:
         if result.card_tool_name == "render_signin_card":  # paused for the owner's own sign-in
             return Reply(messages.fit_message(defang(result.summary_text)),
                          view=SignInView(self, dict(result.card_payload), lang))
-        if pill_action == "calendar" and result.offer:
+        if pill_action in ("calendar", "setting") and result.offer:
             offer = result.offer
             proposal = self.broker.propose(action_type=offer["action_type"], target=offer["target"],
                                            arguments=dict(offer["arguments"]), diff_summary=offer["diff_summary"])

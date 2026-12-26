@@ -14,7 +14,7 @@ from secretary.bot import messages
 from secretary.chat import profile_edit
 from secretary.chat.admin_intents import detect_admin_request
 from secretary.chat.intents import (
-    CalendarIntent,
+    AppHelpIntent, CalendarIntent, SettingWordsIntent,
     AgentStatusIntent, AskNotesIntent, CheckMessageIntent, ComplianceReportIntent, ExplainDecisionIntent,
     ExportCalendarIntent, FinanceSummaryIntent, FriendMessageIntent, GeneralHelpIntent, IntentEnvelope, IntentUnion,
     ListOpportunitiesIntent, ListSitesIntent, MarkDoneIntent, MarkInterestedIntent, PauseAgentIntent,
@@ -87,7 +87,7 @@ _VCODE_REFUSAL = {
 }
 
 _IntentName = Literal[
-    "read_deadlines", "calendar", "search_memory", "list_opportunities", "plan_study", "finance_summary",
+    "read_deadlines", "calendar", "app_setting", "app_help", "search_memory", "list_opportunities", "plan_study", "finance_summary",
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
@@ -164,6 +164,10 @@ class FlatIntentCall(BaseModel):
                                          only_moved=self.only_moved, only_urgent_48h=self.only_urgent_48h)
         elif self.intent == "calendar":
             parsed = CalendarIntent(text=raw_text[:600])
+        elif self.intent == "app_setting":
+            parsed = SettingWordsIntent(text=raw_text[:600])
+        elif self.intent == "app_help":
+            parsed = AppHelpIntent(text=raw_text[:600])
         elif self.intent == "search_memory":
             parsed = SearchMemoryIntent(query=(self.query or raw_text)[:200])
         elif self.intent == "list_opportunities":

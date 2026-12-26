@@ -42,6 +42,7 @@ from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
 from secretary import user_kind
+from secretary.chat.intents import ApplySettingIntent, ChangeSettingIntent
 from secretary.pipeline import mail_warn
 from secretary.pipeline.collect import MAIL_KINDS
 from secretary.safety import personal_detail, phishing
@@ -323,6 +324,8 @@ class RoutingMixin:
                     and await asyncio.to_thread(self._typed_add_ok, admin, user_text)):
                 # the owner typed the exact address and nothing else would be opened: no card (site_admin.py)
                 admin = AddTypedSiteIntent(name=admin.name, url=admin.url)
+            if isinstance(admin, ChangeSettingIntent) and await asyncio.to_thread(self._is_everyday_setting, admin):
+                admin = ApplySettingIntent(name=admin.name, value=admin.value, zh=lang == "zh-HK")
             if isinstance(admin, ADMIN_CARD_INTENTS):
                 problem = await asyncio.to_thread(self._admin_problem, admin)
                 if problem is not None:  # refused before any card: say why, sign nothing

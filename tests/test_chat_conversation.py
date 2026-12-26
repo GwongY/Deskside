@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from secretary.chat.grade_focus import GradeFocus
-from secretary.chat.intents import ChangeSettingIntent, GeneralHelpIntent, RunPortalGoalIntent, ShowGradesIntent
+from secretary.chat.intents import ApplySettingIntent, GeneralHelpIntent, RunPortalGoalIntent, ShowGradesIntent
 from secretary.chat.service import FlatIntentCall, UnifiedChatService
 from secretary.collectors.sites import GradeRecord
 from secretary.config import Settings
@@ -82,7 +82,7 @@ def test_stored_grades_still_route_by_keywords_when_the_model_is_off(tmp_path):
 def test_settings_change_still_comes_from_the_owners_words(tmp_path):
     llm = ScriptedLLM(intent="general_help")
     env = asyncio.run(_svc(tmp_path, llm).parse_intent("set digest time to 07:45"))
-    assert isinstance(env.parsed, ChangeSettingIntent)
+    assert isinstance(env.parsed, ApplySettingIntent)
     assert llm.calls == []
 
 

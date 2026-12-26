@@ -269,6 +269,17 @@ class T2TargetsMixin:
         finally:
             conn.close()
 
+    def _is_everyday_setting(self, intent: ChangeSettingIntent) -> bool:
+        from secretary.chat import settings_chat
+
+        conn = connect(self.db_path)
+        try:
+            return settings_chat.is_everyday(settings_edit.plan_change(conn, self.settings, intent.name, intent.value))
+        except settings_edit.SettingEditError:
+            return False
+        finally:
+            conn.close()
+
     def _admin_problem(self, intent: IntentUnion) -> str | None:
         conn = connect(self.db_path)
         try:
