@@ -164,6 +164,13 @@ _VIEW_BUTTON_RE = re.compile(
     r"|\s*(?:今天|今日|日|週|周|星期|月|年|議程|议程|清單|列表)(?:視圖|视图|檢視)?\s*", re.I)
 
 
+# "Show opening hours" outside a form only unfolds text, like "View ..." and "Show more", which are already T0. The thing shown
+# must be information: "Show interest" may tell someone something, so it still needs a card.
+_SHOW_BUTTON_RE = re.compile(
+    r"\s*show\s+(?:\w+\s+){0,3}(?:hours|times?|address(?:es)?|map|answers?|info|information|results?|list|table|prices?|fees?|contacts?|text)\s*"
+    r"|\s*(?:\u986f\u793a|\u663e\u793a).{0,8}(?:\u6642\u9593|\u65f6\u95f4|\u5730\u5740|\u5730\u5716|\u5730\u56fe|\u8cc7\u6599|\u8d44\u6599|\u7d50\u679c|\u7ed3\u679c|\u6536\u8cbb|\u6536\u8d39)\s*", re.I)
+
+
 # Pages that only show something. A link to one is named after its text ("Reminder: register for the talk by Friday").
 _READING_PATH_RE = re.compile(
     r"/(?:announcements?|discussion_topics|news|notices?|events?|articles?|messages?|calendar_events)/[^?#]*\d[^?#]*$", re.I)
@@ -226,6 +233,8 @@ def classify_control(
         if _VIEW_BUTTON_RE.fullmatch(label) and not in_form and not danger_hit(label, extra=extra_danger):
             return "T0", ""
         if _T0_BUTTON_RE.search(label) and not danger_hit(label, extra=extra_danger):
+            return "T0", ""
+        if _SHOW_BUTTON_RE.fullmatch(label) and not in_form and not danger_hit(label, extra=extra_danger):
             return "T0", ""
         return "T2", "general button click requires approval"
 
