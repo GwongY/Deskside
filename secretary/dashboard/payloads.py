@@ -83,6 +83,10 @@ class ExportPayload(BaseModel):
     password: str | None = Field(default=None, repr=False, max_length=512)
 
 
+class AboutYouPayload(BaseModel):
+    user_kind: Literal["student", "working", "family", "retired", "other"]
+
+
 class SecretPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     value: str | None = Field(default=None, max_length=300)

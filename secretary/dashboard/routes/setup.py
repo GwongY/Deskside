@@ -7,9 +7,9 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 
-from secretary import settings_edit
+from secretary import settings_edit, user_kind
 from secretary.dashboard.parts import DashboardParts
-from secretary.dashboard.payloads import AiSetupPayload, MailAccountPayload, ModelStartPayload, SecretPayload
+from secretary.dashboard.payloads import AboutYouPayload, AiSetupPayload, MailAccountPayload, ModelStartPayload, SecretPayload
 from secretary.dashboard.setup_status import FIRST_START_KEY, first_start
 from secretary.llm.client import server_status
 from secretary.safety import egress
@@ -162,6 +162,27 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             conn.close()
         return {"ok": True}
+
+    @app.get("/api/about-you")
+    def api_about_you() -> dict[str, Any]:
+        """Who the owner said he is (secretary/user_kind.py); None until he is asked. The sandbox shows the student app."""
+        if sandbox_public:
+            return {"user_kind": "student"}
+        conn = connect(db_path)
+        try:
+            return {"user_kind": user_kind.stored(conn)}
+        finally:
+            conn.close()
+
+    @app.post("/api/about-you", dependencies=[Depends(guard_mutation)])
+    def api_about_you_set(body: AboutYouPayload) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            message = user_kind.set_kind(conn, body.user_kind, now=_now())
+            return {"ok": True, "user_kind": user_kind.stored(conn), "message": message}
+        finally:
+            conn.close()
 
     @app.get("/api/discord-bot")
     def api_discord_bot() -> dict[str, Any]:

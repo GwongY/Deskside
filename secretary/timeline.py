@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from secretary import requestlog, undo
+from secretary import requestlog, undo, user_kind
 from secretary.bot import messages
 from secretary.store import repo
 
@@ -225,6 +225,8 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
                 " (time limit reached)" if d.get("time_limit_hit") else "")
             out.append(_mk(ts, "agent", ev, "Agent read site #{n}: {st}, {r} requests, hosts opened: {h}" + extra,
                            n=d.get("site_id", "?"), st=d.get("status", "?"), r=d.get("requests", 0), h=hosts))
+        elif ev == "user_kind_set":
+            out.append(_mk(ts, "you", ev, "You said who you are: {k}", k=user_kind.label(str(d.get("kind", "")))))
         elif ev == "setting_change":
             from secretary import settings_edit  # here: settings_edit imports undo, which this module imports
 

@@ -5,8 +5,8 @@ function settingsNav(host) {
   if (secs.length < 4) return;
   var nav = el('nav', 'sec-nav'); nav.setAttribute('aria-label', 'Jump to a Settings section');
   // grouped so the bar reads in a glance: what to set up first, then your sites and mail, Discord, then data
-  var GROUPS = [['Set up', ['Setup checklist', 'Model', 'Agent Chrome', 'Mail account', 'Email sending and notes folder', 'Lecture transcripts']],
-                ['School', ['Sites', 'Grades', 'Portal test pages']],
+  var GROUPS = [['Set up', ['Setup checklist', 'Model', 'Agent Chrome', 'Mail account', 'Email sending and notes folder', 'Lecture transcripts', 'Recording transcripts']],
+                [word('School', 'Websites'), ['Sites', 'Grades', 'Portal test pages']],
                 ['Mail', ['Newsletters and promo senders', 'Skipped mail \u2014 was this right?', 'What I\u2019ve learned', 'Mail sorting expert']],
                 ['Discord', ['Discord bot', 'Discord detail', 'Who can talk to your bot']],
                 ['Your data', ['Personal details', 'Memory', 'My data', 'Account vaults']]];
@@ -276,7 +276,7 @@ function loadAgentChrome(host) {
 function loadOutlookWeb(host) {
   /* the first choice: Outlook on the web, read in Agent Chrome where the student signs in themselves */
   var box = el('div'), msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
-  box.appendChild(el('p', 'set-intro', 'Read your school email straight from Outlook. It works with any school or work Outlook, and with outlook.com. I open Outlook in Agent Chrome, where you sign in yourself, and I only read: nothing is sent, deleted, moved or marked read.'));
+  box.appendChild(el('p', 'set-intro', 'Read your ' + word('school email', 'email') + ' straight from Outlook. It works with any school or work Outlook, and with outlook.com. I open Outlook in Agent Chrome, where you sign in yourself, and I only read: nothing is sent, deleted, moved or marked read.'));
   var state = el('div'), btns = el('div', 'pd-btns'); box.appendChild(state); box.appendChild(btns); box.appendChild(msg); host.appendChild(box);
   function render() {
     clear(btns);
@@ -309,13 +309,13 @@ function loadOutlookWeb(host) {
 function loadMailAccount(host) {
   var s = sec(host, 'Mail account'), body;
   loadOutlookWeb(s);
-  body = moreBlock(s, 'Or read through Gmail forwarding', 'Hide Gmail forwarding', 'Only if you already forward your school mail to a Gmail.');
+  body = moreBlock(s, 'Or read through Gmail forwarding', 'Hide Gmail forwarding', word('Only if you already forward your school mail to a Gmail.', 'If you use Gmail, or forward your mail to one.'));
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  body.appendChild(el('div', 'muted small', 'Your school email forwards a copy of each mail to a Gmail, and I read that Gmail. I only read: nothing is marked read, moved or deleted, except a mail you approve archiving on a card.'));
+  body.appendChild(el('div', 'muted small', word('Your school email forwards a copy of each mail to a Gmail, and I read that Gmail.', 'I can read your Gmail.') + ' I only read: nothing is marked read, moved or deleted, except a mail you approve archiving on a card.'));
   /* first-time guide: how to get the app password, step by step (the Google page opens in this browser) */
   var guide = el('details'), sum = el('summary', null, 'How to set it up (5 steps)'); guide.appendChild(sum);
   var ol = el('ol'), guideLink = null;  /* its address comes from the app (this page holds no web address) */
-  [['In your school Outlook: Settings, Mail, Forwarding: forward your mail to your Gmail and keep a copy.'],
+  [[word('In your school Outlook: Settings, Mail, Forwarding: forward your mail to your Gmail and keep a copy.', 'Use the Gmail you already have. Mail in another inbox? Turn on forwarding to it there.')],
    ['In your Google Account, turn on 2-Step Verification (Security). Google only makes app passwords after that.'],
    ['Open Google\u2019s App passwords page: ', true, 'myaccount.google.com/apppasswords'],
    ['Name it Campus Secretary and press Create. Google shows 16 letters in four groups.'],
@@ -414,7 +414,7 @@ function loadSendingAndNotes(host) {
     var sv = btn('Save'), clr = btn('Turn off'), b2 = el('div', 'pd-btns'); b2.appendChild(sv); b2.appendChild(clr); f.row.appendChild(b2);
     sv.onclick = function () { var val = f.input.value.trim(); if (val) openAsk('set notes folder to ' + val); };
     clr.onclick = function () { openAsk('set notes folder to off'); };
-    body.appendChild(el('div', 'muted small', 'The agent only reads this folder; lecture transcripts are saved into it. Restart the app after changing it.'));
+    body.appendChild(el('div', 'muted small', 'The agent only reads this folder; transcripts of recordings are saved into it. Restart the app after changing it.'));
   }).catch(function (e) { loadError(body, e); });
 }
 
@@ -451,7 +451,7 @@ function loadPortalPages(host) {
 }
 
 function loadTranscripts(host) {
-  var s = sec(host, 'Lecture transcripts', 'On this PC'), body = el('div'); s.appendChild(body);
+  var s = sec(host, word('Lecture transcripts', 'Recording transcripts'), 'On this PC'), body = el('div'); s.appendChild(body);
   body.appendChild(el('div', 'muted small', 'Turns recordings in your notes folder into timestamped transcripts beside them, with the speech model on this PC. Nothing is uploaded.'));
   var row = el('div', 'pd-row'), lang = el('select', 'field');
   [['', 'Detect'], ['yue', 'Cantonese'], ['zh', 'Mandarin'], ['en', 'English'], ['ja', 'Japanese']].forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; lang.appendChild(op); });

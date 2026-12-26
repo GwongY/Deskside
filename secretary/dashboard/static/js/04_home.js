@@ -7,7 +7,7 @@ function setQuarantineCount(n) {
   $('qcount').textContent = n;
   setCounter('c-q', n, changed);
   $('foot-q').hidden = n < 1;
-  $('foot-q-text').textContent = n === 1 ? '1 suspicious email held in quarantine' : n + ' suspicious emails held in quarantine';
+  $('foot-q-text').textContent = n === 1 ? '1 suspicious email held back' : n + ' suspicious emails held back';
   if (changed && !reduce) { var q = $('qnode'); q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump'); }
 }
 function setDataLabel(label) {
@@ -168,7 +168,7 @@ function drawHeldQuestions(list) {
     card.appendChild(el('h3', null, 'Is this message fine?'));
     card.appendChild(el('div', null, (q.title || '(no subject)') + ' \u00b7 ' + (q.source || 'unknown sender')));
     if (q.quote) card.appendChild(el('div', 'muted small mw-evidence', 'It says: \u201c' + q.quote + '\u201d'));
-    card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. Teachers often write this for enquiries, but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
+    card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. ' + word('Teachers often write this for enquiries', 'Real messages often say this') + ', but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
     var yes = btn('It is fine, show it', 'primary'), no = btn('Keep it hidden');
     function answer(path) {
       yes.disabled = no.disabled = true; msg.textContent = '';
@@ -226,7 +226,7 @@ function renderHome(h) {
     sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
   } else {
     clear($('nd-src'));
-    ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? 'Connect your school to see deadlines' : 'Nothing due soon';
+    ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? word('Connect your school to see deadlines', 'Connect your email to see what is due') : 'Nothing due soon';
     $('nd-when').hidden = true; $('nd-quote').hidden = true;
   }
   $('home-setup').hidden = !(h && h.connected === false);
@@ -277,7 +277,7 @@ var homeTimer = 0;
     }).catch(function () { b.disabled = false; });
   }
   b.onclick = function () {
-    b.disabled = true; m.textContent = 'Checking your mail and school sites...';
+    b.disabled = true; m.textContent = 'Checking your mail and ' + word('school sites', 'websites') + '...';
     sendJSON('POST', '/api/collect', {}).then(function (x) { m.textContent = x.message || ''; if (x.httpOk) poll(); else b.disabled = false; });
   };
 })();

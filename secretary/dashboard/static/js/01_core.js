@@ -44,6 +44,9 @@ function getJSON(path) {
 }
 function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' '); }
 function withCourse(c, t) { t = String(t || ''); return c && t.indexOf(c) !== 0 ? c + ' ' + t : t; }
+/* Who the owner is (/api/about-you). No answer counts as student. word() picks the wording for the screen. */
+function isStudent() { return !S.userKind || S.userKind === 'student'; }
+function word(student, other) { return isStudent() ? student : other; }
 function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
 var ICONS = {

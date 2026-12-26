@@ -178,7 +178,7 @@ CAPABILITIES_EN = (
     "- Deadlines and plans: \"what's due this week\", \"plan my week\", \"mark #12 done\", \"snooze #12\".\n"
     "- Mail: \"is email #12 safe?\", \"draft a question about #12\", \"email Dr Lee about #12: ...\" (you approve it).\n"
     "- Settings: \"show my settings\", \"what model am I using\", \"set digest time to 07:30\", "
-    "\"turn egress blocking off\" (each change shows a card with the old and new value; safety settings are marked).\n"
+    "\"turn on offline mode\" (each change shows a card with the old and new value; safety settings are marked).\n"
     "- Logs: \"show recent errors\", \"what did you do today\", \"show the audit log for canvas\", \"privacy report\", "
     "\"why didn't the Canvas run work\".\n"
     "- Sites: \"show my sites\", \"add my HKU Moodle\", \"add this tab as eStudent\", \"add Canvas for CityU\", "
@@ -214,13 +214,40 @@ CAPABILITIES_ZH = (
     "會改到網站嘅一步（提交、登記、加入、儲存）要你喺批准卡撳批准，講「繼續瀏覽器步驟」可以再睇張卡。\n"
     "我唔會幫你付款、登入、打密碼、退選或者確認登記。"
 )
+# For someone who is not a student (secretary/user_kind.py): everyday things first, no school features.
+PLAIN_CAPABILITIES_EN = (
+    "Here is what I can do by chat:\n"
+    "- What's coming up: \"what's on this week\", \"mark #12 done\", \"snooze #12\".\n"
+    "- Reminders: \"remind me to renew my passport on 1 March 2027\", \"my rent is due on 5 Jan\".\n"
+    "- Email: \"is email #12 safe?\", \"email Ms Lee about #12: ...\" (you approve it).\n"
+    "- Websites: \"show my sites\", \"add this tab as Council\", \"open https://... and ...\". I read pages and follow "
+    "links; a step that changes the site (Submit, Register, Add, Save) waits for your OK.\n"
+    "- Watch a website: \"watch Council for a new date every 30 minutes\"; I only read, and tell you when it changes.\n"
+    "- Plan my time: \"plan my week\".\n"
+    "- Settings: \"show my settings\", \"set digest time to 07:30\".\n"
+    "- What I did: \"what did you do today\", and \"undo that\" within 10 minutes.\n"
+    "I never pay, sign in, type passwords or confirm a booking for you."
+)
+PLAIN_CAPABILITIES_ZH = (
+    "我可以喺對話入面幫你：\n"
+    "- 睇下有咩事：「今個星期有咩事」、「mark #12 done」。\n"
+    "- 提醒：「提醒我下星期五交租」、「remind me to renew my passport on 1 March 2027」。\n"
+    "- 網站：「show my sites」、「add this tab as Council」、「幫我開 https://... 睇下」。我會自己睇網頁同撳連結；"
+    "會改到網站嘅一步要你批准。\n"
+    "- 睇住網站：「watch Council for a new date every 30 minutes」（我只係睇，有變先通知你）。\n"
+    "- 計劃時間：「plan my week」。\n"
+    "- 設定：「show my settings」、「set digest time to 07:30」。\n"
+    "我唔會幫你付款、登入、打密碼或者確認預訂。"
+)
 _CAPABILITIES = re.compile(_POLITE + r"(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|help|what\s+are\s+your\s+"
                            r"(?:abilities|features|commands)|list\s+(?:your\s+)?commands|commands)" + _TAIL
                            + r"|^\s*(?:你可以做(?:啲)?(?:咩|乜嘢|什麼)|你識做(?:啲)?咩)\s*[?？]?\s*$", re.I)
 
 
-def capabilities_text(lang: str) -> str:
-    return CAPABILITIES_ZH if lang == "zh-HK" else CAPABILITIES_EN
+def capabilities_text(lang: str, *, student: bool = True) -> str:
+    if student:
+        return CAPABILITIES_ZH if lang == "zh-HK" else CAPABILITIES_EN
+    return PLAIN_CAPABILITIES_ZH if lang == "zh-HK" else PLAIN_CAPABILITIES_EN
 
 
 def _help(text: str, zh: bool) -> GeneralHelpIntent:

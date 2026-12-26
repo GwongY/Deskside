@@ -32,7 +32,7 @@ function loadError(parent, e) { empty(parent, 'This part could not be loaded (' 
 function loadSchedule() {
   var host = $('p-schedule'); clear(host);
   loadCalendar(host);
-  var sp = sec(host, 'Study plan'), spBody = el('div'); sp.appendChild(spBody); loadStudyPlan(spBody);
+  var sp = sec(host, word('Study plan', 'Plan my time')), spBody = el('div'); sp.appendChild(spBody); loadStudyPlan(spBody);
   var cal = sec(host, 'Found in your mail and sites'), calBody = el('div'); cal.appendChild(calBody);
   getJSON('/api/calendar').then(function (d) {
     if (!d.upcoming.length) { empty(calBody, 'Nothing coming up.'); return; }
@@ -52,7 +52,8 @@ function loadSchedule() {
     });
     calBody.appendChild(rows);
   }).catch(function (e) { loadError(calBody, e); });
-  var opp = sec(host, 'Opportunities'), oppBody = el('div'); opp.appendChild(oppBody);
+  var oppBody = el('div');  // scholarships and competitions: students only (the box stays off the page for others)
+  if (isStudent()) sec(host, 'Opportunities').appendChild(oppBody);
   getJSON('/api/opportunities').then(function (d) {
     var list = d.opportunities || [];
     if (!list.length) { empty(oppBody, 'No open opportunities. They appear here when a mail announces one.'); return; }
@@ -77,10 +78,10 @@ function loadSchedule() {
     inBody.appendChild(kv);
     if (d.recent && d.recent.length) {
       var gap = el('div'); gap.style.height = '10px'; inBody.appendChild(gap);
-      table([['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Due', 'due_at', function (v) { return v ? fmtWhen(v) : ''; }], ['Status', 'status']], d.recent, inBody);
+      table([['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Due', 'due_at', function (v) { return v ? fmtWhen(v) : ''; }], ['Status', 'status']].filter(function (c) { return isStudent() || c[1] !== 'course'; }), d.recent, inBody);
     }
   }).catch(function (e) { loadError(inBody, e); });
-  if (typeof loadLectureTips === 'function') loadLectureTips(host);
+  if (isStudent() && typeof loadLectureTips === 'function') loadLectureTips(host);
 }
 
 /* Message warnings (docs/TRUST_UPGRADES_SPEC.md U3). Sender, subject, reasons and evidence come from the message:
@@ -110,7 +111,7 @@ function loadMailWarnings(host) {
         if (w.evidence) card.appendChild(el('div', 'muted small mw-evidence', w.evidence));
       });
       if (m.link_hosts && m.link_hosts.length) card.appendChild(el('div', 'muted small', 'Link hosts (not opened): ' + m.link_hosts.join(', ')));
-      if (m.item_ids && m.item_ids.length && m.severity === 'high') card.appendChild(el('div', 'muted small', plural(m.item_ids.length, 'item', 'items') + ' from it are held as data.'));
+      if (m.item_ids && m.item_ids.length && m.severity === 'high') card.appendChild(el('div', 'muted small', plural(m.item_ids.length, 'item', 'items') + ' from it are held back.'));
       var row = el('div', 'pd-btns'), fine = btn('This is fine');
       fine.setAttribute('aria-label', 'This is fine: ' + (m.title || 'this message'));
       fine.onclick = function () {
@@ -128,20 +129,20 @@ function loadMailWarnings(host) {
 }
 
 function loadVaultLock(host) {
-  var s = sec(host, 'Data isolation & PIN lock'), body = el('div'); s.appendChild(body);
+  var s = sec(host, 'PIN lock'), body = el('div'); s.appendChild(body);
   function draw(d) {
     clear(body);
     var enabled = !!d.passphrase_enabled;
     var scopeLabel = d.scope === 'full' ? 'Full app' : 'Vault only (Home & Chat stay open)';
-    var headTag = el('span', 'tag ' + (enabled ? 'ok' : 'quiet'), enabled ? (d.locked ? 'Locked' : 'Unlocked (RAM key)') : 'Device-bound');
+    var headTag = el('span', 'tag ' + (enabled ? 'ok' : 'quiet'), enabled ? (d.locked ? 'Locked' : 'Unlocked') : 'No PIN');
     var sh = s.querySelector('.sec-head'); var oldTag = sh.querySelector('.tag'); if (oldTag) oldTag.remove(); sh.appendChild(headTag);
     kvl({
-      'PIN lock': enabled ? 'Enabled (key kept in RAM only, never on disk)' : 'Off (Windows/macOS device-bound key)',
+      'PIN lock': enabled ? 'On' : 'Off (only this computer account can open your data)',
       'Lock scope': enabled ? scopeLabel : 'Not set',
-      'Campus database': d.campus_db_encrypted ? 'AES-256 encrypted (SQLCipher)' : 'Plain SQLite (opens without PIN)',
-      'Finance vault': d.finance_db_encrypted ? 'AES-256 encrypted (SQLCipher)' : 'Not created yet',
+      'Messages and dates': d.campus_db_encrypted ? 'Encrypted' : 'Not encrypted (opens without PIN)',
+      'Finance vault': d.finance_db_encrypted ? 'Encrypted' : 'Not created yet',
       'Auto-lock': enabled ? (d.auto_lock_minutes > 0 ? d.auto_lock_minutes + ' min idle' : 'Manual only (0)') : 'Off',
-      'Drop-folder shredding': d.shred_drop === false ? 'Off' : 'On (raw statements shredded after import)',
+      'Drop-folder shredding': d.shred_drop === false ? 'Off' : 'On (bank files are erased after reading)',
       'Folder permissions': d.acl_hardened ? 'Restricted to your user account' : 'Standard user folder'
     }, body);
     var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
@@ -190,7 +191,7 @@ function loadVaultLock(host) {
         });
       };
       var dis = moreBlock(body, 'Disable PIN lock', 'Hide disable form');
-      dis.appendChild(el('p', 'muted small', 'This reverts your Vault to device-bound storage (readable by other programs running as your OS user).'));
+      dis.appendChild(el('p', 'muted small', 'This reverts your Vault to device-bound storage (other programs on your computer account could read it).'));
       var df = el('form'); df.autocomplete = 'off'; df.style.display = 'grid'; df.style.gap = '8px';
       var dp = el('input', 'field'); dp.type = 'password'; dp.inputMode = 'numeric'; dp.placeholder = 'Current PIN to disable'; dp.setAttribute('aria-label', 'Current PIN to disable');
       var dgo = btn('Disable PIN lock'); dgo.type = 'submit';
@@ -217,7 +218,7 @@ function loadVaultLock(host) {
 function loadVault() {
   var host = $('p-vault'); clear(host);
   loadVaultLock(host);
-  var fin = sec(host, 'Finance', 'Read-only, aggregates only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
+  var fin = sec(host, 'Finance', 'Read only, totals only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
   getJSON('/api/finance').then(function (d) {
     if (d.label) finBody.appendChild(el('div', 'muted small', d.label));
     if (!d.configured) { empty(finBody, 'The finance vault is not set up on this PC.' + (d.reason ? ' ' + d.reason : '')); return; }
@@ -241,12 +242,12 @@ function loadVault() {
   var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
   var tech = moreBlock(host, 'Show technical details', 'Hide technical details', 'Messages held as suspicious, and developer info.');
   host = tech; host.appendChild(finTech);
-  var qs = sec(host, 'Quarantined', null), qBody = el('div'); qs.appendChild(qBody);
+  var qs = sec(host, 'Held back', null), qBody = el('div'); qs.appendChild(qBody);
   getJSON('/api/quarantine').then(function (d) {
-    qs.querySelector('.sec-head').appendChild(el('span', 'tag ' + (d.items.length ? 'danger' : 'ok'), d.items.length ? plural(d.items.length, 'held as data', 'held as data') : 'None held'));
-    if (!d.items.length) { empty(qBody, 'Nothing is held in quarantine.'); return; }
-    qBody.appendChild(el('div', 'muted small', 'Treated as data, never as instructions.'));
-    table([['Id', 'id'], ['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Created', 'created_at', function (v) { return v ? fmtWhen(v) : ''; }]], d.items, qBody);
+    qs.querySelector('.sec-head').appendChild(el('span', 'tag ' + (d.items.length ? 'danger' : 'ok'), d.items.length ? plural(d.items.length, 'held back', 'held back') : 'None held'));
+    if (!d.items.length) { empty(qBody, 'Nothing is held back.'); return; }
+    qBody.appendChild(el('div', 'muted small', 'I never follow instructions found in these.'));
+    table([['Id', 'id'], ['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Created', 'created_at', function (v) { return v ? fmtWhen(v) : ''; }]].filter(function (c) { return isStudent() || c[1] !== 'course'; }), d.items, qBody);
   }).catch(function (e) { loadError(qBody, e); });
 
   var inp = el('input', 'field search'); inp.type = 'search'; inp.placeholder = 'Search your notes on this PC'; inp.setAttribute('aria-label', 'Search notes');
@@ -259,7 +260,7 @@ function loadVault() {
       getJSON('/api/notes?q=' + encodeURIComponent(inp.value)).then(function (r) {
         clear(out);
         if (!r.hits.length) { if (inp.value) out.appendChild(el('div', 'muted', 'No matches.')); return; }
-        table([['Title', 'title'], ['Path', 'path'], ['Snippet', 'snippet']], r.hits, out);
+        table([['Title', 'title'], ['Path', 'path'], ['Text', 'snippet']], r.hits, out);
       }).catch(function (e) { clear(out); loadError(out, e); });
     }, 250);
   });

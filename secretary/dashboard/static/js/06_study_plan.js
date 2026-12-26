@@ -30,7 +30,7 @@ function planTimeline(v, opts) {
   (v.blocks || []).forEach(function (c) { var a = hkParts(c.start), b = hkParts(c.end); if (a && b && a.day === b.day && first[a.day] !== undefined) evs.push({k: 'b', a: a, b: b, src: c}); });
   evs.forEach(function (e) { lo = Math.min(lo, Math.floor(e.a.min / 60) * 60); hi = Math.max(hi, Math.ceil(e.b.min / 60) * 60); });
   var HH = 24, H = (hi - lo) / 60 * HH, today = hkParts(new Date().toISOString());
-  var sc = el('div', 'tl'); sc.tabIndex = 0; sc.setAttribute('aria-label', 'Study timeline, scrollable');
+  var sc = el('div', 'tl'); sc.tabIndex = 0; sc.setAttribute('aria-label', word('Study timeline', 'Timeline') + ', scrollable');
   var g = el('div', 'tl-grid'); g.style.setProperty('--n', n); sc.appendChild(g);
   g.appendChild(el('div', 'tl-h'));
   days.forEach(function (k) { var l = dayLabel(k), h = el('div', 'tl-h', l.wd); h.appendChild(el('b', null, l.dn + ' ' + l.mo)); g.appendChild(h); });
@@ -80,7 +80,7 @@ function planTimeline(v, opts) {
   days.forEach(function (k) { var ld = (v.day_load || {})[k] || 0; g.appendChild(el('div', 'tl-lt', ld ? fmtH(ld) + '/' + fmtH(mx) + ' h' : '')); });
   wrap.appendChild(sc);
   var key = el('div', 'tl-key'); key.setAttribute('aria-hidden', 'true');
-  key.appendChild(el('span', 'k-blk', 'Study block')); key.appendChild(el('span', null, 'Class')); key.appendChild(el('span', 'k-due', 'Deadline'));
+  key.appendChild(el('span', 'k-blk', word('Study block', 'Planned time'))); if (isStudent() || (v.classes || []).length) key.appendChild(el('span', null, 'Class')); key.appendChild(el('span', 'k-due', 'Deadline'));
   wrap.appendChild(key);
   return wrap;
 }
@@ -123,8 +123,8 @@ function openAsk(text) {
 }
 
 function planCard(d) {
-  if (!d.blocks) { var o = card((d.horizon_days || '') + '-day study plan'); o.appendChild(el('pre', 'plan', d.markdown || '')); return o; }
-  var c = card((d.horizon_days || 7) + '-day study plan');
+  if (!d.blocks) { var o = card((d.horizon_days || '') + word('-day study plan', '-day plan')); o.appendChild(el('pre', 'plan', d.markdown || '')); return o; }
+  var c = card((d.horizon_days || 7) + word('-day study plan', '-day plan'));
   var sum = el('div', 'pl-sum'); sum.appendChild(el('span', 'num', fmtH(d.total_hours) + ' h planned'));
   sum.appendChild(el('span', 'tag ' + (d.status === 'approved' ? 'ok' : d.status === 'proposed' ? 'notice' : 'quiet'), d.status === 'approved' ? 'Approved' : d.status === 'proposed' ? 'Proposed, not in your calendar' : cap(d.status)));
   c.appendChild(sum);
@@ -140,7 +140,7 @@ function planCard(d) {
   }
   var rp = btn('Re-plan'); rp.onclick = function () { rp.disabled = true; ask('plan my week'); };
   row.appendChild(rp);
-  var st = btn('Settings'); st.setAttribute('aria-label', 'Study settings (opens the Schedule view)');
+  var st = btn('Settings'); st.setAttribute('aria-label', word('Study', 'Plan') + ' settings (opens the Schedule view)');
   st.onclick = function () { S.focusStudySettings = true; if (location.hash === '#schedule') route(); else location.hash = '#schedule'; };
   row.appendChild(st); c.appendChild(row);
   return c;
@@ -183,12 +183,12 @@ function loadStudyPlan(body) {
       body.appendChild(pick);
       if ((v.items || []).length) body.appendChild(planItems(v, {}));
     } else {
-      body.appendChild(el('div', 'empty', 'No approved study plan yet. A plan puts study blocks around your classes, before each deadline. Nothing is added to your calendar until you approve it.'));
+      body.appendChild(el('div', 'empty', word('No approved study plan yet. A plan puts study blocks around your classes, before each deadline.', 'No plan yet. A plan sets aside time before each deadline.') + ' Nothing is added to your calendar until you approve it.'));
       var pm = btn('Plan my week', 'primary'); pm.onclick = function () { openAsk('plan my week'); }; body.appendChild(pm);
     }
-    var tg = el('h3', null, 'Today’s study'); tg.style.cssText = 'margin-top:22px;font-size:20px;font-weight:600';
+    var tg = el('h3', null, word('Today’s study', 'Today’s plan')); tg.style.cssText = 'margin-top:22px;font-size:20px;font-weight:600';
     body.appendChild(tg);
-    if (!(d.today || []).length) body.appendChild(el('div', 'muted', 'No study blocks today.'));
+    if (!(d.today || []).length) body.appendChild(el('div', 'muted', word('No study blocks today.', 'Nothing planned for today.')));
     (d.today || []).forEach(function (b) {
       var row = el('div', 'pl-today'), label = fmtTime(b.start) + ' to ' + fmtTime(b.end) + ' ' + withCourse(b.course, b.title);
       if (b.status === 'planned' || b.status === 'stale') actions(row, b.id, label);
@@ -202,15 +202,15 @@ function loadStudyPlan(body) {
 var DAYKEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], DAYNAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 function labelled(text, input) { var l = el('label'); l.appendChild(el('span', null, text)); l.appendChild(input); return l; }
 function studySettings(body, d) {
-  var p = d.prefs || {}, h = el('h3', null, 'Study settings'); h.style.cssText = 'margin-top:26px;font-size:20px;font-weight:600'; h.tabIndex = -1; body.appendChild(h);
+  var p = d.prefs || {}, h = el('h3', null, word('Study settings', 'Plan settings')); h.style.cssText = 'margin-top:26px;font-size:20px;font-weight:600'; h.tabIndex = -1; body.appendChild(h);
   if (S.focusStudySettings) { S.focusStudySettings = false; requestAnimationFrame(function () { h.scrollIntoView({block: 'start'}); h.focus({preventScroll: true}); }); }  // the plan card's Settings button
   var f = el('form', 'pl-form'); f.addEventListener('submit', function (e) { e.preventDefault(); });
   function field(type, v) { var i = el('input', 'field'); i.type = type; if (v !== undefined && v !== null) i.value = v; return i; }
   var ws = field('time', p.window_start), we = field('time', p.window_end), mh = field('number', p.max_hours_per_day);
   ws.step = we.step = 1800; mh.min = 0.5; mh.max = 12; mh.step = 0.5;
   var pr = el('select', 'field'); ['morning', 'afternoon', 'evening'].forEach(function (o) { var op = el('option', null, cap(o)); op.value = o; pr.appendChild(op); }); pr.value = p.prefer || 'morning';
-  f.appendChild(labelled('Study from', ws)); f.appendChild(labelled('Study until', we)); f.appendChild(labelled('Max hours a day', mh)); f.appendChild(labelled('Prefer', pr));
-  var fs = el('fieldset', 'grp pl-days'); fs.appendChild(el('legend', null, 'Study days')); var dl = el('div', 'dl'), cbs = [];
+  f.appendChild(labelled(word('Study from', 'From'), ws)); f.appendChild(labelled(word('Study until', 'Until'), we)); f.appendChild(labelled('Max hours a day', mh)); f.appendChild(labelled('Prefer', pr));
+  var fs = el('fieldset', 'grp pl-days'); fs.appendChild(el('legend', null, word('Study days', 'Days'))); var dl = el('div', 'dl'), cbs = [];
   DAYKEYS.forEach(function (k, i) {
     var cb = el('input'); cb.type = 'checkbox'; cb.checked = (p.study_days || [0, 1, 2, 3, 4, 5, 6]).indexOf(i) >= 0; cbs.push(cb);
     var l = el('label'); l.appendChild(cb); l.appendChild(document.createTextNode(DAYNAMES[i])); dl.appendChild(l);
@@ -220,13 +220,14 @@ function studySettings(body, d) {
   var save = btn('Save settings', 'primary');
   save.onclick = function () {
     var days = DAYKEYS.filter(function (k, i) { return cbs[i].checked; }).join(',');
-    if (!days) { msg.textContent = 'Pick at least one study day.'; return; }
+    if (!days) { msg.textContent = 'Pick at least one day.'; return; }
     save.disabled = true;
     postJSON('/api/study-prefs', {window_start: ws.value, window_end: we.value, days: days, max_hours_per_day: parseFloat(mh.value), prefer: pr.value}).then(function (r) {
       msg.textContent = r.message || (r.ok ? 'Saved.' : 'Could not save.'); save.disabled = false;
     }).catch(function (e) { msg.textContent = 'Could not save: ' + e.message; save.disabled = false; });
   };
   var br = el('div', 'plan-btns'); br.appendChild(save); body.appendChild(br); body.appendChild(msg);
+  if (!isStudent()) return;  // the class timetable is a school thing
   var th = el('h3', null, 'Class timetable'); th.style.cssText = 'margin-top:22px;font-size:20px;font-weight:600'; body.appendChild(th);
   var tt = d.timetable;
   body.appendChild(el('div', 'muted', tt ? plural(tt.event_count, 'class', 'classes') + ', uploaded ' + fmtDay(tt.uploaded_at) : 'No timetable uploaded. Upload an .ics file so study blocks avoid your classes.'));

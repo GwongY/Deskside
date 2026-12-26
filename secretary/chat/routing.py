@@ -38,20 +38,20 @@ _NUM_ID_RE = re.compile(r"#(\d+)\b")
 _ZH_RE = re.compile(r"[一-鿿]")
 _T3_DEFAULT_ALTERNATIVES: dict[str, str] = {
     "credential_login": (
-        "For security, I never type passwords or sign in for you (T3). "
+        "For security, I never type passwords or sign in for you. "
         "Say \"let me sign in\" or \"open sign in for <site>\" and I will open the sign-in page "
         "in Agent Chrome so you can sign in yourself, then reply \"done\"."
     ),
     "bank_payment_or_transfer": (
-        "Finance Vault is read-only — I never make payments or transfers (T3). "
+        "Finance Vault is read-only — I never make payments or transfers. "
         "I can export a bill reminder or draft a note for you instead."
     ),
     "portal_submission": (
-        "Direct form or portal submission is disabled (T3). "
+        "Direct form or portal submission is turned off. "
         "I can prepare a checklist or calendar reminder instead."
     ),
     "delete_external_data": (
-        "Deleting external emails or portal data is disabled (T3)."
+        "Deleting external emails or portal data is turned off."
     ),
 }
 _LOGIN_WORD_RE = re.compile(r"\b(?:sign[\s-]?in|log[\s-]?in|login|password)\b|登入|密碼", re.IGNORECASE)

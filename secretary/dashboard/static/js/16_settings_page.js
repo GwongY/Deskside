@@ -46,7 +46,7 @@ function loadBackground(host) {
   seg.id = 'background-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Work in the background');
   seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
   line.appendChild(text); line.appendChild(seg); body.appendChild(line);
-  body.appendChild(el('div', 'muted small', 'Checks your mail and sites and sends reminders on Discord, starting when you sign in to this computer. The AI is loaded only to read new messages: shortly before your morning summary and once in the evening. It waits while a game is using the graphics card.'));
+  body.appendChild(el('div', 'muted small', 'Checks your mail and websites and sends reminders on Discord, starting when you sign in to this computer. The AI is loaded only to read new messages: shortly before your morning summary and once in the evening. It waits while a game is using the graphics card.'));
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); body.appendChild(status);
   ['On', 'Off'].forEach(function (lab) {
     var b = el('button', null, lab); b.type = 'button'; b.setAttribute('aria-pressed', 'false'); btns[lab] = b; seg.appendChild(b);
@@ -76,6 +76,7 @@ var settingsAdvancedOpen = false, openAdvancedSettings = function () {};
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   host.appendChild(el('p', 'muted set-intro', 'Just the basics. Most people never need anything else; the rest is under Advanced settings at the bottom.'));
+  loadAboutYou(host);
   loadAiHelper(host);
   loadBackground(host);
   loadSetupChecklist(host);
@@ -101,7 +102,7 @@ function loadSettings() {
 
   var advWrap = el('div', 'adv'), advBtn = el('button', 'btn adv-toggle'); advBtn.type = 'button';
   advBtn.setAttribute('aria-expanded', 'false'); advBtn.setAttribute('aria-controls', 'set-advanced');
-  var advHint = el('div', 'muted small', 'Model files, Chrome, school sites, Discord, your data, privacy checks and more.');
+  var advHint = el('div', 'muted small', word('Model files, Chrome, school sites,', 'Model files, Chrome, websites,') + ' Discord, your data, privacy checks and more.');
   var advHost = el('div'); advHost.id = 'set-advanced'; advHost.hidden = true;
   advWrap.appendChild(advBtn); advWrap.appendChild(advHint); host.appendChild(advWrap); host.appendChild(advHost);
   function showAdv(on) {
@@ -117,7 +118,7 @@ function loadSettings() {
 }
 
 function loadAdvancedSettings(host) {
-  loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
+  loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); if (isStudent()) loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMemory(host); loadSkills(host); loadMyData(host); loadHealthSettings(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   setTimeout(function () { settingsNav(host); }, 0);
   var sys = sec(host, 'This PC'), sBody = el('div'); sys.appendChild(sBody);

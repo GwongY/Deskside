@@ -72,6 +72,14 @@ SYSTEM = (
     "3. No links, no markdown, no lists, no emoji.\n"
     "4. Reply in Cantonese (Traditional Chinese) when reply_language is zh-HK, otherwise English.\n"
 ) + UNTRUSTED_RULES
+# the same limits for someone who is not a student (secretary/user_kind.py): no school words
+PLAIN_SYSTEM = SYSTEM.replace(
+    "a friendly study assistant for a Hong Kong university student, ", "a friendly personal secretary, "
+).replace("The student's", "The user's").replace(
+    "upcoming deadlines, a study plan, opportunities such as hackathons or scholarships, a draft question "
+    "to a lecturer, or a read-only finance summary",
+    "what is coming up, a reminder, a question about their email or websites, or a read-only finance summary",
+).replace("the student's", "the user's")
 
 
 class ChatReply(BaseModel):
@@ -100,9 +108,9 @@ def safe_reply(text: str, canary: str) -> bool:
 
 
 def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"],
-               recent_context: str = "") -> str | None:
+               recent_context: str = "", student: bool = True) -> str | None:
     """A checked conversational reply from the local model, or None (error or failed check)."""
-    system, canary = inject_canary(SYSTEM)
+    system, canary = inject_canary(SYSTEM if student else PLAIN_SYSTEM)
     user = f"reply_language: {lang}\n" + wrap_untrusted(user_text[:1000], "chat:student")
     hist = " ".join((recent_context or "").split())
     if hist:

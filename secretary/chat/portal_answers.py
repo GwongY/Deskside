@@ -233,7 +233,7 @@ def signin_card(p: PendingSignIn, *, note: str = "") -> dict[str, Any]:
     if p.kind == "your_step":
         msg = (f"呢一步要你自己做：{p.step}（{p.site_name}）。我唔會代你做（T3）。撳「打開頁面」，想做就自己做，"
                "然後撳「我做完」或者回覆「搞掂」。" if zh else
-               f"This step is yours: {p.step} on {p.site_name}. I never do it for you (T3). Press \"Open the page\", "
+               f"This step is yours: {p.step} on {p.site_name}. I never do it for you. Press \"Open the page\", "
                "do it yourself if you want to, then press \"I've done it\" or reply \"done\".")
         return {"id": p.id, "site": p.site_name, "kind": p.kind, "message": (note + "\n" + msg).strip() if note else msg,
                 "goal": p.goal or "", "expires_in_min": SIGNIN_TTL_S // 60,
@@ -342,22 +342,22 @@ def _portal_reply(res: Any, *, zh: bool, card: bool) -> str:
         what = ((f"「{req.control_label}」（{req.action_kind}）" if zh else f"'{req.control_label}' ({req.action_kind})")
                 if req is not None else "")
         if card:
-            head = (f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。睇吓張卡，批准咗我先會做呢一步。"
+            head = (f"已停低等你決定（第 {steps_n} 步）：{what} {res.reason}。睇吓張卡，批准咗我先會做呢一步。"
                     if zh else
-                    f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
+                    f"Paused for your OK (step {steps_n}): {what} {res.reason}. "
                     "Check the card: I do this one step only if you approve it.")
         else:
-            head = (f"已停低等你決定（T2，第 {steps_n} 步）：{what} {res.reason}。個分頁仲開住喺嗰一步，你可以自己撳。"
+            head = (f"已停低等你決定（第 {steps_n} 步）：{what} {res.reason}。個分頁仲開住喺嗰一步，你可以自己撳。"
                     if zh else
-                    f"Paused for your OK (T2, step {steps_n}): {what} {res.reason}. "
+                    f"Paused for your OK (step {steps_n}): {what} {res.reason}. "
                     "The tab is still open at that step, so you can press it yourself.")
         return "\n".join(x for x in (head, found) if x)
     if res.status == "signed_out":
-        return ("呢個網站要你先登入（登入屬於 T3，我唔會代你打密碼）。我停喺登入頁等你。"
+        return ("呢個網站要你先登入（我唔會代你打密碼）。我停喺登入頁等你。"
                 if zh else
-                "You need to sign in first (login is T3, so I never type it). I paused at the sign-in page.")
+                "You need to sign in first (I never type passwords). I paused at the sign-in page.")
     if res.status == "blocked":
-        return f"已攔截 T3／受保護操作：{res.reason}" if zh else f"Blocked a protected/T3 action: {res.reason}"
+        return f"我唔會做呢一步：{res.reason}" if zh else f"I will not do that step: {res.reason}"
     if res.reason == "cancelled":
         return "\n".join(x for x in ("已按你要求停止。" if zh else "Stopped as you asked.", found) if x)
     why = {"stuck": ("我搵唔到下一步" if zh else "I could not find the next step"),

@@ -262,10 +262,10 @@ var RENDER = {
   },
   render_t3_blocked_card: function (d) {
     var titles = {
-      credential_login: 'Sign in yourself (T3)',
-      bank_payment_or_transfer: 'Payments are disabled (T3)',
-      portal_submission: 'Direct submission is disabled (T3)',
-      delete_external_data: 'External deletion is disabled (T3)'
+      credential_login: 'Sign in yourself',
+      bank_payment_or_transfer: 'Payments are turned off',
+      portal_submission: 'Direct submission is turned off',
+      delete_external_data: 'External deletion is turned off'
     };
     var r = region('danger', 'ban', 'Not possible', titles[d.attempted_action] || cap(d.attempted_action));
     r.appendChild(el('div', 'detail', d.safe_t2_alternative));
@@ -647,8 +647,11 @@ function ask(text) {
     return pump();
   }).catch(function (e) {
     thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
-  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); });
+  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
-log.addEventListener('click', function (e) { var c = e.target.closest('.chip[data-ask]'); if (c) ask(c.dataset.ask); });
+log.addEventListener('click', function (e) {
+  var c = e.target.closest('.chip[data-ask], .chip[data-fill]'); if (!c) return;
+  if (c.dataset.fill) { input.value = c.dataset.fill; input.focus(); } else ask(c.dataset.ask);
+});
 

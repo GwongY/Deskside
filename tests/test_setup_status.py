@@ -47,7 +47,7 @@ def test_states_follow_settings_and_data(tmp_path: Path):
     s = _settings(db, tmp_path, email_send_mode="send", llm_base_url="http://example.com/v1",
                   gmail_address="a@b.c", gmail_app_password="pw", discord_bot_token="tok")
     res = _by_id(setup_status(s, conn, tcp_probe=lambda h, p: False))
-    assert res["model"]["state"] == "warn" and res["model"]["fix"] == "Point LLM_BASE_URL at 127.0.0.1"
+    assert res["model"]["state"] == "warn" and res["model"]["fix"] == "Set the AI address back to this PC in Advanced settings"
     assert res["lms"]["state"] == "warn"
     assert res["email_send"]["detail"] == "Sends after your approval"
     assert res["gmail"]["state"] == "ok" and res["discord"]["state"] == "ok"

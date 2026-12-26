@@ -32,7 +32,7 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
          "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change",
-         "friend_rule_change", "calendar_change")
+         "friend_rule_change", "calendar_change", "user_kind")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -118,6 +118,8 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
                 "dismissed_count": r["dismissed_count"] if r else 0, "kept_count": r["kept_count"] if r else 0}
     if kind == "prefs_change":
         return {"interests": repo.get_setting(conn, "interests"), "routine": repo.get_setting(conn, "routine")}
+    if kind == "user_kind":
+        return {"value": repo.get_setting(conn, "user_kind")}
     if kind == "profile_edit":
         row = conn.execute("SELECT value FROM profile WHERE key = ?", (ref["field"],)).fetchone()
         return {"field": ref["field"], "value": row["value"] if row else None}
@@ -223,6 +225,12 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
             else:
                 conn.execute("INSERT INTO setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
                              "value = excluded.value", (key, before[key]))
+    elif kind == "user_kind":
+        if before["value"] is None:
+            conn.execute("DELETE FROM setting WHERE key = 'user_kind'")
+        else:
+            conn.execute("INSERT INTO setting(key, value) VALUES ('user_kind', ?) ON CONFLICT(key) DO UPDATE SET "
+                         "value = excluded.value", (before["value"],))
     elif kind == "profile_edit":
         if before["value"] is None:
             conn.execute("DELETE FROM profile WHERE key = ?", (before["field"],))
@@ -370,7 +378,7 @@ _LABEL = {
     "item_retype": "a change of what an item is", "correction_skip_label": "your verdict on a skipped email",
     "lesson_add": "a lesson I remembered", "lesson_remove": "forgetting a lesson",
     "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
-    "reminder_add": "adding a reminder", "file_download": "downloading a file",
+    "reminder_add": "adding a reminder", "user_kind": "who you are", "file_download": "downloading a file",
     "calendar_change": "a calendar change",
 }
 
@@ -407,7 +415,7 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"item_ids": [int(i) for i in before["statuses"]]}
     if kind == "sender_mute":
         return {"sender": before["sender"]}
-    if kind == "prefs_change":
+    if kind in ("prefs_change", "user_kind"):
         return {}
     if kind == "profile_edit":
         return {"field": before["field"]}
