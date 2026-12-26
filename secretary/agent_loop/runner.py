@@ -320,6 +320,41 @@ def _format_validation_errors(exc: ValidationError) -> str:
     return "; ".join(parts) or "invalid arguments"
 
 
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _retrieval_terms(text: str) -> set[str]:
+    low = (text or "").casefold()
+    terms = set(_WORD_TOKEN_RE.findall(low))
+    for run in _CJK_RUN_RE.findall(low):
+        if len(run) == 1:
+            terms.add(run)
+        else:
+            for i in range(len(run) - 1):
+                terms.add(run[i : i + 2])
+    return terms
+
+
+def _select_relevant_notes(note_rows: list[Any], owner_request: str, *, limit: int = 3) -> list[Any]:
+    """Select up to `limit` owner_note rows relevant to `owner_request` (no auto-writes)."""
+    rows = list(note_rows)
+    if len(rows) <= limit:
+        return rows
+    req_terms = _retrieval_terms(owner_request)
+    if not req_terms:
+        return []
+    scored: list[tuple[int, str, Any]] = []
+    for r in rows:
+        key = str(r["key"]).removeprefix("owner_note.")
+        val = str(r["value"])
+        overlap = len(req_terms & _retrieval_terms(f"{key} {val}"))
+        if overlap > 0:
+            scored.append((overlap, key, r))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in scored[:limit]]
+
+
 def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
     """Read-only summary of configured Sites and allowed desktop apps/windows.
 
@@ -334,7 +369,7 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
         try:
             sites = [site_to_dict(r) for r in repo.list_sites(conn)]
             note_rows = conn.execute(
-                "SELECT key, value FROM setting WHERE key LIKE 'owner_note.%' ORDER BY key ASC LIMIT 12"
+                "SELECT key, value FROM setting WHERE key LIKE 'owner_note.%' ORDER BY key ASC LIMIT 100"
             ).fetchall()
         finally:
             conn.close()
@@ -344,10 +379,11 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
                 for s in sites[:12]
             )
             lines.append(f"Configured Sites: {listed}")
-        if note_rows:
+        selected_notes = _select_relevant_notes(note_rows, ctx.owner_request, limit=3)
+        if selected_notes:
             notes_txt = "; ".join(
                 f"{str(r['key']).removeprefix('owner_note.')}={str(r['value'])[:120]}"
-                for r in note_rows
+                for r in selected_notes
             )
             lines.append("Saved owner preferences/notes:\n" + wrap_untrusted(notes_txt, source="owner:notes"))
         lines.append(
