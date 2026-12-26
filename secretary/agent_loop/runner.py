@@ -968,7 +968,7 @@ def _next_planned_call(
     if not fast_filter.eligible(ctx, obs, state.plan_attempted_hashes):
         return None
     assert obs is not None
-    state.plan_attempted_hashes.add(obs.snapshot_hash)
+    state.plan_attempted_hashes.add(fast_filter.page_key(obs))
     model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
     base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
     steps = fast_filter.propose(

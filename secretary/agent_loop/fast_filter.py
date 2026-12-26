@@ -58,6 +58,13 @@ def strip_fragment(url: str) -> str:
     return (url or "").split("#", 1)[0]
 
 
+def page_key(obs: PageObservation | None) -> str:
+    """Stable page identity without query or fragment, so one URL is batch-filled at most once per task."""
+    if obs is None:
+        return ""
+    return (obs.url or "").split("#", 1)[0].split("?", 1)[0]
+
+
 def _is_safe_fillable(ctrl: Any) -> bool:
     if getattr(ctrl, "kind", "") not in ("input", "select"):
         return False
@@ -81,8 +88,8 @@ def enabled(ctx: Any) -> bool:
     return bool(getattr(settings, "agent_multi_step", False)) and bool(getattr(ctx, "computer_use", False))
 
 
-def eligible(ctx: Any, obs: PageObservation | None, attempted_hashes: set[str]) -> bool:
-    """True only when agent_multi_step is on, live browser mode, unseen page with >= 2 safe filter controls."""
+def eligible(ctx: Any, obs: PageObservation | None, attempted_pages: set[str]) -> bool:
+    """True only when agent_multi_step is on, live browser mode, unseen page URL with >= 2 safe filter controls."""
     if not enabled(ctx):
         return False
     if getattr(ctx, "mode", "live") != "live":
@@ -92,7 +99,8 @@ def eligible(ctx: Any, obs: PageObservation | None, attempted_hashes: set[str]) 
         return False
     if obs is None or not getattr(obs, "snapshot_hash", ""):
         return False
-    if obs.snapshot_hash in attempted_hashes:
+    key = page_key(obs)
+    if not key or key in attempted_pages:
         return False
     fillable = [c for c in (obs.controls or ()) if _is_safe_fillable(c)]
     return len(fillable) >= 2

@@ -58,7 +58,13 @@ def test_eligible_checks_flag_mode_snapshot_and_safe_controls(tmp_path: Path):
 
     ctx_on = _ctx(tmp_path, llm=None, multi=True)
     assert fast_filter.eligible(ctx_on, obs, set()) is True
-    assert fast_filter.eligible(ctx_on, obs, {"hash1"}) is False
+    assert fast_filter.eligible(ctx_on, obs, {fast_filter.page_key(obs)}) is False
+    # Same URL path (even with query params or a different snapshot hash) is not re-proposed
+    updated_obs = _obs(url="https://canvas.polyu.edu.hk/timetable?sem=2#results", snap="hash2")
+    assert fast_filter.eligible(ctx_on, updated_obs, {fast_filter.page_key(obs)}) is False
+    # A different URL path is eligible
+    other_path = _obs(url="https://canvas.polyu.edu.hk/exams", snap="hash2")
+    assert fast_filter.eligible(ctx_on, other_path, {fast_filter.page_key(obs)}) is True
 
     # Password / T3 inputs do not count as safe filter controls
     pw_obs = _obs(controls=[
@@ -167,6 +173,8 @@ def test_next_planned_call_queues_steps_and_clears_on_stop(tmp_path: Path):
     _record_plan_stop(state, "needs_approval")
     assert state.planned == [] and state.plan_stops == {"needs_approval": 1}
 
-    # Same snapshot hash is never re-proposed
+    # Same URL path (even with a new snapshot hash or query params) is never re-proposed
     assert _next_planned_call(state, ctx, step_num=3, has_custom_planner=False) is None
+    session.last_browser_obs = _obs(url="https://canvas.polyu.edu.hk/timetable?updated=1", snap="hash_after_filter")
+    assert _next_planned_call(state, ctx, step_num=4, has_custom_planner=False) is None
     assert len(calls) == 1
