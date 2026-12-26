@@ -81,7 +81,7 @@ def _ms(rows: list[int]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new", "filter"])
+    ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new", "filter", "holdout"])
     ap.add_argument("--setups", nargs="+", default=["before", "draft", "fast"], choices=list(SETUPS))
     ap.add_argument("--port", type=int, default=8099)
     ap.add_argument("--server", default="")
