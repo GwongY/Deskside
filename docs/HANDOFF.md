@@ -261,10 +261,14 @@ measured before the switch and stay as records until they are run again.
 - **Restore and encrypted export with a real SQLCipher vault**, a real fillable form, `NOTES_DIR` on a real notes
   folder, a week of real mail for phishing false alarms, Explain and corrections on real skipped mail.
 
+- **Tasks with no date** (`pipeline/date_followup.py`, simulated tests only): check on real Canvas that a quiz announced
+  without a date gets it once the assignment or calendar shows one. An announcement that says "send an email" is
+  held until the student answers the question on Home or in Discord; "It is fine" releases it and the date is followed up.
+
 ### 2. Make the numbers defensible (before the deck)
 - Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` (a page) or `eval.label_md make`,
   `check`, `save` (one file to fill in, `data/label_me.md`) until there are 40–50 gold deadlines
-  (13 today, so one item moves F1 by 4–8 points).
+  (48 on 26 Dec, so the goal is met; the comparisons have not been run again with them).
 - Re-run `secretary eval` and `eval\compare_multi.py --no-prompt` with Nanbeige: the current reports predate the switch.
 - Run `pytest -m live` with Nanbeige (the last pass was with Qwen4). Optional mail such as career talks is skipped by default; each student
   chooses topics to keep or skip in Settings (advanced, Memory), in chat or with `/interests`.

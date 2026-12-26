@@ -140,7 +140,10 @@ class FlatIntentCall(BaseModel):
     signin_action: Literal["open", "done", "cancel"] = "open"
     friend_name: str | None = None
     friend_target: Literal["human", "ai"] = "human"
-    friend_message_body: str | None = None
+    friend_message_body: str | None = Field(
+        default=None,
+        description="Only the message text to send to the friend; omit instructions to the assistant such as showing a preview first.",
+    )
     friend_topic: Literal[
         "free_times", "relay", "plans", "competitions", "interests", "course_deadlines",
         "courses", "grades", "study_plan", "profile", "notes",

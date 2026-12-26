@@ -86,6 +86,10 @@ def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_
         reply, sure = put(answered_question(ctx.owner_request), "Reply: **")  # first: a menu link also fits a page it led to
         if reply == "yes" and sure >= SURE_ANSWERED:
             return FastChoice()
+        obs = getattr(session, "last_browser_obs", None)
+        controls = getattr(obs, "controls", ()) or ()
+        if sum(1 for c in controls if getattr(c, "kind", "") in ("input", "select")) >= 2:
+            return None  # filter/form page: don't waste a link-picker call
         reply, sure = put(question(ctx.owner_request, links), "Choice: **") if links else ("", 0.0)
         found = [(name, url) for name, url in links if name.casefold() == reply]
         if sure >= SURE and len(found) == 1:  # not OTHER, a name that is not on the page, or one that two links share

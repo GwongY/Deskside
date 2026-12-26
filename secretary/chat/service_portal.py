@@ -51,7 +51,7 @@ class PortalMixin:
             return False
 
     def _drive_portal(self, page, surface, goal: str, allowed_hosts: tuple[str, ...], *, max_steps: int = 20,  # noqa: ANN001
-                      approved: tuple[Any, ...] = ()):
+                      approved: tuple[Any, ...] = (), allow_download: bool = False):
         """Run the agent loop on this open tab (`agent_loop/site_goal.py`), then add what code can read from the page."""
         from secretary.agent_loop.browser_steps import ComputerUseSession
         from secretary.agent_loop.gate import find_site, site_to_dict
@@ -59,6 +59,26 @@ class PortalMixin:
 
         vision_on = self._vision_ready()
         ctx = self._build_loop_context(goal, session=ComputerUseSession(), browser_steps=surface)
+        if (allow_download and self.allow_network
+                and getattr(page, "context", None) is not None
+                and hasattr(page.context, "request")):
+            def _page_download_fetcher(site: dict[str, Any], args: Any) -> tuple[str, bytes]:
+                from secretary.agent_loop.gate import _site_allowed_hosts
+                from secretary.agent_loop.tools import MAX_DOWNLOAD_BYTES, ToolExecutionError
+                from secretary.collectors.portal.download import DownloadRefused, fetch_site_file
+
+                url = (args.url or "").strip()
+                if not url:
+                    raise ToolExecutionError(
+                        f"Which file? Open it on {site.get('name', 'the site')}, copy its address, and ask me again with it.")
+                try:
+                    name, data = fetch_site_file(page.context.request, url, _site_allowed_hosts(site),
+                                                 max_bytes=MAX_DOWNLOAD_BYTES)
+                except DownloadRefused as exc:
+                    raise ToolExecutionError(str(exc)) from None
+                return name or args.file_hint or "download.pdf", data
+
+            ctx.download_fetcher = _page_download_fetcher
         if not vision_on:
             ctx.point_fn = None
         conn = connect(self.db_path)
@@ -68,7 +88,7 @@ class PortalMixin:
         finally:
             conn.close()
         res = run_site_goal(goal, surface=surface, allowed_hosts=allowed_hosts, ctx=ctx, max_steps=max_steps,
-                            approved=approved)
+                            approved=approved, allow_download=allow_download)
         resumed = int(getattr(surface, "sso_resumed", 0) or 0)
         if resumed:
             # the agent pressed PolyU's password-less Login itself (Settings switch on): kept in the activity log
@@ -157,7 +177,8 @@ class PortalMixin:
         text, offer, _signin = self._run_portal_goal_full(conn, intent, now)
         return text, offer
 
-    def _run_portal_goal_full(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent, now: datetime
+    def _run_portal_goal_full(self, conn: sqlite3.Connection, intent: RunPortalGoalIntent, now: datetime,
+                              *, allow_download: bool = False
                               ) -> tuple[str, dict[str, Any] | None, PendingSignIn | None]:
         """Run the agent loop in a new Agent Chrome tab for a pasted URL
         inside configured `allowed_hosts`. T0 auto, T2 pauses with a signed approval card, T3 stays blocked.
@@ -195,7 +216,10 @@ class PortalMixin:
                     surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
                                                     sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                     surface.goto(target_url)
-                    res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
+                    if allow_download:
+                        res = self._drive_portal(page, surface, intent.goal, allowed_hosts, allow_download=True)
+                    else:
+                        res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
                     last_url = str(getattr(page, "url", "") or "") or None
                 finally:
                     detach = getattr(surface, "detach", None) if surface is not None else None

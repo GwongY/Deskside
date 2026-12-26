@@ -10,6 +10,7 @@ text is kept twice. If the body has since been blanked by retention, the code's 
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from datetime import datetime
@@ -49,6 +50,58 @@ def apply_to_items(conn: sqlite3.Connection, raw_item_id: int) -> int:
     if repo.has_high_mail_warning(conn, raw_item_id):
         return repo.mark_items_suspicious_for_raw(conn, raw_item_id)
     return 0
+
+
+ASK_CODE = "asks_to_email"
+
+
+def ask_about_held(conn: sqlite3.Connection, *, now: datetime) -> int:
+    """Turn "held for the words 'send an email' and nothing else" into a question for the owner. Runs after every
+    ingest, so messages held earlier are asked about too. Nothing is released here. Returns how many are new."""
+    from secretary.agents.nodes import INJECTION_PATTERN_RE, PHISHING_PATTERN_RE  # lazy: nodes is heavy
+
+    asked = 0
+    for (rid,) in conn.execute(
+            """SELECT DISTINCT i.raw_item_id FROM item i JOIN raw_item r ON r.id = i.raw_item_id
+               JOIN source s ON s.id = r.source_id
+               WHERE i.suspicious = 1 AND i.status = 'active' AND s.kind != 'decoy'
+                 AND NOT EXISTS (SELECT 1 FROM mail_warning w WHERE w.raw_item_id = i.raw_item_id)
+               ORDER BY i.raw_item_id DESC LIMIT 200""").fetchall():
+        mail = repo.raw_item_mail(conn, rid)
+        text = f"{mail['title']}\n{mail['body_text'] or ''}" if mail else ""
+        if INJECTION_PATTERN_RE.search(text) or PHISHING_PATTERN_RE.search(text) \
+                or not phishing.asks_to_email_line(text):
+            continue
+        repo.add_mail_warnings(conn, rid, [(ASK_CODE, phishing.CODES[ASK_CODE][0])], now=now)
+        repo.audit(conn, "collector", "mail_warning", {"raw_item_id": rid, "codes": [ASK_CODE], "high": False}, now=now)
+        asked += 1
+    return asked
+
+
+def open_questions(conn: sqlite3.Connection, *, limit: int = 5, unasked_only: bool = False) -> list[dict[str, Any]]:
+    """Messages waiting for the owner's yes or no, newest first. Title, sender and quote are untrusted text."""
+    out = []
+    for r in conn.execute("SELECT raw_item_id FROM mail_warning WHERE code = ? AND dismissed_at IS NULL"
+                          + (" AND alerted_at IS NULL" if unasked_only else "") + " ORDER BY raw_item_id DESC LIMIT ?",
+                          (ASK_CODE, limit)).fetchall():
+        mail = repo.raw_item_mail(conn, r[0])
+        if mail is not None:
+            out.append({"raw_item_id": int(r[0]), "title": mail["title"][:200],
+                        "source": repo.source_display_label(mail["kind"], mail["name"])[0][:200],
+                        "quote": phishing.asks_to_email_line(f"{mail['title']}\n{mail['body_text'] or ''}") or ""})
+    return out
+
+
+def keep_hidden(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> bool:
+    """The owner's "no": the question is closed and the items stay held. False = nothing was asked."""
+    if not any(r["code"] == ASK_CODE for r in repo.mail_warning_rows(conn, raw_item_id)):
+        return False
+    tr = undo.begin(conn, "mail_warning_dismiss", {"raw_item_id": raw_item_id})
+    conn.execute("UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND code = ? AND dismissed_at IS NULL",
+                 (repo.utc_iso(now), raw_item_id, ASK_CODE))
+    repo.audit(conn, "owner", "mail_warning_kept", {"raw_item_id": raw_item_id}, now=now)
+    undo.finish(tr, conn, now=now)
+    return True
 
 
 def refresh_assessments(db_path, *, now: datetime) -> None:
@@ -108,6 +161,8 @@ def warnings_for_raw(conn: sqlite3.Connection, raw_item_id: int, *, include_dism
                                                            mail["meta_json"])}
         except Exception:  # noqa: BLE001
             fresh = {}
+        if line := phishing.asks_to_email_line(f"{mail['title']}\n{mail['body_text'] or ''}"):
+            fresh[ASK_CODE] = dataclasses.replace(phishing.generic_warning(ASK_CODE), evidence_line=line)
     out = [fresh.get(r["code"]) or phishing.generic_warning(r["code"]) for r in rows]
     return phishing.sort_warnings(w for w in out if w is not None)
 

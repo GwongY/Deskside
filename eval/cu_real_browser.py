@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from eval import computer_use as cu  # noqa: E402
-from eval import cu_course_site, cu_messy_site  # noqa: E402
+from eval import cu_course_site, cu_filter_site, cu_messy_site  # noqa: E402
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface  # noqa: E402
 
 HOST = "canvas.polyu.edu.hk"
@@ -114,7 +114,7 @@ def local_site() -> Iterator[tuple[int, list[str]]]:
             if path.endswith(".pdf") and path.startswith("/files/COMP1011_wk"):
                 self._send(200, "%PDF-1.4\n" + path, "application/pdf")
                 return
-            site = {"course": cu_course_site, "messy": cu_messy_site}.get(self.headers.get("X-Test-Site") or "")
+            site = {"course": cu_course_site, "messy": cu_messy_site, "filter": cu_filter_site}.get(self.headers.get("X-Test-Site") or "")
             if site is not None:
                 page = site.render(path, unquote_plus(self.path.partition("?")[2]))
             else:

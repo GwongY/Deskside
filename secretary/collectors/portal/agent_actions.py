@@ -687,9 +687,13 @@ def is_signin_page_host(host: str) -> bool:
     return is_polyu_identity_host(host) or host in EXPIRED_HOSTS or is_identity_host(host)
 
 
+_SIGNIN_URL_RE = re.compile(r"(?:/|^)(?:login|signin|sign-in|sso|adfs|auth|saml|oauth|cas|idp)\b", re.I)
+_SIGNIN_PAGE_RE = re.compile(r"\b(?:sign\s*in|log\s*in|login|single\s+sign-?on|sso|netid|authenticat\w*)\b", re.I)
+
+
 def _sso_resume_page_ok(obs: PageObservation) -> bool:
-    """True on a PolyU page with no password/code/T3 input, OR on any sign-in page whose username and password
-    are already autofilled in Agent Chrome (with no OTP/code/other T3 input). Password boxes themselves stay T3."""
+    """True on a PolyU sign-in page with no password/code/T3 input, OR on any sign-in page whose username and
+    password are already autofilled in Agent Chrome (with no OTP/code/other T3 input). Password boxes stay T3."""
     from urllib.parse import urlsplit
 
     host = (urlsplit(obs.url or "").hostname or "").lower()
@@ -702,7 +706,13 @@ def _sso_resume_page_ok(obs: PageObservation) -> bool:
         return False
     if any(c.kind in ("input", "select") and c.tier == "T3" for c in obs.controls):
         return False  # a code, PIN or identity box: this is a real sign-in form
-    return True
+    path = urlsplit(obs.url or "").path or ""
+    return bool(
+        _SIGNIN_URL_RE.search(path)
+        or _SIGNIN_PAGE_RE.search(obs.title or "")
+        or _SIGNIN_PAGE_RE.search((obs.text or "")[:800])
+        or any(_SIGNIN_PAGE_RE.search(c.label or "") for c in obs.controls)
+    )
 
 
 def allow_sso_resume_control(ctrl: InteractiveControl, obs: PageObservation, *, auto: bool = False) -> InteractiveControl:

@@ -41,7 +41,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import fast_pick
+from secretary.agent_loop import fast_filter, fast_pick
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -79,7 +79,7 @@ MAX_SECONDS = 300.0
 MAX_CARDS = 3
 MAX_NO_PROGRESS = 3
 MAX_REPAIR_TRIES = 3
-THINKING_MAX_TOKENS = 3000  # a useful reply took at most 2,300 tokens in 208 measured calls; past that it is going in circles
+THINKING_MAX_TOKENS = 1400  # capped to prevent long thinking spirals while leaving room for multi-step reasoning
 MAX_SLOW_PAGES = 2  # page loads per task that may time out and be tried again (opening a page changes nothing)
 MAX_LOOK_FURTHER = 2  # times a "not there" answer is sent back while likely pages are unopened
 MAX_REPEAT_REMINDERS = 2  # times per task the planner is told "you already did that" before the loop stops
@@ -206,6 +206,12 @@ class AgentTaskState:
     seen_search_sigs: dict[str, int] = field(default_factory=dict)  # exact search calls that already ran ok
     wrap_up_warned: bool = False  # soft time-budget wrap-up nudge sent once
     active_skill: dict[str, Any] | None = None  # approved skill kept across approval pauses
+    planned: list[Any] = field(default_factory=list)  # queued fast_filter steps (agent_loop/fast_filter.py)
+    plan_seen_url: str = ""
+    plan_attempted_hashes: set[str] = field(default_factory=set)
+    plans_written: int = 0
+    planned_steps_run: int = 0
+    plan_stops: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -320,6 +326,41 @@ def _format_validation_errors(exc: ValidationError) -> str:
     return "; ".join(parts) or "invalid arguments"
 
 
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _retrieval_terms(text: str) -> set[str]:
+    low = (text or "").casefold()
+    terms = set(_WORD_TOKEN_RE.findall(low))
+    for run in _CJK_RUN_RE.findall(low):
+        if len(run) == 1:
+            terms.add(run)
+        else:
+            for i in range(len(run) - 1):
+                terms.add(run[i : i + 2])
+    return terms
+
+
+def _select_relevant_notes(note_rows: list[Any], owner_request: str, *, limit: int = 3) -> list[Any]:
+    """Select up to `limit` owner_note rows relevant to `owner_request` (no auto-writes)."""
+    rows = list(note_rows)
+    if len(rows) <= limit:
+        return rows
+    req_terms = _retrieval_terms(owner_request)
+    if not req_terms:
+        return []
+    scored: list[tuple[int, str, Any]] = []
+    for r in rows:
+        key = str(r["key"]).removeprefix("owner_note.")
+        val = str(r["value"])
+        overlap = len(req_terms & _retrieval_terms(f"{key} {val}"))
+        if overlap > 0:
+            scored.append((overlap, key, r))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in scored[:limit]]
+
+
 def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
     """Read-only summary of configured Sites and allowed desktop apps/windows.
 
@@ -334,7 +375,7 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
         try:
             sites = [site_to_dict(r) for r in repo.list_sites(conn)]
             note_rows = conn.execute(
-                "SELECT key, value FROM setting WHERE key LIKE 'owner_note.%' ORDER BY key ASC LIMIT 12"
+                "SELECT key, value FROM setting WHERE key LIKE 'owner_note.%' ORDER BY key ASC LIMIT 100"
             ).fetchall()
         finally:
             conn.close()
@@ -344,10 +385,11 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
                 for s in sites[:12]
             )
             lines.append(f"Configured Sites: {listed}")
-        if note_rows:
+        selected_notes = _select_relevant_notes(note_rows, ctx.owner_request, limit=3)
+        if selected_notes:
             notes_txt = "; ".join(
                 f"{str(r['key']).removeprefix('owner_note.')}={str(r['value'])[:120]}"
-                for r in note_rows
+                for r in selected_notes
             )
             lines.append("Saved owner preferences/notes:\n" + wrap_untrusted(notes_txt, source="owner:notes"))
         lines.append(
@@ -389,6 +431,17 @@ MAX_PLANNER_CHARS = 30_000  # about 9K tokens: leaves room for the reply in a 16
 def _ledger_block(ledger: TaskLedger) -> str:
     """The step list for the planner. It repeats page and mail text, so it is wrapped like any observation."""
     return f"{_LEDGER_HEAD}\n{wrap_untrusted(ledger.to_planner_summary(), source='ledger')}"
+
+
+def _with_live_ledger(messages: list[dict[str, Any]], ledger: TaskLedger) -> list[dict[str, Any]]:
+    """Attach the current ledger only to the outgoing final user message so stored history stays append-only."""
+    if not messages or not ledger.entries:
+        return messages
+    last = messages[-1]
+    content = str(last.get("content") or "")
+    if last.get("role") != "user" or _LEDGER_HEAD in content:
+        return messages
+    return [*messages[:-1], {**last, "content": f"{content}\n\n{_ledger_block(ledger)}"}]
 
 
 def _messages_for_planner(messages: list[dict[str, Any]], *, keep_reasoning: int = 2,
@@ -760,8 +813,12 @@ def _answer_so_far(state: AgentTaskState, ctx: ToolContext, plan_fn: PlannerFn) 
             e.status == "ok" and e.tool in _FOUND_BY for e in state.ledger.entries):
         return ""
     try:
-        out, _ = plan_fn(_messages_for_planner([*state.messages, {"role": "user", "content": (
-            f"{_STOP_NOW}\nThe owner's message to answer: {state.owner_request[:600]}")}]), state.steps_taken + 1)
+        ledger_part = f"\n\n{_ledger_block(state.ledger)}" if state.ledger.entries else ""
+        stop_msg = f"{_STOP_NOW}{ledger_part}\nThe owner's message to answer: {state.owner_request[:600]}"
+        out, _ = plan_fn(
+            _messages_for_planner([*state.messages, {"role": "user", "content": stop_msg}], keep_reasoning=99),
+            state.steps_taken + 1,
+        )
         tool, args = validate_planner_call(out if isinstance(out, PlannerCall) else parse_planner_output(str(out)))
         if tool != "finish" or not isinstance(args, FinishArgs):
             return _found_for(state.owner_request, state.ledger)
@@ -887,6 +944,52 @@ def _sync_ctx_session(state: AgentTaskState, ctx: ToolContext) -> None:
     ctx.computer_use = state.computer_use
 
 
+def _record_plan_stop(state: AgentTaskState, code: str) -> None:
+    """Clear any remaining queued fast_filter steps and record a fixed stop reason."""
+    state.planned.clear()
+    state.plan_stops[code] = state.plan_stops.get(code, 0) + 1
+
+
+def _next_planned_call(
+    state: AgentTaskState,
+    ctx: ToolContext,
+    *,
+    step_num: int,
+    has_custom_planner: bool,
+) -> PlannerCall | None:
+    """Pop the next queued fast_filter step or propose a batch on an unseen multi-filter page."""
+    obs = getattr(state.session, "last_browser_obs", None)
+    if state.planned:
+        nxt = state.planned.pop(0)
+        call, code, _ = fast_filter.bind_step(nxt, obs, state.plan_seen_url)
+        if call is None:
+            _record_plan_stop(state, code or "no_match")
+            return None
+        return call
+    if has_custom_planner:
+        return None
+    if not fast_filter.eligible(ctx, obs, state.plan_attempted_hashes):
+        return None
+    assert obs is not None
+    state.plan_attempted_hashes.add(fast_filter.page_key(obs))
+    model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
+    base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
+    steps = fast_filter.propose(
+        ctx.llm, ctx, obs, step=f"agent_filter_{step_num}",
+        model_override=model_override, base_url_override=base_url_override,
+    )
+    if len(steps) < 2:
+        return None
+    call, code, _ = fast_filter.bind_step(steps[0], obs, obs.url)
+    if call is None:
+        _record_plan_stop(state, code or "no_match")
+        return None
+    state.plans_written += 1
+    state.plan_seen_url = obs.url
+    state.planned = steps[1:]
+    return call
+
+
 def _run_loop(
     state: AgentTaskState,
     ctx: ToolContext,
@@ -988,18 +1091,24 @@ def _run_loop(
                 return _make_result(state, "paused_user_input", msg)
 
         if cancel_token is not None and cancel_token.is_cancelled():
+            if state.planned:
+                _record_plan_stop(state, "stop_requested")
             state.status = "cancelled"
             msg = _partial_summary(state.ledger, "Stopped as requested.")
             _emit(on_event, {"type": "stopped", "status": "cancelled", "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "cancelled", msg)
 
         if pause_controller is not None and pause_controller.is_paused():
+            if state.planned:
+                _record_plan_stop(state, "paused")
             state.status = "paused_user_input"
             msg = _partial_summary(state.ledger, f"Paused ({pause_controller.reason or 'owner_paused'}).")
             _emit(on_event, {"type": "paused", "status": "paused_user_input", "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "paused_user_input", msg)
 
         if state.steps_taken >= max_steps or (clock() - state.started_mono) >= max_seconds:
+            if state.planned:
+                _record_plan_stop(state, "step_limit" if state.steps_taken >= max_steps else "time_limit")
             state.status = "stopped_limit"
             limit_why = _limit_message(state, max_steps, max_seconds)
             msg = _with_findings(_findings(), limit_why)
@@ -1019,6 +1128,12 @@ def _run_loop(
         )
 
         forced_look, state.next_look = state.next_look, None
+        planned_call = (
+            _next_planned_call(state, ctx, step_num=step_num, has_custom_planner=(planner is not None))
+            if (simple_call is None and forced_look is None)
+            else None
+        )
+        is_planned_step = planned_call is not None
 
         # Planner call with at most MAX_REPAIR_TRIES repairs of a malformed reply, unknown tool or bad arguments
         raw_call: PlannerCall | None = None
@@ -1039,19 +1154,23 @@ def _run_loop(
             )})
             return True
 
-        if simple_call is not None or forced_look is not None:
-            raw_call = simple_call or PlannerCall(tool="look", args=forced_look or {})
+        if simple_call is not None or forced_look is not None or planned_call is not None:
+            raw_call = simple_call or planned_call or PlannerCall(tool="look", args=forced_look or {})
             timing_ms["plan_ms"] = 0.0
             state.step_times_s.append(0.0)
             try:
                 tool_name, valid_args = validate_planner_call(raw_call)
             except UnknownToolError:
+                if is_planned_step:
+                    _record_plan_stop(state, "error")
                 state.invalid_calls += 1
                 state.status = "stopped_unknown_tool"
                 msg = _partial_summary(state.ledger, f"Stopped because the planner asked for unknown tool '{raw_call.tool}'.")
                 _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
                 return _make_result(state, "stopped_unknown_tool", msg)
             except ValidationError:
+                if is_planned_step:
+                    _record_plan_stop(state, "error")
                 state.invalid_calls += 1
                 state.status = "stopped_invalid_output"
                 msg = _partial_summary(state.ledger, f"Stopped because arguments for '{raw_call.tool}' failed validation.")
@@ -1062,7 +1181,10 @@ def _run_loop(
             while True:
                 t0 = clock()
                 try:
-                    out, assistant_msg = plan_fn(_messages_for_planner(state.messages), step_num)
+                    out, assistant_msg = plan_fn(
+                        _messages_for_planner(_with_live_ledger(state.messages, state.ledger), keep_reasoning=99),
+                        step_num,
+                    )
                     state.step_times_s.append(round(clock() - t0, 3))
                     if isinstance(out, PlannerCall):
                         raw_call = out
@@ -1353,7 +1475,7 @@ def _run_loop(
             state.messages.append({
                 "role": "user",
                 "content": f"Step {step_num} stale ({tool_name}): {verdict.reason}\n"
-                           f"{_ledger_block(state.ledger)}\n\n" + _stale_words(state, getattr(valid_args, "target", "browser")),
+                           + _stale_words(state, getattr(valid_args, "target", "browser")),
             })
             continue
 
@@ -1372,6 +1494,8 @@ def _run_loop(
             continue
 
         if verdict.decision == "block":
+            if is_planned_step or state.planned:
+                _record_plan_stop(state, "blocked")
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             # Off-host link encountered while browsing: keep host block, record skip, and continue with allowed pages.
@@ -1428,6 +1552,8 @@ def _run_loop(
             continue
 
         if verdict.decision == "needs_approval" and state.mode == "live":
+            if is_planned_step or state.planned:
+                _record_plan_stop(state, "needs_approval")
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             return _pause_for_approval(
@@ -1589,6 +1715,8 @@ def _run_loop(
         state.step_timings.append(dict(timing_ms))
 
         if cleaned.injection_detected:
+            if is_planned_step or state.planned:
+                _record_plan_stop(state, "injection")
             entry = LedgerEntry(
                 step=step_num, tool=tool_name, args_summary=sanitize_args_for_ledger(valid_args.model_dump()),
                 tier=verdict.tier, status="blocked",
@@ -1611,6 +1739,10 @@ def _run_loop(
             sources=sources, undo_id=undo_id, timing_ms=timing_ms,
         )
         state.ledger.append(entry)
+        if is_planned_step:
+            state.planned_steps_run += 1
+            if status_lbl == "error" and state.planned:
+                _record_plan_stop(state, "error")
         if tool_name == "search" and status_lbl == "ok":
             state.seen_search_sigs[sig] = step_num
         elif tool_name not in READING_TOOLS and status_lbl == "ok":
@@ -1679,8 +1811,7 @@ def _run_loop(
                      "show — do not run more searches or open more pages.")
         state.messages.append({
             "role": "user",
-            "content": f"Step {step_num} result ({tool_name}, {status_lbl}):\n{cleaned.wrapped}\n\n"
-                       f"{_ledger_block(state.ledger)}{hint}\n\nChoose the next tool call.",
+            "content": f"Step {step_num} result ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{hint}\n\nChoose the next tool call.",
         })
 
 
@@ -1880,8 +2011,7 @@ def resume_agent_loop(
         extra_hint = " Call look first to check what happened; do NOT repeat it." if status_lbl == "uncertain" else ""
         state.messages.append({
             "role": "user",
-            "content": f"Owner approved step {pending['step']} ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{extra_hint}\n\n"
-                       f"{_ledger_block(state.ledger)}\n\nChoose the next tool call.",
+            "content": f"Owner approved step {pending['step']} ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{extra_hint}\n\nChoose the next tool call.",
         })
         state.status = "running"
 

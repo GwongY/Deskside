@@ -193,6 +193,8 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
                 out.append(_mk(ts, "agent", ev, "Agent noted something to be careful about in an email: {x}", x=what))
         elif ev == "mail_warning_dismissed":
             out.append(_mk(ts, "you", ev, "You said a warned email is fine: {x}", x=items.mail_title(d.get("raw_item_id"))))
+        elif ev == "mail_warning_kept":
+            out.append(_mk(ts, "you", ev, "You kept a held message hidden: {x}", x=items.mail_title(d.get("raw_item_id"))))
         elif ev == "submitted_closed":
             out.append(_mk(ts, "agent", ev, "Agent closed {x} you already submitted",
                            x=_plural(int(d.get("items") or 0), "deadline")))

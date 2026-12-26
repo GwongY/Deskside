@@ -158,6 +158,30 @@ function sourceBlock(rec) {
   tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
   return [line, panel];
 }
+/* A held message that asks to "send an email": the owner says yes or no. Message text goes through textContent only. */
+function drawHeldQuestions(list) {
+  var host = $('h-questions'), key = JSON.stringify(list);
+  if (host.dataset.key === key) return; /* keep the buttons (and focus) while nothing changed */
+  host.dataset.key = key; clear(host); host.hidden = !list.length;
+  list.forEach(function (q) {
+    var card = el('div', 'mw-card'), row = el('div', 'pd-btns'), msg = el('div', 'muted small'); msg.setAttribute('role', 'status');
+    card.appendChild(el('h3', null, 'Is this message fine?'));
+    card.appendChild(el('div', null, (q.title || '(no subject)') + ' \u00b7 ' + (q.source || 'unknown sender')));
+    if (q.quote) card.appendChild(el('div', 'muted small mw-evidence', 'It says: \u201c' + q.quote + '\u201d'));
+    card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. Teachers often write this for enquiries, but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
+    var yes = btn('It is fine, show it', 'primary'), no = btn('Keep it hidden');
+    function answer(path) {
+      yes.disabled = no.disabled = true; msg.textContent = '';
+      sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(q.raw_item_id) + '/' + path, {confirm: true}).then(function (r) {
+        if (r.httpOk === false) { msg.textContent = r.message || 'Not done.'; yes.disabled = no.disabled = false; return; }
+        loadHome();
+      }).catch(function (e) { msg.textContent = 'Could not do that: ' + e.message; yes.disabled = no.disabled = false; });
+    }
+    yes.onclick = function () { answer('dismiss'); }; no.onclick = function () { answer('keep'); };
+    row.appendChild(yes); row.appendChild(no); card.appendChild(row); card.appendChild(msg); host.appendChild(card);
+  });
+}
+
 function renderHome(h) {
   var off = $('offline-tag'); if (off) off.hidden = !(h && h.offline_mode);
   var cw = h && h.cleaned_week, cl = $('h-cleaned');
@@ -175,6 +199,7 @@ function renderHome(h) {
   $('h-date').textContent = new Date(nowMs).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'long', day: 'numeric', month: 'long'});
   var brief = $('h-brief');
   if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
+  drawHeldQuestions((h && h.questions) || []);
   var pro = $('h-proactive');
   if (pro) {
     clear(pro);

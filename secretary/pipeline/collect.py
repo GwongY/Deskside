@@ -38,6 +38,7 @@ from secretary.safety.allowlist import normalize_host
 from secretary.config import Settings
 from secretary.domain import ItemRow
 from secretary.llm.client import JsonLLM
+from secretary.pipeline import date_followup
 from secretary.pipeline.deadlines import record_move_if_any
 from secretary import lessons as lessons_mod
 from secretary.pipeline import mail_warn
@@ -295,6 +296,10 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 if quarantine_failed_attack(conn, row, final_state, now=now):
                     stats["quarantined"] = stats.get("quarantined", 0) + 1
 
+    mail_warn.ask_about_held(conn, now=now)  # held only for asking to "send an email": the owner decides
+    dates = date_followup.follow_up(conn, now=now)  # tasks announced without a date, checked on every run
+    if any(dates.values()):
+        stats["dates"] = dates
     stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
     if settings.account_vaults:  # processed bodies go into their account vaults (docs/LOYAL_UPGRADES_SPEC.md B4)
         from secretary.store import account_vault

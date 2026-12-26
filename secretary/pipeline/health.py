@@ -54,8 +54,7 @@ SYMPTOM_REPLY_ZH = (
 )
 DISCORD_HEALTH_REPLY = "Open the desktop app to see this."
 
-# Deterministic illness / symptom detector (EN + Traditional Chinese / Cantonese).
-# Never diagnoses — matches questions asking about feeling unwell, symptoms, pain, or medication.
+# Safety fallback for symptom/illness phrasing (LLM handles general phrasing when online).
 _SYMPTOM_RE = re.compile(
     r"(?:"
     r"\b(?:fever|headache|migraine|cough|coughing|cold(?!\s+(?:e-?mail|call|outreach|start|storage|boot|wallet|message|brew|coffee|tea|drink|weather|water)\b)|flu|sore\s+throat|chest\s+pain|shortness\s+of\s+breath"
@@ -74,14 +73,14 @@ _SYMPTOM_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Deterministic health-data question detector (EN + Traditional Chinese / Cantonese).
+# Minimal offline fallback for health-data questions (LLM router handles general phrasing when online).
 _HEALTH_RE = re.compile(
     r"(?:"
     r"\b(?:my\s+)?(?:sleep|slept|sleeping|resting\s+heart\s+rate|resting\s+hr|heart\s+rate|pulse|bpm"
     r"|(?<!next[\s-])steps|step\s+count|walk(?:ing|ed)?(?!\s+(?:(?:me\s+through|us\s+through|through|the\s+dog|away|back|out|in|route|directions?)\b|to\s+(?:campus|school|class|the\s+)))"
-    r"|workout(?:s)?|(?<!homework\s)(?<!chapter\s)(?<!lab\s)(?<!math\s)exercise(?:d|s)?(?!\s*\d)"
+    r"|workouts?|(?<!homework\s)(?<!chapter\s)(?<!lab\s)(?<!math\s)exercise(?:d|s)?(?!\s*\d)"
     r"|health(?:\s+data|\s+summary|\s+export)?|apple\s+watch|apple\s+health)\b"
-    r"|瞓覺|瞓得|睡眠|瞓咗|訓覺|訓得|訓咗|幾點瞓|幾點訓|瞓咗幾耐|訓咗幾耐|靜止心率|心率|心跳|步數|行路|行咗|運動|做運動|健康數據|健康摘要"
+    r"|瞓得|睡眠|瞓咗|訓得|訓咗|幾點瞓|幾點訓|心率|心跳|步數|行路|運動|健康數據|健康摘要"
     r")",
     re.IGNORECASE,
 )
@@ -513,21 +512,24 @@ def answer_health_question(
     if ask_sleep or ask_all:
         srows = _recent_rows(vault, "sleep_min", end_day, 7)
         if srows:
+            last_day, last_val = srows[-1]
             avg = sum(v for _, v in srows) / len(srows)
             usual, n = compute_usual(vault, "sleep_min", end_day)
             if use_zh:
-                line = f"最近 7 日有 {len(srows)} 晚睡眠記錄，平均 {_fmt_hours_mins(avg, zh=True)}"
+                line = f"最新一晚（{last_day}）瞓咗 {_fmt_hours_mins(last_val, zh=True)}"
                 if usual is not None:
-                    line += f"（你平時約 {_fmt_hours_mins(usual, zh=True)}，{_cmp_phrase(avg, usual, unit='min', zh=True)}）"
-                else:
+                    line += f"（你平時約 {_fmt_hours_mins(usual, zh=True)}，{_cmp_phrase(last_val, usual, unit='min', zh=True)}）"
+                line += f"；最近 {len(srows)} 晚平均 {_fmt_hours_mins(avg, zh=True)}"
+                if usual is None:
                     line += f"（暫時未夠數據計平時中位數，需要之前 28 日入面至少 {USUAL_MIN_DAYS} 日，現有 {n} 日）"
                 parts.append(line + "。")
             else:
-                line = f"Sleep ({len(srows)} night(s) in the last 7 days): average {_fmt_hours_mins(avg)}"
+                line = f"Latest night ({last_day}): {_fmt_hours_mins(last_val)}"
                 if usual is not None:
-                    line += f", {_cmp_phrase(avg, usual, unit='min', zh=False)} ({_fmt_hours_mins(usual)})"
-                else:
-                    line += f"; not enough data yet for your usual (need at least {USUAL_MIN_DAYS} of the 28 days before, have {n})"
+                    line += f", {_cmp_phrase(last_val, usual, unit='min', zh=False)} ({_fmt_hours_mins(usual)})"
+                line += f"; {len(srows)}-night average {_fmt_hours_mins(avg)}"
+                if usual is None:
+                    line += f" (not enough data yet for your usual: need at least {USUAL_MIN_DAYS} of the 28 days before, have {n})"
                 parts.append(line + ".")
         else:
             ibrows = _recent_rows(vault, "sleep_in_bed_min", end_day, 7)

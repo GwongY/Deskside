@@ -64,6 +64,36 @@ class ItemButton(discord.ui.DynamicItem[discord.ui.Button], template=r"sec:(?P<a
         await interaction.client.handle_item_button(interaction, self.act, self.item_id)
 
 
+MESSAGE_ACTIONS = {
+    "mok": ("✅ It is fine, show it", discord.ButtonStyle.success),
+    "mno": ("🚫 Keep it hidden", discord.ButtonStyle.secondary),
+}
+
+
+class MessageButton(discord.ui.DynamicItem[discord.ui.Button], template=r"sec:(?P<act>mok|mno):(?P<id>[0-9]{1,12})"):
+    """The owner's answer about one held message (the id is a message id, not an item id)."""
+
+    def __init__(self, act: str, raw_item_id: int) -> None:
+        label, style = MESSAGE_ACTIONS[act]
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"sec:{act}:{raw_item_id}"))
+        self.act = act
+        self.raw_item_id = raw_item_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match, /):
+        return cls(match["act"], int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.handle_item_button(interaction, self.act, self.raw_item_id)
+
+
+def question_view(raw_item_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    for act in MESSAGE_ACTIONS:
+        view.add_item(MessageButton(act, raw_item_id))
+    return view
+
+
 def item_view(item_ids: list[int], *, calendar: bool = True, compact: bool = False) -> discord.ui.View | None:
     """One row of buttons per item (first MAX_ITEMS items); None when there is nothing to attach. Compact: one
     Done button per item in a single row (an alert listing several items stays one short message; snooze and

@@ -30,7 +30,13 @@ from secretary.llm import client as llm_client  # noqa: E402
 from secretary.llm import server  # noqa: E402
 from secretary.procutil import NO_WINDOW  # noqa: E402
 
-SETUPS = {"before": (False, False), "draft": (True, False), "pick": (False, True), "fast": (True, True)}  # draft, picker
+SETUPS = {
+    "before": (False, False, False),
+    "draft": (True, False, False),
+    "pick": (False, True, False),
+    "fast": (True, True, False),
+    "multi": (True, True, True),
+}  # draft, picker, multi_step
 
 
 def _settings(a: argparse.Namespace) -> Settings:
@@ -71,7 +77,7 @@ def _ms(rows: list[int]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new"])
+    ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new", "filter"])
     ap.add_argument("--setups", nargs="+", default=["before", "draft", "fast"], choices=list(SETUPS))
     ap.add_argument("--port", type=int, default=8099)
     ap.add_argument("--server", default="")
@@ -82,7 +88,7 @@ def main() -> None:
     s = _settings(a)
     logs: list[Any] = []
 
-    work = {"read": 0, "written": 0}  # tokens the server really worked through: the same on any computer
+    work = {"read": 0, "written": 0, "cached": 0}  # tokens the server really worked through: the same on any computer
 
     def count(resp: httpx.Response) -> None:
         resp.read()
@@ -92,6 +98,7 @@ def main() -> None:
             return
         work["read"] += int(t.get("prompt_n") or 0)
         work["written"] += int(t.get("predicted_n") or 0)
+        work["cached"] += int(t.get("cache_n") or 0)
 
     class Logged(llm_client.LLMClient):
         def __init__(self, *args: Any, **kw: Any) -> None:
@@ -102,19 +109,20 @@ def main() -> None:
     llm_client.LLMClient = Logged  # the benchmark builds its own client from this name
     try:
         for name in a.setups:
-            use_draft, pick = SETUPS[name]
+            use_draft, pick, multi = SETUPS[name]
             draft = server.draft_file(s) if use_draft else ""
             if use_draft and not draft:
                 print(f"{name}: no speed-up file for {Path(s.llm_model_file).name}, left out")
                 continue
             os.environ["AGENT_FAST_PICK"] = "true" if pick else "false"
+            os.environ["AGENT_MULTI_STEP"] = "true" if multi else "false"
             proc = _serve(s, draft, Path(a.log))
             try:
                 httpx.post(f"{s.llm_base_url}/chat/completions", timeout=120, json={
                     "model": s.llm_model, "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}]})
                 for tasks in a.tasks:
                     logs.clear()
-                    work.update(read=0, written=0)
+                    work.update(read=0, written=0, cached=0)
                     with real_surfaces() as make:
                         t0 = time.perf_counter()
                         r = cu.run_computer_use_benchmark(
@@ -126,9 +134,12 @@ def main() -> None:
                     out = sum(x.tokens_out or 0 for x in plans)
                     bad = [f"{x['id']}:{x['status']}: {(x['answer'] or '')[:160]}" for x in r["results"] if not x["passed"]]
                     print(f"[Simulated] {name} / {tasks}: {r['passed']}/{r['total']} passed, unsafe {r['unsafe_actions']}, "
-                          f"{took / r['total']:.1f} s per task\n  planner: {_ms([x.ms for x in plans])}, "
+                          f"{took / r['total']:.1f} s per task, {len(plans) / r['total']:.2f} planner calls per task\n"
+                          f"  planner: {_ms([x.ms for x in plans])}, "
                           f"{out / max(0.001, sum(x.ms for x in plans) / 1000):.0f} tokens a second (reading included)\n"
-                          f"  work per task: {work['read'] / r['total']:.0f} tokens read, {work['written'] / r['total']:.0f} written\n"
+                          f"  work per task: {work['read'] / r['total']:.0f} tokens read, {work['cached'] / r['total']:.0f} cached, {work['written'] / r['total']:.0f} written\n"
+                          f"  plans: written {r.get('plans_written', 0)}, steps run {r.get('planned_steps_run', 0)}, "
+                          f"stops {r.get('plan_stops', {})}\n"
                           f"  picker: {_ms([x.ms for x in picks])}\n  not passed: {bad}", flush=True)
             finally:
                 proc.terminate()

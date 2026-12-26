@@ -99,6 +99,11 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - Tests must run completely offline without relying on the model or Discord connectivity unless explicitly marked `@pytest.mark.live`.
    - Never commit files in `recon/`, `.env`, or real student email logs.
 
+5. **NLU vs. Safety Boundary (No Keyword-Regex Bloat):**
+   - Never fix natural-language misses (English or Cantonese phrasing such as health questions or friend preview cues) by piling more phrases onto regexes.
+   - When the local model is online, let the local LLM handle natural-language understanding (intent, topic, message body, `preview_first` flag); keep keyword regexes strictly as a minimal model-off fallback.
+   - Deterministic code enforces **safety boundaries** (T0–T3 gates, signed T2 cards, outbound guard, sign-in page checks, no diagnosis/no Discord health, no verification-code access), never whack-a-mole phrasing lists.
+
 ---
 
 ## 4. Key Directory Structure

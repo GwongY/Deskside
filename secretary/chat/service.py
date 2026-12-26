@@ -926,13 +926,14 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 return self._run_unsubscribe_intent(conn, intent_obj, now)
 
             if isinstance(intent_obj, FriendMessageIntent):
-                from secretary.friends.phrases import FriendPhrase
+                from secretary.friends.phrases import FriendPhrase, _strip_preview_cue
 
+                body, _ = _strip_preview_cue(intent_obj.message_body)
                 return self._handle_friend_phrase(
                     FriendPhrase(
                         kind="ask_ai" if intent_obj.target == "ai" else "relay",
                         friend_name=intent_obj.friend_name,
-                        text=intent_obj.message_body,
+                        text=body,
                         preview=True,
                     ),
                     self._last_user_text,
@@ -1061,15 +1062,24 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     card_payload={"action": "course_file", "message": msg, "discord_message": msg, "status": "error"},
                 )
 
-        if other_sites:
-            goal = intent_obj.raw_query or f"Find the {intent_obj.kind or 'file'} for {intent_obj.course}"
-            site = other_sites[0]
+        fallback_site = (
+            other_sites[0]
+            if other_sites
+            else (
+                canvas_sites[0]
+                if last_outcome is not None and last_outcome.fallback_to_agent_loop and canvas_sites
+                else None
+            )
+        )
+        if fallback_site is not None:
+            base_goal = intent_obj.raw_query or f"Find the {intent_obj.kind or 'file'} for {intent_obj.course}"
+            goal = f"{base_goal} Use the download tool to save the matching file into my notes folder (do not just click the file link)."
             portal_intent = RunPortalGoalIntent(
-                url=site.start_url,
+                url=fallback_site.start_url,
                 goal=goal,
                 reply_language="en",
             )
-            text, offer, _signin = self._run_portal_goal_full(conn, portal_intent, now)
+            text, offer, _signin = self._run_portal_goal_full(conn, portal_intent, now, allow_download=True)
             if not text.strip():
                 text = course_files.format_not_found_other_site(intent_obj.course).message
             return IntentExecutionResult(

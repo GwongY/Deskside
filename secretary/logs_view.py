@@ -109,7 +109,8 @@ def _site_filter(conn: sqlite3.Connection, site_hint: str | None) -> tuple[int |
 
 # lines that would quote a held (possible phishing) email's subject: fixed words instead
 _HELD_TEXT = {"mail_warning": "Agent noted a warning on an email (open What I did in the dashboard to see which)",
-              "mail_warning_dismissed": "You said a warned email is fine"}
+              "mail_warning_dismissed": "You said a warned email is fine",
+              "mail_warning_kept": "You kept a held message hidden"}
 _SITE_EVENTS = ("site_add", "site_enabled", "site_edit", "site_remove", "site_run", "site_skipped",
                 "session_expired", "submitted_closed")
 

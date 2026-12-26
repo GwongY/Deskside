@@ -21,7 +21,7 @@ from secretary import promo_cleanup
 from secretary.bot import commands, messages, pairing
 from secretary.bot import send as out
 from secretary.bot.action_buttons import ActionButton, action_view
-from secretary.bot.buttons import FixDateModal, ItemButton, item_view
+from secretary.bot.buttons import FixDateModal, ItemButton, MessageButton, item_view, question_view
 from secretary.bot.messages import detail_level, fit_message
 from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, is_stop_word, say
 from secretary.chat.service import UnifiedChatService
@@ -658,6 +658,8 @@ class SecretaryBot(discord.Client):
                     return commands.cmd_add_to_calendar(conn, item_id, now=now)
                 if act == "zz":
                     return commands.cmd_snooze(conn, item_id, now=now, tz=self.settings.tz), None, None
+                if act in ("mok", "mno"):
+                    return commands.cmd_answer_held(conn, item_id, fine=act == "mok", now=now), None, None
                 if act == "opt":
                     return commands.cmd_mark_optional(conn, item_id, now=now), None, None
                 fn = commands.cmd_done if act == "done" else commands.cmd_not_relevant
@@ -821,6 +823,7 @@ class SecretaryBot(discord.Client):
                 tz = self.settings.tz
                 return ([("login", t, []) for t in commands.login_alert_texts(conn, stats, now=now)]
                         + [("phish", t, ids) for t, ids in commands.mail_warning_alert_texts(conn, now=now, tz=tz)]
+                        + [("ask", t, ids) for t, ids in commands.held_question_texts(conn)]
                         + [("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)]
                         + [("urgent", t, ids) for t, ids in commands.urgent_alert_text(conn, now=now, tz=tz)])
             finally:
@@ -835,6 +838,9 @@ class SecretaryBot(discord.Client):
                     for rid in ids:
                         repo.mark_mail_warnings_alerted(conn, rid, now=now)
                         repo.audit(conn, "bot", "mail_warning_dm", {"raw_item_id": rid}, now=now)
+                elif kind == "ask":
+                    for rid in ids:
+                        repo.mark_mail_warnings_alerted(conn, rid, now=now)
                 else:
                     repo.mark_alerted(conn, ids, now=now)
             finally:
@@ -851,7 +857,8 @@ class SecretaryBot(discord.Client):
                 text = messages.build_minimal_alert(kind, len(ids))
             # mark alerted only after this message was sent; a phishing DM has no item buttons
             no_buttons = kind == "phish" or (minimal and kind != "login")
-            await self._dm_owner(text, None if no_buttons else item_view(ids, compact=True))
+            view = None if no_buttons else question_view(ids[0]) if kind == "ask" else item_view(ids, compact=True)
+            await self._dm_owner(text, view)
             await asyncio.to_thread(mark, kind, ids)
         await self._guarded("proactive", lambda: self._send_proactive(now))
 
@@ -961,7 +968,7 @@ class SecretaryBot(discord.Client):
             log.error("%s failed: %s", name, type(e).__name__)
 
     async def setup_hook(self) -> None:
-        self.add_dynamic_items(ItemButton, ActionButton)  # buttons on old messages keep working after a restart
+        self.add_dynamic_items(ItemButton, MessageButton, ActionButton)  # buttons on old messages keep working after a restart
         await self.tree.sync()
         if self.settings.notes_dir is not None:  # index the notes folder at start without blocking the loop
             self._notes_task = asyncio.create_task(self._guarded("notes", self._index_notes))

@@ -99,6 +99,11 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - Tests must run completely offline without relying on the model or Discord connectivity unless explicitly marked `@pytest.mark.live`.
    - Never commit files in `recon/`, `.env`, or real student email logs.
 
+5. **NLU vs. Safety Boundary (No Keyword-Regex Bloat):**
+   - Never fix natural-language misses (English or Cantonese phrasing such as health questions or friend preview cues) by piling more phrases onto regexes.
+   - When the local model is online, let the local LLM handle natural-language understanding (intent, topic, message body, `preview_first` flag); keep keyword regexes strictly as a minimal model-off fallback.
+   - Deterministic code enforces **safety boundaries** (T0–T3 gates, signed T2 cards, outbound guard, sign-in page checks, no diagnosis/no Discord health, no verification-code access), never whack-a-mole phrasing lists.
+
 ---
 
 ## 4. Key Directory Structure
@@ -190,6 +195,8 @@ masked accounts, T3 schema-impossible, poisoned statements quarantined, aggregat
 Private Cortex (`dev_cortex.py`, `notes_cortex.py`; set by `DEV_REPO_PATH` / `NOTES_DIR`, status in `secretary doctor`); AXON dashboard
 (`/ws/telemetry`, `/ws/graph`, polling fallback, `scripts/seed_sim_workstation.py`). Open work: `docs/HANDOFF.md`.
 **Item rules:** `pipeline/item_rules.py` (code only, run in `extract_from_text`) corrects the small model: a registration or application period is due on its last day, a class/talk/trip with no "by then" wording is an event, and an event from an invitation is titled `Invitation: ...`. Unclear wording stays a deadline.
+**Tasks with no date (`pipeline/date_followup.py`):** the day a message was posted or read is never its deadline (`extract.is_not_a_due_date`). A task with no date that comes from a course site or names one waits: every `ingest` compares it, code only, with the dated tasks of the same course from the course sites, for 120 days. Exactly one fitting date: the dated task replaces it (`missing_date_found` in the audit). None or several: it stays, and the digest lists it under "No date yet" for 30 days. Suspicious items are never followed.
+**Held for "send an email" (`mail_warn.ask_about_held`):** a message held only because it says "send an email" (`phishing.asks_to_email_line`: visible text, no other attack sign, no word to an AI) is never released or dropped in silence. It becomes a question (`asks_to_email` in `mail_warning`) on Home and in one Discord DM with **It is fine, show it** / **Keep it hidden**; its items stay `suspicious` until the owner answers. `detect_injection` is unchanged.
 **Agent Chrome:** `secretary chrome [--autostart|--remove-autostart]` (`secretary/chrome_launcher.py`) starts Chrome with a fixed `CHROME_PROFILE_DIR` and `--restore-last-session`, so session cookies survive a restart; the owner signs in by hand the first time; later the agent may press Sign in on a page Chrome has filled in (see T3, the one exception). The app stores no password.
 **Outlook on the web + general sites:** site kind `outlook` (`collectors/portal/outlook_web.py`) reads the student's Outlook in Agent Chrome; `ReadOnlyPage(read_post=owa_read_post, open_rows=True)` lets through only Outlook read actions (`READ_ACTIONS`), everything else (send, delete, move, mark read, unknown) is aborted. Site shortcuts cover every school (`sites.find_portal`, never assumes a school); no sites are seeded for a new student (tests seed PolyU Canvas + Blackboard via `tests/conftest.py`).
 **Plan card:** class labels in the day columns wrap to two lines then an ellipsis (full text in `title` / `aria-label`); the card's **Settings** button opens the Schedule view and focuses Study settings. Skipping a block flags the item for re-plan even when it was the item's last planned block (`repo.set_study_block_status`).

@@ -37,24 +37,16 @@ _ALLOW_COMP_RE = re.compile(
     re.I,
 )
 
-# Preview / hold-before-send cues (EN + Cantonese/Traditional Chinese)
+# Minimal offline fallback for preview/hold cues (LLM routing handles general phrasing).
 _PREVIEW_CLAUSE_RE = re.compile(
-    r"(?:[\(\[\uFF08]\s*)?"
-    r"(?:(?:,\s*|\s*[\-\u2013\u2014;:]\s*|\s+)(?:(?:and|but)\s+)?(?:please\s+)?)?"
+    r"(?:[\s,\-\u2013\u2014;:\uFF0C\(\[\uFF08]*(?:(?:and|but)\s+)?(?:please\s+)?)?"
     r"(?:"
     r"show\s+me\s+(?:it\s+)?first"
-    r"|let\s+me\s+(?:see|look(?:\s+at)?|review|check)(?:\s+it)?\s+first"
-    r"|preview(?:\s+it)?(?:\s+first)?"
-    r"|(?:just\s+|only\s+)?(?:make|write|prepare|save|as)\s+(?:a\s+)?draft(?:\s+first)?"
-    r"|draft(?:\s+it)?(?:\s+first|\s+only)?"
-    r"|\u4ffe\u6211\u7747\u5497\u5148"
-    r"|\u7b49\u6211\u7747\u4e0b\u5148"
-    r"|\u5514\u597d\s*send\s*\u4f4f"
-    r"|\u5148\u4ffe\u6211\u7747"
+    r"|(?:let\s+me|lemme)\s+(?:see|look(?:\s+at)?|review|check)(?:\s+it)?\s+first"
+    r"|preview(?:\s+first)?|draft(?:\s+first|\s+only)?"
+    r"|\u5148?\u4ffe\u6211\u7747(?:\u5497\u5148)?|\u7b49\u6211\u7747\u4e0b\u5148|\u5514\u597d\s*send\s*\u4f4f"
     r")"
-    r"(?:\s*before\s+sending)?"
-    r"(?:\s*[\)\]\uFF09])?"
-    r"\s*[.!?,\u3002\uff0c\uff01\uff1f]*",
+    r"(?:\s*before\s+sending)?(?:\s*[\)\]\uFF09])?\s*[.!?,\u3002\uff0c\uff01\uff1f]*",
     re.I,
 )
 

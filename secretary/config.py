@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     agent_loop_enabled: bool = True
     llm_planner_thinking: bool = True
     agent_fast_pick: bool = True  # pick the next link with a few words when the model is sure (agent_loop/fast_pick.py)
+    agent_multi_step: bool = False  # code-triggered non-thinking batch fill on multi-filter pages (agent_loop/fast_filter.py)
     llm_planner_model: str = ""  # empty = use llm_model
     llm_planner_base_url: str = ""  # empty = use llm_base_url (must be loopback)
     llm_fast_model: str = ""  # optional small model for yes/no evidence checks (empty = llm_model)

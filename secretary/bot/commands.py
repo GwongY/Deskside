@@ -394,6 +394,23 @@ def mail_warning_alert_texts(conn: sqlite3.Connection, *, now: datetime, tz: Zon
     return out
 
 
+def held_question_texts(conn: sqlite3.Connection) -> list[tuple[str, list[int]]]:
+    """(DM text, [raw_item id]) for held messages the owner has not been asked about yet, at most 3 a run."""
+    return [(messages.build_held_question(q), [q["raw_item_id"]])
+            for q in mail_warn.open_questions(conn, limit=3, unasked_only=True)]
+
+
+def cmd_answer_held(conn: sqlite3.Connection, raw_item_id: int, *, fine: bool, now: datetime) -> str:
+    """The owner's answer about one held message."""
+    if not any(r["code"] == mail_warn.ASK_CODE for r in repo.mail_warning_rows(conn, raw_item_id)):
+        return "That message is not waiting for an answer any more."
+    if fine:
+        mail_warn.dismiss(conn, raw_item_id, now=now)
+        return "OK, I show it now. If it has no date yet, I look for one on your course sites."
+    mail_warn.keep_hidden(conn, raw_item_id, now=now)
+    return "OK, it stays hidden and I do nothing with it."
+
+
 LOGIN_ALERT_EVERY = timedelta(hours=12)
 _SITE_NAMES = {"canvas": "Canvas", "blackboard": "Blackboard"}
 
