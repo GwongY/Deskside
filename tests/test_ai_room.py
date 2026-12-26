@@ -780,7 +780,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
     llm_never = _TopicTestLLM(ask_response={"kind": "question", "topics": ["grades"]})
     mgr = air.AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=HK, llm=llm_never)
     mgr.mark_ai_seen(gid, int(duet["id"]))
-    assert mgr.owner_send(gid, "Go ahead Duet")["ok"]
+    assert mgr.owner_send(gid, "Go ahead Duet", run_local_async=False)["ok"]
     p_adv = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -801,7 +801,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
 
     # 2. Unclear topic (`other`) -> says "I'll check with the owner." and fetches NOTHING
     mgr.llm = _TopicTestLLM(ask_response={"kind": "question", "topics": ["other"]})
-    assert mgr.owner_send(gid, "Next")["ok"]
+    assert mgr.owner_send(gid, "Next", run_local_async=False)["ok"]
     p_unc = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -817,7 +817,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
 
     # 3. Model off (`llm=None`) -> says "I'll check with the owner." and fetches NOTHING
     mgr.llm = None
-    assert mgr.owner_send(gid, "Next")["ok"]
+    assert mgr.owner_send(gid, "Next", run_local_async=False)["ok"]
     p_off = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
@@ -836,7 +836,7 @@ def test_step2_never_topics_unclear_model_off_and_adversarial_ai(tmp_path: Path,
         ask_response={"kind": "question", "topics": ["free_times"]},
         draft_text="Free 2026-12-26 09:00-21:00",
     )
-    assert mgr.owner_send(gid, "Next")["ok"]
+    assert mgr.owner_send(gid, "Next", run_local_async=False)["ok"]
     p_ft = mgr.post_from_outside_ai(
         group_id=gid,
         ai_id=int(duet["id"]),
