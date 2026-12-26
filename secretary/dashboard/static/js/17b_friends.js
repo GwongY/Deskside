@@ -1647,6 +1647,7 @@ function loadFriends() {
       aiRuleSec.appendChild(aiRuleStatus);
 
       // Chat messages (author and time on each line, textContent only)
+      var chatSec = _fEl('div', null, 'friends-subsec');
       var claudeUsage = d.claude_usage || { used: 0, limit: 10, pending_override: false };
       var claudeRow = _fEl('div', null, 'muted small');
       claudeRow.style.display = 'flex';
