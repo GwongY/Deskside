@@ -162,18 +162,6 @@ function loadFriends() {
     return row;
   }
 
-  function _parseMentionTarget(text, ais, localEnabled) {
-    var m = /^\s*@([^\s,.:;!?]+(?:\s+AI)?)/i.exec(String(text || ''));
-    if (!m) return 'everyone';
-    var q = m[1].trim().toLowerCase();
-    if (localEnabled && (q === 'local' || q === 'local ai' || q === 'local_ai')) return 'local';
-    for (var i = 0; i < (ais || []).length; i++) {
-      var nm = String(ais[i].name || '').trim().toLowerCase();
-      if (nm && (nm === q || nm.indexOf(q) === 0)) return 'ai:' + ais[i].id;
-    }
-    return 'everyone';
-  }
-
   function _statusTagCls(status) {
     if (status === 'active') return 'tag ok';
     if (status === 'waiting' || status === 'paused') return 'tag notice';
@@ -210,7 +198,6 @@ function loadFriends() {
   var selectedGroupId = null;
   var groupDetailSeq = 0;
   var cachedFriends = [];
-  var cachedGroups = [];
 
   container.textContent = '';
   container.style.maxWidth = 'none';
@@ -223,33 +210,14 @@ function loadFriends() {
     window._aiGroupPollTimer = null;
   }
 
-  var topBar = _fEl('div', null, 'f-topbar');
-  var topBarLeft = _fEl('div', null, 'f-topbar-left');
-
-  var leftOpen = true;
-  var rightOpen = true;
   var leftWidth = 250;
   var rightWidth = 320;
   try {
-    var savedLo = localStorage.getItem('cs.fr.leftOpen');
-    var savedRo = localStorage.getItem('cs.fr.rightOpen');
     var savedLw = parseInt(localStorage.getItem('cs.fr.leftW') || '', 10);
     var savedRw = parseInt(localStorage.getItem('cs.fr.rightW') || '', 10);
-    if (savedLo === '0') leftOpen = false;
-    if (savedRo === '0') rightOpen = false;
     if (savedLw >= 180 && savedLw <= 460) leftWidth = savedLw;
     if (savedRw >= 220 && savedRw <= 540) rightWidth = savedRw;
   } catch (_e) {}
-
-  var toggleLeftBtn = _fEl('button', '◧', 'f-icon-btn');
-  toggleLeftBtn.type = 'button';
-  toggleLeftBtn.title = 'Hide / show left panel';
-  toggleLeftBtn.setAttribute('aria-label', 'Hide or show left panel');
-
-  var toggleRightBtn = _fEl('button', '◨', 'f-icon-btn');
-  toggleRightBtn.type = 'button';
-  toggleRightBtn.title = 'Hide / show right panel';
-  toggleRightBtn.setAttribute('aria-label', 'Hide or show right panel');
 
   var tabBar = _fEl('div', null, 'f-tabs-left');
   tabBar.setAttribute('role', 'tablist');
@@ -268,21 +236,8 @@ function loadFriends() {
   function _applyPaneState() {
     aiShell.style.setProperty('--f-left-w', leftWidth + 'px');
     aiShell.style.setProperty('--f-right-w', rightWidth + 'px');
-    aiPaneLeft.hidden = !leftOpen;
-    aiResizerL.hidden = !leftOpen;
-    aiPaneRight.hidden = !rightOpen;
-    aiResizerR.hidden = !rightOpen;
-    if (typeof friendsRail !== 'undefined') {
-      friendsRail.hidden = !leftOpen;
-      friendsGrid.style.gridTemplateColumns = leftOpen ? (leftWidth + 'px minmax(0, 1fr)') : 'minmax(0, 1fr)';
-    }
-    if (typeof groupsRail !== 'undefined') {
-      groupsRail.hidden = !leftOpen;
-      groupsGrid.style.gridTemplateColumns = leftOpen ? (leftWidth + 'px minmax(0, 1fr)') : 'minmax(0, 1fr)';
-    }
-    toggleLeftBtn.setAttribute('aria-pressed', String(leftOpen));
-    toggleRightBtn.setAttribute('aria-pressed', String(rightOpen));
-    toggleRightBtn.hidden = (activeTab !== 'ai');
+    if (typeof friendsRail !== 'undefined') friendsGrid.style.gridTemplateColumns = leftWidth + 'px minmax(0, 1fr)';
+    if (typeof groupsRail !== 'undefined') groupsGrid.style.gridTemplateColumns = leftWidth + 'px minmax(0, 1fr)';
   }
 
   function _wireResizer(handle, side) {
@@ -317,17 +272,6 @@ function loadFriends() {
   _wireResizer(aiResizerL, 'left');
   _wireResizer(aiResizerR, 'right');
 
-  toggleLeftBtn.addEventListener('click', function () {
-    leftOpen = !leftOpen;
-    try { localStorage.setItem('cs.fr.leftOpen', leftOpen ? '1' : '0'); } catch (_e) {}
-    _applyPaneState();
-  });
-  toggleRightBtn.addEventListener('click', function () {
-    rightOpen = !rightOpen;
-    try { localStorage.setItem('cs.fr.rightOpen', rightOpen ? '1' : '0'); } catch (_e) {}
-    _applyPaneState();
-  });
-
   function _switchFriendsTab(name) {
     activeTab = name;
     Object.keys(tabPanels).forEach(function (k) {
@@ -356,12 +300,7 @@ function loadFriends() {
     tabBtns[pair[0]] = tb;
     tabBar.appendChild(tb);
   });
-  // Remove hide/show buttons so chat runs all the way to the top; put 3 tabs inside the left panel
-  topBarLeft.appendChild(tabBar);
-  toggleLeftBtn.hidden = true;
-  toggleRightBtn.hidden = true;
-  leftOpen = true;
-  rightOpen = true;
+  // The 3 tabs sit inside the left panel so the chat runs all the way to the top.
   aiPaneLeft.insertBefore(tabBar, aiPaneLeft.firstChild);
 
   var panelFriends = _fEl('div', null);
@@ -777,7 +716,7 @@ function loadFriends() {
       }
       plans.forEach(function (p) {
         var pRow = _fEl('div', null, 'friend-plan-row');
-        pRow.appendChild(_fEl('span', p.title + ' \u2014 ' + (p.when_at || 'no time') + ' (' + p.status + ')'));
+        pRow.appendChild(_fEl('span', p.title + ' · ' + (p.when_at || 'no time') + ' (' + p.status + ')'));
         if (p.status === 'proposed' && !p.local_confirmed) {
           var cpBtn = _fEl('button', 'Confirm plan', 'btn primary sm');
           cpBtn.type = 'button';
@@ -1118,7 +1057,7 @@ function loadFriends() {
       }
       gPlans.forEach(function (p) {
         var pRow = _fEl('div', null, 'friend-plan-row');
-        pRow.appendChild(_fEl('span', p.title + ' \u2014 ' + (p.when_at || 'no time') + ' (' + p.status + ')'));
+        pRow.appendChild(_fEl('span', p.title + ' · ' + (p.when_at || 'no time') + ' (' + p.status + ')'));
         if (p.status === 'proposed' && !p.local_confirmed) {
           var cpBtn = _fEl('button', 'Confirm plan', 'btn primary sm');
           cpBtn.type = 'button';
@@ -1148,7 +1087,6 @@ function loadFriends() {
     }).then(function (d) {
       if (!d) return;
       var groups = d.groups || [];
-      cachedGroups = groups;
       groupListWrap.textContent = '';
       if (!groups.length) {
         selectedGroupId = null;
@@ -1242,7 +1180,7 @@ function loadFriends() {
   var aiHostInput = document.createElement('input');
   aiHostInput.type = 'text';
   aiHostInput.className = 'field';
-  aiHostInput.placeholder = 'Tailscale host (e.g. my-pc.tailnet.ts.net)';
+  aiHostInput.placeholder = 'Tailscale host (such as my-pc.tailnet.ts.net)';
   aiHostInput.setAttribute('aria-label', 'Tailscale host name');
   var aiHostSaveBtn = _fEl('button', 'Save host', 'btn sm');
   aiHostSaveBtn.type = 'button';
@@ -1286,13 +1224,13 @@ function loadFriends() {
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (body) {
         aiHostSaveBtn.disabled = false;
-        if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not save host.'; return; }
-        aiStatusLine.textContent = body.host ? ('Saved host: ' + body.host) : 'Cleared saved host.';
+        if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not save the address.'; return; }
+        aiStatusLine.textContent = body.host ? ('Address saved: ' + body.host) : 'Saved address removed.';
         loadAiGroups();
       });
     }).catch(function () {
       aiHostSaveBtn.disabled = false;
-      aiStatusLine.textContent = 'Could not save host.';
+      aiStatusLine.textContent = 'Could not save the address.';
     });
   });
 
@@ -1321,7 +1259,7 @@ function loadFriends() {
           useBtn.type = 'button';
           useBtn.addEventListener('click', function () {
             aiHostInput.value = d.dns_name;
-            aiStatusLine.textContent = 'Host filled — click Save host to store it.';
+            aiStatusLine.textContent = 'Filled in. Press Save host to keep it.';
           });
           hostUseRow.appendChild(useBtn);
           aiTsPanel.appendChild(hostUseRow);
@@ -1385,7 +1323,7 @@ function loadFriends() {
   aiConnWrap.appendChild(aiTsPanel);
   aiConnWrap.appendChild(aiSetupInfo);
   aiSection.appendChild(aiCreateRow);
-  aiSection.appendChild(_fDetails('Connection setup', aiConnWrap));
+  aiSection.appendChild(_fDetails('Advanced: let outside AIs connect', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
   aiPaneLeft.appendChild(aiGroupListWrap);
   aiPaneLeft.appendChild(aiSection);
@@ -1607,7 +1545,7 @@ function loadFriends() {
               if (r.ok && body.key) {
                 keyOut.textContent = body.key;
                 keyBox.hidden = false;
-                keyCopyMsg.textContent = 'New key generated for ' + a.name + '. Old key revoked.';
+                keyCopyMsg.textContent = 'New key made for ' + a.name + '. The old key no longer works.';
               }
             });
           });
@@ -1707,20 +1645,9 @@ function loadFriends() {
       });
       aiRuleSec.appendChild(aiRuleCard);
       aiRuleSec.appendChild(aiRuleStatus);
-      // aiRuleSec appended below chatSec so chat is immediately visible first
 
       // Chat messages (author and time on each line, textContent only)
-      var activeEl = document.activeElement;
-      if (aiGroupDetailWrap.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
-        // Keep input focus intact while polling; refresh only happens on manual action or next idle tick.
-      }
-      var chatSec = _fEl('div', null, 'friends-subsec');
-      var turnInfo = d.turn || {};
       var claudeUsage = d.claude_usage || { used: 0, limit: 10, pending_override: false };
-      var chatHead = _fEl('div', '', 'muted small');
-      chatHead.dataset.aiChatHead = '1';
-      chatHead.hidden = true;
-      leftMeta.appendChild(chatHead);
       var claudeRow = _fEl('div', null, 'muted small');
       claudeRow.style.display = 'flex';
       claudeRow.style.alignItems = 'center';
@@ -1741,7 +1668,7 @@ function loadFriends() {
             if (!res.ok) {
               alert((res.j && res.j.detail) || 'Could not call Claude.');
             }
-            openAiGroup(g.id);
+            loadAiGroupDetail(g.id);
           })
           .catch(function () { callAnywayBtn.disabled = false; });
       });
@@ -1757,7 +1684,7 @@ function loadFriends() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: '@Claude judge this' }),
         })
-          .then(function () { openAiGroup(g.id); })
+          .then(function () { loadAiGroupDetail(g.id); })
           .catch(function () { judgeBtn.disabled = false; });
       });
       claudeRow.appendChild(judgeBtn);
@@ -1768,7 +1695,6 @@ function loadFriends() {
       var sumDetails = document.createElement('details');
       sumDetails.style.marginTop = '6px';
       var sumSum = _fEl('summary', 'Summary so far', 'muted small');
-      sumSum.dataset.aiSummaryLabel = '1';
       sumSum.style.cursor = 'pointer';
       sumDetails.appendChild(sumSum);
       var sumTa = document.createElement('textarea');
@@ -1800,9 +1726,6 @@ function loadFriends() {
           .then(function (res) {
             sumSaveBtn.disabled = false;
             sumStatus.textContent = res.ok ? 'Saved (Owner edit)' : ((res.j && res.j.detail) || 'Save failed');
-            if (res.ok && res.j && res.j.summary) {
-              sumSum.textContent = 'Summary so far';
-            }
           })
           .catch(function () { sumSaveBtn.disabled = false; sumStatus.textContent = 'Save failed'; });
       });
@@ -1939,8 +1862,6 @@ function loadFriends() {
       aiPaneRight.appendChild(metaSec);
       aiPaneRight.appendChild(memSec);
       aiPaneRight.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
-      var aiCenterCol = aiGroupDetailWrap;
-      var aiRightCol = aiPaneRight;
 
       // Held drafts (private fact review: exact words, who reads them, what stays, Send / Edit / Don't share)
       var heldList = d.held || [];
@@ -2036,7 +1957,7 @@ function loadFriends() {
           card.appendChild(cardStatus);
           heldSec.appendChild(card);
         });
-        aiCenterCol.appendChild(heldSec);
+        aiGroupDetailWrap.appendChild(heldSec);
       }
 
       // Share from my app (only title, date, course -> signed T2 card)
@@ -2053,7 +1974,7 @@ function loadFriends() {
         items.forEach(function (it) {
           var o = document.createElement('option');
           o.value = String(it.id);
-          o.textContent = (it.course ? it.course + ' — ' : '') + it.title + (it.date ? ' (' + it.date + ')' : '');
+          o.textContent = (it.course ? it.course + ' · ' : '') + it.title + (it.date ? ' (' + it.date + ')' : '');
           itemSel.appendChild(o);
         });
         var shareBtn = _fEl('button', 'Share from my app', 'btn sm');
@@ -2103,7 +2024,7 @@ function loadFriends() {
         shareSec.appendChild(shareRow);
         shareSec.appendChild(shareCard);
       }
-      aiRightCol.appendChild(shareSec);
+      aiPaneRight.appendChild(shareSec);
 
       // What left this PC panel (built by code from stored rows & audit entries only)
       var lp = d.left_pc || {};
@@ -2116,7 +2037,7 @@ function loadFriends() {
             return x.name + (x.provider ? ' (' + x.provider + ')' : '') + ': ' + String(x.messages_read || 0) + ' messages read';
           }).join(' · ')
         : 'No outside AI has read messages in this group yet.';
-      leftSec.appendChild(_fEl('p', 'Left — ' + leftLabel, 'small'));
+      leftSec.appendChild(_fEl('p', 'Sent out: ' + leftLabel, 'small'));
       var approvedFacts = lpLeft.approved_private_facts || [];
       if (approvedFacts.length) {
         approvedFacts.forEach(function (af) {
@@ -2134,7 +2055,7 @@ function loadFriends() {
       }).join(', ');
       leftSec.appendChild(_fEl(
         'p',
-        'Stayed — Refused requests: ' + String(lpStayed.refused_requests || 0) + (refusedKinds ? ' (' + refusedKinds + ')' : '') +
+        'Stayed here. Refused requests: ' + String(lpStayed.refused_requests || 0) + (refusedKinds ? ' (' + refusedKinds + ')' : '') +
         ' · Held back messages: ' + String(lpStayed.held_back_messages || 0) + (blockedKinds ? ' (' + blockedKinds + ')' : '') +
         ' · Pending drafts: ' + String(lpStayed.pending_held_drafts || 0),
         'small'
@@ -2145,13 +2066,12 @@ function loadFriends() {
       }).join(', ');
       leftSec.appendChild(_fEl(
         'p',
-        'Way in — Port ' + String(lpWay.port || 8771) + ' is ' + (lpWay.port_open ? 'open' : 'closed') +
-        ' · AIs with a key: ' + (keyNames || 'none'),
+        'Outside AIs can ' + (lpWay.port_open ? '' : 'not ') + 'connect right now · AIs with a key: ' + (keyNames || 'none'),
         'muted small'
       ));
-      aiRightCol.appendChild(_fDetails('What left this PC', leftSec));
+      aiPaneRight.appendChild(_fDetails('What left this PC', leftSec));
 
-      aiRightCol.appendChild(_fDetails('Wake Muse by email', museWakeSection(d.muse_wake || {}, gid)));
+      aiPaneRight.appendChild(_fDetails('Wake Muse by email', museWakeSection(d.muse_wake || {}, gid)));
 
       var setupSec = _fEl('div', null, 'friends-subsec');
       setupSec.appendChild(_fEl('p', 'Claude: ' + (setup.claude || ''), 'small'));
@@ -2160,7 +2080,7 @@ function loadFriends() {
       setupSec.appendChild(_fEl('p', 'Open: ' + (setup.funnel_open_cmd || '') + '   |   Close: ' + (setup.funnel_close_cmd || ''), 'muted small'));
       setupSec.appendChild(_fEl('p', setup.friend_serve_note || '', 'muted small'));
       setupSec.appendChild(_fEl('p', setup.exposure_note || '', 'muted small'));
-      aiRightCol.appendChild(_fDetails('Connect Claude or Muse', setupSec));
+      aiPaneRight.appendChild(_fDetails('Connect Claude or Muse (show the steps)', setupSec));
     });
   }
 
@@ -2314,8 +2234,6 @@ function loadFriends() {
         }
       }
       if (d.summary) {
-        var sl = aiPaneLeft.querySelector('[data-ai-summary-label="1"]');
-        if (sl) sl.textContent = 'Summary so far';
         var si = aiPaneLeft.querySelector('[data-ai-summary-input="1"]');
         if (si && document.activeElement !== si) si.value = d.summary.text || '';
       }

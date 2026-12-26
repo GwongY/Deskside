@@ -958,33 +958,32 @@ def set_ai_group_rule(
 
 # ---------------------------------------------------------------- Claude CLI call usage log (Spec §10)
 
-def log_claude_call(
+def log_claude_call(conn: sqlite3.Connection, *, group_id: int, model: str, now: datetime) -> int:
+    """Count one Claude CLI call when it starts; never stores the packet or prompt text."""
+    cur = conn.execute(
+        "INSERT INTO claude_call_log(group_id, ts, model) VALUES (?, ?, ?)",
+        (int(group_id), utc_iso(now), str(model or "sonnet")[:32]),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def finish_claude_call(
     conn: sqlite3.Connection,
+    call_id: int,
     *,
-    group_id: int,
     model: str,
     input_tokens: int,
     output_tokens: int,
     duration_s: float,
     ok: bool,
-    now: datetime,
-) -> int:
-    """Log one Claude CLI call without ever storing the packet or prompt text."""
-    cur = conn.execute(
-        "INSERT INTO claude_call_log(group_id, ts, model, input_tokens, output_tokens, duration_s, ok) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            int(group_id),
-            utc_iso(now),
-            str(model or "sonnet")[:32],
-            int(input_tokens or 0),
-            int(output_tokens or 0),
-            float(duration_s or 0.0),
-            1 if ok else 0,
-        ),
+) -> None:
+    conn.execute(
+        "UPDATE claude_call_log SET model = ?, input_tokens = ?, output_tokens = ?, duration_s = ?, ok = ? WHERE id = ?",
+        (str(model or "sonnet")[:32], int(input_tokens or 0), int(output_tokens or 0), float(duration_s or 0.0),
+         1 if ok else 0, int(call_id)),
     )
     conn.commit()
-    return int(cur.lastrowid)
 
 
 def claude_calls_today(conn: sqlite3.Connection, *, now: datetime) -> int:

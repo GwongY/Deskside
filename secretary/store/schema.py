@@ -613,10 +613,11 @@ CREATE TABLE IF NOT EXISTS friend_group_ai_rule (
   PRIMARY KEY (group_id, topic)
 );
 
--- Claude CLI usage log (never logs packet or prompt text; Spec §10).
+-- Claude CLI usage log (never logs packet or prompt text; Spec §10). No foreign key: deleting a group must not
+-- give the day's calls (or wake emails below) back.
 CREATE TABLE IF NOT EXISTS claude_call_log (
   id            INTEGER PRIMARY KEY,
-  group_id      INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  group_id      INTEGER NOT NULL,
   ts            TEXT NOT NULL,
   model         TEXT NOT NULL,
   input_tokens  INTEGER NOT NULL DEFAULT 0,
@@ -638,7 +639,7 @@ CREATE TABLE IF NOT EXISTS friend_group_summary (
 -- Muse email wake daily count log (Spec §9; never stores credentials or chat text).
 CREATE TABLE IF NOT EXISTS muse_wake_log (
   id       INTEGER PRIMARY KEY,
-  group_id INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL,
   ts       TEXT NOT NULL,
   ok       INTEGER NOT NULL DEFAULT 0
 );

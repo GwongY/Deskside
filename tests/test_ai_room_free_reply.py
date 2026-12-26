@@ -42,7 +42,7 @@ def room(tmp_path: Path):
     fstore.set_group_local_ai_enabled(conn, gid, True, now=NOW)
     conn.close()
     llm = FakeLLM()
-    mgr = AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=NOW.tzinfo, llm=llm, free_reply=True,
+    mgr = AIRoomManager(db_path=str(db), now_fn=lambda: NOW, tz=NOW.tzinfo, llm=llm,
                         claude_cmd_override=[])
     yield mgr, gid, int(muse["id"]), int(duet["id"]), llm
     mgr.shutdown()

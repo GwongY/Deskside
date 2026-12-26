@@ -74,9 +74,33 @@ def _widen_friend_rule_topics(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _keep_usage_logs(conn: sqlite3.Connection) -> None:
+    """The daily-limit logs used to be deleted with their group: rebuild them without that foreign key."""
+    for table, index in (("claude_call_log", "ix_claude_call_log_ts"), ("muse_wake_log", "ix_muse_wake_log_ts")):
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()[0]
+        link = " REFERENCES friend_group(id) ON DELETE CASCADE"
+        if link not in sql:
+            continue
+        new_sql = sql.replace(link, "").replace(table, f"{table}_tmp", 1)
+        cols = ", ".join(r[1] for r in conn.execute(f"PRAGMA table_info({table})"))
+        conn.commit()
+        conn.execute("BEGIN")  # nothing references these tables, so they can be swapped with foreign keys on
+        try:
+            conn.execute(new_sql)
+            conn.execute(f"INSERT INTO {table}_tmp ({cols}) SELECT {cols} FROM {table}")
+            conn.execute(f"DROP TABLE {table}")
+            conn.execute(f"ALTER TABLE {table}_tmp RENAME TO {table}")
+            conn.execute(f"CREATE INDEX {index} ON {table}(ts)")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     _widen_site_kinds(conn)
     _widen_friend_rule_topics(conn)
+    _keep_usage_logs(conn)
     for table, column, definition in MIGRATIONS:
         cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column in cols:

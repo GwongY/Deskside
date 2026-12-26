@@ -181,7 +181,6 @@ def create_dashboard_app(
         vault_fn=chat_service.open_vault,
         claude_calls_per_day=settings.claude_calls_per_day,
         muse_wake_config=_muse_wake_config,
-        free_reply=True,
         offline_fn=lambda: bool(getattr(settings, "offline_mode", False)),
     )
     chat_service.ai_room_manager = ai_room_manager  # type: ignore[attr-defined]

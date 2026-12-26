@@ -69,7 +69,7 @@ def make_invite(
     """
     addr = address.strip().rstrip("/")
     if not is_valid_friend_address(addr):
-        raise ValueError("Friend address must be http://127.0.0.1:<port> or https://<name>.ts.net.")
+        raise ValueError("This friend address is not allowed. It should end in .ts.net.")
     secret = secrets.token_urlsafe(32)
     expires = utc_iso(now + timedelta(minutes=INVITE_TTL_MINUTES))
     fid = fstore.create_friend(
@@ -91,7 +91,7 @@ def parse_invite(line: str) -> tuple[str, str, str]:
     """Parse an invite line into `(address, secret, expires_iso)`."""
     raw = (line or "").strip()
     if not raw.startswith("campus-friend://invite?"):
-        raise ValueError("Invalid invite format.")
+        raise ValueError("That is not an invite line. Ask your friend to copy it again.")
     parts = urlsplit(raw)
     params: dict[str, str] = {}
     for pair in parts.query.split("&"):
@@ -102,7 +102,7 @@ def parse_invite(line: str) -> tuple[str, str, str]:
     secret = params.get("secret", "").strip()
     exp = params.get("exp", "").strip()
     if not addr or not secret or not exp:
-        raise ValueError("Invite is missing required fields.")
+        raise ValueError("That invite is not complete. Ask your friend to copy it again.")
     if not is_valid_friend_address(addr):
         raise ValueError("Invite address is not allowed.")
     return addr, secret, exp
