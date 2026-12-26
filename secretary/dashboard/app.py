@@ -461,7 +461,9 @@ def create_dashboard_app(
     app.state.codes_watcher = codes_watcher
     app.state.codes_clipboard = codes_clipboard
     app.state.codes_notifier = notifier
+    app.state.start_friends_listener = _start_friends_listener_if_ready
     app.state.stop_friends_listener = _stop_friends_listener
+    app.state.start_ai_room = _start_ai_room_if_ready
     app.state.stop_ai_room = _stop_ai_room
     app.state.ai_room_manager = ai_room_manager
 

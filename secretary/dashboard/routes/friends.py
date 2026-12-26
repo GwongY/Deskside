@@ -43,6 +43,44 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             conn.close()
 
+    @app.post("/api/friends/toggle", dependencies=[Depends(guard_mutation)])
+    async def api_friends_toggle(request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        enabled = bool(data.get("enabled", False))
+        conn = connect(db_path)
+        try:
+            from secretary.store import repo
+
+            conn.execute(
+                "INSERT INTO setting(key, value) VALUES ('override.friends_enabled', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                ("true" if enabled else "false",),
+            )
+            conn.commit()
+            repo.audit(
+                conn,
+                "owner",
+                "friends_toggled",
+                {"enabled": enabled},
+                now=_now(),
+            )
+        finally:
+            conn.close()
+        object.__setattr__(settings, "friends_enabled", enabled)
+        if enabled:
+            starter = getattr(app.state, "start_friends_listener", None)
+            if callable(starter):
+                starter()
+        else:
+            stopper = getattr(app.state, "stop_friends_listener", None)
+            if callable(stopper):
+                stopper()
+        return {"ok": True, "enabled": enabled}
+
     @app.get("/api/friends/{friend_id}")
     def api_friend_detail(friend_id: int) -> dict[str, Any]:
         _no_sandbox()
@@ -541,6 +579,49 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             }
         finally:
             conn.close()
+
+    @app.post("/api/ai-groups/toggle", dependencies=[Depends(guard_mutation)])
+    async def api_ai_groups_toggle(request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        enabled = bool(data.get("enabled", False))
+        conn = connect(db_path)
+        try:
+            from secretary.store import repo
+
+            conn.execute(
+                "INSERT INTO setting(key, value) VALUES ('override.ai_room_enabled', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                ("true" if enabled else "false",),
+            )
+            conn.commit()
+            repo.audit(
+                conn,
+                "owner",
+                "ai_room_toggled",
+                {"enabled": enabled},
+                now=_now(),
+            )
+        finally:
+            conn.close()
+        object.__setattr__(settings, "ai_room_enabled", enabled)
+        if enabled:
+            starter = getattr(app.state, "start_ai_room", None)
+            if callable(starter):
+                starter()
+        else:
+            stopper = getattr(app.state, "stop_ai_room", None)
+            if callable(stopper):
+                stopper()
+        mgr = parts.ai_room_manager
+        return {
+            "ok": True,
+            "enabled": enabled,
+            "port_open": bool(mgr is not None and mgr.is_running),
+        }
 
     @app.get("/api/ai-groups/tailscale-status")
     async def api_ai_groups_tailscale_status() -> dict[str, Any]:

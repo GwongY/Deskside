@@ -107,6 +107,29 @@ function loadFriends() {
   statusLine.setAttribute('role', 'status');
   statusLine.setAttribute('aria-live', 'polite');
 
+  var friendsEnabledState = false;
+  var friendsToggleRow = _fEl('div', null, 'pd-btns');
+  var friendsToggleBtn = _fEl('button', 'Turn on Friends', 'btn primary sm');
+  friendsToggleBtn.type = 'button';
+  friendsToggleBtn.addEventListener('click', function () {
+    friendsToggleBtn.disabled = true;
+    fetch('/api/friends/toggle', {
+      method: 'POST', headers: _fHeaders(),
+      body: JSON.stringify({ enabled: !friendsEnabledState })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) {
+        friendsToggleBtn.disabled = false;
+        if (!r.ok) { statusLine.textContent = body.detail || 'Could not update Friends setting.'; return; }
+        loadList();
+      });
+    }).catch(function () {
+      friendsToggleBtn.disabled = false;
+      statusLine.textContent = 'Could not update Friends setting.';
+    });
+  });
+  friendsToggleRow.appendChild(friendsToggleBtn);
+  inviteSec.appendChild(friendsToggleRow);
+
   inviteBtn.addEventListener('click', function () {
     statusLine.textContent = '';
     copyMsg.textContent = '';
@@ -865,8 +888,11 @@ function loadFriends() {
       return r.json();
     }).then(function (d) {
       if (!d) return;
+      friendsEnabledState = Boolean(d.enabled);
+      friendsToggleBtn.textContent = friendsEnabledState ? 'Friends: On (Turn off)' : 'Turn on Friends';
+      friendsToggleBtn.className = friendsEnabledState ? 'btn sm' : 'btn primary sm';
       if (!d.enabled) {
-        statusLine.textContent = 'Friends is off by default (set FRIENDS_ENABLED=true to open the listener port).';
+        statusLine.textContent = 'Friends is off. Click "Turn on Friends" to start.';
       } else {
         statusLine.textContent = '';
       }
@@ -911,6 +937,29 @@ function loadFriends() {
   var aiStatusLine = _fEl('div', '', 'pl-msg');
   aiStatusLine.setAttribute('role', 'status');
   aiStatusLine.setAttribute('aria-live', 'polite');
+
+  var aiEnabledState = false;
+  var aiToggleRow = _fEl('div', null, 'pd-btns');
+  var aiToggleBtn = _fEl('button', 'Turn on AI Groups', 'btn primary sm');
+  aiToggleBtn.type = 'button';
+  aiToggleBtn.addEventListener('click', function () {
+    aiToggleBtn.disabled = true;
+    fetch('/api/ai-groups/toggle', {
+      method: 'POST', headers: _fHeaders(),
+      body: JSON.stringify({ enabled: !aiEnabledState })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) {
+        aiToggleBtn.disabled = false;
+        if (!r.ok) { aiStatusLine.textContent = body.detail || 'Could not update AI Groups setting.'; return; }
+        loadAiGroups();
+      });
+    }).catch(function () {
+      aiToggleBtn.disabled = false;
+      aiStatusLine.textContent = 'Could not update AI Groups setting.';
+    });
+  });
+  aiToggleRow.appendChild(aiToggleBtn);
+  aiSection.appendChild(aiToggleRow);
 
   var aiCreateRow = _fEl('div', null, 'friend-group-create-row');
   var aiGroupNameInput = document.createElement('input');
@@ -1186,7 +1235,7 @@ function loadFriends() {
       var aiProvIn = document.createElement('input');
       aiProvIn.type = 'text';
       aiProvIn.className = 'field';
-      aiProvIn.placeholder = 'Company (e.g. Anthropic, Meta)';
+      aiProvIn.placeholder = 'Company (optional, e.g. Anthropic, Meta)';
       aiProvIn.setAttribute('aria-label', 'AI company');
       var addAiBtn = _fEl('button', 'Add AI', 'btn sm');
       addAiBtn.type = 'button';
@@ -1661,6 +1710,9 @@ function loadFriends() {
       return r.json();
     }).then(function (d) {
       if (!d) return;
+      aiEnabledState = Boolean(d.enabled);
+      aiToggleBtn.textContent = aiEnabledState ? 'AI Groups: On (Turn off)' : 'Turn on AI Groups';
+      aiToggleBtn.className = aiEnabledState ? 'btn sm' : 'btn primary sm';
       aiHostInput.value = d.host || '';
       var portLabel = d.port_open ? ('Port ' + d.port + ' open') : ('Port ' + d.port + ' closed');
       aiSetupInfo.textContent = portLabel + ' · ' + (d.exposure_note || '');
