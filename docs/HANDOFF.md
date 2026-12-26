@@ -263,7 +263,7 @@ measured before the switch and stay as records until they are run again.
 
 - **Tasks with no date** (`pipeline/date_followup.py`, simulated tests only): check on real Canvas that a quiz announced
   without a date gets it once the assignment or calendar shows one. An announcement that says "send an email" is
-  still flagged as suspicious (`safety/untrusted.INJECTION_PATTERNS`), so it is hidden and not followed up.
+  held until the student answers the question on Home or in Discord; "It is fine" releases it and the date is followed up.
 
 ### 2. Make the numbers defensible (before the deck)
 - Label more real mail with `.venv\Scripts\python -m eval.label_real_ui` (a page) or `eval.label_md make`,

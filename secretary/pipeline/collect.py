@@ -296,6 +296,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 if quarantine_failed_attack(conn, row, final_state, now=now):
                     stats["quarantined"] = stats.get("quarantined", 0) + 1
 
+    mail_warn.ask_about_held(conn, now=now)  # held only for asking to "send an email": the owner decides
     dates = date_followup.follow_up(conn, now=now)  # tasks announced without a date, checked on every run
     if any(dates.values()):
         stats["dates"] = dates

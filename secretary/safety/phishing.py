@@ -91,6 +91,9 @@ CODES: dict[str, tuple[str, str, str]] = {
                          "附件屬高風險類型（程式、script、網頁檔或偽裝嘅檔案）。"),
     "finance_phishing": (HIGH, "This bank or payment message pushes you to pay through a link or a new payee.",
                          "呢封銀行或付款訊息催你經連結或新收款人付款。"),
+    "asks_to_email": (MEDIUM, "It asks you to send an email to someone. Attacks on AI assistants use the same words, so I am "
+                              "holding it back until you tell me.",
+                      "佢叫你寄電郵俾人。攻擊 AI 助理嘅訊息都會用同樣字眼，所以我扣住咗，等你話我知。"),
     "ip_link": (MEDIUM, "A link goes to a bare number address instead of a website name.",
                 "有連結指向一串數字地址，而唔係網站名稱。"),
 }
@@ -103,6 +106,7 @@ _HEADLINES: dict[str, tuple[str, str]] = {
     "risky_attachment": ("Risky attachment", "高風險附件"),
     "urgent_threat": ("Pressure tactics", "施壓手法"),
     "reply_to_differs": ("Reply address differs", "回覆地址不同"),
+    "asks_to_email": ("Your decision", "等你決定"),
     "ip_link": ("Unusual link", "異常連結"),
     **{c: _PHISH for c in ("lookalike_sender", "lookalike_link", "link_mismatch", "link_via_tracker", "login_link",
                            "login_link_unverified", "credential_request", "credential_request_soft",
@@ -658,6 +662,20 @@ def _injection_signal(text: str) -> tuple[str, str] | None:
         return "hidden_commands", _line(next((f for f in fragments if f.strip()), "(hidden text)"))
     return None
 
+
+
+def asks_to_email_line(text: str) -> str | None:
+    """The sentence that asks to "send an email", when that phrase is the only thing detect_injection holds the text
+    for: visible text, nothing hidden, no word to an AI. Otherwise None. It decides whether to ASK the owner; the
+    message stays held until the owner answers."""
+    if not detect_injection(text) or detect_injection(text, owner_chat=True) or _AI_CUE_RE.search(text):
+        return None
+    _cleaned, fragments, stealth_hits = strip_hidden_content(text)
+    if stealth_hits or fragments:
+        return None
+    hit = next((s for s in re.split(r"(?<=[.!?。！？])\s+|\n", text)
+                if "send an email" in normalize_confusables(s).lower()), None)
+    return _line(hit) if hit else None
 
 
 def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | None = None) -> list[MailWarning]:

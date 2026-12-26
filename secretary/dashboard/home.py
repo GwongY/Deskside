@@ -14,7 +14,7 @@ from typing import Any
 from secretary.bot.messages import visible
 from secretary.config import Settings
 from secretary.dashboard.setup_status import connected
-from secretary.pipeline import briefing, deadlines, proactive, uncertainty
+from secretary.pipeline import briefing, deadlines, mail_warn, proactive, uncertainty
 from secretary.prefs import load_interests
 from secretary.store import repo
 
@@ -163,5 +163,6 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         # what was removed from mail before the model read it, last 7 days (counts only)
         "cleaned_week": repo.cleaning_totals(conn, since=now - timedelta(days=7)),
         "proactive": proactive.home_proactive(conn, settings, now=now),
+        "questions": mail_warn.open_questions(conn),  # held messages that need the owner's yes or no
         "health_suggestion": health_suggestion,
     }

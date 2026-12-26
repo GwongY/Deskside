@@ -264,6 +264,21 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             conn.close()
 
+    @app.post("/api/mail-warnings/{raw_item_id}/keep", dependencies=[Depends(guard_mutation)])
+    def api_mail_warning_keep(raw_item_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """'Keep it hidden': the owner's no to a held message that asks to send an email. Its items stay held."""
+        _no_my_data_in_sandbox()
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Confirm first.")
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "mail_warning_keep", now=_now())
+            if not mail_warn.keep_hidden(conn, raw_item_id, now=_now()):
+                raise HTTPException(status_code=404, detail="No open question for that message.")
+            return {"ok": True, "message": "It stays hidden."}
+        finally:
+            conn.close()
+
     @app.get("/api/lessons")
     def api_lessons() -> dict[str, Any]:
         """What the agent learned from your corrections (docs/EXPLAIN_CORRECT_SPEC.md B3), one plain line each.

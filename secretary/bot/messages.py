@@ -351,6 +351,17 @@ def build_mail_warning(title: str, sender: str, warnings: list[phishing.MailWarn
     return "\n".join(lines)
 
 
+def build_held_question(q: dict) -> str:
+    """The question about one held message. Its words are escaped, and no address in them becomes a link."""
+    lines = ["✉️ **Is this message fine?** It asks you to send an email to someone.",
+             f"Message: {_plain_defanged(q['title'])[:140]}", f"From: {_plain_defanged(q['source'])[:100]}"]
+    if q["quote"]:
+        lines.append(f"It says: “{_plain_defanged(q['quote'])}”")
+    lines.append("Teachers often write this for enquiries, but attacks on AI assistants use the same words, so I am "
+                 "holding it back. I have not sent any email. Do you know this sender, and shall I show it?")
+    return "\n".join(lines)
+
+
 def build_urgent(rows: list[sqlite3.Row], *, now: datetime, tz: ZoneInfo,
                  limit: int = MESSAGE_LIMIT) -> list[tuple[str, list[int]]]:
     """Split urgent rows into messages of at most `limit` characters; nothing is ever cut.
@@ -656,6 +667,8 @@ def build_minimal_alert(kind: str, count: int) -> str:
         return f"🔄 {_count(count, 'deadline')} moved. {OPEN_APP}"
     if kind == "phish":
         return f"🛡 {_count(count, 'message warning')}. {OPEN_APP}"
+    if kind == "ask":
+        return f"✉️ {_count(count, 'message')} needs your decision. {OPEN_APP}"
     if kind == "start":
         return f"⏰ {_count(count, 'deadline')} may be time to start. {OPEN_APP}"
     if kind == "gap":
