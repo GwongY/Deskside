@@ -1707,11 +1707,16 @@ function loadFriends() {
       attachBtn.title = 'Attach photo or document';
       attachBtn.setAttribute('aria-label', 'Attach photo or document');
       attachBtn.addEventListener('click', function () { fileIn.click(); });
+      var inputWrap = _fEl('div', null, 'f-mention-input-wrap');
+      var mentionMirror = _fEl('div', null, 'f-mention-mirror');
+      mentionMirror.setAttribute('aria-hidden', 'true');
       var msgIn = document.createElement('input');
       msgIn.type = 'text';
       msgIn.className = 'field';
       msgIn.placeholder = 'Message... (@Muse, @Duet, @Local AI)';
       msgIn.setAttribute('aria-label', 'Message to AI group');
+      inputWrap.appendChild(mentionMirror);
+      inputWrap.appendChild(msgIn);
       var sendBtn = _fEl('button', 'Send', 'btn primary sm');
       sendBtn.type = 'button';
       var sendMsg = _fEl('div', '', 'pl-msg');
@@ -1759,8 +1764,9 @@ function loadFriends() {
 
       function _updateMentionUI() {
         var val = msgIn.value;
-        var hasMent = /@(?:Local AI|[A-Za-z0-9][A-Za-z0-9_.-]{0,31})/.test(val);
-        msgIn.classList.toggle('has-mention', hasMent);
+        mentionMirror.textContent = '';
+        if (val) _appendWithMentions(mentionMirror, val);
+        mentionMirror.scrollLeft = msgIn.scrollLeft;
         var caret = msgIn.selectionStart == null ? val.length : msgIn.selectionStart;
         var before = val.slice(0, caret);
         var m = /(^|\s)@([^\s]*)$/.exec(before);
@@ -1788,7 +1794,7 @@ function loadFriends() {
             var after = val.slice(caret);
             msgIn.value = val.slice(0, startIdx) + '@' + t.name + ' ' + after;
             mentionPop.hidden = true;
-            msgIn.classList.add('has-mention');
+            _updateMentionUI();
             msgIn.focus();
           });
           mentionPop.appendChild(btn);
@@ -1797,6 +1803,7 @@ function loadFriends() {
       }
 
       msgIn.addEventListener('input', _updateMentionUI);
+      msgIn.addEventListener('scroll', function () { mentionMirror.scrollLeft = msgIn.scrollLeft; });
       msgIn.addEventListener('blur', function () { setTimeout(function () { mentionPop.hidden = true; }, 120); });
       msgIn.addEventListener('keydown', function (ev) {
         if (ev.key === 'Escape') { mentionPop.hidden = true; return; }
@@ -1813,7 +1820,7 @@ function loadFriends() {
       sendBtn.addEventListener('click', doAiSend);
       sendRow.appendChild(attachBtn);
       sendRow.appendChild(fileIn);
-      sendRow.appendChild(msgIn);
+      sendRow.appendChild(inputWrap);
       sendRow.appendChild(sendBtn);
       chatSec.appendChild(mentionPop);
       chatSec.appendChild(attachChip);
