@@ -591,3 +591,16 @@ select.field option { background: var(--bg); color: var(--text); }
 .friend-group-member-picks input { width: 18px; height: 18px; accent-color: var(--action); }
 .friend-group-member-picks input:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
 .friends-summary-list { display: flex; flex-direction: column; gap: 6px; }
+/* 3-panel AGY-style Friends workspace on widescreen */
+.friends-ws-3 { display: grid; grid-template-columns: 240px minmax(0, 1fr) 320px; gap: 18px; align-items: start; width: 100%; }
+.friends-ws-2 { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 18px; align-items: start; width: 100%; }
+.friends-rail, .friends-inspector { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.friends-rail .friends-list, .friends-rail .friend-groups-list { display: flex; flex-direction: column; gap: 8px; }
+.friends-rail .friend-pill { width: 100%; justify-content: space-between; }
+.friends-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.friends-main .friends-chat-box { max-height: 54vh; min-height: 280px; }
+.friends-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; width: 100%; }
+.friends-rail .sec, .friends-inspector .friends-subsec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+@media (max-width: 1120px) {
+  .friends-ws-3, .friends-ws-2, .friends-detail-grid { grid-template-columns: 1fr; }
+}

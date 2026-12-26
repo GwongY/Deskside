@@ -65,7 +65,7 @@ function loadFriends() {
   var cachedGroups = [];
 
   container.textContent = '';
-  container.style.maxWidth = '780px';
+  container.style.maxWidth = '1480px';
   container.style.margin = '0 auto';
   container.style.width = '100%';
 
@@ -215,9 +215,15 @@ function loadFriends() {
   var listWrap = _fEl('div', null, 'friends-list');
   var detailWrap = _fEl('div', null, 'friends-detail');
   detailWrap.hidden = true;
-  panelFriends.appendChild(listWrap);
-  panelFriends.appendChild(detailWrap);
-  panelFriends.appendChild(inviteSec);
+  var friendsGrid = _fEl('div', null, 'friends-ws-2');
+  var friendsRail = _fEl('div', null, 'friends-rail');
+  friendsRail.appendChild(listWrap);
+  friendsRail.appendChild(inviteSec);
+  var friendsMain = _fEl('div', null, 'friends-main');
+  friendsMain.appendChild(detailWrap);
+  friendsGrid.appendChild(friendsRail);
+  friendsGrid.appendChild(friendsMain);
+  panelFriends.appendChild(friendsGrid);
 
   function updateFriendPillSelection() {
     var btns = listWrap.querySelectorAll('button.friend-pill');
@@ -634,9 +640,15 @@ function loadFriends() {
   groupsSection.appendChild(groupCreateRow);
   groupsSection.appendChild(groupMembersBox);
   groupsSection.appendChild(groupStatusLine);
-  panelGroups.appendChild(groupListWrap);
-  panelGroups.appendChild(groupDetailWrap);
-  panelGroups.appendChild(groupsSection);
+  var groupsGrid = _fEl('div', null, 'friends-ws-2');
+  var groupsRail = _fEl('div', null, 'friends-rail');
+  groupsRail.appendChild(groupListWrap);
+  groupsRail.appendChild(groupsSection);
+  var groupsMain = _fEl('div', null, 'friends-main');
+  groupsMain.appendChild(groupDetailWrap);
+  groupsGrid.appendChild(groupsRail);
+  groupsGrid.appendChild(groupsMain);
+  panelGroups.appendChild(groupsGrid);
 
   function loadGroupDetail(gid) {
     selectedGroupId = Number(gid);
@@ -1172,9 +1184,15 @@ function loadFriends() {
   aiSection.appendChild(aiCreateRow);
   aiSection.appendChild(_fDetails('Connection & Tailscale setup', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
-  panelAi.appendChild(aiGroupListWrap);
-  panelAi.appendChild(aiGroupDetailWrap);
-  panelAi.appendChild(aiSection);
+  var aiGrid = _fEl('div', null, 'friends-ws-2');
+  var aiRail = _fEl('div', null, 'friends-rail');
+  aiRail.appendChild(aiGroupListWrap);
+  aiRail.appendChild(aiSection);
+  var aiMain = _fEl('div', null, 'friends-main');
+  aiMain.appendChild(aiGroupDetailWrap);
+  aiGrid.appendChild(aiRail);
+  aiGrid.appendChild(aiMain);
+  panelAi.appendChild(aiGrid);
 
   function _copyTextWithMsg(text, msgEl) {
     if (!text) return;
@@ -1559,9 +1577,15 @@ function loadFriends() {
       sendRow.appendChild(sendBtn);
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);
-      aiGroupDetailWrap.appendChild(chatSec);
-      aiGroupDetailWrap.appendChild(memSec);
-      aiGroupDetailWrap.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
+      var aiDetailGrid = _fEl('div', null, 'friends-detail-grid');
+      var aiCenterCol = _fEl('div', null, 'friends-main');
+      var aiRightCol = _fEl('div', null, 'friends-inspector');
+      aiCenterCol.appendChild(chatSec);
+      aiRightCol.appendChild(memSec);
+      aiRightCol.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
+      aiDetailGrid.appendChild(aiCenterCol);
+      aiDetailGrid.appendChild(aiRightCol);
+      aiGroupDetailWrap.appendChild(aiDetailGrid);
 
       // Held drafts (private fact review: exact words, who reads them, what stays, Send / Edit / Don't share)
       var heldList = d.held || [];
@@ -1657,7 +1681,7 @@ function loadFriends() {
           card.appendChild(cardStatus);
           heldSec.appendChild(card);
         });
-        aiGroupDetailWrap.appendChild(heldSec);
+        aiCenterCol.appendChild(heldSec);
       }
 
       // Share from my app (only title, date, course -> signed T2 card)
@@ -1724,7 +1748,7 @@ function loadFriends() {
         shareSec.appendChild(shareRow);
         shareSec.appendChild(shareCard);
       }
-      aiGroupDetailWrap.appendChild(shareSec);
+      aiRightCol.appendChild(shareSec);
 
       // What left this PC panel (built by code from stored rows & audit entries only)
       var lp = d.left_pc || {};
@@ -1770,7 +1794,7 @@ function loadFriends() {
         ' · AIs with a key: ' + (keyNames || 'none'),
         'muted small'
       ));
-      aiGroupDetailWrap.appendChild(_fDetails('What left this PC', leftSec));
+      aiRightCol.appendChild(_fDetails('What left this PC', leftSec));
 
       // Setup instructions per AI & Tailscale Funnel
       var setupSec = _fEl('div', null, 'friends-subsec');
@@ -1781,7 +1805,7 @@ function loadFriends() {
       setupSec.appendChild(_fEl('p', 'Meta Muse: ' + (setup.muse || ''), 'muted small'));
       setupSec.appendChild(_fEl('p', setup.friend_serve_note || '', 'muted small'));
       setupSec.appendChild(_fEl('p', setup.exposure_note || '', 'muted small'));
-      aiGroupDetailWrap.appendChild(_fDetails('How to connect Duet & Muse', setupSec));
+      aiRightCol.appendChild(_fDetails('How to connect Duet & Muse', setupSec));
     });
   }
 
