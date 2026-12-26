@@ -1414,14 +1414,17 @@ function loadFriends() {
       var leftMeta = _fEl('div', null, 'f-left-meta');
       leftMeta.id = 'f-ai-left-meta';
       var controls = _fEl('div', null, 'friends-controls');
-      var pauseBtn = _fEl('button', g.status === 'paused' ? 'Resume' : 'Pause', 'btn sm');
-      pauseBtn.type = 'button';
-      pauseBtn.addEventListener('click', function () {
-        pauseBtn.disabled = true;
-        fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/pause', {
-          method: 'POST', headers: _fHeaders(), body: JSON.stringify({ paused: g.status !== 'paused' })
-        }).then(function () { loadAiGroups(); loadAiGroupDetail(gid); });
-      });
+      if (g.status === 'paused') {
+        var resumeBtn = _fEl('button', 'Resume', 'btn sm');
+        resumeBtn.type = 'button';
+        resumeBtn.addEventListener('click', function () {
+          resumeBtn.disabled = true;
+          fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/pause', {
+            method: 'POST', headers: _fHeaders(), body: JSON.stringify({ paused: false })
+          }).then(function () { loadAiGroups(); loadAiGroupDetail(gid); });
+        });
+        controls.appendChild(resumeBtn);
+      }
       var localBtn = _fEl('button', g.local_ai_enabled ? 'Local AI: On' : 'Let the local AI speak', 'btn sm');
       localBtn.type = 'button';
       localBtn.addEventListener('click', function () {
@@ -1438,7 +1441,6 @@ function loadFriends() {
           method: 'POST', headers: _fHeaders(), body: '{}'
         }).then(function () { selectedAiGroupId = null; loadAiGroups(); });
       });
-      controls.appendChild(pauseBtn);
       controls.appendChild(localBtn);
       controls.appendChild(delBtn);
       leftMeta.appendChild(controls);
