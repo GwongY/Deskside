@@ -617,6 +617,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "ais": ais,
                 "has_simulated": any(int(a.get("is_simulated") or 0) for a in ais),
                 "messages": fstore.list_group_messages(conn, group_id),
+                "rules": fstore.get_ai_group_rules(conn, group_id),
                 "held": held_rows,
                 "left_pc": left_pc,
                 "shareable_items": air_converse.list_shareable_items(conn),
@@ -894,6 +895,84 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 now=_now(),
             )
             return {"ok": True}
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/{group_id}/rules", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_set_rule(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        topic = str(data.get("topic") or "").strip()
+        mode = str(data.get("mode") or "").strip().lower()
+        if mode == "share":
+            raise HTTPException(
+                status_code=400,
+                detail="Enabling Share requires a signed T2 approval card (/rules/propose-share).",
+            )
+        conn = connect(db_path)
+        try:
+            _get_ai_group_or_404(conn, group_id)
+            from secretary.store import repo
+            rules = fstore.set_ai_group_rule(conn, group_id, topic, mode, now=_now())
+            repo.audit(
+                conn,
+                "owner",
+                "ai_room_rule_changed",
+                {"group_id": int(group_id), "topic": topic, "mode": mode, "via": "ui_toggle"},
+                now=_now(),
+            )
+            return {"ok": True, "rules": rules}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            conn.close()
+
+    @app.post("/api/ai-groups/{group_id}/rules/propose-share", dependencies=[Depends(guard_mutation)])
+    async def api_ai_group_propose_share_rule(group_id: int, request: Request) -> dict[str, Any]:
+        _no_sandbox()
+        if approval_broker is None:
+            raise HTTPException(status_code=503, detail="Approval broker unavailable.")
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON.")
+        topic = str(data.get("topic") or "").strip()
+        if topic not in fstore.DEFAULT_AI_GROUP_RULES:
+            raise HTTPException(status_code=400, detail=f"Unsupported AI group topic: {topic}")
+        conn = connect(db_path)
+        try:
+            grp = _get_ai_group_or_404(conn, group_id)
+            ais = fstore.list_group_ais(conn, group_id, include_removed=False)
+            readers = _ai_readers_label(ais)
+            warning = (
+                f"Standing approval: Local AI will automatically share `{topic}` facts in "
+                f"{grp['name']} without asking first. Outbound guard, grounding, and What left this PC logging stay on."
+            )
+            proposal = approval_broker.propose(
+                action_type="ai_room_allow_topic_share",
+                target=f"{group_id}:{topic}",
+                arguments={
+                    "group_id": int(group_id),
+                    "group_name": str(grp["name"]),
+                    "topic": topic,
+                    "readers": readers,
+                    "warning": warning,
+                },
+                diff_summary=f"Allow auto-share for '{topic}' in AI group {grp['name']}",
+            )
+            return {
+                "token_id": proposal.token_id,
+                "signature": proposal.signature,
+                "action_type": proposal.action_type,
+                "target": proposal.target,
+                "arguments": proposal.arguments,
+                "expires_at": proposal.expires_at,
+                "readers": readers,
+                "warning": warning,
+            }
         finally:
             conn.close()
 

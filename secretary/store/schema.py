@@ -600,6 +600,16 @@ CREATE TABLE IF NOT EXISTS lecture_recording (
 );
 CREATE INDEX IF NOT EXISTS ix_lecture_recording_course ON lecture_recording(course, recorded_at);
 CREATE INDEX IF NOT EXISTS ix_lecture_recording_status ON lecture_recording(status);
+
+-- Per-AI-group opt-in sharing rules (never | ask | share). Defaults: free_times/course_deadlines = ask, others = never.
+-- Switching a topic to `share` requires a signed T2 approval card in the dashboard UI.
+CREATE TABLE IF NOT EXISTS friend_group_ai_rule (
+  group_id   INTEGER NOT NULL REFERENCES friend_group(id) ON DELETE CASCADE,
+  topic      TEXT NOT NULL,
+  mode       TEXT NOT NULL CHECK (mode IN ('never', 'ask', 'share')),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (group_id, topic)
+);
 """
 SCHEMA = SCHEMA + LECTURES_DDL
 

@@ -1165,6 +1165,88 @@ function loadFriends() {
       });
       aiGroupDetailWrap.appendChild(memSec);
 
+      // Per-topic sharing rules (never / ask / share; enabling share requires signed T2 card)
+      var aiRuleSec = _fEl('div', null, 'friends-subsec');
+      aiRuleSec.appendChild(_fEl('h4', 'Sharing rules for this AI group'));
+      aiRuleSec.appendChild(_fEl(
+        'p',
+        'Mail text, finance, health, passwords, codes, and IDs stay hard-blocked. Switching a topic to share requires a signed approval card.',
+        'muted small'
+      ));
+      var aiRuleStatus = _fEl('p', '', 'muted small');
+      var aiRuleCard = _fEl('div', null, 'friend-held-row');
+      aiRuleCard.hidden = true;
+      var aiRules = d.rules || {};
+      Object.keys(aiRules).forEach(function (topic) {
+        var cur = aiRules[topic];
+        var rRow = _fEl('div', null, 'friend-rule-row');
+        var lbl = _fEl('div', null, 'friend-rule-label');
+        lbl.appendChild(_fEl('span', _ruleLabel(topic)));
+        lbl.appendChild(_fEl('span', cur, _ruleTagCls(cur)));
+        rRow.appendChild(lbl);
+        var btnGrp = _fEl('div', null, 'pd-btns');
+        ['never', 'ask', 'share'].forEach(function (mode) {
+          var b = _fEl('button', mode, mode === cur ? 'btn primary sm' : 'btn sm');
+          b.type = 'button';
+          b.disabled = (mode === cur);
+          b.addEventListener('click', function () {
+            aiRuleStatus.textContent = '';
+            if (mode !== 'share') {
+              b.disabled = true;
+              fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/rules', {
+                method: 'POST', headers: _fHeaders(),
+                body: JSON.stringify({ topic: topic, mode: mode })
+              }).then(function (r) {
+                if (!r.ok) { aiRuleStatus.textContent = 'Could not update rule.'; b.disabled = false; return; }
+                loadAiGroupDetail(gid);
+              });
+              return;
+            }
+            fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/rules/propose-share', {
+              method: 'POST', headers: _fHeaders(),
+              body: JSON.stringify({ topic: topic })
+            }).then(function (r) {
+              return r.json().catch(function () { return {}; }).then(function (prop) {
+                if (!r.ok) { aiRuleStatus.textContent = prop.detail || 'Could not create approval card.'; return; }
+                aiRuleCard.textContent = '';
+                aiRuleCard.hidden = false;
+                aiRuleCard.appendChild(_fEl('p', prop.warning || 'Standing approval to auto-share this topic.', 'small'));
+                aiRuleCard.appendChild(_fEl('p', 'Who will read it: ' + (prop.readers || ''), 'muted small'));
+                var cBtns = _fEl('div', null, 'pd-btns');
+                var okBtn = _fEl('button', 'Allow auto-share (' + topic + ')', 'btn primary sm');
+                okBtn.type = 'button';
+                okBtn.addEventListener('click', function () {
+                  okBtn.disabled = true;
+                  fetch('/api/approvals/confirm', {
+                    method: 'POST', headers: _fHeaders(),
+                    body: JSON.stringify({
+                      token_id: prop.token_id, signature: prop.signature,
+                      action_type: prop.action_type, target: prop.target,
+                      arguments: prop.arguments, diff_acknowledged: true
+                    })
+                  }).then(function (ar) {
+                    if (!ar.ok) { okBtn.disabled = false; aiRuleStatus.textContent = 'Approval failed or expired.'; return; }
+                    loadAiGroupDetail(gid);
+                  });
+                });
+                var cancelBtn = _fEl('button', 'Cancel', 'btn sm');
+                cancelBtn.type = 'button';
+                cancelBtn.addEventListener('click', function () { aiRuleCard.hidden = true; });
+                cBtns.appendChild(okBtn);
+                cBtns.appendChild(cancelBtn);
+                aiRuleCard.appendChild(cBtns);
+              });
+            });
+          });
+          btnGrp.appendChild(b);
+        });
+        rRow.appendChild(btnGrp);
+        aiRuleSec.appendChild(rRow);
+      });
+      aiRuleSec.appendChild(aiRuleCard);
+      aiRuleSec.appendChild(aiRuleStatus);
+      aiGroupDetailWrap.appendChild(aiRuleSec);
+
       // Chat messages (author and time on each line, textContent only)
       var chatSec = _fEl('div', null, 'friends-subsec');
       var turnInfo = d.turn || {};

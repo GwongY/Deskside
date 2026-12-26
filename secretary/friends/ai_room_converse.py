@@ -289,8 +289,13 @@ def maybe_handle_private_request(
     if ask.kind == "smalltalk" and not topics:
         return None
 
-    # Any Never topic -> refuse immediately with NO fetcher called and NO draft.
-    never_hits = [t for t in topics if t in AI_ROOM_NEVER_TOPICS]
+    rules = fstore.get_ai_group_rules(conn, group_id)
+
+    # Strictest-rule partition across all requested topics (never > ask > share; unknown/'other' stays ask with no fetch).
+    never_hits = [
+        t for t in topics
+        if t != "other" and (t not in rules or rules.get(t) == "never")
+    ]
     if never_hits:
         repo.audit(
             conn,
@@ -301,9 +306,7 @@ def maybe_handle_private_request(
         )
         return {"public_line": PUBLIC_STAYS_ON_PC, "yield_to_owner": True}
 
-    # Unclear / `other` / empty -> say "I'll check with the owner." and fetch NOTHING.
-    ask_hits = [t for t in topics if t in AI_ROOM_ASK_TOPICS]
-    if not ask_hits or "other" in topics:
+    if not topics or "other" in topics:
         repo.audit(
             conn,
             "local_ai",
@@ -313,18 +316,25 @@ def maybe_handle_private_request(
         )
         return {"public_line": PUBLIC_CHECK_WITH_OWNER, "yield_to_owner": True}
 
-    # Ask me: fetch ONLY the single requested topic's facts (never reused in another call).
-    topic = ask_hits[0]
-    topic_facts = ffacts.fetch_topic_facts(
-        conn,
-        0,
-        topic,
-        now=now,
-        tz=tz,
-        start_date=ask.start_date,
-        end_date=ask.end_date,
-        course=ask.course,
-    )
+    ask_hits = [t for t in topics if rules.get(t) == "ask"]
+    share_hits = [t for t in topics if rules.get(t) == "share"]
+
+    # Fetch ONLY the requested topics that are allowed to be fetched (ask or share).
+    target_topics = ask_hits if ask_hits else share_hits
+    topic_facts: list[str] = []
+    for t in target_topics[:2]:
+        topic_facts.extend(
+            ffacts.fetch_topic_facts(
+                conn,
+                0,
+                t,
+                now=now,
+                tz=tz,
+                start_date=ask.start_date,
+                end_date=ask.end_date,
+                course=ask.course,
+            )
+        )
 
     # Separate model call B drafts from ONLY those facts and the group text.
     draft_text = _draft_held_reply(
@@ -347,12 +357,35 @@ def maybe_handle_private_request(
             conn,
             "local_ai",
             "ai_room_message_blocked",
-            {"group_id": int(group_id), "author": "ai", "reason": "held_draft_outbound_guard", "kinds": verdict.kinds},
+            {
+                "group_id": int(group_id),
+                "author": "ai",
+                "reason": "standing_share_outbound_guard" if not ask_hits else "held_draft_outbound_guard",
+                "kinds": verdict.kinds,
+            },
             now=now,
         )
         return {"public_line": PUBLIC_CHECK_WITH_OWNER, "yield_to_owner": True}
 
-    # Store held draft (direction='held', status='held', seq=0 -> invisible to outside AIs).
+    # Standing approval: every requested topic has mode == 'share' -> reply directly & log in What left this PC.
+    if not ask_hits and share_hits:
+        repo.audit(
+            conn,
+            "local_ai",
+            "ai_room_private_fact_shared",
+            {
+                "group_id": int(group_id),
+                "topics": share_hits,
+                "source_kind": "standing_share",
+                "text": draft_text[:MAX_MESSAGE_CHARS],
+                "time": repo.utc_iso(now),
+            },
+            now=now,
+        )
+        return {"public_line": draft_text[:MAX_MESSAGE_CHARS], "yield_to_owner": False, "auto_shared": True}
+
+    # Ask me: store held draft (direction='held', status='held', seq=0 -> invisible to outside AIs).
+    topic = ask_hits[0]
     held_id = str(uuid.uuid4())
     fstore.insert_group_message(
         conn,

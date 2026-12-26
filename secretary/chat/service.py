@@ -1312,6 +1312,25 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
                 if vault is not None:
                     vault.close()
+        if action_type == "ai_room_allow_topic_share":
+            conn = connect(self.db_path)
+            try:
+                from secretary.friends import store as fstore
+                from secretary.store import repo
+
+                gid = int(arguments.get("group_id", 0))
+                topic = str(arguments.get("topic") or "").strip()
+                rules = fstore.set_ai_group_rule(conn, gid, topic, "share", now=self._now())
+                repo.audit(
+                    conn,
+                    "owner",
+                    "ai_room_rule_changed",
+                    {"group_id": gid, "topic": topic, "mode": "share", "via": "signed_t2_card"},
+                    now=self._now(),
+                )
+                return {"ok": True, "group_id": gid, "topic": topic, "mode": "share", "rules": rules}
+            finally:
+                conn.close()
         if action_type in ("ai_room_share_item", "ai_room_send_draft"):
             vault = self.open_vault()
             try:

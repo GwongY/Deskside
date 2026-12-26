@@ -701,6 +701,7 @@ def create_ai_group(conn: sqlite3.Connection, *, name: str, now: datetime) -> di
         (gkey, clean_name, ts, ts),
     )
     gid = int(cur.lastrowid)
+    seed_ai_group_default_rules(conn, gid, now=now)
     conn.commit()
     return get_group(conn, gid) or {"id": gid, "group_key": gkey, "name": clean_name, "kind": "ai"}
 
@@ -874,3 +875,75 @@ def ai_room_sent_today(conn: sqlite3.Connection, group_id: int, *, now: datetime
         (int(group_id), f"{day_prefix}%"),
     ).fetchone()
     return int(row[0]) if row else 0
+
+
+# ---------------------------------------------------------------- AI group per-topic rules
+
+AI_GROUP_TOPICS: tuple[str, ...] = (
+    "free_times",
+    "course_deadlines",
+    "plans",
+    "competitions",
+    "interests",
+    "courses",
+    "study_plan",
+    "profile",
+    "notes",
+    "grades",
+)
+
+DEFAULT_AI_GROUP_RULES: dict[str, str] = {
+    "free_times": "ask",
+    "course_deadlines": "ask",
+    "plans": "never",
+    "competitions": "never",
+    "interests": "never",
+    "courses": "never",
+    "study_plan": "never",
+    "profile": "never",
+    "notes": "never",
+    "grades": "never",
+}
+
+AI_GROUP_RULE_MODES: tuple[str, ...] = ("never", "ask", "share")
+
+
+def seed_ai_group_default_rules(conn: sqlite3.Connection, group_id: int, *, now: datetime) -> None:
+    ts = utc_iso(now)
+    for topic, mode in DEFAULT_AI_GROUP_RULES.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO friend_group_ai_rule(group_id, topic, mode, updated_at) VALUES (?, ?, ?, ?)",
+            (int(group_id), topic, mode, ts),
+        )
+
+
+def get_ai_group_rules(conn: sqlite3.Connection, group_id: int) -> dict[str, str]:
+    out = dict(DEFAULT_AI_GROUP_RULES)
+    for r in conn.execute(
+        "SELECT topic, mode FROM friend_group_ai_rule WHERE group_id = ?",
+        (int(group_id),),
+    ).fetchall():
+        topic = str(r["topic"])
+        mode = str(r["mode"])
+        if topic in DEFAULT_AI_GROUP_RULES and mode in AI_GROUP_RULE_MODES:
+            out[topic] = mode
+    return out
+
+
+def set_ai_group_rule(
+    conn: sqlite3.Connection, group_id: int, topic: str, mode: str, *, now: datetime
+) -> dict[str, str]:
+    clean_topic = str(topic or "").strip()
+    clean_mode = str(mode or "").strip().lower()
+    if clean_topic not in DEFAULT_AI_GROUP_RULES:
+        raise ValueError(f"Unsupported AI group topic: {clean_topic}")
+    if clean_mode not in AI_GROUP_RULE_MODES:
+        raise ValueError(f"Invalid rule mode: {clean_mode}")
+    ts = utc_iso(now)
+    conn.execute(
+        "INSERT INTO friend_group_ai_rule(group_id, topic, mode, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(group_id, topic) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at",
+        (int(group_id), clean_topic, clean_mode, ts),
+    )
+    conn.commit()
+    return get_ai_group_rules(conn, group_id)

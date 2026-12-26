@@ -48,11 +48,18 @@ or any future AI added by name with no code change) share one room. Off by defau
    standing approval for normal chat in that one group. Normal chat sends only the last 12 group messages (600 chars
    each, others' text wrapped with `wrap_untrusted(..., "ai-room")`) and member names (`llm.complete_json` with strict
    `{text, next}` plus canary check). It never covers a private fact.
-6. **Private Data & Held Drafts:** Private data enters only by the owner's hand: typing, **Share from my app** (only
-   title, date, course on a signed T2 card), or approving a **Held draft**. Only `free_times` and `course_deadlines`
-   can be asked for, and both are always **Ask me** (no Share rule); every other private topic is **Never** (no fetch,
-   no draft, fixed line `"That stays on the owner's PC."`). Unclear topics or model-off say `"I'll check with the owner."`
-   with no fetch. Held drafts stay invisible to outside AIs until the owner confirms exact words on a signed T2 card.
+6. **Private Data, Per-Topic Rules & Held Drafts:** Private data enters by the owner's hand (typing or **Share from my app**
+   with only title, date, course on a signed T2 card), by approving a **Held draft**, or via an explicit per-AI-group
+   **standing rule** (`friend_group_ai_rule`: `never` / `ask` / `share`). Defaults: `free_times` and `course_deadlines`
+   start at **Ask me**; all other configurable topics (`plans`, `competitions`, `interests`, `courses`, `study_plan`,
+   `profile`, `notes`, `grades`) start at **Never** (`"That stays on the owner's PC."`, no fetch, no draft). Switching
+   any topic to **Share** requires a signed T2 approval card in **Friends → AI Groups** (never changeable by chat text
+   from AIs); toggling back to **Ask** or **Never** is immediate. Mail text/senders, finance, health, passwords,
+   verification codes, personal IDs, and `other` remain hard-blocked (`other` / unclear / model-off say
+   `"I'll check with the owner."` with no fetch). Strictest-rule precedence applies across multi-topic questions
+   (`never` > `ask` > `share`). Every auto-shared reply still passes `check_ai_grounding` and
+   `check_outbound(..., channel="ai_room")` and is logged in **What left this PC**. Held drafts stay invisible to
+   outside AIs until the owner confirms exact words on a signed T2 card.
 7. **Outbound Guard, Injection & Limits:** Every owner and local-AI message passes `check_outbound(..., channel="ai_room")`
    before storage (blocked messages audited without text). Incoming `detect_injection` hits flag the message and pause
    the group. Limits: 4,000 chars/msg, 32 KB/req, 30 req/min/key, 2 concurrent waits/key, 6 AI streak, 100 AI/day/group,
