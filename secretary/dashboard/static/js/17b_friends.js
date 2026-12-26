@@ -14,6 +14,18 @@ function loadFriends() {
     return n;
   }
 
+  function _fDetails(summaryText, contentEl) {
+    var det = document.createElement('details');
+    det.className = 'friends-subsec';
+    var sum = document.createElement('summary');
+    sum.textContent = String(summaryText);
+    sum.style.cursor = 'pointer';
+    sum.style.fontWeight = '600';
+    det.appendChild(sum);
+    det.appendChild(contentEl);
+    return det;
+  }
+
   function _statusTagCls(status) {
     if (status === 'active') return 'tag ok';
     if (status === 'waiting' || status === 'paused') return 'tag notice';
@@ -360,7 +372,7 @@ function loadFriends() {
       noteWrap.appendChild(noteTa);
       noteWrap.appendChild(noteRow);
       rulesSec.appendChild(noteWrap);
-      detailWrap.appendChild(rulesSec);
+      detailWrap.appendChild(_fDetails('Privacy & sharing rules', rulesSec));
 
       // Held drafts
       var heldSec = _fEl('div', null, 'friends-subsec');
@@ -1052,11 +1064,13 @@ function loadFriends() {
     });
   });
 
+  var aiConnWrap = _fEl('div', null);
+  aiConnWrap.appendChild(aiHostRow);
+  aiConnWrap.appendChild(aiTsCheckBtn);
+  aiConnWrap.appendChild(aiTsPanel);
+  aiConnWrap.appendChild(aiSetupInfo);
   aiSection.appendChild(aiCreateRow);
-  aiSection.appendChild(aiHostRow);
-  aiSection.appendChild(aiTsCheckBtn);
-  aiSection.appendChild(aiTsPanel);
-  aiSection.appendChild(aiSetupInfo);
+  aiSection.appendChild(_fDetails('Connection & Tailscale setup', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
   aiSection.appendChild(aiGroupListWrap);
   aiSection.appendChild(aiGroupDetailWrap);
@@ -1330,7 +1344,7 @@ function loadFriends() {
       });
       aiRuleSec.appendChild(aiRuleCard);
       aiRuleSec.appendChild(aiRuleStatus);
-      aiGroupDetailWrap.appendChild(aiRuleSec);
+      aiGroupDetailWrap.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
 
       // Chat messages (author and time on each line, textContent only)
       var chatSec = _fEl('div', null, 'friends-subsec');
@@ -1626,7 +1640,7 @@ function loadFriends() {
         ' · AIs with a key: ' + (keyNames || 'none'),
         'muted small'
       ));
-      aiGroupDetailWrap.appendChild(leftSec);
+      aiGroupDetailWrap.appendChild(_fDetails('What left this PC', leftSec));
 
       // Setup instructions per AI & Tailscale Funnel
       var setupSec = _fEl('div', null, 'friends-subsec');
@@ -1637,7 +1651,7 @@ function loadFriends() {
       setupSec.appendChild(_fEl('p', 'Meta Muse: ' + (setup.muse || ''), 'muted small'));
       setupSec.appendChild(_fEl('p', setup.friend_serve_note || '', 'muted small'));
       setupSec.appendChild(_fEl('p', setup.exposure_note || '', 'muted small'));
-      aiGroupDetailWrap.appendChild(setupSec);
+      aiGroupDetailWrap.appendChild(_fDetails('How to connect Duet & Muse', setupSec));
     });
   }
 
