@@ -337,7 +337,7 @@ def describe_study_prefs(p: StudyPrefs) -> str:
 
 # ---------- proactive messages ----------
 
-PROACTIVE_KINDS = ("start", "gap", "missed", "updates")
+PROACTIVE_KINDS = ("start", "gap", "missed", "updates", "clash", "event")
 PROACTIVE_SETTING = "proactive_prefs"
 
 
@@ -349,6 +349,8 @@ class ProactivePrefs:
     gap_enabled: bool = True
     missed_enabled: bool = True
     updates_enabled: bool = True
+    clash_enabled: bool = True  # two things in the calendar overlap
+    event_enabled: bool = True  # a reminder half an hour before an event made in this app
     daily_limit: int = 2
     quiet_start: time = time(22, 0)
     quiet_end: time = time(8, 0)
@@ -372,6 +374,8 @@ def _proactive_to_json(p: ProactivePrefs) -> str:
         "gap_enabled": bool(p.gap_enabled),
         "missed_enabled": bool(p.missed_enabled),
         "updates_enabled": bool(p.updates_enabled),
+        "clash_enabled": bool(p.clash_enabled),
+        "event_enabled": bool(p.event_enabled),
         "daily_limit": int(p.daily_limit),
         "quiet_start": p.quiet_start.strftime("%H:%M"),
         "quiet_end": p.quiet_end.strftime("%H:%M"),
@@ -391,6 +395,8 @@ def load_proactive_prefs(conn: sqlite3.Connection) -> ProactivePrefs:
             gap_enabled=bool(data.get("gap_enabled", base.gap_enabled)),
             missed_enabled=bool(data.get("missed_enabled", base.missed_enabled)),
             updates_enabled=bool(data.get("updates_enabled", base.updates_enabled)),
+            clash_enabled=bool(data.get("clash_enabled", base.clash_enabled)),
+            event_enabled=bool(data.get("event_enabled", base.event_enabled)),
             daily_limit=int(data.get("daily_limit", base.daily_limit)),
             quiet_start=parse_clock(data["quiet_start"]) if "quiet_start" in data else base.quiet_start,
             quiet_end=parse_clock(data["quiet_end"]) if "quiet_end" in data else base.quiet_end,
@@ -404,6 +410,7 @@ def load_proactive_prefs(conn: sqlite3.Connection) -> ProactivePrefs:
 def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = None,
                            start_enabled: bool | None = None, gap_enabled: bool | None = None,
                            missed_enabled: bool | None = None, updates_enabled: bool | None = None,
+                           clash_enabled: bool | None = None, event_enabled: bool | None = None,
                            daily_limit: int | None = None, quiet_start: str | None = None,
                            quiet_end: str | None = None) -> ProactivePrefs:
     if isinstance(daily_limit, bool):
@@ -415,6 +422,8 @@ def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = N
         gap_enabled=cur.gap_enabled if gap_enabled is None else bool(gap_enabled),
         missed_enabled=cur.missed_enabled if missed_enabled is None else bool(missed_enabled),
         updates_enabled=cur.updates_enabled if updates_enabled is None else bool(updates_enabled),
+        clash_enabled=cur.clash_enabled if clash_enabled is None else bool(clash_enabled),
+        event_enabled=cur.event_enabled if event_enabled is None else bool(event_enabled),
         daily_limit=cur.daily_limit if daily_limit is None else int(daily_limit),
         quiet_start=parse_clock(quiet_start) if quiet_start else cur.quiet_start,
         quiet_end=parse_clock(quiet_end) if quiet_end else cur.quiet_end,
@@ -437,7 +446,8 @@ def is_quiet_hours(local_time: time, prefs: ProactivePrefs) -> bool:
 def describe_proactive_prefs(p: ProactivePrefs) -> str:
     state = "on" if p.enabled else "off"
     kinds = [name for name, on in (("start", p.start_enabled), ("gap", p.gap_enabled),
-                                   ("missed", p.missed_enabled), ("updates", p.updates_enabled)) if on]
+                                   ("missed", p.missed_enabled), ("updates", p.updates_enabled),
+                                   ("clash", p.clash_enabled), ("event", p.event_enabled)) if on]
     kind_text = ", ".join(kinds) if kinds else "none"
     return (f"Proactive messages: {state}, at most {p.daily_limit} a day, quiet "
             f"{p.quiet_start:%H:%M}–{p.quiet_end:%H:%M}, kinds: {kind_text}.")

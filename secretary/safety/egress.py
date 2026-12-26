@@ -36,8 +36,9 @@ SCOUT = "scout"
 AI_DOWNLOAD = "ai_download"
 FRIEND = "friend"
 MUSE_WAKE = "muse_wake"  # one fixed email to the address the owner approved (friends/ai_room_muse_wake.py)
+CALENDAR = "calendar"  # the owner's own calendar link, read only (pipeline/calendar_sync.py)
 UNEXPECTED = "unexpected"
-CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, FRIEND, MUSE_WAKE, UNEXPECTED)
+CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, FRIEND, MUSE_WAKE, CALENDAR, UNEXPECTED)
 
 PROCESSES = ("collect", "bot", "dashboard", "eval", "privacy-report")
 RETENTION_DAYS = 90

@@ -352,6 +352,18 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
                              f"{_why_saved(conn, row['id'])}")
                 sources.append(f"item:#{row['id']}")
 
+        if args.scope in ("all", "deadlines"):
+            from secretary.pipeline import calendar_book
+
+            day = ctx.now_fn().astimezone(tz)
+            words = [w for w in re.findall(r"\w{2,}", q.casefold()) if w not in ("my", "the", "calendar", "event", "events")]
+            for o in calendar_book.expand(conn, start=day, end=day + timedelta(days=60)):
+                title = o.title.casefold()
+                if not o.suspicious and len(lines) < lim * 2 and (not words or any(w in title for w in words)):
+                    lines.append(f"- Calendar: {o.title}, {o.start:%a %d %b %Y}" + (" all day" if o.all_day else f" {o.start:%H:%M} to {o.end:%H:%M}")
+                                 + (f", {o.place}" if o.place else ""))
+                    sources.append(f"calendar:{o.event_id}")
+
         if args.scope in ("all", "notes"):
             notes_cortex.ensure_tables(conn)
             for p in notes_cortex.search_passages(conn, q, limit=min(lim, 6)):

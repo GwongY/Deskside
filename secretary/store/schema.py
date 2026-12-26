@@ -643,6 +643,39 @@ CREATE TABLE IF NOT EXISTS muse_wake_log (
   ok       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_muse_wake_log_ts ON muse_wake_log(ts);
+
+-- The owner's calendar (pipeline/calendar_book.py). A link's address is a secret: it is sealed in secrets.json, never here.
+CREATE TABLE IF NOT EXISTS calendar_source (
+  id           INTEGER PRIMARY KEY,
+  name         TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('file', 'link')),
+  last_sync_at TEXT,
+  last_error   TEXT,
+  created_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS calendar_event (
+  id         INTEGER PRIMARY KEY,
+  source_id  INTEGER REFERENCES calendar_source(id) ON DELETE CASCADE,  -- NULL = made in this app
+  uid        TEXT NOT NULL DEFAULT '',
+  recur_of   TEXT NOT NULL DEFAULT '',    -- the day of a repeating event this row stands in for
+  title      TEXT NOT NULL,
+  start_at   TEXT NOT NULL,
+  end_at     TEXT NOT NULL,
+  all_day    INTEGER NOT NULL DEFAULT 0,
+  tz         TEXT NOT NULL,
+  rrule      TEXT NOT NULL DEFAULT '',
+  exdates    TEXT NOT NULL DEFAULT '[]',
+  place      TEXT NOT NULL DEFAULT '',
+  notes      TEXT NOT NULL DEFAULT '',
+  busy       INTEGER NOT NULL DEFAULT 1,
+  cancelled  INTEGER NOT NULL DEFAULT 0,
+  suspicious INTEGER NOT NULL DEFAULT 0,
+  edited     INTEGER NOT NULL DEFAULT 0,  -- changed here: reading the calendar again leaves it alone
+  hidden     INTEGER NOT NULL DEFAULT 0,  -- removed here
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_calendar_event_source ON calendar_event(source_id, uid);
 """
 SCHEMA = SCHEMA + LECTURES_DDL
 

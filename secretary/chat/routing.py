@@ -14,6 +14,7 @@ from secretary.bot import messages
 from secretary.chat import profile_edit
 from secretary.chat.admin_intents import detect_admin_request
 from secretary.chat.intents import (
+    CalendarIntent,
     AgentStatusIntent, AskNotesIntent, CheckMessageIntent, ComplianceReportIntent, ExplainDecisionIntent,
     ExportCalendarIntent, FinanceSummaryIntent, FriendMessageIntent, GeneralHelpIntent, IntentEnvelope, IntentUnion,
     ListOpportunitiesIntent, ListSitesIntent, MarkDoneIntent, MarkInterestedIntent, PauseAgentIntent,
@@ -86,7 +87,7 @@ _VCODE_REFUSAL = {
 }
 
 _IntentName = Literal[
-    "read_deadlines", "search_memory", "list_opportunities", "plan_study", "finance_summary",
+    "read_deadlines", "calendar", "search_memory", "list_opportunities", "plan_study", "finance_summary",
     "compliance_report", "general_help", "mark_done", "snooze_item", "update_preferences",
     "export_calendar", "stage_draft", "scout_opportunity", "send_email", "prohibited_t3",
     "pause_agent", "agent_status", "show_digest", "show_opportunity", "mark_interested",
@@ -161,6 +162,8 @@ class FlatIntentCall(BaseModel):
         if self.intent == "read_deadlines":
             parsed = ReadDeadlinesIntent(window_days=self.window_days, course_code=self.course_code,
                                          only_moved=self.only_moved, only_urgent_48h=self.only_urgent_48h)
+        elif self.intent == "calendar":
+            parsed = CalendarIntent(text=raw_text[:600])
         elif self.intent == "search_memory":
             parsed = SearchMemoryIntent(query=(self.query or raw_text)[:200])
         elif self.intent == "list_opportunities":
@@ -553,6 +556,8 @@ def _heuristic_route(text: str) -> IntentEnvelope:
         return env(settings_intent, 0.9)
     if _has(low, "draft", "寫信", "草稿", "擬"):
         return env(StageDraftIntent(item_id=explicit_id, title_hint=hint, question=text[:400]))
+    if _has(low, "calendar", "日曆", "行事曆", "行程") and not _has(low, "export", "add", "ics", "匯出", "加", "put"):
+        return env(CalendarIntent(text=text[:600]))
     if _has(low, "calendar", "ics", "日曆", "日历", "行事曆"):
         return env(ExportCalendarIntent(item_id=explicit_id, title_hint=hint))
     if _has(low, "scout", "clash", "撞期"):

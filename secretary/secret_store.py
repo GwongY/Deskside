@@ -328,3 +328,32 @@ def list_friend_accepts_keys(db_path: Path | str) -> list[tuple[int, str]]:
             continue
     return out
 
+
+# ---------------------------------------------------------------- private calendar links (pipeline/calendar_sync.py)
+
+_CALENDARS = "calendar_links"
+
+
+def calendar_links(settings: Any) -> dict[int, str]:
+    """Calendar id -> its private link. For the calendar reader only: a link works like a password."""
+    out: dict[int, str] = {}
+    for cid, sealed in (_read(settings).get(_CALENDARS) or {}).items():
+        try:
+            out[int(cid)] = _unseal_for(settings, str(sealed))
+        except (OSError, ValueError, vault_lock.VaultLockedError):
+            continue  # locked, or sealed by another Windows account
+    return out
+
+
+def save_calendar_link(settings: Any, calendar_id: int, link: str, *, now: datetime) -> None:
+    data = _read(settings)
+    data[_CALENDARS] = {**(data.get(_CALENDARS) or {}), str(int(calendar_id)): _seal_for(settings, link)}
+    _write(settings, data)
+
+
+def delete_calendar_link(settings: Any, calendar_id: int) -> None:
+    data = _read(settings)
+    links = data.get(_CALENDARS) or {}
+    if links.pop(str(int(calendar_id)), None) is not None:
+        data[_CALENDARS] = links
+        _write(settings, data)

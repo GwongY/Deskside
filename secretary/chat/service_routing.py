@@ -18,6 +18,7 @@ from secretary.chat.admin_intents import (
     detect_admin_request,
 )
 from secretary.chat.intents import (
+    ConnectCalendarIntent,
     AddSiteIntent, AddTypedSiteIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
     ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
     ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent,
@@ -73,7 +74,15 @@ class RoutingMixin:
         """Route the owner's message, and write one `request_log` row for it (docs/PRIVACY_PROOF_SPEC.md B1).
         The row's id becomes the current request, so what this message changes is linked to the owner's words."""
         self._last_user_text = user_text
-        self._route_context = (recent_context or "").strip()[-1200:] or self._recent_context_text()
+        from secretary.pipeline.calendar_sync import LINK_RE, find_link
+
+        if (link := find_link(user_text)) is not None:  # a private calendar link: like a password, so only code sees it
+            self._skip_remember_turn = True
+            requestlog.CURRENT.set(await asyncio.to_thread(self._write_request, via, "", "connect_calendar", True))
+            lang = "zh-HK" if _ZH_RE.search(user_text) else "en"
+            return IntentEnvelope(parsed=ConnectCalendarIntent(link=link), reply_language=lang, confidence=1.0)
+        recent_context = LINK_RE.sub(lambda m: "[calendar link]" if find_link(m.group(0)) else m.group(0), recent_context or "")
+        self._route_context = recent_context.strip()[-1200:] or self._recent_context_text()
         offer, self._grade_offer = self._grade_offer, None
         grade_context, self._grade_context = self._grade_context, False
         envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)

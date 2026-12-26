@@ -708,6 +708,20 @@ class GetCourseFileIntent(_StrictBase):
     raw_query: str = Field(default="", max_length=200)
 
 
+class CalendarIntent(_StrictBase):
+    """Anything about the owner's calendar (chat/calendar_chat.py). It only reads: a change is offered on a signed card."""
+
+    intent: Literal["calendar"] = "calendar"
+    text: str = Field(min_length=1, max_length=600)
+
+
+class ConnectCalendarIntent(_StrictBase):
+    """A private calendar link the owner pasted. Built by code; the link is never shown to the model or logged."""
+
+    intent: Literal["connect_calendar"] = "connect_calendar"
+    link: str = Field(max_length=2000)
+
+
 class ProhibitedT3Intent(_StrictBase):
     intent: Literal["prohibited_t3"] = "prohibited_t3"
     attempted_action: Literal[
@@ -724,6 +738,8 @@ class ProhibitedT3Intent(_StrictBase):
 
 IntentUnion = Annotated[
     ReadDeadlinesIntent
+    | CalendarIntent
+    | ConnectCalendarIntent
     | SearchMemoryIntent
     | ListOpportunitiesIntent
     | PlanStudyIntent
@@ -808,6 +824,8 @@ class IntentEnvelope(_StrictBase):
 
 _INTENT_TIERS: dict[str, IntentTier] = {
     "read_deadlines": IntentTier.T0_READ,
+    "calendar": IntentTier.T0_READ,
+    "connect_calendar": IntentTier.T1_STATE,
     "search_memory": IntentTier.T0_READ,
     "list_opportunities": IntentTier.T0_READ,
     "plan_study": IntentTier.T0_READ,
@@ -1809,6 +1827,7 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "Intent meanings and boundaries (fill only fields the student actually mentioned; leave others null/default):\n"
         "DEADLINES & STUDY:\n"
         "- read_deadlines: asking what homework, assignments, quizzes, exams, labs, or tasks of their own are due, upcoming, moved, or urgent, not when a term, week, break or class starts or ends (set window_days: today=1, this week=7, next week/two weeks=14; course_code if named). NEVER use show_timeline for due dates.\n"
+        "- calendar: the student's own calendar and appointments: what is on (today, tomorrow, this week), when an appointment is, when they are free, a good time for something, whether things overlap, and adding, moving, changing or cancelling an event, meeting, meal, class or appointment ('what's on tomorrow', 'am I free Friday afternoon', 'dentist next Tuesday 3pm', 'move lunch to 1', 'cancel gym on Monday', '聽日有咩做', '星期五得唔得閒', '幫我改去五點').\n"
         "- plan_study: asking to plan, schedule, organize, or build a study/revision plan for upcoming work (set window_days: 7 or 14; course_code if named). NEVER use update_preferences for study plans.\n"
         "- list_opportunities: asking about competitions, scholarships, internships, hackathons, exchanges, or events.\n"
         "- show_opportunity: asking details about one specific opportunity (#id or title_hint); mark_interested: wanting to track/save one.\n"
@@ -1822,7 +1841,7 @@ def build_intent_router_system_prompt(today_iso: str) -> str:
         "MAIL, DRAFTS & ITEMS:\n"
         "- send_email: asking to send an email (even if recipient or subject is not given yet — the assistant will ask; every email still requires approval on a card).\n"
         "- stage_draft: asking to draft/write an email without sending.\n"
-        "- export_calendar: exporting, adding, or setting up an item or confirmed deadline on the student's calendar (produces a .ics file and always shows a preview/approval card first).\n"
+        "- export_calendar: exporting a saved item or confirmed deadline as a calendar file (.ics) for another app (adding or changing an event is calendar; this produces a .ics file and always shows a preview/approval card first).\n"
         "- scout_opportunity: checking an opportunity link/timetable clash.\n"
         "- mark_done / snooze_item: marking a task finished or delaying its reminder.\n"
         "- check_message: asking whether stored email #id is safe/phishing (e.g. 'is email #12 safe?', '電郵 #12 安唔安全?'; never copy pasted email text into fields).\n"

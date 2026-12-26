@@ -169,6 +169,12 @@ def _audit_events(conn: sqlite3.Connection, since: datetime, items: _Items) -> l
             out.append(_mk(ts, "agent", ev, ("Agent started watch #{wid} on {site}" if d.get("first") else
                                              "Agent saw a change on {site} (watch #{wid})"),
                            wid=d.get("watch_id", "?"), site=d.get("site", "a site")))
+        elif ev == "calendar_change":
+            word = {"add": "added", "remove": "removed"}.get(str(d.get("action")), "changed")
+            out.append(_mk(ts, "you", ev, f"You {word} an event in your calendar"))
+        elif ev in ("calendar_import", "calendar_connected", "calendar_source_removed"):
+            word = {"calendar_import": "imported", "calendar_connected": "connected"}.get(ev, "removed")
+            out.append(_mk(ts, "you", ev, f"You {word} a calendar"))
         elif ev == "reminder_added":
             out.append(_mk(ts, "owner", ev, "You added reminder #{iid}", iid=d.get("item_id", "?")))
         elif ev == "polyu_sso_resumed":

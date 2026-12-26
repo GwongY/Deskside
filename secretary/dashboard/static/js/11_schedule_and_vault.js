@@ -31,17 +31,10 @@ function loadError(parent, e) { empty(parent, 'This part could not be loaded (' 
 
 function loadSchedule() {
   var host = $('p-schedule'); clear(host);
+  loadCalendar(host);
   var sp = sec(host, 'Study plan'), spBody = el('div'); sp.appendChild(spBody); loadStudyPlan(spBody);
-  var cal = sec(host, 'Next 14 days'), calBody = el('div'); cal.appendChild(calBody);
+  var cal = sec(host, 'Found in your mail and sites'), calBody = el('div'); cal.appendChild(calBody);
   getJSON('/api/calendar').then(function (d) {
-    if (d.clashes && d.clashes.length) {
-      d.clashes.forEach(function (c) {
-        var at = new Date(String(c.slot_utc_hour).replace(/(T\d\d)$/, '$1:00') + 'Z');
-        var when = isNaN(at) ? String(c.slot_utc_hour) : at.toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short', day: 'numeric', month: 'short'}) + ', ' + fmtTime(at.toISOString());
-        var t = el('span', 'tag notice', 'Clash: items #' + c.item_ids.join(', #') + ' overlap on ' + when);
-        var w = el('div'); w.style.margin = '6px 0'; w.appendChild(t); calBody.appendChild(w);
-      });
-    } else calBody.appendChild(el('div', 'muted', 'No clashes detected.'));
     if (!d.upcoming.length) { empty(calBody, 'Nothing coming up.'); return; }
     var rows = el('div', 'rows');
     d.upcoming.forEach(function (u) {

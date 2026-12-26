@@ -957,6 +957,30 @@ class SecretaryBot(discord.Client):
         if promo:
             await self._dm_owner(promo)
         await self._guarded("proactive", lambda: self._send_proactive(now))
+        await self._guarded("event reminders", lambda: self._send_event_reminders(now))
+
+    async def _send_event_reminders(self, now: dt.datetime) -> None:
+        from secretary.pipeline import proactive
+
+        minimal = await self._is_minimal()
+
+        def build() -> list[proactive.ProactiveMessage]:
+            conn = connect(self.settings.db_path)
+            try:
+                return proactive.event_reminders(conn, self.settings, now=now, minimal=minimal)
+            finally:
+                conn.close()
+
+        def record(msg: proactive.ProactiveMessage) -> None:
+            conn = connect(self.settings.db_path)
+            try:
+                proactive.record_sent(conn, key=msg.key, kind=msg.kind, now=now)
+            finally:
+                conn.close()
+
+        for msg in await asyncio.to_thread(build):
+            await self._dm_owner(msg.text, allowed_mentions=NO_MENTIONS)
+            await asyncio.to_thread(record, msg)
 
     async def _index_notes(self) -> None:
         await asyncio.to_thread(sync_notes, self.settings)

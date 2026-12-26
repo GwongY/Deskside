@@ -105,7 +105,7 @@ def free_times_slots(
     if not tt:
         # Check if any timetable row exists at all
         try:
-            cnt = int(conn.execute("SELECT COUNT(*) FROM timetable").fetchone()[0])
+            cnt = int(conn.execute("SELECT (SELECT COUNT(*) FROM timetable) + (SELECT COUNT(*) FROM calendar_event)").fetchone()[0])
         except sqlite3.OperationalError:
             cnt = 0
         if cnt == 0:

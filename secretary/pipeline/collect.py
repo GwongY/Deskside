@@ -445,6 +445,9 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             for source in ("gmail", "sites"):
                 repo.audit(conn, "collector", "offline_skipped", {"source": source}, now=now)
         elif live:
+            from secretary.pipeline import calendar_sync
+
+            calendar_sync.sync(conn, settings, now=now)
             # 1. Forwarded Outlook via Gmail
             if settings.gmail_configured:
                 from secretary import secret_store

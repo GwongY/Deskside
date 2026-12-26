@@ -32,7 +32,7 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
          "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change",
-         "friend_rule_change")
+         "friend_rule_change", "calendar_change")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -177,6 +177,10 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
             "SELECT decision FROM friend_rule WHERE friend_id = ? AND topic = ?", (fid, topic)
         ).fetchone()
         return {"friend_id": fid, "topic": topic, "decision": str(row["decision"]) if row else None}
+    if kind == "calendar_change":
+        from secretary.pipeline import calendar_book
+
+        return calendar_book.snapshot(conn, [int(i) for i in ref["ids"]])
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -316,6 +320,11 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
                 "ON CONFLICT(friend_id, topic) DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at",
                 (fid, topic, str(dec), repo.utc_iso(now)),
             )
+    elif kind == "calendar_change":
+        from secretary.pipeline import calendar_book
+
+        calendar_book.restore(conn, before)
+        repo.mark_study_plan_stale(conn, now=now, commit=False)
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -362,6 +371,7 @@ _LABEL = {
     "lesson_add": "a lesson I remembered", "lesson_remove": "forgetting a lesson",
     "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
     "reminder_add": "adding a reminder", "file_download": "downloading a file",
+    "calendar_change": "a calendar change",
 }
 
 
@@ -423,6 +433,8 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"skill_id": int(before["skill_id"])}
     if kind == "friend_rule_change":
         return {"friend_id": int(before["friend_id"]), "topic": str(before["topic"])}
+    if kind == "calendar_change":
+        return {"ids": [int(i) for i in before["rows"]]}
     raise ValueError(kind)
 
 

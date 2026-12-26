@@ -212,7 +212,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 # ---------------------------------------------------------------------------------------------------
 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
-                  "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
+                  "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable", "calendar_source", "calendar_event",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
@@ -249,7 +249,7 @@ class ExportError(ValueError):
 # tables. A table that an older database does not have yet is skipped (`optional`).
 EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "preferences": {"label": "Preferences and settings",
-                    "tables": ("profile", "setting", "contact", "sender_feedback", "timetable")},
+                    "tables": ("profile", "setting", "contact", "sender_feedback", "timetable", "calendar_source", "calendar_event")},
     "mail_items": {"label": "Collected mail and items",
                    "tables": ("source", "raw_item", "item", "opportunity", "portfolio_entry", "item_revision",
                               "form_upload", "triage_label", "mail_warning")},
@@ -533,7 +533,7 @@ RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, 
                      "then restore.")
 # Parents before children, so the foreign keys hold at every insert.
 _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
-                  "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable",
+                  "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable", "calendar_source", "calendar_event",
                   "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "correction", "lesson",
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",

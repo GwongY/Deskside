@@ -438,6 +438,11 @@ _PROACTIVE_KIND_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"
         r"(?:about\s+)?missed\s+(?:study\s+)?blocks?" + _TAIL
         + r"|(?:唔好|唔使|唔想|停止)(?:再)?(?:提|提醒|通知)我(?:漏咗|漏了|錯過|錯過咗)(?:溫書|温书|學習)?", re.I)),
+    # calendar clashes
+    ("proactive_clash", "off", re.compile(
+        _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"
+        r"about\s+(?:calendar\s+)?(?:clashes|overlaps)" + _TAIL
+        + r"|(?:唔好|唔使|唔想|停止)(?:再)?(?:提|提醒|通知)我撞期", re.I)),
     # new grades or documents
     ("proactive_updates", "off", re.compile(
         _POLITE + r"(?:stop|don'?t|do\s+not|no\s+more)\s+(?:telling|reminding|alerting|notifying)\s+me\s+"

@@ -54,6 +54,13 @@ def _dt(iso: str, settings: Settings) -> datetime:
 
 
 def timetable_slots(conn: sqlite3.Connection, *, start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:
+    """When the owner is busy: classes and the calendar together."""
+    from secretary.pipeline import calendar_book
+
+    return sorted(class_slots(conn, start=start, end=end) + calendar_book.busy_slots(conn, start=start, end=end))
+
+
+def class_slots(conn: sqlite3.Connection, *, start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:
     row = repo.get_timetable(conn)
     if row is None:
         return []

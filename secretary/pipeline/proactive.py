@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from secretary.bot import messages
 from secretary.config import Settings
+from secretary.pipeline import calendar_book
 from secretary.pipeline.deadlines import is_hk_public_holiday
 from secretary.pipeline.study_plan import (
     SLOT,
@@ -54,6 +55,7 @@ OPT_OUT_TEXT: dict[str, str] = {
     "missed": 'To turn this off, say "stop telling me about missed blocks".',
     "updates": 'To turn this off, say "stop telling me about new grades or documents".',
 }
+OPT_OUT_TEXT["clash"] = 'To turn this off, say "stop telling me about clashes".'
 DEFAULT_OPT_OUT = 'To turn these off, say "stop proactive messages".'
 
 
@@ -512,10 +514,48 @@ def check_new_updates(
 
 # ---------- SQLite orchestration ----------
 
+def check_clash(conn: sqlite3.Connection, settings: Settings, now: datetime) -> ProactiveMessage | None:
+    """The first calendar clash in the next two weeks that was not told yet, with times that are free instead."""
+    sent = repo.proactive_sent_keys(conn)
+    for a, b in calendar_book.clashes(conn, now=now, tz=settings.tz):
+        key = f"clash:{a.event_id or a.title}:{b.event_id or b.title}:{b.start.isoformat()}"
+        if key in sent or a.suspicious or b.suspicious:
+            continue
+        move, free = calendar_book.way_out(conn, a, b, now=now, tz=settings.tz)
+
+        def text(show: Callable[[str], str]) -> str:
+            line = f"{show(a.title)} and {show(b.title)} overlap on {_fmt_due(b.start, settings.tz)}."
+            return line + (f" {show(move.title)} could move to {' or '.join(_fmt_due(t, settings.tz) for t in free)}. "
+                           'Say "fix the clash" and I will prepare it.' if free else "")
+
+        return ProactiveMessage(key=key, kind="clash", text=f"📅 {text(_defang)}\n{_opt_out('clash')}", plain_text=text(_plain_one_line),
+                                title="Two things at the same time")
+    return None
+
+
+def event_reminders(conn: sqlite3.Connection, settings: Settings, *, now: datetime, minimal: bool = False) -> list[ProactiveMessage]:
+    """Half an hour before an event the owner made in this app. A calendar read from Google, Apple or Outlook reminds
+    them by itself. These are asked for, so they are outside the daily limit and the quiet hours."""
+    if repo.is_paused(conn) or not load_proactive_prefs(conn).event_enabled:
+        return []
+    local, sent, out = now.astimezone(settings.tz), repo.proactive_sent_keys(conn), []
+    for o in calendar_book.expand(conn, start=local, end=local + timedelta(minutes=30)):
+        key = f"event:{o.event_id}:{o.start.isoformat()}"
+        if o.calendar != calendar_book.OWN or o.all_day or o.start < local or key in sent:
+            continue
+        where = f" ({o.place})" if o.place else ""
+        msg = ProactiveMessage(key=key, kind="event", text=f"📅 {o.start:%H:%M} {_defang(o.title + where)}",
+                               plain_text=f"{o.start:%H:%M} {_plain_one_line(o.title + where)}", title="Coming up")
+        out.append(ProactiveMessage(key, "event", messages.build_minimal_alert("event", 1), msg.plain_text) if minimal else msg)
+    return out
+
+
 def count_sent_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> int:
     today = now.astimezone(tz).date()
     count = 0
     for r in repo.proactive_sent_rows(conn):
+        if r["kind"] == "event":  # a reminder the owner asked for by adding the event
+            continue
         try:
             if datetime.fromisoformat(r["sent_at"]).astimezone(tz).date() == today:
                 count += 1
@@ -655,7 +695,9 @@ def collect_proactive(
             return
         selected.append(format_minimal_message(msg) if minimal else msg)
 
-    if p_prefs.kind_enabled("start"):
+    if p_prefs.kind_enabled("clash"):
+        _add(check_clash(conn, settings, now))
+    if p_prefs.kind_enabled("start") and len(selected) < remaining:
         _add(check_time_to_start(
             tasks, busy=busy, prefs=study_prefs, now=now,
             sent_keys=sent_keys, blocked_item_ids=blocked_ids, is_holiday=holiday,
@@ -727,4 +769,5 @@ def home_proactive(conn: sqlite3.Connection, settings: Settings, *, now: datetim
             if record_sent(conn, key=msg.key, kind=msg.kind, now=now):
                 cached.append(msg.as_home_dict(sent_at=ts))
         _save_home_cache(conn, today_iso, cached)
-    return cached
+    soon = [m.as_home_dict(sent_at=repo.utc_iso(now)) for m in event_reminders(conn, settings, now=now)]  # shown while it is near
+    return soon + cached

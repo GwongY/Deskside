@@ -422,6 +422,21 @@ class RecordsMixin:
         return (f"Added reminder #{iid}: {intent.what}, due {when}. It shows with your deadlines and alerts "
                 f"(Discord too); say \"done #{iid}\" when it's done.")
 
+    def _connect_calendar(self, conn: sqlite3.Connection, link: str, now: datetime) -> IntentExecutionResult:
+        from secretary.pipeline import calendar_sync
+        from secretary.pipeline.calendar_book import CalendarError
+
+        try:
+            url = calendar_sync.clean_link(link)
+            if not calendar_sync.is_known(url):
+                return self._text_result("I only connect Google, Apple and Outlook calendar links from the chat. For another one, "
+                                         "open Schedule and press Connect a calendar.", "connect_calendar")
+            got = calendar_sync.connect(conn, self.settings, url, now=now)
+        except CalendarError as exc:
+            return self._text_result(str(exc), "connect_calendar")
+        return self._text_result(f"{got['name']} is connected: {got['events']} events. I only read it, and I check it for changes "
+                                 "by myself. The link works like a key, so I keep it locked on this PC.", "connect_calendar")
+
     @staticmethod
     def _text_result(text: str, action: str) -> IntentExecutionResult:
         """A ready-made text answer (the same text the slash command sends)."""

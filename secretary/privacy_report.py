@@ -111,6 +111,13 @@ def _muse_wake_on(conn: sqlite3.Connection, settings: Settings) -> bool:
     return config_from(conn, settings).enabled
 
 
+def _calendars_connected(conn: sqlite3.Connection) -> bool:
+    try:
+        return conn.execute("SELECT 1 FROM calendar_source WHERE kind = 'link' LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError:  # an older database opened read-only
+        return False
+
+
 def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[str, Any]]:
     from secretary.bot import messages
 
@@ -151,6 +158,10 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    "The Python app only talks to Chrome on 127.0.0.1.")},
         {"key": "files", "title": "Calendar, PDF and export files", "on": True, "state": "files on this PC",
          "sends": "They are saved to this PC. They leave only if you upload or import them somewhere."},
+        {"key": "calendar", "title": "Connected calendars", "on": _calendars_connected(conn),
+         "state": "on (read-only)" if _calendars_connected(conn) else "off (none connected)",
+         "sends": ("This PC downloads the calendar behind the private link you pasted. The calendar service sees your IP "
+                   "address and that link, nothing else. Nothing is ever written to that calendar.")},
         {"key": "muse_wake", "title": "Email to wake Muse", "on": _muse_wake_on(conn, settings),
          "state": "on" if _muse_wake_on(conn, settings) else "off",
          "sends": ("One fixed email, from your connected Gmail to the one Muse address you approved, when you write to "

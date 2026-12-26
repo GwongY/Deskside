@@ -24,9 +24,11 @@ from secretary import (
     corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, watch as watch_mod,
 )
 from secretary.bot import commands, messages
+from secretary.chat import calendar_chat
 from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
+    CalendarIntent, ConnectCalendarIntent,
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent, FriendMessageIntent,
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
@@ -557,6 +559,13 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     card_payload={"window_days": intent_obj.window_days, "items": items},
                     state_snapshot={"upcoming_count": len(items)},
                 )
+
+            if isinstance(intent_obj, CalendarIntent):
+                return calendar_chat.answer(conn, self.llm, intent_obj.text, zh=any("一" <= c <= "鿿" for c in intent_obj.text),
+                                            now=now.astimezone(self.settings.tz), model_ready=self._model_ready())
+
+            if isinstance(intent_obj, ConnectCalendarIntent):
+                return self._connect_calendar(conn, intent_obj.link, now)
 
             if isinstance(intent_obj, SearchMemoryIntent):
                 hits = [
@@ -1393,6 +1402,12 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
         if action_type == "watch_site":  # "watch-<hash>": the card names the page and the question
             return self._execute_watch(str(target), arguments)
+        if action_type == "calendar_change":
+            conn = connect(self.db_path)
+            try:
+                return calendar_chat.execute(conn, str(target), arguments, now=self._now())
+            finally:
+                conn.close()
         if action_type == "approve_lecture_host":
             from secretary.lectures import hosts as lecture_hosts, store as lecture_store
 

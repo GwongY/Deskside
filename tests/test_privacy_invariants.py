@@ -15,6 +15,7 @@ NETWORK_ALLOWLIST_PREFIXES = (
     "collectors/",
     "bot/",
     "pipeline/live_scout.py",
+    "pipeline/calendar_sync.py",  # reads the calendar link the owner pasted: GET only, IP-pinned, same site
     "friends/client.py",  # single A2A client called only by friends/send.py (loopback or .ts.net only)
 )
 URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (

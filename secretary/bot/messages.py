@@ -675,6 +675,10 @@ def build_minimal_alert(kind: str, count: int) -> str:
         return f"🕳 You have a free gap today for study. {OPEN_APP}"
     if kind == "missed":
         return f"📋 {_count(count, 'planned study block')} missed yesterday. {OPEN_APP}"
+    if kind == "clash":
+        return f"📅 {_count(count, 'clash', 'clashes')} in your calendar. {OPEN_APP}"
+    if kind == "event":
+        return f"📅 {_count(count, 'event')} soon. {OPEN_APP}"
     if kind == "updates":
         return f"📄 {_count(count, 'new grade or document', 'new grades or documents')}. {OPEN_APP}"
     return f"{_count(count, 'update')}. {OPEN_APP}"

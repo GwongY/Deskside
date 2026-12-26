@@ -86,7 +86,7 @@ _MAIL_CARDS = {"render_deadlines_card", "render_search_card", "render_opportunit
 # status-pill replies that quote mail-derived text (titles, senders, quotes)
 _MAIL_ACTIONS = {"digest_daily", "digest_weekly", "opportunity", "interested", "skipped", "audit", "timeline", "done",
                  "snooze", "set_effort", "study_block", "profile", "portfolio", "check_message", "resolve_conflict", "status",
-                 "logs", "grades", "unsubscribe"}
+                 "logs", "grades", "unsubscribe", "calendar"}
 
 # T2 cards about the owner's own settings and sites name no mail items, so minimal detail still shows them
 _ADMIN_T2 = {"change_setting", "add_site", "edit_site", "remove_site", "save_recipe", "delete_recipe"}
@@ -394,8 +394,11 @@ class NaturalChat:
         if contains_hkid_pattern(user_text) or detect_personal_details(user_text) is not None:
             lang = "zh-HK" if any("一" <= c <= "鿿" for c in user_text) else "en"
             return Reply(say("ids", lang))
+        from secretary.pipeline import calendar_sync
         from secretary.pipeline import health as health_pipe
 
+        if calendar_sync.find_link(user_text) is not None:  # the link works like a key, and Discord keeps messages
+            return Reply("Please don't send calendar links in Discord. Delete that message, then paste the link in the desktop app.")
         if health_pipe.is_health_question(user_text):
             return Reply(health_pipe.DISCORD_HEALTH_REPLY)
         envelope = detect_explicit_t3_request(user_text)
@@ -579,5 +582,11 @@ class NaturalChat:
         if result.card_tool_name == "render_signin_card":  # paused for the owner's own sign-in
             return Reply(messages.fit_message(defang(result.summary_text)),
                          view=SignInView(self, dict(result.card_payload), lang))
+        if pill_action == "calendar" and result.offer:
+            offer = result.offer
+            proposal = self.broker.propose(action_type=offer["action_type"], target=offer["target"],
+                                           arguments=dict(offer["arguments"]), diff_summary=offer["diff_summary"])
+            return Reply(messages.fit_message(defang(f"{result.summary_text}\n\n{offer['diff_summary']}")),
+                         view=ApprovalView(self, proposal, lang))
         text, ids = render_result(result, self.settings)
         return Reply(messages.fit_message(text), view=item_view(ids))
