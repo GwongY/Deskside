@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from secretary.domain import Opportunity
-from secretary.pipeline import deadlines, uncertainty
+from secretary.pipeline import date_followup, deadlines, uncertainty
 from secretary.prefs import Interests, Routine, interest_verdict, load_interests
 from secretary.safety import phishing
 from secretary.store import repo
@@ -261,6 +261,10 @@ def build_digest(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, pause
     parts.append(build_week(conn, now=now, tz=tz, days=window))
     if conflict_text := build_conflict_digest(conn, now=now, tz=tz, days=window):
         parts.append(conflict_text)
+    if waiting := date_followup.waiting_items(conn, now=now, days=date_followup.SHOW_DAYS):
+        parts.append("\n".join(["**🔎 No date yet** (I check your course sites for it on every collection)",
+                                 *(f"• {esc(r['title'])} · #{r['id']}" for r in waiting[:5]),
+                                 *([f"• and {len(waiting) - 5} more"] if len(waiting) > 5 else [])]))
     if study_lines:  # from the approved study plan in SQLite (facts only, no model)
         parts.append("\n".join(["**📚 Today's study**", *(f"• {esc(ln)}" for ln in study_lines),
                                  "Tick one off with `/studydone block:<#>`."]))

@@ -6,6 +6,7 @@ Code-side guarantees, whatever the model does:
 - dates are parsed and normalised here, not trusted as written
 - relative dates (EN/TC/Cantonese + HK working days) are re-checked in code against the received
   date, but never override a date the message actually states
+- the day a message was posted or read is not its deadline: with no other date the item has none
 - one real-world deadline split into several entries is merged back into one
 - `item_rules`: a period is due on its last day, a class or talk is not a deadline, an invitation is not a plan
 """
@@ -280,6 +281,25 @@ def resolve_item_relative_due(
     return datetime(rel_date.year, rel_date.month, rel_date.day, tzinfo=tz), False
 
 
+_POSTED_LINE_RE = re.compile(r"^\s*(?:announcement\s+)?(?:posted|published|sent|created)(?:\s+(?:on|at|by))?\b[^\n]{0,40}\d[^\n]*$",
+                             re.IGNORECASE | re.MULTILINE)
+_BY_TODAY_RE = re.compile(r"\b(?:today|tonight|immediately|asap|end\s+of\s+(?:the\s+)?day)\b|今日|今天|今晚|即日|立即|馬上", re.IGNORECASE)
+
+
+def is_not_a_due_date(due: datetime, *, source_text: str, received: datetime, now: datetime, tz: ZoneInfo) -> bool:
+    """The model had no date and used the day the message was posted, or the day it is being read. That day is written
+    nowhere as a date to act on, so the item has no date yet (`date_followup` keeps looking for one)."""
+    day = due.astimezone(tz).date()
+    text = _POSTED_LINE_RE.sub("", source_text)
+    posted_day = text != source_text and _date_explicitly_in_text(day, source_text)
+    read_day = day == now.astimezone(tz).date() != received.astimezone(tz).date()
+    if not (posted_day or read_day) or _date_explicitly_in_text(day, text) or _BY_TODAY_RE.search(text):
+        return False
+    ref = received.astimezone(tz).date()
+    return not any(day in (resolve_relative_date(s, ref), resolve_relative_working_days(s, ref))
+                   for s in re.split(r"[\n.;!?。；！？,，]", text))
+
+
 def parse_due(value: str | None, *, tz: ZoneInfo, reference: datetime, evidence: str,
               source_text: str = "", resolve_relative: bool = False) -> tuple[datetime | None, bool]:
     """Return (aware datetime or None, time_known). Unparseable -> (None, False).
@@ -454,13 +474,16 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
             due, time_known = resolve_item_relative_due(
                 parsed_due=due, time_known=time_known, item_type=e.type, evidence=e.evidence_quote,
                 source_text=text, reference=received, tz=tz)
+            no_date = due is not None and is_not_a_due_date(due, source_text=text, received=received, now=now, tz=tz)
+            if no_date:
+                due, time_known = None, False
             key = (e.type, due, _norm(e.title)) if due else (e.type, _norm(e.title))
             if key in seen:  # also catches the same item seen again in the overlap of two chunks
                 dropped += 1
                 continue
             seen.add(key)
             unparsed_date = bool(e.due_at) and due is None
-            due_date_str = due.astimezone(tz).strftime("%Y-%m-%d") if due else e.due_date
+            due_date_str = due.astimezone(tz).strftime("%Y-%m-%d") if due else (None if no_date else e.due_date)
             due_time_str = due.astimezone(tz).strftime("%H:%M") if (due and time_known) else None
             conf = e.confidence if "confidence" in e.model_fields_set else (0.5 if unparsed_date else 0.9)
             course_val = e.course_code if e.course_code is not None else normalize_course_code(e.course)
