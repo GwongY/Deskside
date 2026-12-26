@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     llm_planner_thinking: bool = True
     agent_fast_pick: bool = True  # pick the next link with a few words when the model is sure (agent_loop/fast_pick.py)
     agent_multi_step: bool = False  # code-triggered non-thinking batch fill on multi-filter pages (agent_loop/fast_filter.py)
-    agent_fast_filter: bool = False  # standalone switch for fast_filter without enabling agent_multi_step
+    agent_fast_filter: bool = True  # fill the search and filter boxes of a page in one short step (agent_loop/fast_filter.py)
     agent_planner_thinking_tokens: int = 1400  # thinking budget for planner calls (short trial uses 600)
     agent_quick_planner: bool = False  # start non-thinking, escalate to thinking on error/format/finish failure
     llm_planner_model: str = ""  # empty = use llm_model

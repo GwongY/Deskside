@@ -153,9 +153,9 @@ def _scrub_untrusted_tags(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def test_defaults_all_off_and_fast_filter_independent(tmp_path: Path):
+def test_defaults_and_fast_filter_independent(tmp_path: Path):
     defaults = Settings(_env_file=None, db_path=tmp_path / "d.db", finance_db_path=tmp_path / "df.db")
-    assert defaults.agent_fast_filter is False
+    assert defaults.agent_fast_filter is True  # on since the 27 Dec check: same answers, faster filter pages
     assert defaults.agent_multi_step is False
     assert defaults.agent_planner_thinking_tokens == 1400
     assert defaults.agent_quick_planner is False
