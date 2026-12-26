@@ -1698,9 +1698,37 @@ function loadFriends() {
       }
       var chatSec = _fEl('div', null, 'friends-subsec');
       var turnInfo = d.turn || {};
-      var chatHead = _fEl('div', 'Turn: ' + (turnInfo.turn_name || 'Owner'), 'muted small');
+      var claudeUsage = d.claude_usage || { used: 0, limit: 10, pending_override: false };
+      var chatHead = _fEl('div', '', 'muted small');
       chatHead.dataset.aiChatHead = '1';
+      chatHead.hidden = true;
       leftMeta.appendChild(chatHead);
+      var claudeRow = _fEl('div', null, 'muted small');
+      claudeRow.style.display = 'flex';
+      claudeRow.style.alignItems = 'center';
+      claudeRow.style.gap = '8px';
+      claudeRow.style.marginTop = '4px';
+      var claudeBadge = _fEl('span', 'Claude today: ' + (claudeUsage.used || 0) + ' of ' + (claudeUsage.limit || 10));
+      claudeBadge.dataset.aiClaudeCounter = '1';
+      claudeRow.appendChild(claudeBadge);
+      var callAnywayBtn = _fEl('button', 'Call anyway', 'btn sm');
+      callAnywayBtn.type = 'button';
+      callAnywayBtn.dataset.aiClaudeOverride = '1';
+      callAnywayBtn.hidden = !claudeUsage.pending_override;
+      callAnywayBtn.addEventListener('click', function () {
+        callAnywayBtn.disabled = true;
+        fetch('/api/ai-groups/' + encodeURIComponent(g.id) + '/claude/call-anyway', { method: 'POST' })
+          .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+          .then(function (res) {
+            if (!res.ok) {
+              alert((res.j && res.j.detail) || 'Could not call Claude.');
+            }
+            openAiGroup(g.id);
+          })
+          .catch(function () { callAnywayBtn.disabled = false; });
+      });
+      claudeRow.appendChild(callAnywayBtn);
+      leftMeta.appendChild(claudeRow);
       var chatBox = _fEl('div', null, 'friends-chat-box');
       chatBox.dataset.aiChatBox = '1';
       var shownMsgs = 0;
@@ -2148,7 +2176,17 @@ function loadFriends() {
     }).then(function (d) {
       if (!d || selectedAiGroupId !== gid) return;
       var turnInfo = d.turn || {};
-      if (chatHead) chatHead.textContent = 'Turn: ' + (turnInfo.turn_name || 'Owner');
+      // Turn indicator hidden in free-reply mode
+      var cu = d.claude_usage || null;
+      if (cu) {
+        var cc = aiPaneLeft.querySelector('[data-ai-claude-counter="1"]');
+        if (cc) cc.textContent = 'Claude today: ' + (cu.used || 0) + ' of ' + (cu.limit || 10);
+        var cb = aiPaneLeft.querySelector('[data-ai-claude-override="1"]');
+        if (cb) {
+          cb.hidden = !cu.pending_override;
+          cb.disabled = false;
+        }
+      }
       var wasAtBottom = (chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight) < 40;
       chatBox.textContent = '';
       var shownMsgs = 0;

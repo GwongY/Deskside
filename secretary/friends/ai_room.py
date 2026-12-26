@@ -12,10 +12,13 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import re
 import threading
 import time
 import uuid
+
+logger = logging.getLogger(__name__)
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -168,12 +171,14 @@ class AIRoomManager:
         claude_calls_per_day: int = 10,
         claude_cmd_override: list[str] | None = None,
         mono_fn: Callable[[], float] | None = None,
+        free_reply: bool = False,
     ) -> None:
         self.db_path = str(db_path)
         self.now_fn = now_fn
         self.tz = tz
         self.llm = llm
         self.vault_fn = vault_fn
+        self.free_reply = bool(free_reply)
         self.listening_window_s = float(listening_window_s)
         self.turn_timeout_s = float(TURN_TIMEOUT_S if turn_timeout_s is None else turn_timeout_s)
         self.local_timeout_s = float(
@@ -477,6 +482,26 @@ class AIRoomManager:
                 self.schedule_local_ai_turn(group_id)
         return cur == ai_member_key(ai_id)
 
+    def has_new_for_ai(self, group_id: int, ai_id: int, after_seq: int) -> bool:
+        conn = connect(self.db_path)
+        try:
+            grp = fstore.get_group(conn, group_id)
+            if grp is None or grp["status"] != "active":
+                return False
+            with self._lock:
+                if self._state(group_id).streak >= AI_ROOM_STREAK_CAP:
+                    return False
+            row = conn.execute(
+                "SELECT 1 FROM friend_group_message "
+                "WHERE group_id = ? AND seq > ? AND direction IN ('in', 'out') "
+                "AND status IN ('received', 'sent') AND flagged = 0 "
+                "AND (sender_ai_id IS NULL OR sender_ai_id != ?) LIMIT 1",
+                (int(group_id), int(after_seq), int(ai_id)),
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
     def read_visible_messages(self, group_id: int, *, after_seq: int = 0, ai_id: int | None = None) -> list[dict[str, Any]]:
         conn = connect(self.db_path)
         try:
@@ -598,25 +623,37 @@ class AIRoomManager:
 
             daily_count = fstore.ai_room_sent_today(conn, group_id, now=now)
             now_mono = self.mono_fn()
-            with self._lock:
-                st = self._state(group_id)
-                st.mark_seen(member_key, now_mono)
-                eff_next = next_key
-                if eff_next is None and text_mentioned_key is not None:
-                    if st.ai_to_ai_hops < MAX_AI_TO_AI_HOPS:
-                        eff_next = text_mentioned_key
-                        st.ai_to_ai_hops += 1
-                        st.explicit_targets.add(eff_next)
-                res = st.post(
-                    member_key,
-                    next_key=eff_next,
-                    active_keys=active_keys,
-                    daily_count=daily_count,
-                    now_mono=now_mono,
-                    **self._timeout_kwargs(),
-                    streak_cap=AI_ROOM_STREAK_CAP,
-                    daily_cap=AI_ROOM_DAILY_CAP,
-                )
+            if self.free_reply:
+                if daily_count >= AI_ROOM_DAILY_CAP:
+                    return {"posted": False, "reason": "daily_limit_reached"}
+                with self._lock:
+                    st = self._state(group_id)
+                    st.mark_seen(member_key, now_mono)
+                    if st.streak >= AI_ROOM_STREAK_CAP:
+                        return {"posted": False, "reason": "paused_until_owner_writes"}
+                    st.streak += 1
+                    eff_next = next_key or text_mentioned_key
+                    res = {"posted": True, "next": eff_next or "owner"}
+            else:
+                with self._lock:
+                    st = self._state(group_id)
+                    st.mark_seen(member_key, now_mono)
+                    eff_next = next_key
+                    if eff_next is None and text_mentioned_key is not None:
+                        if st.ai_to_ai_hops < MAX_AI_TO_AI_HOPS:
+                            eff_next = text_mentioned_key
+                            st.ai_to_ai_hops += 1
+                            st.explicit_targets.add(eff_next)
+                    res = st.post(
+                        member_key,
+                        next_key=eff_next,
+                        active_keys=active_keys,
+                        daily_count=daily_count,
+                        now_mono=now_mono,
+                        **self._timeout_kwargs(),
+                        streak_cap=AI_ROOM_STREAK_CAP,
+                        daily_cap=AI_ROOM_DAILY_CAP,
+                    )
                 timed_out_keys = st.pop_timed_out()
                 is_late = bool(res.get("late"))
                 if res.get("posted") and not is_late:
@@ -654,6 +691,8 @@ class AIRoomManager:
             return {"posted": True, "late": True, "seq": seq, "message_id": mid, "next": "owner", "next_key": "owner"}
         if schedule_local and nxt_key == LOCAL_MEMBER_KEY:
             self.schedule_local_ai_turn(group_id, trigger_msg_id=mid, trigger_text=body)
+        elif nxt_key == CLAUDE_MEMBER_KEY:
+            self.schedule_claude_turn(group_id, run_async=schedule_local)
         return {"posted": True, "seq": seq, "message_id": mid, "next": nxt_name, "next_key": nxt_key}
 
     def owner_send(
@@ -742,6 +781,12 @@ class AIRoomManager:
                         now_mono=self.mono_fn(),
                         listening_window_s=self.listening_window_s,
                     )
+                if CLAUDE_MEMBER_KEY in q:
+                    self._claude_ctx[int(group_id)] = {
+                        "question": body,
+                        "model": claude_model,
+                        "owner_seq": seq,
+                    }
                 first_key = q[0] if q else "owner"
                 self._arm_turn_timer_locked(group_id, first_key if first_key != "owner" else None)
             first_name = self._display_name_for_key(first_key, ais)
@@ -750,11 +795,7 @@ class AIRoomManager:
             conn.close()
 
         self.notify_group(group_id)
-        if first_key == LOCAL_MEMBER_KEY:
-            if run_local_async:
-                self.schedule_local_ai_turn(group_id, trigger_msg_id=mid, trigger_text=body)
-            else:
-                self.run_local_ai_turn_sync(group_id, trigger_msg_id=mid, trigger_text=body)
+        self._trigger_front_member(group_id, first_key, trigger_msg_id=mid, trigger_text=body, run_async=run_local_async)
         return {"ok": True, "message_id": mid, "seq": seq, "next": first_name, "next_key": first_key, "queue": queue_names, "claude_model": claude_model}
 
     def post_owner_approved_share(
@@ -1028,10 +1069,307 @@ class AIRoomManager:
             now=now,
         )
         self.notify_group(group_id)
-        out_res: dict[str, Any] = {"posted": True, "seq": seq, "message_id": mid, "next": "owner" if is_late else res.get("next", "owner")}
+        nxt_key = "owner" if is_late else str(res.get("next") or "owner")
+        if not is_late and nxt_key == CLAUDE_MEMBER_KEY:
+            self.schedule_claude_turn(group_id, run_async=True)
+        out_res: dict[str, Any] = {"posted": True, "seq": seq, "message_id": mid, "next": nxt_key}
         if is_late:
             out_res["late"] = True
         return out_res
+
+    def _trigger_front_member(
+        self,
+        group_id: int,
+        front_key: str | None,
+        *,
+        trigger_msg_id: str | None = None,
+        trigger_text: str | None = None,
+        run_async: bool = True,
+    ) -> None:
+        if front_key == LOCAL_MEMBER_KEY:
+            if run_async:
+                self.schedule_local_ai_turn(group_id, trigger_msg_id=trigger_msg_id, trigger_text=trigger_text)
+            else:
+                self.run_local_ai_turn_sync(group_id, trigger_msg_id=trigger_msg_id, trigger_text=trigger_text)
+        elif front_key == CLAUDE_MEMBER_KEY:
+            self.schedule_claude_turn(group_id, run_async=run_async)
+
+    def claude_usage_info(self, conn: Any, group_id: int) -> dict[str, Any]:
+        now = self.now_fn()
+        used = fstore.claude_calls_today(conn, now=now)
+        with self._lock:
+            pending = int(group_id) in self._claude_pending_override
+            busy = self._claude_busy
+            queued = len(self._claude_queue)
+        return {
+            "used": used,
+            "limit": self.claude_calls_per_day,
+            "pending_override": pending,
+            "busy": busy,
+            "queued": queued,
+        }
+
+    def _advance_past_claude(self, group_id: int, *, trigger_next: bool = True) -> str:
+        gid = int(group_id)
+        nxt = "owner"
+        with self._lock:
+            st = self._state(gid)
+            if st.queue and st.queue[0] == CLAUDE_MEMBER_KEY:
+                st.queue.pop(0)
+                st.turn_started_mono = self.mono_fn() if st.queue else None
+            nxt = st.queue[0] if st.queue else "owner"
+            self._arm_turn_timer_locked(gid, nxt if nxt != "owner" else None)
+        self.notify_group(gid)
+        if trigger_next and nxt != "owner":
+            self._trigger_front_member(gid, nxt, run_async=True)
+        return nxt
+
+    def call_claude_anyway(self, group_id: int, *, run_async: bool = True) -> dict[str, Any]:
+        gid = int(group_id)
+        with self._lock:
+            ctx = self._claude_pending_override.pop(gid, None)
+            if ctx is None:
+                return {"ok": False, "error": "No blocked Claude call to override."}
+            self._claude_ctx[gid] = dict(ctx)
+            st = self._state(gid)
+            st.owner_wrote_queue([CLAUDE_MEMBER_KEY], now_mono=self.mono_fn(), explicit_keys={CLAUDE_MEMBER_KEY})
+            self._arm_turn_timer_locked(gid, CLAUDE_MEMBER_KEY)
+        self.notify_group(gid)
+        return self.schedule_claude_turn(gid, run_async=run_async, force_override=True)
+
+    def _post_system_msg(self, group_id: int, text: str) -> None:
+        conn = connect(self.db_path)
+        try:
+            self._post_system_line(conn, int(group_id), text, now=self.now_fn())
+        finally:
+            conn.close()
+        self.notify_group(int(group_id))
+
+    def schedule_claude_turn(
+        self,
+        group_id: int,
+        *,
+        run_async: bool = True,
+        force_override: bool = False,
+    ) -> dict[str, Any]:
+        gid = int(group_id)
+        now = self.now_fn()
+        with self._lock:
+            ctx = dict(self._claude_ctx.get(gid) or {})
+        question = str(ctx.get("question") or "").strip()
+        model = str(ctx.get("model") or "sonnet").strip() or "sonnet"
+        owner_seq = int(ctx.get("owner_seq") or 0)
+
+        conn = connect(self.db_path)
+        try:
+            if not question:
+                msgs = fstore.list_ai_room_messages(conn, gid, limit=20)
+                for m in reversed(msgs):
+                    if m.get("author") == "human":
+                        question = str(m.get("text") or "").strip()
+                        owner_seq = int(m.get("seq") or 0)
+                        break
+            used = fstore.claude_calls_today(conn, now=now)
+        finally:
+            conn.close()
+
+        if not force_override and used >= self.claude_calls_per_day:
+            with self._lock:
+                self._claude_pending_override[gid] = {"question": question, "model": model, "owner_seq": owner_seq}
+            self._post_system_msg(
+                gid,
+                f"Claude daily limit reached ({used} of {self.claude_calls_per_day}). Click 'Call anyway' to run this call.",
+            )
+            self._advance_past_claude(gid)
+            return {"ok": False, "limit_reached": True, "used": used, "limit": self.claude_calls_per_day}
+
+        job = {"group_id": gid, "question": question, "model": model, "owner_seq": owner_seq}
+        with self._lock:
+            self._claude_pending_override.pop(gid, None)
+            if self._claude_busy:
+                if len(self._claude_queue) >= 3:
+                    over_limit = True
+                else:
+                    self._claude_queue.append(job)
+                    return {"ok": True, "queued": True, "queue_len": len(self._claude_queue)}
+            else:
+                self._claude_busy = True
+                self._claude_cancel.clear()
+                over_limit = False
+
+        if over_limit:
+            self._post_system_msg(gid, "Claude is busy and the queue is full (3 pending). Please wait.")
+            self._advance_past_claude(gid)
+            return {"ok": False, "queue_full": True}
+
+        if run_async:
+            t = threading.Thread(target=self._claude_worker, args=(job,), daemon=True, name=f"claude-turn-{gid}")
+            t.start()
+            return {"ok": True, "started": True}
+        self._claude_worker(job)
+        return {"ok": True, "completed": True}
+
+    def _claude_worker(self, first_job: dict[str, Any]) -> None:
+        job: dict[str, Any] | None = first_job
+        while job is not None:
+            try:
+                self._execute_claude_job(job)
+            except Exception:  # noqa: BLE001
+                logger.exception("Claude turn failed for group %s", job.get("group_id"))
+                self._post_system_msg(int(job["group_id"]), "Claude hit an unexpected error.")
+                self._advance_past_claude(int(job["group_id"]))
+            with self._lock:
+                if self._claude_queue and not self._claude_cancel.is_set():
+                    job = self._claude_queue.popleft()
+                else:
+                    self._claude_busy = False
+                    job = None
+
+    def _execute_claude_job(self, job: dict[str, Any]) -> None:
+        gid = int(job["group_id"])
+        question = str(job.get("question") or "").strip()
+        model = str(job.get("model") or "sonnet").strip() or "sonnet"
+        owner_seq = int(job.get("owner_seq") or 0)
+        now = self.now_fn()
+        vault = self.vault_fn() if self.vault_fn else None
+
+        conn = connect(self.db_path)
+        try:
+            grp = fstore.get_group(conn, gid)
+            if grp is None or grp["status"] != "active":
+                self._advance_past_claude(gid, trigger_next=False)
+                return
+            ais = fstore.list_group_ais(conn, gid)
+            ai_names = {int(a["id"]): str(a["name"]) for a in ais}
+            raw_msgs = fstore.list_ai_room_messages(conn, gid, limit=25)
+            summary_text = ""
+            recent_msgs: list[dict[str, Any]] = []
+            for m in raw_msgs:
+                if owner_seq and int(m.get("seq") or 0) == owner_seq:
+                    continue
+                if m.get("author") == "system":
+                    continue
+                sender_label = str(m.get("sender_label") or "").strip()
+                if m.get("direction") == "in":
+                    sender = ai_names.get(int(m.get("ai_id") or 0), "AI")
+                elif sender_label:
+                    sender = sender_label
+                elif m.get("author") == "ai":
+                    sender = "Local AI"
+                else:
+                    sender = "Owner"
+                recent_msgs.append({"from": sender, "text": str(m.get("text") or "")})
+            packet = air_claude.build_claude_packet(
+                summary=summary_text,
+                recent_messages=recent_msgs[-5:],
+                owner_question=question,
+            )
+            secret_reasons = air_claude.detect_packet_secrets(packet, conn=conn, vault=vault)
+            if secret_reasons:
+                repo.audit(
+                    conn,
+                    "owner",
+                    "ai_room_claude_blocked",
+                    {"group_id": gid, "reasons": secret_reasons},
+                    now=now,
+                )
+        finally:
+            conn.close()
+
+        if secret_reasons:
+            self._post_system_msg(gid, f"Claude call blocked: packet contains {', '.join(secret_reasons)}.")
+            self._advance_past_claude(gid)
+            return
+
+        def _on_proc(p: Any) -> None:
+            with self._lock:
+                self._claude_proc = p
+
+        res = air_claude.run_claude_cli(
+            packet,
+            model=model,
+            timeout_s=self.claude_timeout_s,
+            claude_cmd_override=self.claude_cmd_override,
+            cancel_event=self._claude_cancel,
+            on_process=_on_proc,
+        )
+        with self._lock:
+            self._claude_proc = None
+
+        if res.cancelled:
+            self._advance_past_claude(gid, trigger_next=False)
+            return
+        if res.missing_binary:
+            self._post_system_msg(gid, "Claude CLI not found on this PC. Install Claude Code or check PATH.")
+            self._advance_past_claude(gid)
+            return
+
+        now_end = self.now_fn()
+        conn = connect(self.db_path)
+        try:
+            fstore.log_claude_call(
+                conn,
+                group_id=gid,
+                model=res.model or model,
+                input_tokens=res.input_tokens,
+                output_tokens=res.output_tokens,
+                duration_s=res.duration_s,
+                ok=res.ok,
+                now=now_end,
+            )
+        finally:
+            conn.close()
+
+        if not res.ok:
+            if "timed out" in (res.error or "").lower():
+                already_skipped = False
+                with self._lock:
+                    st = self._state(gid)
+                    if CLAUDE_MEMBER_KEY in st.recently_timed_out:
+                        already_skipped = True
+                if not already_skipped:
+                    self._post_system_msg(gid, "Claude didn't answer, skipped.")
+            else:
+                self._post_system_msg(gid, f"Claude failed: {res.error or 'unknown error'}")
+            self._advance_past_claude(gid)
+            return
+
+        is_late = False
+        nxt_key = "owner"
+        with self._lock:
+            st = self._state(gid)
+            if st.queue and st.queue[0] == CLAUDE_MEMBER_KEY:
+                st.queue.pop(0)
+                st.turn_started_mono = self.mono_fn() if st.queue else None
+                nxt_key = st.queue[0] if st.queue else "owner"
+                self._arm_turn_timer_locked(gid, nxt_key if nxt_key != "owner" else None)
+            elif CLAUDE_MEMBER_KEY in st.recently_timed_out:
+                st.recently_timed_out.discard(CLAUDE_MEMBER_KEY)
+                is_late = True
+                nxt_key = "owner"
+        conn = connect(self.db_path)
+        try:
+            seq = fstore.next_group_seq(conn, gid)
+            mid = str(uuid.uuid4())
+            fstore.insert_group_message(
+                conn,
+                msg_id=mid,
+                group_id=gid,
+                seq=seq,
+                direction="out",
+                author="ai",
+                sender_label="Claude",
+                text=res.text[:MAX_MESSAGE_CHARS],
+                status="sent",
+                is_late=is_late,
+                sent_at=repo.utc_iso(now_end),
+                now=now_end,
+            )
+        finally:
+            conn.close()
+        self.notify_group(gid)
+        if not is_late and nxt_key != "owner":
+            self._trigger_front_member(gid, nxt_key, trigger_msg_id=mid, trigger_text=res.text, run_async=True)
 
 
 def build_left_pc_panel(
@@ -1187,7 +1525,12 @@ def build_ai_room_app(
             while True:
                 if not await asyncio.to_thread(manager.ai_key_still_valid, auth.ai_id, auth.key_hash):
                     return json.dumps({"status": "revoked"})
-                if await asyncio.to_thread(manager.is_ai_turn, auth.group_id, auth.ai_id):
+                def _ready() -> bool:
+                    if getattr(manager, "free_reply", False):
+                        return manager.has_new_for_ai(auth.group_id, auth.ai_id, max(int(after), 0))
+                    return manager.is_ai_turn(auth.group_id, auth.ai_id)
+
+                if await asyncio.to_thread(_ready):
                     msgs = await asyncio.to_thread(
                         manager.read_visible_messages, auth.group_id, after_seq=max(int(after), 0), ai_id=auth.ai_id
                     )
@@ -1199,7 +1542,7 @@ def build_ai_room_app(
                 ev = manager.register_waiter(auth.group_id, loop)
                 try:
                     # Re-check after registering waiter to avoid missed wakeups
-                    if await asyncio.to_thread(manager.is_ai_turn, auth.group_id, auth.ai_id):
+                    if await asyncio.to_thread(_ready):
                         continue
                     if not await asyncio.to_thread(manager.ai_key_still_valid, auth.ai_id, auth.key_hash):
                         return json.dumps({"status": "revoked"})
