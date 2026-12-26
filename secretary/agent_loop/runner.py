@@ -265,9 +265,37 @@ def _make_result(
     )
 
 
+_QUICK_ACTION_FAIL_RE = re.compile(r"^Step \d+ (?:result \([^,]+, error\):|(?:stale|UNCERTAIN) \(|\(open\):)")
+
+
+def _quick_escalate(messages: list[dict[str, Any]]) -> bool:
+    """In quick planner mode, turn thinking on for the next call after format error, action failure, or rejected finish."""
+    if not messages:
+        return False
+    last = str(messages[-1].get("content") or "")
+    if last.startswith(("Your last reply was not valid PlannerCall JSON", "That tool does not exist.")):
+        return True
+    if last.startswith("Your call to ") and "had invalid arguments" in last:
+        return True
+    if _QUICK_ACTION_FAIL_RE.match(last) or last.startswith((
+        "Not done yet:",
+        "You already made exactly this ",
+        "You already ran that exact search ",
+    )):
+        return True
+    if last.startswith(("Finish not accepted:", "You say it is not there, but these links were seen and never opened:")):
+        return True
+    return False
+
+
 def _default_planner(ctx: ToolContext) -> PlannerFn:
     llm = ctx.llm
     thinking = bool(getattr(ctx.settings, "llm_planner_thinking", True))
+    thinking_max_tokens = max(
+        200,
+        int(getattr(ctx.settings, "agent_planner_thinking_tokens", THINKING_MAX_TOKENS) or THINKING_MAX_TOKENS),
+    )
+    quick_planner = bool(getattr(ctx.settings, "agent_quick_planner", False))
     model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
     base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
     picks_in_a_row = 0
@@ -275,7 +303,10 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
     def _call(messages: list[dict[str, Any]], step_num: int) -> tuple[PlannerCall, dict[str, Any]]:
         # After repeated malformed replies the last one is asked for without thinking, at temperature 0.
         last_try = str(messages[-1].get("content") or "").startswith((_LAST_TRY, _STOP_NOW)) if messages else False
-        think = thinking and not last_try
+        if quick_planner:
+            think = thinking and (not last_try) and _quick_escalate(messages)
+        else:
+            think = thinking and not last_try
         nonlocal picks_in_a_row
         quick = fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
                                  model_override=model_override, base_url_override=base_url_override)
@@ -291,7 +322,7 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
                     schema=PlannerCall,
                     step=f"agent_plan_{step_num}",
                     private=True,
-                    max_tokens=THINKING_MAX_TOKENS if think else 1600,
+                    max_tokens=thinking_max_tokens if think else 1600,
                     temperature=1.0 if think else 0.0,
                     thinking=think,
                     preserve_thinking=True,

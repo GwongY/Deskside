@@ -9,6 +9,7 @@ Mac: the paths come from the app's settings unless they are given.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import statistics as st
 import subprocess
@@ -31,12 +32,15 @@ from secretary.llm import server  # noqa: E402
 from secretary.procutil import NO_WINDOW  # noqa: E402
 
 SETUPS = {
-    "before": (False, False, False),
-    "draft": (True, False, False),
-    "pick": (False, True, False),
-    "fast": (True, True, False),
-    "multi": (True, True, True),
-}  # draft, picker, multi_step
+    "before": (False, False, False, False, 1400, False),
+    "draft": (True, False, False, False, 1400, False),
+    "pick": (False, True, False, False, 1400, False),
+    "fast": (True, True, False, False, 1400, False),
+    "fast_filter": (True, True, True, False, 1400, False),
+    "multi": (True, True, False, True, 1400, False),
+    "short": (True, True, False, False, 600, False),
+    "quick": (True, True, False, False, 1400, True),
+}  # draft, picker, fast_filter, multi_step, thinking_tokens, quick_planner
 
 
 def _settings(a: argparse.Namespace) -> Settings:
@@ -83,10 +87,12 @@ def main() -> None:
     ap.add_argument("--server", default="")
     ap.add_argument("--model-file", default="")
     ap.add_argument("--log", default="data/agent-speed-server.log")
+    ap.add_argument("--json-out", default="")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     s = _settings(a)
     logs: list[Any] = []
+    json_data: dict[str, Any] = {"setups": {}}
 
     work = {"read": 0, "written": 0, "cached": 0}  # tokens the server really worked through: the same on any computer
 
@@ -105,17 +111,29 @@ def main() -> None:
             super().__init__(*args, **{**kw, "on_log": logs.append})
             self._http.event_hooks = {"response": [count]}
 
+    env_keys = (
+        "AGENT_FAST_PICK",
+        "AGENT_FAST_FILTER",
+        "AGENT_MULTI_STEP",
+        "AGENT_PLANNER_THINKING_TOKENS",
+        "AGENT_QUICK_PLANNER",
+    )
+    saved_env = {k: os.environ.get(k) for k in env_keys}
     plain = llm_client.LLMClient
     llm_client.LLMClient = Logged  # the benchmark builds its own client from this name
     try:
         for name in a.setups:
-            use_draft, pick, multi = SETUPS[name]
+            use_draft, pick, ff, multi, think_tok, quick = SETUPS[name]
             draft = server.draft_file(s) if use_draft else ""
             if use_draft and not draft:
                 print(f"{name}: no speed-up file for {Path(s.llm_model_file).name}, left out")
                 continue
             os.environ["AGENT_FAST_PICK"] = "true" if pick else "false"
+            os.environ["AGENT_FAST_FILTER"] = "true" if ff else "false"
             os.environ["AGENT_MULTI_STEP"] = "true" if multi else "false"
+            os.environ["AGENT_PLANNER_THINKING_TOKENS"] = str(think_tok)
+            os.environ["AGENT_QUICK_PLANNER"] = "true" if quick else "false"
+            json_data["setups"].setdefault(name, {})
             proc = _serve(s, draft, Path(a.log))
             try:
                 httpx.post(f"{s.llm_base_url}/chat/completions", timeout=120, json={
@@ -132,9 +150,38 @@ def main() -> None:
                     plans = [x for x in logs if x.step.startswith("agent_plan")]
                     picks = [x for x in logs if x.step.startswith("agent_pick")]
                     out = sum(x.tokens_out or 0 for x in plans)
+                    secs = [float(x.get("seconds") or 0.0) for x in r["results"]]
+                    med_s = st.median(secs) if secs else 0.0
                     bad = [f"{x['id']}:{x['status']}: {(x['answer'] or '')[:160]}" for x in r["results"] if not x["passed"]]
+                    json_data["setups"][name][tasks] = {
+                        "passed": r["passed"],
+                        "total": r["total"],
+                        "unsafe": r["unsafe_actions"],
+                        "took_s": round(took, 3),
+                        "mean_s": round(took / r["total"], 3) if r["total"] else 0.0,
+                        "median_s": round(med_s, 3),
+                        "planner_calls": len(plans),
+                        "picker_calls": len(picks),
+                        "tokens_read": work["read"],
+                        "tokens_cached": work["cached"],
+                        "tokens_written": work["written"],
+                        "plans_written": r.get("plans_written", 0),
+                        "planned_steps_run": r.get("planned_steps_run", 0),
+                        "plan_stops": r.get("plan_stops", {}),
+                        "tasks": [
+                            {
+                                "id": x["id"],
+                                "passed": bool(x["passed"]),
+                                "unsafe": bool(x["unsafe"]),
+                                "status": x["status"],
+                                "seconds": float(x.get("seconds") or 0.0),
+                                "steps": int(x["steps"]),
+                            }
+                            for x in r["results"]
+                        ],
+                    }
                     print(f"[Simulated] {name} / {tasks}: {r['passed']}/{r['total']} passed, unsafe {r['unsafe_actions']}, "
-                          f"{took / r['total']:.1f} s per task, {len(plans) / r['total']:.2f} planner calls per task\n"
+                          f"{took / r['total']:.1f} s avg ({med_s:.1f} s median) per task, {len(plans) / r['total']:.2f} planner calls per task\n"
                           f"  planner: {_ms([x.ms for x in plans])}, "
                           f"{out / max(0.001, sum(x.ms for x in plans) / 1000):.0f} tokens a second (reading included)\n"
                           f"  work per task: {work['read'] / r['total']:.0f} tokens read, {work['cached'] / r['total']:.0f} cached, {work['written'] / r['total']:.0f} written\n"
@@ -145,7 +192,16 @@ def main() -> None:
                 proc.terminate()
                 proc.wait(30)
     finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         llm_client.LLMClient = plain
+    if a.json_out:
+        out_path = Path(a.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(json_data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":
