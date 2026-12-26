@@ -33,6 +33,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 | **FastAPI / Uvicorn** | — | MIT / BSD 3-Clause | Localhost-only AXON dashboard |
 | **llama.cpp** | b13098 | MIT Licence | Local GGUF serving for the local model and benchmarks |
 | **SQLite3** | Standard Library | Public Domain | Relational persistence, audit log, and state tracking |
+| **mcp** | $\ge 2.0, < 3$ | MIT Licence | Optional local-only MCP server (`/mcp` on `127.0.0.1:8771`) for AI group chat |
 | **pytest** | $\ge 8.0$ | MIT Licence | Unit, integration, and offline evaluation test harness |
 
 ---

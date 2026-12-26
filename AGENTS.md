@@ -76,6 +76,10 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      Also one website step in the agent loop that changes something (such as Register, Save, Send or a plain Submit
      button): it pauses on a signed card for that exact control, and each such step needs its own approval. Unattended
      runs stop instead of making a card.
+     **Standing approvals (narrow, owner-only):** in Friends, a per-friend **Share rule** (for allowed topics), and in
+     an AI group, **Let the local AI speak** (lets the local AI reply in normal chat of that one group using only the
+     last 12 group messages and member names; it **never** covers a private fact — private facts always require a signed
+     T2 card via Share from my app or a Held draft).
    - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
      classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
      single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the

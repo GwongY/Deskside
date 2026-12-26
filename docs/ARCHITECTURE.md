@@ -25,6 +25,13 @@ exports never go through it; the bot answers such requests with "open the deskto
 values (HKID, passport, bank account and so on) never reach the model: form fill sends it field
 labels only, and code copies the values from the vault.
 
+**AI group chat (`AI_ROOM_ENABLED=false` by default):** This app still **never** calls a cloud AI API.
+When the owner explicitly enables AI group chat (`127.0.0.1:8771`, `/mcp` only) and opens Tailscale
+Funnel by hand (`tailscale funnel --bg 8771`), outside AIs (such as Claude Duet or Meta Muse) holding
+a per-AI bearer key may call **in** to read and post messages in their one AI group. Normal local-AI
+chat sees only the last 12 group messages and member names; private facts enter only after the owner
+approves exact words on a signed T2 card (`Share from my app` or a `Held draft`).
+
 **Checking the boundary (`docs/PRIVACY_PROOF_SPEC.md`).** Three layers make the promise checkable:
 
 1. **Network ledger** (`safety/egress.py`): a Python audit hook sees every `socket.getaddrinfo` and

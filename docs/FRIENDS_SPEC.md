@@ -21,5 +21,42 @@ per-topic sharing rules enforced in code. Off by default (`FRIENDS_ENABLED=false
 7. **Transport.** Listener binds `127.0.0.1` only, serves A2A routes only (dashboard routes return 404), and
    checks per-friend bearer keys with `hmac.compare_digest` (401 with no detail). Allowed addresses:
    `http://127.0.0.1:<port>` or `https://<name>.ts.net` (via user-managed Tailscale `tailscale serve`).
-8. **Storage & My data.** Tables `friend`, `friend_rule`, `friend_message`, `friend_plan` are included in My data
-   category `friends`. Keys are never stored in SQLite or exports.
+8. **Storage & My data.** Tables `friend`, `friend_rule`, `friend_message`, `friend_plan`, `friend_group`,
+   `friend_group_member`, `friend_group_ai`, `friend_group_message`, and `friend_group_plan` are included in My data
+   category `friends`. Keys and key hashes are never included in exports; restored friends start disconnected and
+   restored outside AIs start removed.
+
+## AI Group Chat (MCP, `friend_group.kind = 'ai'`)
+
+Optional app-hosted group chat where the owner, the local AI, and outside cloud AIs (e.g. Claude Duet, Meta Muse,
+or any future AI added by name with no code change) share one room. Off by default (`AI_ROOM_ENABLED=false`,
+`AI_ROOM_PORT=8771`).
+
+1. **Host & Transport:** Binds `127.0.0.1:8771` only and serves `/mcp` only (every other path returns 404; no CORS;
+   missing/wrong key returns 401 with empty JSON `{}`; Host header allowlists only the saved `*.ts.net` name or
+   loopback in tests). Port stays closed when off, in the public sandbox, in offline mode, or while locked.
+2. **Tailscale Funnel & Friend Serve:** The owner opens/closes Funnel by hand (`tailscale funnel --bg 8771` /
+   `tailscale funnel --https=443 off`). Because Tailscale cannot share port 443 between Funnel and Serve, friend chat
+   over `tailscale serve` must move to `--https=8443`.
+3. **Per-AI Keys & 3-Tool Surface:** Each outside AI gets a random 32-byte key shown once (SHA-256 stored, compared
+   with `hmac.compare_digest`; rotate/remove revokes active `wait_for_turn` calls immediately). Exactly three MCP tools
+   are exposed: `read_chat(after)`, `wait_for_turn(after, seconds)`, and `post_message(text, next?)`, scoped strictly
+   to that AI's group.
+4. **Strict Separation:** No friends in an AI group and no outside AIs in a friend group (enforced in store, send,
+   and worker code). Existing friend A2A fan-out and sharing rules skip `kind = 'ai'`.
+5. **Isolated Normal Chat & Standing Approval:** Turning on **Let the local AI speak** is a narrow owner-only
+   standing approval for normal chat in that one group. Normal chat sends only the last 12 group messages (600 chars
+   each, others' text wrapped with `wrap_untrusted(..., "ai-room")`) and member names (`llm.complete_json` with strict
+   `{text, next}` plus canary check). It never covers a private fact.
+6. **Private Data & Held Drafts:** Private data enters only by the owner's hand: typing, **Share from my app** (only
+   title, date, course on a signed T2 card), or approving a **Held draft**. Only `free_times` and `course_deadlines`
+   can be asked for, and both are always **Ask me** (no Share rule); every other private topic is **Never** (no fetch,
+   no draft, fixed line `"That stays on the owner's PC."`). Unclear topics or model-off say `"I'll check with the owner."`
+   with no fetch. Held drafts stay invisible to outside AIs until the owner confirms exact words on a signed T2 card.
+7. **Outbound Guard, Injection & Limits:** Every owner and local-AI message passes `check_outbound(..., channel="ai_room")`
+   before storage (blocked messages audited without text). Incoming `detect_injection` hits flag the message and pause
+   the group. Limits: 4,000 chars/msg, 32 KB/req, 30 req/min/key, 2 concurrent waits/key, 6 AI streak, 100 AI/day/group,
+   plus whole-port wrong-key rate limiting.
+8. **"What left this PC" Panel:** Built deterministically from stored rows and audit entries only (Left: messages each
+   AI read + approved private facts with exact words and time; Stayed: refused requests and held-back counts by kind
+   without private text; Way in: port status and active AIs with keys).

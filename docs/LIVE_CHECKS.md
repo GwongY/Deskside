@@ -205,3 +205,20 @@ GET /learn/api/public/v1/users/me/courses | status=200 | rows=<N> | fields=<comm
 ```
 
 > **Note:** On the current `main` branch, `scripts/check_blackboard.py` probes `users/me/courses`, `calendars/items`, and `announcements` twice each (6 requests) plus `courses/{id}/gradebook/columns` twice (2 requests) — 8 requests total, within the default `--max-requests 10`.
+
+---
+
+### 13. AI group chat (MCP): stand-ins, held draft card, What left this PC, and live Tailscale Funnel `[EXTERNAL CHANGE]`
+- **Area:** AI group chat (`secretary/friends/ai_room.py`, `ai_room_turns.py`, `ai_room_converse.py`, `scripts/ai_room_standins.py`, `17b_friends.js`)
+- **What to set up:**
+  - **Offline stand-in rehearsal (simulated DB only):** run `scripts/ai_room_standins.py --db <simulated.db>` against a temporary simulated database (the script refuses `data/secretary.db` or any DB with real rows).
+  - **Live check with Claude Duet / Meta Muse (Bosco runs by hand):** set `AI_ROOM_ENABLED=true` in `.env`, save your `<pc>.<tailnet>.ts.net` host in **Friends → AI Groups**, start the app, and open Funnel by hand: `tailscale funnel --bg 8771` (close afterwards with `tailscale funnel --https=443 off`). If using friend chat `tailscale serve` at the same time, move Serve to `--https=8443`.
+- **Exact message / button:**
+  1. Open **Friends → AI Groups**, press **New AI group**, add outside AIs (`Duet`, `Muse`), copy each one-time key, and toggle **Let the local AI speak**.
+  2. Send a message to **Everyone**, verify turn order, and test **Share from my app** (only title, date, course) on the signed T2 card.
+  3. Have an outside AI ask for `course_deadlines` or `free_times` (produces `"I'll check with the owner."` + held draft T2 card showing exact words, who will read them, and `"Your timetable, mail and event names stay on this PC."`; test **Edit** creating a new card, **Send these words**, and **Don't share**).
+  4. Have an outside AI ask for a Never topic such as grades (returns `"That stays on the owner's PC."`, zero fetch) and verify the **What left this PC** panel updates Left / Stayed / Way in from stored rows and audit entries.
+  5. Press **Remove** on an AI while it is waiting in `wait_for_turn` and verify it is cut off immediately and gets `401` on the next call.
+- **What counts as a pass:**
+  - Port `8771` serves `/mcp` only (`404` elsewhere, `401` empty `{}` on bad/missing key, no CORS) and closes automatically when locked or in offline mode.
+  - Held drafts never appear in `read_chat` / `wait_for_turn`; **What left this PC** shows real counts and never private text under **Stayed**.

@@ -150,6 +150,13 @@ def outbound_paths(conn: sqlite3.Connection, settings: Settings) -> list[dict[st
                    if getattr(settings, "friends_enabled", False) else "off (no port open)"),
          "sends": ("Messages to connected friends under per-topic sharing rules. Every outgoing message goes through "
                    "friends/send.py and check_outbound(..., channel='friend').")},
+        {"key": "ai_room", "title": "AI group chat (MCP)", "on": bool(getattr(settings, "ai_room_enabled", False)),
+         "state": (f"on (port {getattr(settings, 'ai_room_port', 8771)}, 127.0.0.1 only; public only while Tailscale Funnel is on)"
+                   if getattr(settings, "ai_room_enabled", False) else "off (no port open)"),
+         "sends": ("This app never calls a cloud AI. When you open this port with Tailscale Funnel, outside AIs "
+                   "with a per-AI key can read and post messages in their one AI group via /mcp. Every owner and "
+                   "local-AI message passes check_outbound(..., channel='ai_room'). Private facts enter only after "
+                   "you approve exact words on a signed T2 card.")},
     ]
 
 
@@ -270,6 +277,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("finance", "Finance vault (statements, personal details)", "offline", None, ""),
     ("friends", "Friend-to-friend AI chat (A2A)", "internet", None,
      "Off by default; uses loopback or user-managed Tailscale only."),
+    ("ai_room", "AI group chat (MCP)", "internet", None,
+     "Off by default; binds 127.0.0.1 only (/mcp only); outside AIs call in when you open Tailscale Funnel."),
     ("verification_codes", "Fast verification codes (Gmail IMAP IDLE)", "internet", None,
      "Gmail only; off by default; codes stay in memory and are never written to disk."),
     ("health", "Health summary (encrypted vault only)", "offline", None,

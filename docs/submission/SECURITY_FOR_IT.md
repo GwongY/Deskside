@@ -1,6 +1,6 @@
 # Campus Secretary: security notes for university IT
 
-Generated 2026-12-25T11:19+08:00 from the running app (version 0.1.0). The assistant runs on the student's own Windows PC. It reads the student's mail and course pages with the student's own access and a local AI model. Nothing is sent to a cloud AI service.
+Generated 2026-12-25T11:19+08:00 from the running app (version 0.1.0). The assistant runs on the student's own Windows PC. It reads the student's mail and course pages with the student's own access and a local AI model. The app itself never calls a cloud AI service; if the student explicitly enables optional AI group chat (`AI_ROOM_ENABLED=true`, off by default) and opens Tailscale Funnel on port 8771, outside AIs with per-AI keys can read and post only in that one group's chat.
 
 Offline mode is off. Blocking of unexpected connections is on.
 
@@ -18,6 +18,7 @@ Last 30 days: No data yet: the ledger starts when the app runs.
 | Setting up the AI | only when you press the button | The AI engine comes from GitHub and the AI model from Hugging Face. Those sites see your IP address and which public file was asked for, nothing else. |
 | Chrome collectors | on | The agent's own Chrome profile talks to your school's sites (such as Blackboard and Canvas) itself. The Python app only talks to Chrome on 127.0.0.1. |
 | Calendar, PDF and export files | files on this PC | They are saved to this PC. They leave only if you upload or import them somewhere. |
+| AI group chat (MCP, optional) | off by default (`AI_ROOM_ENABLED=false`) | This app never calls a cloud AI. When the student enables port 8771 and opens Tailscale Funnel by hand, outside AIs with per-AI keys can read and post only in their one AI group via `/mcp`. Every owner and local-AI message passes `check_outbound(..., channel='ai_room')`; private facts require a signed T2 approval card. |
 
 ## Ports it opens (this PC only)
 
@@ -26,6 +27,7 @@ Last 30 days: No data yet: the ledger starts when the app runs.
 | Dashboard and chat | 127.0.0.1:8765 (refuses any other bind address) |
 | Local model server | 127.0.0.1:8080 (refuses a non-local address) |
 | Agent Chrome control port | 127.0.0.1:9333 |
+| AI group chat MCP listener (optional, off by default) | 127.0.0.1:8771 (`/mcp` only; public only while student opens Tailscale Funnel) |
 
 ## What it stores
 
