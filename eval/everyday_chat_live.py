@@ -40,7 +40,7 @@ GROUPS: dict[str, list[tuple]] = {
         ("am i free wed afternoon", r"\d\d:\d\d|[Nn]othing", "no card"),
         ("聽日有咩做", r"May", "no card"),
         ("後日係咪撞期呀", r"撞|Dentist|Team", None),
-        ("fix it la", r"move|改", None),
+        ("fix it la", r"[Mm]ove|[Cc]hange|改", None),
         ("haircut fri 4pm", r"[Hh]aircut", "card"),
         ("幫我加返星期六同阿媽飲茶 11點", r"11:00", "card"),
         ("push the dentist back an hour", r"16:00", "card"),
@@ -85,7 +85,7 @@ GROUPS: dict[str, list[tuple]] = {
     "fresh_calendar": [
         ("whats on 2moro", r"Lunch with May", "no card"),
         ("when do i see the dentist", r"15:00", "no card"),
-        ("do i have time on thursday night", r"free|\d\d:\d\d", "no card"),
+        ("do i have time on thursday night", r"free|Nothing is on|\d\d:\d\d", "no card"),
         ("movie w jason sat 8pm", r"20:00", "card"),
         ("搬個lunch去兩點", r"14:00", "card"),
         ("dentist嗰個唔去喇", r"Dentist", "card"),

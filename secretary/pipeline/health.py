@@ -507,13 +507,12 @@ def answer_health_question(
     if not latest_row or not latest_row["d"]:
         if use_zh:
             return (
-                "暫時未有匯入嘅健康數據。你可以喺 iPhone「健康」App 匯出全部健康資料（export.zip），"
-                "再喺 Vault 入面上載或者放入 Health 資料夾。亦可以直接話我知，例如「尋晚瞓咗七個鐘」。"
+                "我仲未有你嘅健康資料。去 Vault，喺 Health 撳「Add a day」輸入，或者直接話我知，例如「尋晚瞓咗七個鐘」。"
+                "用 iPhone 嘅話，喺嗰度都可以匯入健康檔案。"
             )
         return (
-            "There is no imported health data yet. Export your data from the iPhone Health app "
-            "(Export All Health Data) and upload export.zip in Vault, or drop it into your Health folder in Settings. "
-            "You can also just tell me, for example 'I slept 7 hours last night'."
+            "I have no health data from you yet. Open Vault, find Health and press Add a day, or just tell me, for example "
+            "'I slept 7 hours last night'. You can also bring in an iPhone health file there."
         )
 
     end_day = _parse_day(str(latest_row["d"]))

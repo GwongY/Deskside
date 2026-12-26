@@ -347,7 +347,7 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
 
             if not think:
                 out = _turn(False)
-                if not (smart_planner and thinking and not last_try and _worth_thinking(out[0])):
+                if not (smart_planner and thinking and not last_try and _worth_thinking(out[0] if isinstance(out, tuple) else out)):
                     return out
             try:
                 return _turn(True)

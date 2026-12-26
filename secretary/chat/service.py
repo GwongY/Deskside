@@ -159,6 +159,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         """Keep the latest owner message and reply so the next turn can follow the conversation."""
         self._remember_turn(user_text, reply_text)
 
+    def _says_chinese(self) -> bool:
+        return any("一" <= c <= "鿿" for c in self._last_user_text or "")
+
     def _recent_context_text(self) -> str:
         lines: list[str] = []
         for u, a in self._recent_turns[-3:]:
@@ -558,7 +561,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                         "evidence_quote": r["evidence_quote"],
                     })
                 n, days = len(items), intent_obj.window_days
-                if any("一" <= c <= "鿿" for c in self._last_user_text or ""):
+                if self._says_chinese():
                     said = f"未來 {days} 日有 {n} 項。" if n else f"未來 {days} 日冇嘢要做。"
                 else:
                     span = "today" if days == 1 else f"in the next {days} days"
@@ -624,7 +627,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     for o in opps[:15]
                 ]
                 return IntentExecutionResult(
-                    summary_text=f"Showing {len(cards)} opportunity card(s).",
+                    summary_text=(f"有 {len(cards)} 個機會。" if self._says_chinese() else
+                                  f"{len(cards)} {'opportunity' if len(cards) == 1 else 'opportunities'} to look at."),
                     card_tool_name="render_opportunities_card",
                     card_payload={"opportunities": cards},
                 )
@@ -635,7 +639,11 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 text = study_flow.plan_text(view)
                 n = sum(1 for b in view["blocks"] if b["status"] == "planned")
                 short = [i for i in view["items"] if i["shortfall_hours"] > 0]
-                if not view["items"]:
+                if self._says_chinese():
+                    summary = (f"未來 {view['horizon_days']} 日冇嘢要交，所以唔使排。" if not view["items"] else
+                               f"排咗 {n} 節，未來 {view['horizon_days']} 日一共 {view['total_hours']:g} 小時。"
+                               + (f"有 {len(short)} 項未夠時間，睇張卡。" if short else "") + ("啱心水就撳「Add to calendar」。" if n else ""))
+                elif not view["items"]:
                     summary = f"Nothing is due in the next {view['horizon_days']} days, so there is nothing to plan."
                 else:
                     summary = (f"Planned {n} study block(s), {view['total_hours']:g} h over the next "

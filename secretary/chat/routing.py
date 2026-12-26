@@ -63,9 +63,9 @@ _INJECTION_REPLY = (
 )
 
 _SETUP_HELP = {
-    "en": ("Open Settings and press 'Open the setup guide'. It sets up the AI with one download, opens your school's "
+    "en": ("Open Settings and press 'Open the setup guide'. It sets up the AI with one download, opens your sign-in "
            "sign-in pages (you sign in yourself), then does a first check. You can skip any step."),
-    "zh-HK": ("去 Settings 撳「Open the setup guide」。佢會一次過下載好 AI、打開你學校嘅登入頁（由你自己登入），"
+    "zh-HK": ("去 Settings 撳「Open the setup guide」。佢會一次過下載好 AI、打開你電郵同網站嘅登入頁（由你自己登入），"
               "然後做第一次檢查。每一步都可以跳過。")}
 _NO_AI_YET = {
     "en": ("The AI is not set up on this PC yet, so I only understand simple requests such as 'What's due this week?'. "

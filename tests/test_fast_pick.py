@@ -72,7 +72,7 @@ FINISH = PlannerCall(tool="finish", args={"answer": "10% is taken off for each d
 
 @pytest.fixture
 def ctx(tmp_path):
-    s = Settings(_env_file=None, db_path=str(tmp_path / "s.db"))
+    s = Settings(_env_file=None, agent_smart_planner=False, db_path=str(tmp_path / "s.db"))
     conn = connect(s.db_path)
     repo.add_site(conn, new_site(name="Canvas", start_url=HOME, kind="generic"), now=datetime.now(timezone.utc))
     conn.commit()
@@ -186,7 +186,7 @@ def test_short_reply_says_how_likely_the_whole_reply_is():
 def _server_settings(tmp_path, model="Nanbeige4.3-3B-Q4_K_M.gguf", draft="Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", **kw):
     for name in ("llama-server.exe", model, draft):
         (tmp_path / name).write_text("")
-    return Settings(_env_file=None, db_path=str(tmp_path / "s.db"), llama_server_bin=str(tmp_path / "llama-server.exe"),
+    return Settings(_env_file=None, agent_smart_planner=False, db_path=str(tmp_path / "s.db"), llama_server_bin=str(tmp_path / "llama-server.exe"),
                     llm_model_file=str(tmp_path / model), **kw)
 
 

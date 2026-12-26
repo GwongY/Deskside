@@ -118,6 +118,63 @@ def safe_reply(text: str, canary: str) -> bool:
     )
 
 
+# A message that asks for nothing. The model names the mood and code answers: the small model's own small talk was long,
+# listed options and slipped into Mandarin.
+_MOODS: dict[str, tuple[str, str]] = {
+    "greeting": ("Hi! What can I do for you?", "你好呀！想我幫你做啲咩？"),
+    "thanks": ("Anytime.", "唔使客氣。"),
+    "wrong_answer": ("Sorry, I got that wrong. Tell me in a few words what you wanted, and I will do it again.",
+                     "唔好意思，我搞錯咗。你簡單講一次想點，我即刻再做過。"),
+    "angry_with_you": ("Sorry, that was not good enough. Tell me the one thing you need and I will do just that.",
+                       "唔好意思，係我做得唔好。你話我知最想搞掂邊樣，我淨係做嗰樣。"),
+    "tired_or_stressed": ("That sounds like a lot. Want me to show what is on this week, or move something?",
+                          "辛苦晒你。要唔要我睇吓今個星期有咩可以搬開？"),
+    "happy_or_laughing": ("Good to hear!", "哈哈，咁就好！"),
+    "never_mind": ("No problem.", "冇問題。"),
+    "unsure_what_they_want": ("Start small: ask me \"what's on tomorrow\", or tell me something to remind you about.",
+                              "不如由簡單開始：問我「聽日有咩做」，或者話我知有咩要提你。"),
+    "other": (PLAIN_REPLY["en"], PLAIN_REPLY["zh-HK"]),
+}
+
+
+class Mood(BaseModel):
+    mood: Literal["greeting", "thanks", "wrong_answer", "angry_with_you", "tired_or_stressed", "happy_or_laughing", "never_mind",
+                  "unsure_what_they_want", "other"]
+
+
+class Wants(BaseModel):
+    wants: Literal["nothing", "how_to_use_this_app", "find_or_do_something"]
+
+
+def what_it_wants(llm: JsonLLM, user_text: str, recent_context: str = "") -> str:
+    """Asked before a short unclear message starts a long search: is there anything to look for at all?"""
+    system = (
+        "Sort one message to a personal assistant app. JSON only.\n"
+        "nothing = it asks for nothing: thanks, ok, a feeling, a joke, a complaint about you, never mind, 'I don't know'.\n"
+        "how_to_use_this_app = what this app is or can do, how to use it, or where something of theirs is kept or shown ('where are my bills').\n"
+        "find_or_do_something = anything to look up, check, open, compare, explain or do, or a yes to your last question.\n"
+    ) + UNTRUSTED_RULES
+    user = wrap_untrusted(user_text[:300], "chat:owner")
+    if recent_context:
+        user = "Recent chat:\n" + wrap_untrusted(recent_context[-600:], "chat:history") + "\nThe message:\n" + user
+    try:
+        return llm.complete_json(system=system, user=user, schema=Wants, step="chat_wants", private=True, max_tokens=30).wants
+    except Exception:  # noqa: BLE001 - unsure: carry on as before
+        return "find_or_do_something"
+
+
+def mood_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"]) -> str:
+    try:
+        mood = llm.complete_json(system="Name the mood of one chat message to an assistant (English or Cantonese). JSON only.\n"
+                                        "angry_with_you is only for insults or complaints about the assistant; stress, tiredness or a bad day "
+                                        "of their own is tired_or_stressed.",
+                                 user=wrap_untrusted(user_text[:300], "chat:owner"), schema=Mood, step="chat_smalltalk",
+                                 private=True, max_tokens=30).mood
+    except Exception:  # noqa: BLE001 - the plain reply fits anything
+        mood = "other"
+    return _MOODS[mood][lang == "zh-HK"]
+
+
 def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"],
                recent_context: str = "", student: bool = True) -> str | None:
     """A checked conversational reply from the local model, or None (error or failed check)."""

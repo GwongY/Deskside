@@ -30,6 +30,7 @@ _ZH_DAYS = "一二三四五六日"
 class CalendarAsk(BaseModel):
     model_config = ConfigDict(json_schema_extra=every_field)
 
+    is_question: bool = True
     action: Literal["show", "find_free_time", "show_clashes", "add", "move", "remove"]
     event_number: int | None = None
     title: str | None = None
@@ -45,6 +46,8 @@ class CalendarAsk(BaseModel):
 
 _SYSTEM = (
     "Turn one message about the owner's calendar into the JSON form. Fill only what the message says; leave the rest null.\n"
+    "is_question: true when they ask or want to see something; false when they tell you to put in, change or cancel something, "
+    "or only name a thing with a day and a time ('barber sat 3pm').\n"
     "action: show = what is on, or when something is; find_free_time = when they are free, or a good time for something; "
     "show_clashes = overlaps; add = put a new event in; move = change the day, time, length, name or place of an event in the "
     "list; remove = cancel or take out an event in the list.\n"
@@ -54,9 +57,9 @@ _SYSTEM = (
     "they limit the part of the day (morning 09:00 to 12:00, afternoon 12:00 to 18:00, evening 18:00 to 22:00).\n"
     "minutes: how long, when the message says so.\n"
     "event_number: for move and remove, the number of the event meant, from the numbered list. null when none fits.\n"
-    "title: for add, a short name for the event in the owner's own words. For show, the event asked about, if one is named.\n"
+    "title: for add, a short name for the event in the owner's own words, without the day, the time or words like 'add'. For show, the event asked about, if one is named.\n"
     "every_time: true only when the message says every time or all of a repeating event.\n"
-    "The recent chat, when given, only explains words like 'it', 'the second one' or 'no, the other one'. The message decides.\n"
+    "The recent chat, when given, only explains words like 'it', 'the second one' or 'no, the other one'. The message decides; 'no, the other one' keeps the action of the last answer.\n"
     "Asking whether they are free is find_free_time. show_clashes is only for overlaps, or 'fix it' right after a clash was shown.\n"
 ) + UNTRUSTED_RULES
 
@@ -83,6 +86,44 @@ def understand(llm: Any, text: str, listed: list[book.Occurrence], *, now: datet
     return llm.complete_json(system=_SYSTEM, user=user, schema=CalendarAsk, step="calendar", private=True, max_tokens=250)
 
 
+_SHORT = re.compile(r"\b(?:tmrw?|tmw|2mr|2mrw|2moro+w?|tomoz)\b", re.I)
+_ZH_HOUR = {c: n for n, c in enumerate("一二三四五六七八九十", 1)} | {"兩": 2, "十一": 11, "十二": 12}
+_SAID_TIME = re.compile(
+    r"(?P<part>朝早|早上|上晝|上午|下晝|下午|晏晝|夜晚|今晚|聽晚|晚上)?\s*(?P<zh>十[一二]|[一二兩三四五六七八九十]|\d{1,2})\s*點(?P<half>半)?"
+    r"|\b(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)\b|\b(?P<h2>\d{1,2}):(?P<m2>\d{2})\b", re.I)
+
+
+def _said_time(text: str) -> time | None:
+    """The one clock time in the owner's words, or None when there is none or more than one."""
+    found = list(_SAID_TIME.finditer(text))
+    if len(found) != 1:
+        return None
+    m = found[0]
+    if m["zh"]:
+        hour, minute = _ZH_HOUR.get(m["zh"]) or int(m["zh"]), 30 if m["half"] else 0
+        if hour < 12 and (m["part"] in ("下晝", "下午", "晏晝", "夜晚", "今晚", "聽晚", "晚上") or (not m["part"] and hour < 8)):
+            hour += 12  # nobody says 兩點 for two in the morning
+    elif m["ap"]:
+        hour, minute = int(m["h"]) % 12 + (12 if m["ap"].lower() == "pm" else 0), int(m["m"] or 0)
+    else:
+        hour, minute = int(m["h2"]), int(m["m2"])
+    return time(hour, minute) if hour < 24 and minute < 60 else None
+
+
+def _named(text: str, listed: list[book.Occurrence], on: date | None) -> book.Occurrence | None:
+    """The event whose name the owner typed, when that points at one event: on the day they said, or else the next one."""
+    low = text.casefold()
+
+    def said(title: str) -> bool:
+        words = re.findall(r"[a-z0-9']{3,}|[㐀-鿿]{2,}", title.casefold())
+        return title.casefold() in low or any(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", low) for w in words)
+
+    hits = [o for o in listed if said(o.title)]
+    if len({o.title.casefold() for o in hits}) != 1:
+        return None
+    return next((o for o in hits if o.start.date() == on), hits[0])
+
+
 def _date(value: str | None) -> date | None:
     try:
         return date.fromisoformat((value or "")[:10])
@@ -105,9 +146,13 @@ def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: date
             ask = understand(llm, text, listed, now=now, recent=recent)
         except Exception:  # noqa: BLE001 - a model that fails leaves the plain list, never a guess
             pass
-    said = resolve_relative_date(text, now.date())  # one day named in the owner's words wins over the model's
+    said = resolve_relative_date(_SHORT.sub("tomorrow", text), now.date())  # one day named in the owner's words wins over the model's
     if said is not None and ask.action != "move":
         ask.from_date = ask.to_date = said.isoformat()
+    if not ask.is_question and ask.action == "show" and ask.title and said is not None and _said_time(text):
+        ask.action = "add"  # "barber sat 3pm": a name, a day and a time, and not a question
+    if ask.action == "show_clashes" and (one := _named(text, listed, said)) is not None:
+        ask.action, ask.title = "show", one.title  # about one event: its day, with any clash under it
     try:
         if ask.action == "show_clashes":
             return _clashes(conn, zh=zh, now=now)
@@ -115,6 +160,14 @@ def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: date
             return _result(_free(conn, ask, zh=zh, now=now))
         if ask.action == "show":
             return _result(_show(conn, ask, zh=zh, now=now))
+        at, theirs = _said_time(text), _time(ask.start_time)  # the hour in the owner's words wins over the model's
+        if at is not None and (theirs is None or (theirs.hour % 12, theirs.minute) != (at.hour % 12, at.minute)
+                               or (theirs != at and not 7 <= theirs.hour < 21)):
+            ask.start_time, ask.end_time = f"{at:%H:%M}", None
+        if ask.action != "add" and (named := _named(text, listed, said)) is not None:
+            meant = listed[ask.event_number - 1] if ask.event_number and 0 < ask.event_number <= len(listed) else None
+            if meant is None or meant.title != named.title:
+                ask.event_number = listed.index(named) + 1
         return _change(conn, ask, listed, zh=zh, now=now)
     except CalendarError as exc:
         return _result(str(exc))

@@ -196,7 +196,7 @@ def test_part_b_short_thinking_budget(tmp_path: Path):
         PlannerCall(tool="look", args={"target": "browser"}, reason="look"),
         PlannerCall(tool="look", args={"target": "browser"}, reason="look again"),
     ])
-    s_default = _make_settings(tmp_path)
+    s_default = _make_settings(tmp_path, agent_smart_planner=False)
     ctx_def = ToolContext(
         db_path=s_default.db_path, settings=s_default, llm=llm, now_fn=lambda: FIXED_NOW,
         owner_request="Check page", computer_use=True, mode="live", session=ComputerUseSession(),
@@ -206,7 +206,7 @@ def test_part_b_short_thinking_budget(tmp_path: Path):
     assert llm.calls[-1]["thinking"] is True
     assert llm.calls[-1]["max_tokens"] == THINKING_MAX_TOKENS == 1400
 
-    s_short = _make_settings(tmp_path, agent_planner_thinking_tokens=600)
+    s_short = _make_settings(tmp_path, agent_smart_planner=False, agent_planner_thinking_tokens=600)
     ctx_short = ToolContext(
         db_path=s_short.db_path, settings=s_short, llm=llm, now_fn=lambda: FIXED_NOW,
         owner_request="Check page", computer_use=True, mode="live", session=ComputerUseSession(),

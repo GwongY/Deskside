@@ -19,7 +19,7 @@ from secretary.chat.admin_intents import (
 )
 from secretary.chat.intents import (
     ConnectCalendarIntent,
-    AddSiteIntent, AddTypedSiteIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
+    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
     ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
     ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent, SetUserKindIntent,
     ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
@@ -38,7 +38,7 @@ from secretary.chat.routing import (
     _T3_DEFAULT_ALTERNATIVES, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _TODAY_BROAD_RE, _TODAY_ONLY_RE, _VCODE_REFUSAL, _ZH_RE,
     _heuristic_route, _is_nameless_why_search, _names_site, _off_topic_route, _score, _send_hint,
 )
-from secretary.chat.smalltalk import PLAIN_REPLY, chat_reply, greeting_reply
+from secretary.chat.smalltalk import chat_reply, greeting_reply, mood_reply, what_it_wants
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
 from secretary import user_kind
@@ -581,10 +581,21 @@ class RoutingMixin:
             if "reply_language" in getattr(type(parsed), "model_fields", {}):
                 parsed = parsed.model_copy(update={"reply_language": lang})
             envelope = IntentEnvelope(parsed=parsed, reply_language=lang, confidence=envelope.confidence)
+        if (isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and len(user_text) <= 60
+                and re.search(r"[^\W\d_]", user_text) and not self._waiting_user_task_id and not self._paused_task_id):
+            wants = await asyncio.to_thread(what_it_wants, self.llm, user_text, self._route_context)
+            if wants == "how_to_use_this_app":
+                return IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
+            if wants == "nothing":
+                envelope = envelope.model_copy(update={"parsed": GeneralHelpIntent(reply_language=lang, topic="small_talk")})
+        if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "small_talk":
+            reply = greeting_reply(user_text, lang) or await asyncio.to_thread(mood_reply, self.llm, user_text, lang)
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="small_talk", clarification_prompt=reply),
+                                  reply_language=lang, confidence=1.0)
         default_help = GeneralHelpIntent.model_fields["clarification_prompt"].default
         if (
             isinstance(envelope.parsed, GeneralHelpIntent)
-            and envelope.parsed.topic in ("general", "small_talk")
+            and envelope.parsed.topic == "general"
             and envelope.parsed.clarification_prompt == default_help
             and not detect_send_request(user_text)
         ):
@@ -593,8 +604,6 @@ class RoutingMixin:
             student = await asyncio.to_thread(self._is_student)
             reply = await asyncio.to_thread(
                 chat_reply, self.llm, user_text, lang, self._route_context, student) or greeting_reply(user_text, lang)
-            if not reply and envelope.parsed.topic == "small_talk":
-                reply = PLAIN_REPLY[lang]
             if reply:
                 envelope = IntentEnvelope(
                     parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),

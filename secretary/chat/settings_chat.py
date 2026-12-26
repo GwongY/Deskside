@@ -42,7 +42,7 @@ WORDS: dict[str, tuple[str, str]] = {
     "study_window_start": ("the earliest study time", "最早溫書時間"),
     "study_window_end": ("the latest study time", "最夜溫書時間"),
     "study_days": ("your study days", "溫書日子"),
-    "study_max_hours": ("the most study in a day", "每日最多溫書時間"),
+    "study_max_hours": ("the most hours of study in one day", "每日最多溫書時間"),
     "study_block_minutes": ("the length of one study block", "每節溫書時間"),
     "study_gap_minutes": ("the break between study blocks", "每節之間休息時間"),
     "study_prefer": ("your favourite study time", "鍾意溫書嘅時段"),
@@ -56,8 +56,8 @@ WORDS: dict[str, tuple[str, str]] = {
     "proactive_clash": ("the warning when two events clash", "撞期提示"),
     "proactive_event": ("the reminder before an event", "活動之前嘅提醒"),
     "proactive_daily_limit": ("the most messages I send by myself in a day", "我每日最多主動發幾多個訊息"),
-    "proactive_quiet_start": ("when quiet hours begin", "夜晚幾點開始唔嘈你"),
-    "proactive_quiet_end": ("when quiet hours end", "朝早幾點先再搵你"),
+    "proactive_quiet_start": ("no messages after this time at night", "夜晚幾點開始唔嘈你"),
+    "proactive_quiet_end": ("no messages before this time in the morning", "朝早幾點先再搵你"),
 }
 _QUIET = ("proactive_quiet_start", "proactive_quiet_end")
 
@@ -99,7 +99,11 @@ def understand(conn: sqlite3.Connection, llm: Any, settings: Any, text: str) -> 
                             schema=SettingAsk, step="setting", private=True, max_tokens=80)
     if not ask.setting_number or not 0 < ask.setting_number <= len(specs) or not (ask.new_value or "").strip():
         return None
-    return specs[ask.setting_number - 1].key, str(ask.new_value)
+    key, value = specs[ask.setting_number - 1].key, str(ask.new_value)
+    m = re.match(r"(\d{1,2}):\d\d", value)
+    if key in _QUIET and m:  # quiet hours begin at night and end in the morning, whichever of the two was picked
+        key = _QUIET[1] if 4 <= int(m.group(1)) <= 12 else _QUIET[0]
+    return key, value
 
 
 def _reply(text: str, offer: dict[str, Any] | None = None) -> IntentExecutionResult:
@@ -138,6 +142,10 @@ def change(conn: sqlite3.Connection, settings: Any, name: str, value: str, *, zh
     except settings_edit.SettingEditError as exc:
         return _reply(str(exc))
     spec = settings_edit._BY_KEY[planned.key]
+    if spec.key in _QUIET:
+        a, b = (settings_edit.current_value(conn, settings, settings_edit._BY_KEY[k]) for k in _QUIET)
+        return _reply(f"改好咗：夜晚 {a} 至朝早 {b} 我唔會主動搵你。想改返就講「undo that」。" if zh else
+                      f"Done: I send nothing by myself from {a} to {b}. Say \"undo that\" to change it back.")
     old, new = _value(spec, planned.old, zh), _value(spec, planned.new, zh)
     en, cn = WORDS.get(spec.key, (spec.label, spec.label))
     if zh:
