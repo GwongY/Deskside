@@ -26,17 +26,76 @@ function loadFriends() {
     return det;
   }
 
+  var AVATAR_PRESETS = ['🤖', '✨', '🧠', '🦊', '🐱', '🚀', '📚', '⚡', '🎯', '🌟', ''];
+  var AVATAR_COLORS = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#db2777', '#059669', '#4f46e5', '#dc2626'];
+
+  function _getAvatarPref(name) {
+    try {
+      var raw = localStorage.getItem('cs.av.' + String(name || '').trim().toLowerCase());
+      if (raw) return JSON.parse(raw);
+    } catch (_e) {}
+    return null;
+  }
+
+  function _setAvatarPref(name, pref) {
+    try {
+      localStorage.setItem('cs.av.' + String(name || '').trim().toLowerCase(), JSON.stringify(pref));
+    } catch (_e) {}
+  }
+
   function _fAvatar(name) {
-    var palette = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#db2777', '#059669', '#4f46e5', '#dc2626'];
     var s = String(name || '?').trim();
     var h = 0;
     for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-    var av = document.createElement('span');
+    var pref = _getAvatarPref(s);
+    var av = document.createElement('button');
+    av.type = 'button';
     av.className = 'f-avatar';
-    av.style.background = palette[h % palette.length];
-    av.textContent = s ? s.charAt(0).toUpperCase() : '?';
-    av.title = s;
-    av.setAttribute('aria-hidden', 'true');
+    av.style.background = (pref && pref.color) ? pref.color : AVATAR_COLORS[h % AVATAR_COLORS.length];
+    av.textContent = (pref && pref.icon) ? pref.icon : (s ? s.charAt(0).toUpperCase() : '?');
+    av.title = s + ' (click to customize avatar)';
+    av.setAttribute('aria-label', 'Customize avatar for ' + s);
+    av.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var existing = document.getElementById('f-av-picker-pop');
+      if (existing) {
+        var same = existing.dataset.forName === s;
+        existing.remove();
+        if (same) return;
+      }
+      var pop = _fEl('div', null, 'f-avatar-picker');
+      pop.id = 'f-av-picker-pop';
+      pop.dataset.forName = s;
+      AVATAR_PRESETS.forEach(function (ic) {
+        var o = _fEl('button', ic || s.charAt(0).toUpperCase(), 'f-avatar-opt');
+        o.type = 'button';
+        o.title = ic ? ('Use ' + ic) : 'Use initial';
+        o.addEventListener('click', function () {
+          var cur = _getAvatarPref(s) || { color: av.style.background };
+          cur.icon = ic;
+          _setAvatarPref(s, cur);
+          pop.remove();
+          if (selectedAiGroupId) loadAiGroupDetail(selectedAiGroupId);
+        });
+        pop.appendChild(o);
+      });
+      AVATAR_COLORS.forEach(function (col) {
+        var c = _fEl('button', '', 'f-avatar-opt');
+        c.type = 'button';
+        c.style.background = col;
+        c.style.borderColor = '#fff';
+        c.title = 'Use color ' + col;
+        c.addEventListener('click', function () {
+          var cur = _getAvatarPref(s) || { icon: '' };
+          cur.color = col;
+          _setAvatarPref(s, cur);
+          pop.remove();
+          if (selectedAiGroupId) loadAiGroupDetail(selectedAiGroupId);
+        });
+        pop.appendChild(c);
+      });
+      av.parentNode.insertBefore(pop, av.nextSibling);
+    });
     return av;
   }
 
@@ -245,11 +304,13 @@ function loadFriends() {
     tabBtns[pair[0]] = tb;
     tabBar.appendChild(tb);
   });
-  topBarLeft.appendChild(toggleLeftBtn);
+  // Remove hide/show buttons so chat runs all the way to the top; put 3 tabs inside the left panel
   topBarLeft.appendChild(tabBar);
-  topBar.appendChild(topBarLeft);
-  topBar.appendChild(toggleRightBtn);
-  container.appendChild(topBar);
+  toggleLeftBtn.hidden = true;
+  toggleRightBtn.hidden = true;
+  leftOpen = true;
+  rightOpen = true;
+  aiPaneLeft.insertBefore(tabBar, aiPaneLeft.firstChild);
 
   var panelFriends = _fEl('div', null);
   var panelGroups = _fEl('div', null);
@@ -1318,11 +1379,11 @@ function loadFriends() {
       var ais = d.ais || [];
       var setup = d.setup || {};
 
-      // Fixed privacy banner at the top
-      aiGroupDetailWrap.appendChild(
+      // Fixed privacy banner + group header/controls moved into right inspector so center is pure chat
+      var metaSec = _fEl('div', null, 'friends-subsec');
+      metaSec.appendChild(
         _fEl('p', d.banner || 'Every AI in this group sends what it reads to the company that runs it.', 'tag notice')
       );
-
       var head = _fEl('div', null, 'friends-detail-head');
       var titleBox = _fEl('div', null, 'friends-detail-title');
       titleBox.appendChild(_fEl('h3', g.name || 'AI Group'));
@@ -1361,10 +1422,9 @@ function loadFriends() {
       controls.appendChild(localBtn);
       controls.appendChild(delBtn);
       head.appendChild(controls);
-      aiGroupDetailWrap.appendChild(head);
-
+      metaSec.appendChild(head);
       if (g.paused_reason) {
-        aiGroupDetailWrap.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
+        metaSec.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
       }
 
       // Outside AI members & key management
@@ -1451,8 +1511,10 @@ function loadFriends() {
         var rightGrp = _fEl('div', null);
         rightGrp.style.display = 'flex';
         rightGrp.style.alignItems = 'center';
-        rightGrp.style.gap = '8px';
-        rightGrp.style.flexShrink = '0';
+        rightGrp.style.flexWrap = 'wrap';
+        rightGrp.style.gap = '6px';
+        rightGrp.style.minWidth = '0';
+        rightGrp.style.maxWidth = '100%';
         if (!a.listening) {
           var promptCopyBtn = _fEl('button', 'Start prompt', 'btn sm');
           promptCopyBtn.type = 'button';
@@ -1582,9 +1644,9 @@ function loadFriends() {
       }
       var chatSec = _fEl('div', null, 'friends-subsec');
       var turnInfo = d.turn || {};
-      var chatHead = _fEl('h4', 'Group chat (Turn: ' + (turnInfo.turn_name || 'Owner') + ')');
+      var chatHead = _fEl('div', 'Turn: ' + (turnInfo.turn_name || 'Owner'), 'muted small');
       chatHead.dataset.aiChatHead = '1';
-      chatSec.appendChild(chatHead);
+      metaSec.appendChild(chatHead);
       var chatBox = _fEl('div', null, 'friends-chat-box');
       chatBox.dataset.aiChatBox = '1';
       var shownMsgs = 0;
@@ -1687,6 +1749,7 @@ function loadFriends() {
       chatSec.appendChild(sendMsg);
       aiGroupDetailWrap.appendChild(chatSec);
       aiPaneRight.textContent = '';
+      aiPaneRight.appendChild(metaSec);
       aiPaneRight.appendChild(memSec);
       aiPaneRight.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
       var aiCenterCol = aiGroupDetailWrap;
@@ -1958,15 +2021,15 @@ function loadFriends() {
     }
     var gid = selectedAiGroupId;
     var chatBox = aiGroupDetailWrap.querySelector('[data-ai-chat-box="1"]');
-    var chatHead = aiGroupDetailWrap.querySelector('[data-ai-chat-head="1"]');
-    if (!chatBox || !chatHead) return;
+    var chatHead = aiPaneRight.querySelector('[data-ai-chat-head="1"]');
+    if (!chatBox) return;
     fetch('/api/ai-groups/' + encodeURIComponent(gid), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (d) {
       if (!d || selectedAiGroupId !== gid) return;
       var turnInfo = d.turn || {};
-      chatHead.textContent = 'Group chat (Turn: ' + (turnInfo.turn_name || 'Owner') + ')';
+      if (chatHead) chatHead.textContent = 'Turn: ' + (turnInfo.turn_name || 'Owner');
       var wasAtBottom = (chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight) < 40;
       chatBox.textContent = '';
       var shownMsgs = 0;

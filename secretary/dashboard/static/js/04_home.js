@@ -288,4 +288,52 @@ function loadHome() {
 setInterval(tick, 30000);
 setInterval(function () { if (S.view === 'home' && !document.hidden) loadHome(); }, 60000);
 function refreshHomeSoon() { clearTimeout(homeTimer); homeTimer = setTimeout(function () { if (S.view === 'home') loadHome(); }, 1500); }
+(function initHomeResizer() {
+  var home = document.getElementById('v-home');
+  if (!home || home.children.length !== 2 || home.querySelector('.f-resizer')) return;
+  var rightW = 480;
+  try {
+    var saved = parseInt(localStorage.getItem('cs.home.rightW') || '', 10);
+    if (saved >= 300 && saved <= 1100) rightW = saved;
+  } catch (_e) {}
+  var handle = document.createElement('div');
+  handle.className = 'f-resizer';
+  handle.setAttribute('role', 'separator');
+  handle.setAttribute('aria-orientation', 'vertical');
+  handle.title = 'Drag to resize Home panels';
+  home.insertBefore(handle, home.children[1]);
+  function apply() {
+    if (window.innerWidth <= 980) {
+      home.style.gridTemplateColumns = '';
+      handle.hidden = true;
+    } else {
+      handle.hidden = false;
+      var maxW = Math.max(360, Math.floor(home.clientWidth * 0.68));
+      rightW = Math.max(300, Math.min(maxW, rightW));
+      home.style.gridTemplateColumns = 'minmax(0, 1fr) 8px ' + rightW + 'px';
+      home.style.gap = '0px';
+    }
+  }
+  handle.addEventListener('pointerdown', function (ev) {
+    ev.preventDefault();
+    var startX = ev.clientX;
+    var startW = rightW;
+    handle.classList.add('dragging');
+    handle.setPointerCapture(ev.pointerId);
+    function onMove(mv) {
+      rightW = startW - (mv.clientX - startX);
+      apply();
+    }
+    function onUp() {
+      handle.classList.remove('dragging');
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      try { localStorage.setItem('cs.home.rightW', String(rightW)); } catch (_e) {}
+    }
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+  });
+  window.addEventListener('resize', apply);
+  apply();
+})();
 
