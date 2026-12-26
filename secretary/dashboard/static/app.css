@@ -618,7 +618,9 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-right .pd-btns { flex-wrap: wrap; }
 .f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; flex: 0 0 auto; height: 42px; }
 .f-pane-right .friends-send-row, .f-pane-right .friends-invite-row { flex-direction: column; align-items: stretch; gap: 8px; }
-.f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.4; height: auto; }
+.f-pane-right .tag.notice, .f-pane-left .tag.notice { white-space: normal; word-break: break-word; line-height: 1.3; height: auto; font-size: 12px; padding: 4px 10px; margin: 0; border-radius: 8px; }
+.f-pane-right .tag { white-space: nowrap; flex-shrink: 0; }
+.f-pane-right .friend-rule-row { position: relative; }
 .f-left-meta { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
 .f-left-meta .friends-controls { display: flex; flex-wrap: wrap; gap: 6px; }
 .f-pane-left .friend-held-row, .f-pane-right .friend-held-row { background: transparent; box-shadow: none; border-top: 1px solid var(--line); border-radius: 0; padding: 10px 0; }
@@ -634,7 +636,7 @@ select.field option { background: var(--bg); color: var(--text); }
 #v-friends .glass, #v-friends .card { background: transparent; box-shadow: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
-.f-avatar-picker { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 10px; background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); margin-top: 6px; }
+.f-avatar-picker { position: absolute; top: 38px; left: 0; z-index: 50; max-width: 240px; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 10px; background: var(--glass-strong); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4), inset 0 0 0 1px var(--line); }
 .f-avatar-opt { width: 28px; height: 28px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; border: 1px solid var(--line); background: var(--field); cursor: pointer; padding: 0; color: var(--text); }
 .f-avatar-opt:hover { border-color: var(--action); }
 .fmsg-row { display: flex; align-items: flex-start; gap: 10px; max-width: 88%; }
