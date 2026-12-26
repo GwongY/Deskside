@@ -26,18 +26,27 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
+from secretary.friends import ai_room_claude as air_claude
 from secretary.friends import ai_room_converse as air_converse
 from secretary.friends import store as fstore
 from secretary.friends.ai_room_turns import (
     AI_ROOM_DAILY_CAP,
     AI_ROOM_STREAK_CAP,
+    CLAUDE_MEMBER_KEY,
+    CLAUDE_TURN_TIMEOUT_S,
     LISTENING_WINDOW_S,
     LOCAL_MEMBER_KEY,
+    LOCAL_TURN_TIMEOUT_S,
+    MAX_AI_TO_AI_HOPS,
     MAX_WAIT_SECONDS,
+    MUSE_TURN_TIMEOUT_S,
     TURN_TIMEOUT_S,
     RoomTurnState,
     ai_member_key,
+    parse_mentions,
     resolve_member_ref,
+    route_owner_message,
+    timeout_for_member,
 )
 from secretary.friends.models import MAX_CONTEXT_MESSAGES, MAX_MESSAGE_CHARS, MAX_REQ_PER_MIN, MAX_REQUEST_BYTES
 from secretary.safety import outbound
@@ -152,7 +161,12 @@ class AIRoomManager:
         llm: Any | None = None,
         vault_fn: Callable[[], Any | None] | None = None,
         listening_window_s: float = LISTENING_WINDOW_S,
-        turn_timeout_s: float = TURN_TIMEOUT_S,
+        turn_timeout_s: float | None = None,
+        local_timeout_s: float | None = None,
+        muse_timeout_s: float | None = None,
+        claude_timeout_s: float | None = None,
+        claude_calls_per_day: int = 10,
+        claude_cmd_override: list[str] | None = None,
         mono_fn: Callable[[], float] | None = None,
     ) -> None:
         self.db_path = str(db_path)
@@ -161,14 +175,32 @@ class AIRoomManager:
         self.llm = llm
         self.vault_fn = vault_fn
         self.listening_window_s = float(listening_window_s)
-        self.turn_timeout_s = float(turn_timeout_s)
+        self.turn_timeout_s = float(TURN_TIMEOUT_S if turn_timeout_s is None else turn_timeout_s)
+        self.local_timeout_s = float(
+            local_timeout_s if local_timeout_s is not None else (turn_timeout_s if turn_timeout_s is not None else LOCAL_TURN_TIMEOUT_S)
+        )
+        self.muse_timeout_s = float(
+            muse_timeout_s if muse_timeout_s is not None else (turn_timeout_s if turn_timeout_s is not None else MUSE_TURN_TIMEOUT_S)
+        )
+        self.claude_timeout_s = float(
+            claude_timeout_s if claude_timeout_s is not None else (turn_timeout_s if turn_timeout_s is not None else CLAUDE_TURN_TIMEOUT_S)
+        )
+        self.claude_calls_per_day = max(int(claude_calls_per_day), 0)
+        self.claude_cmd_override = claude_cmd_override
         self.mono_fn = mono_fn or time.monotonic
 
         self._lock = threading.Lock()
         self._turns: dict[int, RoomTurnState] = {}
+        self._timers: dict[int, threading.Timer] = {}
         self._waiters: dict[int, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
         self._active_waits: dict[int, int] = {}
         self._local_running: set[int] = set()
+        self._claude_busy: bool = False
+        self._claude_queue: deque[dict[str, Any]] = deque()
+        self._claude_cancel = threading.Event()
+        self._claude_proc: Any | None = None
+        self._claude_ctx: dict[int, dict[str, Any]] = {}
+        self._claude_pending_override: dict[int, dict[str, Any]] = {}
         self.server: Any | None = None
         self.thread: threading.Thread | None = None
         self.port: int | None = None
@@ -185,12 +217,134 @@ class AIRoomManager:
             self._turns[gid] = st
         return st
 
+    def _timeout_kwargs(self) -> dict[str, float]:
+        return {
+            "listening_window_s": self.listening_window_s,
+            "local_timeout_s": self.local_timeout_s,
+            "muse_timeout_s": self.muse_timeout_s,
+            "claude_timeout_s": self.claude_timeout_s,
+        }
+
+    def _cancel_turn_timer_locked(self, group_id: int) -> None:
+        t = self._timers.pop(int(group_id), None)
+        if t is not None:
+            t.cancel()
+
+    def _arm_turn_timer_locked(self, group_id: int, front_key: str | None) -> None:
+        gid = int(group_id)
+        self._cancel_turn_timer_locked(gid)
+        if not front_key or front_key == "owner":
+            return
+        delay = timeout_for_member(
+            front_key,
+            local_timeout_s=self.local_timeout_s,
+            muse_timeout_s=self.muse_timeout_s,
+            claude_timeout_s=self.claude_timeout_s,
+        )
+        t = threading.Timer(max(delay, 0.01) + 0.02, self._on_turn_timeout_timer, args=(gid,))
+        t.daemon = True
+        self._timers[gid] = t
+        t.start()
+
+    def _on_turn_timeout_timer(self, group_id: int) -> None:
+        try:
+            self.check_timeouts(group_id, schedule_next=True)
+        except Exception:  # noqa: BLE001 - timer must never crash background thread
+            pass
+
+    def shutdown(self) -> None:
+        self._claude_cancel.set()
+        with self._lock:
+            for t in list(self._timers.values()):
+                t.cancel()
+            self._timers.clear()
+            self._claude_queue.clear()
+            proc = self._claude_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def _post_system_line(
+        self,
+        conn: Any,
+        group_id: int,
+        text: str,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[str, int]:
+        ts = now or self.now_fn()
+        seq = fstore.next_group_seq(conn, group_id)
+        mid = str(uuid.uuid4())
+        fstore.insert_group_message(
+            conn,
+            msg_id=mid,
+            group_id=group_id,
+            seq=seq,
+            direction="out",
+            author="system",
+            kind="status",
+            sender_label="System",
+            text=text[:MAX_MESSAGE_CHARS],
+            status="sent",
+            sent_at=repo.utc_iso(ts),
+            now=ts,
+        )
+        return mid, seq
+
+    def _flush_timeouts_with_conn(
+        self,
+        conn: Any,
+        group_id: int,
+        ais: list[dict[str, Any]],
+        active_keys: set[str],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[str], str]:
+        """Prune timed-out front member, post skip system lines, return (skipped_names, new_front)."""
+        now_mono = self.mono_fn()
+        with self._lock:
+            st = self._state(group_id)
+            st.prune_queue(active_keys, now_mono, **self._timeout_kwargs())
+            timed_out_keys = st.pop_timed_out()
+            new_front = st.queue[0] if st.queue else "owner"
+            if timed_out_keys:
+                self._arm_turn_timer_locked(group_id, new_front if new_front != "owner" else None)
+        skipped_names: list[str] = []
+        if timed_out_keys:
+            ts = now or self.now_fn()
+            for key in timed_out_keys:
+                name = self._display_name_for_key(key, ais)
+                skipped_names.append(name)
+                self._post_system_line(conn, group_id, f"{name} didn't answer, skipped.", now=ts)
+        return skipped_names, new_front
+
+    def check_timeouts(self, group_id: int, *, schedule_next: bool = True) -> list[str]:
+        """Check and apply any pending turn timeout for `group_id`; notify waiters and advance."""
+        conn = connect(self.db_path)
+        try:
+            grp, ais, active_keys = self._active_keys_for_group(conn, group_id)
+            if grp is None or grp["status"] != "active":
+                with self._lock:
+                    self._cancel_turn_timer_locked(group_id)
+                return []
+            skipped, new_front = self._flush_timeouts_with_conn(conn, group_id, ais, active_keys)
+        finally:
+            conn.close()
+        if skipped:
+            self.notify_group(group_id)
+            if schedule_next:
+                self._trigger_front_member(group_id, new_front)
+        return skipped
+
     def _active_keys_for_group(self, conn: Any, group_id: int) -> tuple[dict[str, Any] | None, list[dict[str, Any]], set[str]]:
         grp = fstore.get_group(conn, group_id)
         if grp is None or str(grp.get("kind") or "friends") != "ai":
             return None, [], set()
         ais = fstore.list_group_ais(conn, group_id, include_removed=False)
         keys = {ai_member_key(int(a["id"])) for a in ais}
+        keys.add(CLAUDE_MEMBER_KEY)
         if int(grp.get("local_ai_enabled") or 0):
             keys.add(LOCAL_MEMBER_KEY)
         return grp, ais, keys
@@ -200,6 +354,8 @@ class AIRoomManager:
             return "owner"
         if key == LOCAL_MEMBER_KEY:
             return "Local AI"
+        if key == CLAUDE_MEMBER_KEY:
+            return "Claude"
         for a in ais:
             if ai_member_key(int(a["id"])) == key:
                 return str(a["name"])
@@ -263,16 +419,13 @@ class AIRoomManager:
         grp, ais, active_keys = self._active_keys_for_group(conn, group_id)
         if grp is None:
             return {"turn": "owner", "turn_name": "Owner", "streak": 0, "queue": []}
+        skipped, turn_key = self._flush_timeouts_with_conn(conn, group_id, ais, active_keys)
         with self._lock:
             st = self._state(group_id)
-            turn_key = st.current_turn(
-                active_keys,
-                self.mono_fn(),
-                listening_window_s=self.listening_window_s,
-                turn_timeout_s=self.turn_timeout_s,
-            )
             streak = st.streak
             q_names = [self._display_name_for_key(k, ais) for k in st.queue]
+        if skipped:
+            self.notify_group(group_id)
         return {
             "turn": turn_key,
             "turn_name": "Owner" if turn_key == "owner" else self._display_name_for_key(turn_key, ais),
@@ -312,20 +465,17 @@ class AIRoomManager:
     def is_ai_turn(self, group_id: int, ai_id: int) -> bool:
         conn = connect(self.db_path)
         try:
-            grp, _ais, active_keys = self._active_keys_for_group(conn, group_id)
+            grp, ais, active_keys = self._active_keys_for_group(conn, group_id)
             if grp is None or grp["status"] != "active":
                 return False
-            with self._lock:
-                st = self._state(group_id)
-                cur = st.current_turn(
-                    active_keys,
-                    self.mono_fn(),
-                    listening_window_s=self.listening_window_s,
-                    turn_timeout_s=self.turn_timeout_s,
-                )
-            return cur == ai_member_key(ai_id)
+            skipped, cur = self._flush_timeouts_with_conn(conn, group_id, ais, active_keys)
         finally:
             conn.close()
+        if skipped:
+            self.notify_group(group_id)
+            if cur == LOCAL_MEMBER_KEY:
+                self.schedule_local_ai_turn(group_id)
+        return cur == ai_member_key(ai_id)
 
     def read_visible_messages(self, group_id: int, *, after_seq: int = 0, ai_id: int | None = None) -> list[dict[str, Any]]:
         conn = connect(self.db_path)
@@ -340,18 +490,24 @@ class AIRoomManager:
                     self._state(group_id).mark_seen(ai_member_key(ai_id), self.mono_fn())
             out: list[dict[str, Any]] = []
             for r in rows:
-                if r["direction"] == "in":
-                    who = str(r.get("sender_ai_name") or "AI")
+                lbl = str(r.get("sender_label") or "").strip()
+                if r["author"] == "system":
+                    who = lbl or "System"
+                elif r["direction"] == "in":
+                    who = lbl or str(r.get("sender_ai_name") or "AI")
                 elif r["author"] == "ai":
-                    who = "Local AI"
+                    who = lbl or "Local AI"
                 else:
                     who = "Owner"
-                out.append({
+                item: dict[str, Any] = {
                     "seq": int(r["seq"]),
                     "from": who,
                     "text": str(r["text"]),
                     "time": str(r["created_at"]),
-                })
+                }
+                if int(r.get("is_late") or 0):
+                    item["late"] = True
+                out.append(item)
             return out
         finally:
             conn.close()
@@ -421,30 +577,54 @@ class AIRoomManager:
                 self.notify_group(group_id)
                 return {"posted": False, "reason": "flagged_injection"}
 
+            local_on = bool(int(grp.get("local_ai_enabled") or 0))
             next_key = resolve_member_ref(
                 next_member,
                 ais=ais,
-                local_ai_enabled=bool(int(grp.get("local_ai_enabled") or 0)),
+                local_ai_enabled=local_on,
             )
             if next_key == "__unknown__":
                 return {"posted": False, "reason": "unknown_member"}
+            if next_key == CLAUDE_MEMBER_KEY:
+                next_key = None
+
+            # Rule 4.5 & 4.6: AI may mention Local AI or Muse in text (never Claude), within MAX_AI_TO_AI_HOPS (2)
+            text_mentioned_key: str | None = None
+            if next_key is None:
+                ai_mentions, _ = parse_mentions(body, ais=ais, local_ai_enabled=local_on, from_owner=False)
+                ai_mentions = [k for k in ai_mentions if k != member_key and k != CLAUDE_MEMBER_KEY]
+                if ai_mentions:
+                    text_mentioned_key = ai_mentions[0]
 
             daily_count = fstore.ai_room_sent_today(conn, group_id, now=now)
             now_mono = self.mono_fn()
             with self._lock:
                 st = self._state(group_id)
                 st.mark_seen(member_key, now_mono)
+                eff_next = next_key
+                if eff_next is None and text_mentioned_key is not None:
+                    if st.ai_to_ai_hops < MAX_AI_TO_AI_HOPS:
+                        eff_next = text_mentioned_key
+                        st.ai_to_ai_hops += 1
+                        st.explicit_targets.add(eff_next)
                 res = st.post(
                     member_key,
-                    next_key=next_key,
+                    next_key=eff_next,
                     active_keys=active_keys,
                     daily_count=daily_count,
                     now_mono=now_mono,
-                    listening_window_s=self.listening_window_s,
-                    turn_timeout_s=self.turn_timeout_s,
+                    **self._timeout_kwargs(),
                     streak_cap=AI_ROOM_STREAK_CAP,
                     daily_cap=AI_ROOM_DAILY_CAP,
                 )
+                timed_out_keys = st.pop_timed_out()
+                is_late = bool(res.get("late"))
+                if res.get("posted") and not is_late:
+                    nxt_front = st.queue[0] if st.queue else None
+                    self._arm_turn_timer_locked(group_id, nxt_front)
+            if timed_out_keys:
+                for tk in timed_out_keys:
+                    self._post_system_line(conn, group_id, f"{self._display_name_for_key(tk, ais)} didn't answer, skipped.", now=now)
             if not res.get("posted"):
                 return res
 
@@ -460,15 +640,18 @@ class AIRoomManager:
                 author="ai",
                 text=body,
                 status="received",
+                is_late=is_late,
                 now=now,
             )
             fstore.touch_group_ai_seen(conn, ai_id, now=now, read_seq=seq)
-            nxt_key = str(res.get("next") or "owner")
+            nxt_key = "owner" if is_late else str(res.get("next") or "owner")
             nxt_name = self._display_name_for_key(nxt_key, ais)
         finally:
             conn.close()
 
         self.notify_group(group_id)
+        if is_late:
+            return {"posted": True, "late": True, "seq": seq, "message_id": mid, "next": "owner", "next_key": "owner"}
         if schedule_local and nxt_key == LOCAL_MEMBER_KEY:
             self.schedule_local_ai_turn(group_id, trigger_msg_id=mid, trigger_text=body)
         return {"posted": True, "seq": seq, "message_id": mid, "next": nxt_name, "next_key": nxt_key}
@@ -478,7 +661,7 @@ class AIRoomManager:
         group_id: int,
         text: str,
         *,
-        target: str = "everyone",
+        target: str | None = None,
         vault: Any | None = None,
         run_local_async: bool = True,
     ) -> dict[str, Any]:
@@ -524,24 +707,45 @@ class AIRoomManager:
 
             ai_keys = [ai_member_key(int(a["id"])) for a in ais]
             local_on = bool(int(grp.get("local_ai_enabled") or 0))
-            resolved_target: str | None
-            if (target or "everyone").strip().lower() == "everyone":
-                resolved_target = "everyone"
-            else:
-                resolved_target = resolve_member_ref(target, ais=ais, local_ai_enabled=local_on)
-                if resolved_target == "__unknown__":
-                    resolved_target = "everyone"
+            mentioned, claude_model = parse_mentions(body, ais=ais, local_ai_enabled=local_on, from_owner=True)
+            use_mention_routing = (target is None) or (str(target).strip().lower() in ("", "auto")) or bool(mentioned)
 
             with self._lock:
-                q = self._state(group_id).owner_wrote(
-                    resolved_target,
-                    ai_keys,
-                    local_ai_enabled=local_on,
-                    now_mono=self.mono_fn(),
-                    listening_window_s=self.listening_window_s,
-                )
-            first_key = q[0] if q else "owner"
+                if use_mention_routing:
+                    routed_q, claude_model = route_owner_message(body, ais=ais, local_ai_enabled=local_on)
+                    q = self._state(group_id).owner_wrote_queue(
+                        routed_q,
+                        now_mono=self.mono_fn(),
+                        explicit_keys=set(routed_q),
+                    )
+                else:
+                    if str(target).strip().lower() == "everyone":
+                        resolved_target: str | None = "everyone"
+                        # If owner casually addressed one outside AI by name (e.g. "hi muse", "duet, ..."), route only to that AI.
+                        low_body = body.strip().lower()
+                        for a in ais:
+                            nm = str(a.get("name") or "").strip().lower()
+                            if nm and re.match(
+                                rf"^(?:hi|hey|hello|yo|ok|okay|thanks|thank you)?[\s,]*(?:@{re.escape(nm)}|{re.escape(nm)})\b",
+                                low_body,
+                            ):
+                                resolved_target = ai_member_key(int(a["id"]))
+                                break
+                    else:
+                        resolved_target = resolve_member_ref(target, ais=ais, local_ai_enabled=local_on)
+                        if resolved_target == "__unknown__":
+                            resolved_target = "everyone"
+                    q = self._state(group_id).owner_wrote(
+                        resolved_target,
+                        ai_keys,
+                        local_ai_enabled=local_on,
+                        now_mono=self.mono_fn(),
+                        listening_window_s=self.listening_window_s,
+                    )
+                first_key = q[0] if q else "owner"
+                self._arm_turn_timer_locked(group_id, first_key if first_key != "owner" else None)
             first_name = self._display_name_for_key(first_key, ais)
+            queue_names = [self._display_name_for_key(k, ais) for k in q]
         finally:
             conn.close()
 
@@ -551,7 +755,7 @@ class AIRoomManager:
                 self.schedule_local_ai_turn(group_id, trigger_msg_id=mid, trigger_text=body)
             else:
                 self.run_local_ai_turn_sync(group_id, trigger_msg_id=mid, trigger_text=body)
-        return {"ok": True, "message_id": mid, "seq": seq, "next": first_name, "next_key": first_key}
+        return {"ok": True, "message_id": mid, "seq": seq, "next": first_name, "next_key": first_key, "queue": queue_names, "claude_model": claude_model}
 
     def post_owner_approved_share(
         self,
@@ -671,13 +875,7 @@ class AIRoomManager:
             if grp is None or grp["status"] != "active" or not int(grp.get("local_ai_enabled") or 0):
                 return {"posted": False, "reason": "local_disabled"}
 
-            with self._lock:
-                cur = self._state(group_id).current_turn(
-                    active_keys,
-                    self.mono_fn(),
-                    listening_window_s=self.listening_window_s,
-                    turn_timeout_s=self.turn_timeout_s,
-                )
+            _skipped, cur = self._flush_timeouts_with_conn(conn, group_id, ais, active_keys, now=now)
             if cur != LOCAL_MEMBER_KEY:
                 return {"posted": False, "reason": "not_your_turn"}
 
@@ -730,8 +928,20 @@ class AIRoomManager:
                 return {"posted": False, "reason": "model_unavailable"}
 
             next_key = resolve_member_ref(reply.next, ais=ais, local_ai_enabled=True)
-            if next_key in ("__unknown__", LOCAL_MEMBER_KEY):
+            if next_key in ("__unknown__", LOCAL_MEMBER_KEY, CLAUDE_MEMBER_KEY):
                 next_key = None
+            if next_key is None:
+                ai_mentions, _ = parse_mentions(reply.text, ais=ais, local_ai_enabled=True, from_owner=False)
+                ai_mentions = [k for k in ai_mentions if k not in (LOCAL_MEMBER_KEY, CLAUDE_MEMBER_KEY)]
+                if ai_mentions:
+                    with self._lock:
+                        st_chk = self._state(group_id)
+                        if st_chk.ai_to_ai_hops < MAX_AI_TO_AI_HOPS:
+                            # Rule 9: AI @Muse reaches Muse only if already waiting
+                            cand = ai_mentions[0]
+                            if st_chk.is_listening(cand, self.mono_fn(), listening_window_s=self.listening_window_s):
+                                next_key = cand
+                                st_chk.ai_to_ai_hops += 1
 
             return self._commit_local_reply(
                 conn,
@@ -788,14 +998,17 @@ class AIRoomManager:
                 active_keys=active_keys,
                 daily_count=daily_count,
                 now_mono=now_mono,
-                listening_window_s=self.listening_window_s,
-                turn_timeout_s=self.turn_timeout_s,
+                **self._timeout_kwargs(),
                 streak_cap=AI_ROOM_STREAK_CAP,
                 daily_cap=AI_ROOM_DAILY_CAP,
             )
             if yield_to_owner:
                 st.yield_to_owner()
                 res["next"] = "owner"
+            is_late = bool(res.get("late"))
+            if res.get("posted") and not is_late:
+                nxt_front = st.queue[0] if st.queue else None
+                self._arm_turn_timer_locked(group_id, nxt_front)
         if not res.get("posted"):
             return res
 
@@ -810,11 +1023,15 @@ class AIRoomManager:
             author="ai",
             text=text[:MAX_MESSAGE_CHARS],
             status="sent",
+            is_late=is_late,
             sent_at=repo.utc_iso(now),
             now=now,
         )
         self.notify_group(group_id)
-        return {"posted": True, "seq": seq, "message_id": mid, "next": res.get("next", "owner")}
+        out_res: dict[str, Any] = {"posted": True, "seq": seq, "message_id": mid, "next": "owner" if is_late else res.get("next", "owner")}
+        if is_late:
+            out_res["late"] = True
+        return out_res
 
 
 def build_left_pc_panel(
@@ -1134,6 +1351,7 @@ def start_ai_room_thread(
 def stop_ai_room_server(manager: AIRoomManager | None) -> None:
     if manager is None:
         return
+    manager.shutdown()
     srv = manager.server
     if srv is not None:
         srv.should_exit = True

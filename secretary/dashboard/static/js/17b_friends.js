@@ -108,29 +108,43 @@ function loadFriends() {
 
   function _appendWithMentions(el, text) {
     var s = String(text || '');
-    var re = /(@(?:Local AI|[A-Za-z0-9][A-Za-z0-9_.-]{0,31}))/g;
+    var re = /(\*\*[^*\n]+\*\*|@(?:Local AI|[A-Za-z0-9][A-Za-z0-9_.-]{0,31}))/g;
     var last = 0;
     var match;
     while ((match = re.exec(s)) !== null) {
       if (match.index > last) el.appendChild(document.createTextNode(s.slice(last, match.index)));
-      var sp = document.createElement('span');
-      sp.className = 'f-mention';
-      sp.textContent = match[1];
-      el.appendChild(sp);
-      last = match.index + match[1].length;
+      var tok = match[1];
+      if (tok.indexOf('**') === 0 && tok.length > 4) {
+        var st = document.createElement('strong');
+        st.textContent = tok.slice(2, -2);
+        el.appendChild(st);
+      } else {
+        var sp = document.createElement('span');
+        sp.className = 'f-mention';
+        sp.textContent = tok;
+        el.appendChild(sp);
+      }
+      last = match.index + tok.length;
     }
     if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
   }
 
   function _renderAiBubble(m) {
-    var isMe = (m.direction === 'out' && m.author !== 'ai');
-    var who = m.direction === 'in'
-      ? (m.sender_name || 'AI')
-      : (m.author === 'ai' ? 'Local AI' : 'Me');
+    var isSystem = (m.author === 'system');
+    var isMe = (!isSystem && m.direction === 'out' && m.author !== 'ai');
+    var lbl = String(m.sender_label || '').trim();
+    var who = isSystem
+      ? (lbl || 'System')
+      : (m.direction === 'in'
+        ? (lbl || m.sender_name || 'AI')
+        : (m.author === 'ai' ? (lbl || 'Local AI') : 'Me'));
+    if (Number(m.is_late || 0) || m.late) {
+      who = who + ' (late)';
+    }
     var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
     var row = _fEl('div', null, 'fmsg-row ' + (isMe ? 'out' : 'in'));
-    row.appendChild(_fAvatar(who));
-    var bubble = _fEl('div', null, 'fmsg ' + (isMe ? 'out' : 'in'));
+    row.appendChild(_fAvatar(isSystem ? 'Sys' : who));
+    var bubble = _fEl('div', null, 'fmsg ' + (isMe ? 'out' : 'in') + (isSystem ? ' muted' : ''));
     bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
     var txt = _fEl('div', null, 'fmsg-text');
     _appendWithMentions(txt, m.text || '');
@@ -1739,7 +1753,7 @@ function loadFriends() {
       var msgIn = document.createElement('input');
       msgIn.type = 'text';
       msgIn.className = 'field';
-      msgIn.placeholder = 'Message... (@Muse, @Duet, @Local AI)';
+      msgIn.placeholder = 'Message... (@Local, @Muse, @Claude, @Everyone, /debate, /stop)';
       msgIn.setAttribute('aria-label', 'Message to AI group');
       inputWrap.appendChild(mentionMirror);
       inputWrap.appendChild(msgIn);
@@ -1752,7 +1766,6 @@ function loadFriends() {
       function doAiSend() {
         var raw = msgIn.value.trim();
         if (!raw && !attachedFile) return;
-        var target = _parseMentionTarget(raw, ais, Boolean(g.local_ai_enabled));
         var bodyText = raw;
         if (attachedFile) {
           var kind = (attachedFile.type || '').indexOf('image/') === 0 ? 'Photo' : 'Document';
@@ -1762,7 +1775,7 @@ function loadFriends() {
         sendBtn.disabled = true;
         fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/send', {
           method: 'POST', headers: _fHeaders(),
-          body: JSON.stringify({ text: bodyText, target: target })
+          body: JSON.stringify({ text: bodyText })
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (body) {
             sendBtn.disabled = false;
@@ -1784,8 +1797,9 @@ function loadFriends() {
       var mentionPop = _fEl('div', null, 'f-mention-pop');
       mentionPop.hidden = true;
       var mentionTargets = [];
+      if (g.local_ai_enabled) mentionTargets.push({ name: 'Local', label: '@Local' });
       ais.forEach(function (a) { mentionTargets.push({ name: a.name, label: '@' + a.name }); });
-      if (g.local_ai_enabled) mentionTargets.push({ name: 'Local AI', label: '@Local AI' });
+      mentionTargets.push({ name: 'Claude', label: '@Claude' });
       mentionTargets.push({ name: 'Everyone', label: '@Everyone' });
 
       function _updateMentionUI() {
