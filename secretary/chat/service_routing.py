@@ -65,6 +65,9 @@ def _detect_verification_code_request(text: str) -> bool:
     return bool(_VCODE_NOUN_RE.search(raw) and _VCODE_ACTION_RE.search(raw))
 
 
+_HEALTH_YES = re.compile(r"\s*(?:yes(?:\s*,?\s*delete(?:\s+it)?)?|confirm|好(?:[，,]\s*刪除)?|確認)\s*[.!。！]*\s*", re.I)
+
+
 class RoutingMixin:
     # -- routing --
 
@@ -73,6 +76,7 @@ class RoutingMixin:
         """Route the owner's message, and write one `request_log` row for it (docs/PRIVACY_PROOF_SPEC.md B1).
         The row's id becomes the current request, so what this message changes is linked to the owner's words."""
         self._last_user_text = user_text
+        self._last_via = via
         self._route_context = (recent_context or "").strip()[-1200:] or self._recent_context_text()
         offer, self._grade_offer = self._grade_offer, None
         grade_context, self._grade_context = self._grade_context, False
@@ -124,6 +128,19 @@ class RoutingMixin:
 
     async def _route_intent(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        from secretary.pipeline import health as health_pipe
+        from secretary.pipeline import health_words
+
+        # A typed health number, or the yes to "delete it?": read by code before anything else can take it.
+        pending, self._health_pending = self._health_pending, None
+        self._health_confirmed = None
+        if (pending and _HEALTH_YES.fullmatch(user_text or "") and not self._last_via.startswith("discord")
+                and self._now() - pending[0] < timedelta(minutes=5)):
+            self._health_confirmed = pending[1:]
+        if self._health_confirmed or health_words.parse(user_text or "") is not None:
+            self._skip_remember_turn = True
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
+                                  reply_language=lang, confidence=1.0)
         if not detect_injection(user_text, owner_chat=True):
             if re.fullmatch(
                 r"\s*(?:please\s+)?(?:let\s+me\s+edit(?:\s+(?:it|the\s+draft|the\s+email))?"
@@ -186,8 +203,6 @@ class RoutingMixin:
         reminder = detect_reminder_request(user_text)  # "remind me to ... on ...": the owner's own deadline
         if reminder is not None:
             return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
-        from secretary.pipeline import health as health_pipe
-
         if health_pipe.is_health_question(user_text):
             self._skip_remember_turn = True
             return IntentEnvelope(

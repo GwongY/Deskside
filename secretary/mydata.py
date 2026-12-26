@@ -99,8 +99,9 @@ def _vault_inventory(vault: Any | None) -> dict[str, Any]:
             "bills": int(vault.execute("SELECT COUNT(*) FROM bills").fetchone()[0]),
         },
         "health": {
-            "days": int(vault.execute("SELECT COUNT(DISTINCT day) FROM health_daily").fetchone()[0]),
-            "rows": int(vault.execute("SELECT COUNT(*) FROM health_daily").fetchone()[0]),
+            "days": int(vault.execute("SELECT COUNT(DISTINCT day) FROM health_effective").fetchone()[0]),
+            "rows": int(vault.execute("SELECT (SELECT COUNT(*) FROM health_daily) + (SELECT COUNT(*) FROM health_typed)")
+                        .fetchone()[0]),
         },
     }
 
@@ -219,7 +220,7 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "friend_group", "friend_group_member", "friend_group_ai", "friend_group_ai_rule", "friend_group_message", "friend_group_plan", "friend_group_summary", "claude_call_log", "muse_wake_log",
                   "watch", "proactive_sent", "lecture_course", "lecture_recording")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
-_VAULT_HEALTH_TABLES = ("health_daily", "health_meta")
+_VAULT_HEALTH_TABLES = ("health_daily", "health_meta", "health_typed")
 
 
 def _plain(value: Any) -> Any:
@@ -545,7 +546,8 @@ _LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
 _MERGE_TABLES = frozenset({"egress_event"})
 _DECOY_KIND = "decoy"  # safety/outbound.DECOY_KIND (the hidden privacy-canary message)  # hourly counters: the file's counts are added to this PC's
 _KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback", "site"})  # keyed rows: the file wins
-_VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "health_daily", "health_meta")  # must be empty before a restore
+_VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "health_daily", "health_meta",
+                     "health_typed")  # must be empty before a restore
 _SEALED = ("transactions", "bills", "anomalies")
 _NO_ID_REINSERT = ("audit", "run_log", "request_log")
 
@@ -981,7 +983,8 @@ def plan_delete(conn: sqlite3.Connection, scope: str, key: str, *, vault: Any | 
     if scope == "health":
         if vault is None:
             return None
-        n = int(vault.execute("SELECT COUNT(*) FROM health_daily").fetchone()[0])
+        n = int(vault.execute("SELECT (SELECT COUNT(*) FROM health_daily) + (SELECT COUNT(*) FROM health_typed)")
+                .fetchone()[0])
         m = int(vault.execute("SELECT COUNT(*) FROM health_meta").fetchone()[0])
         return DeletePlan("health", "all", "your stored health summaries", {"health_rows": n}) if (n or m) else None
     return None
@@ -1122,6 +1125,8 @@ def execute_delete(conn: sqlite3.Connection, vault: Any | None, args: dict[str, 
         if vault is None:
             raise DeleteError("The encrypted vault is closed, so nothing was deleted.")
         n = int(vault.execute("DELETE FROM health_daily").rowcount)
+        n += int(vault.execute("DELETE FROM health_typed").rowcount)
+        vault.execute("DELETE FROM health_undo")
         vault.execute("DELETE FROM health_meta")
         vault.commit()
         counts = {"health_rows": max(0, n)}

@@ -136,6 +136,36 @@ CREATE TABLE IF NOT EXISTS health_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Numbers the owner typed (pipeline/health_typed.py). Kept apart from the imported ones: neither erases the other.
+CREATE TABLE IF NOT EXISTS health_typed (
+  day        TEXT NOT NULL,
+  measure    TEXT NOT NULL,          -- sleep_min | steps | exercise_min | resting_hr | heart_rate
+  value      REAL NOT NULL,
+  unit       TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (day, measure)
+);
+
+CREATE TABLE IF NOT EXISTS health_undo (
+  id           INTEGER PRIMARY KEY,
+  ts           TEXT NOT NULL,
+  changes_json TEXT NOT NULL,
+  undone_at    TEXT
+);
+
+-- What is shown: the typed number wins for its day and field. Workout minutes count as exercise minutes.
+CREATE VIEW IF NOT EXISTS health_effective AS
+  SELECT day, measure, value, unit, detail_json, export_date, 0 AS typed FROM health_daily d
+   WHERE NOT EXISTS (SELECT 1 FROM health_typed t WHERE t.day = d.day
+                     AND (t.measure = d.measure OR (t.measure = 'sleep_min' AND d.measure = 'sleep_in_bed_min')))
+  UNION ALL
+  SELECT day, 'exercise_min', CAST(json_extract(detail_json, '$.total_min') AS REAL), 'min', '{}', export_date, 0
+    FROM health_daily w
+   WHERE measure = 'workouts' AND json_extract(detail_json, '$.total_min') IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM health_typed t WHERE t.day = w.day AND t.measure = 'exercise_min')
+  UNION ALL
+  SELECT day, measure, value, unit, '{}', day, 1 FROM health_typed;
 """
 
 

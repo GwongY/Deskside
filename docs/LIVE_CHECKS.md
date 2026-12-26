@@ -78,6 +78,7 @@ Checks that change state outside this PC are marked **`[EXTERNAL CHANGE]`**.
   - If short sleep triggers the Home suggestion (at least 90 min below your usual), nothing moves until you click **Move today's study blocks**; **Not today** hides it.
   - Deleting removes all stored rows from the encrypted vault and reminds you the original export file on disk is unencrypted and untouched.
   - Zero health numbers or health words appear in logs, audit, or Discord.
+  - Typed numbers: **Add a day** (no file needed), or say `I slept 7 hours last night`, then `undo`. The card says "You typed this"; Edit and Remove work.
 
 ### 6. Weekly review & `weekly_grades` Discord gate
 - **Area:** Weekly grades (`secretary/pipeline/weekly_review.py`, `secretary/bot/commands.py`, `secretary/settings_edit.py`)

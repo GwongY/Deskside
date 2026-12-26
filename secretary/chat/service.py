@@ -16,7 +16,7 @@ import base64
 import re
 import sqlite3
 from dataclasses import replace as dc_replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +56,7 @@ from secretary.config import Settings
 from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.email_address import EMAIL_RE, is_plain_address
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import study_flow
+from secretary.pipeline import health_typed, health_words, study_flow
 from secretary.pipeline.send_mail import (
     AutoOutlookClient, EmailValidationError, MAX_RECIPIENTS, MailClient, OutgoingEmail, deliver,
 )
@@ -120,6 +120,10 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._session_waiting: list[str] = []
         self._recent_turns: list[tuple[str, str]] = []
         self._last_user_text = ""
+        self._last_via = "chat"
+        self._health_pending: tuple[datetime, date, str] | None = None  # a typed number waiting for "yes, delete"
+        self._health_confirmed: tuple[date, str] | None = None
+        self._health_reply: str | None = None  # the last reply naming a typed number: never kept as chat context
         self._route_context = ""
         self._grade_context = False
         self._last_open: tuple[str, ...] = ()
@@ -137,8 +141,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             return
         from secretary.pipeline import health as health_pipe
 
-        if health_pipe.is_health_question(user_text or ""):
-            return
+        if health_pipe.is_health_question(user_text or "") or reply_text == self._health_reply:
+            return  # "yes" and "undo" have no health words, their answers do
         u = " ".join((user_text or "").split())[:400]
         a = " ".join((reply_text or "").split())[:400]
         if not u or not a:
@@ -964,17 +968,31 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 self._skip_remember_turn = True
                 enc_ok, enc_reason = finance_db.health_encryption_ok(self.settings.finance_db_path)
                 vault = self.open_vault() if enc_ok else None
+                words = health_words.parse(self._last_user_text)
+                confirmed, self._health_confirmed = self._health_confirmed, None
+                suggestions: list[str] = []
+                zh = intent_obj.reply_language == "zh-HK"
                 try:
-                    text = health_pipe.answer_health_question(
-                        vault, self._last_user_text,
-                        encrypted_ok=enc_ok, encrypt_reason=enc_reason,
-                        lang=intent_obj.reply_language,
-                    )
+                    if words is None and confirmed is None:
+                        text = health_pipe.answer_health_question(
+                            vault, self._last_user_text,
+                            encrypted_ok=enc_ok, encrypt_reason=enc_reason,
+                            lang=intent_obj.reply_language,
+                        )
+                    elif vault is None:
+                        text = enc_reason or ("私人保險庫未開啟，未有儲存任何嘢。" if zh
+                                              else "The encrypted vault is closed, so nothing was saved or changed.")
+                    else:
+                        text, waiting, suggestions = health_typed.chat_reply(
+                            vault, words, confirmed, now=now, today=now.astimezone(self.settings.tz).date(), zh=zh)
+                        if waiting:
+                            self._health_pending = (self._now(), *waiting)
                 finally:
                     if vault is not None:
                         vault.close()
+                self._health_reply = text
                 return IntentExecutionResult(summary_text=text, card_tool_name="render_help_card",
-                                             card_payload={"message": text, "suggestions": [],
+                                             card_payload={"message": text, "suggestions": suggestions,
                                                            "same_as_reply": True})
             if isinstance(intent_obj, GeneralHelpIntent):
                 return IntentExecutionResult(
@@ -1125,13 +1143,43 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             },
         )
 
-    @staticmethod
-    def _undo_last(conn: sqlite3.Connection, now: datetime) -> str:
+    def _undo_last(self, conn: sqlite3.Connection, now: datetime) -> str:
         """'undo that' (T1): the newest undoable change from the last 10 minutes, if the data still matches."""
         uid = undo.latest_undoable(conn, now=now)
+        health = self._undo_typed_health(conn, uid, now)
+        if health is not None:
+            return health
         if uid is None:
             return "There is nothing to undo from the last 10 minutes. Open What I did to undo an older change."
         return undo.undo(conn, uid, now=now).message
+
+    def _undo_typed_health(self, conn: sqlite3.Connection, uid: int | None, now: datetime) -> str | None:
+        """Undo a typed health number when it is the newest change. Its history lives in the vault, not here."""
+        from secretary.pipeline import health as health_pipe
+        from secretary.store import finance_db
+
+        path = self.settings.finance_db_path
+        if not path.exists() or not finance_db.health_encryption_ok(path)[0]:
+            return None
+        vault = self.open_vault()
+        if vault is None:
+            return None
+        try:
+            change = health_typed.latest_change(vault, now=now, within=undo.CHAT_WINDOW)
+            if change is None:
+                return None
+            if uid is not None:
+                row = conn.execute("SELECT ts FROM undo_entry WHERE id = ?", (uid,)).fetchone()
+                if datetime.fromisoformat(row["ts"]) > change[1]:
+                    return None
+            self._skip_remember_turn = True
+            if self._last_via.startswith("discord"):
+                return health_pipe.DISCORD_HEALTH_REPLY
+            self._health_reply = health_typed.undo_change(vault, change[0], now=now,
+                                                          zh=health_pipe.is_zh(self._last_user_text))
+            return self._health_reply
+        finally:
+            vault.close()
 
     def _run_unsubscribe_intent(self, conn: sqlite3.Connection, intent_obj: UnsubscribeIntent,
                                 now: datetime) -> IntentExecutionResult:

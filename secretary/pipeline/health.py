@@ -26,6 +26,7 @@ from secretary.collectors.health_drop import (
     DailyHealthRow,
     ParsedHealthExport,
 )
+from secretary.pipeline import health_typed, health_words
 from secretary.store import finance_db
 
 USUAL_WINDOW_DAYS = 28
@@ -112,7 +113,8 @@ def is_health_question(text: str) -> bool:
     raw = (text or "").strip()
     if not raw:
         return False
-    return is_symptom_question(raw) or bool(_HEALTH_RE.search(raw))
+    # a typed number ("ran 30 minutes today") is health too: kept off Discord, the request log and chat memory
+    return is_symptom_question(raw) or bool(_HEALTH_RE.search(raw)) or health_words.parse(raw) is not None
 
 
 def symptom_reply(text: str = "", *, lang: str | None = None) -> str:
@@ -259,17 +261,20 @@ def store_parsed_export(
 def delete_all_health_data(vault: Any) -> dict[str, int]:
     """Delete all health rows and metadata from the vault database."""
     n_daily = vault.execute("DELETE FROM health_daily").rowcount
+    n_typed = vault.execute("DELETE FROM health_typed").rowcount
+    vault.execute("DELETE FROM health_undo")
     n_meta = vault.execute("DELETE FROM health_meta").rowcount
     vault.commit()
-    return {"health_daily": max(0, int(n_daily)), "health_meta": max(0, int(n_meta))}
+    return {"health_daily": max(0, int(n_daily)), "health_typed": max(0, int(n_typed)),
+            "health_meta": max(0, int(n_meta))}
 
 
 def health_row_counts(vault: Any | None) -> dict[str, int]:
     if vault is None:
         return {"days": 0, "rows": 0}
     try:
-        rows = int(vault.execute("SELECT COUNT(*) FROM health_daily").fetchone()[0])
-        days = int(vault.execute("SELECT COUNT(DISTINCT day) FROM health_daily").fetchone()[0])
+        rows = int(vault.execute("SELECT (SELECT COUNT(*) FROM health_daily) + (SELECT COUNT(*) FROM health_typed)").fetchone()[0])
+        days = int(vault.execute("SELECT COUNT(DISTINCT day) FROM health_effective").fetchone()[0])
         return {"days": days, "rows": rows}
     except sqlite3.Error:
         return {"days": 0, "rows": 0}
@@ -283,6 +288,13 @@ def get_last_export_date(vault: Any) -> str | None:
     return str(row2["d"]) if row2 and row2["d"] else None
 
 
+def as_of_date(vault: Any) -> str | None:
+    """How new the data is: the last import or the last typed day, whichever is later."""
+    typed = vault.execute("SELECT MAX(day) AS d FROM health_typed").fetchone()
+    dates = [d for d in (get_last_export_date(vault), typed["d"] if typed else None) if d]
+    return max(dates) if dates else None
+
+
 # ---------------------------------------------------------------------------------------------------
 # Usual (median of the 28 days before, >= 10 days with data)
 # ---------------------------------------------------------------------------------------------------
@@ -294,7 +306,7 @@ def compute_usual(vault: Any, measure: str, ref_day: date) -> tuple[float | None
     vals = [
         float(r["value"])
         for r in vault.execute(
-            "SELECT value FROM health_daily WHERE measure = ? AND day >= ? AND day <= ? ORDER BY day",
+            "SELECT value FROM health_effective WHERE measure = ? AND day >= ? AND day <= ? ORDER BY day",
             (measure, start, end),
         )
     ]
@@ -328,8 +340,8 @@ def build_health_card(vault: Any | None, *, encrypted_ok: bool, encrypt_reason: 
     if not encrypted_ok or vault is None:
         return base
 
-    export_date = get_last_export_date(vault)
-    rows = list(vault.execute("SELECT day, measure, value, unit, detail_json, export_date FROM health_daily ORDER BY day DESC"))
+    export_date = as_of_date(vault)
+    rows = list(vault.execute("SELECT day, measure, value, unit, detail_json, typed FROM health_effective ORDER BY day DESC"))
     if not rows:
         return base
 
@@ -358,6 +370,7 @@ def build_health_card(vault: Any | None, *, encrypted_ok: bool, encrypt_reason: 
             "value": float(r["value"]),
             "unit": str(r["unit"]),
             "detail": detail,
+            "typed": bool(r["typed"]),
         }
 
     def _measure_summary(key: str, label: str, unit: str, *, approximate: bool = False,
@@ -379,6 +392,7 @@ def build_health_card(vault: Any | None, *, encrypted_ok: bool, encrypt_reason: 
             "approximate": approximate,
             "in_bed_only": in_bed_only,
             "latest_day": latest_day_for_m,
+            "latest_typed": by_day[latest_day_for_m][key]["typed"],
             "latest": round(latest_val, 1),
             "avg_14d": round(sum(recent_vals) / len(recent_vals), 1),
             "days_with_data": len(recent_vals),
@@ -397,6 +411,9 @@ def build_health_card(vault: Any | None, *, encrypted_ok: bool, encrypt_reason: 
             _measure_summary("heart_rate", "Heart rate", "bpm"),
             _measure_summary("steps", "Steps (about)", "count", approximate=True),
             _measure_summary("workouts", "Workouts", "sessions"),
+            # workout minutes from the Apple file already show as Workouts: this row is for typed exercise
+            _measure_summary("exercise_min", "Exercise", "min")
+            if any(v.get("exercise_min", {}).get("typed") for v in by_day.values()) else None,
         ) if m is not None
     ]
 
@@ -420,6 +437,7 @@ def build_health_card(vault: Any | None, *, encrypted_ok: bool, encrypt_reason: 
         "measures": measures,
         "days": days_list,
         "in_bed_only_days": in_bed_only_count,
+        "typed_days": health_typed.typed_days(vault),
     }
 
 
@@ -433,7 +451,7 @@ def _recent_rows(vault: Any, measure: str, end_day: date, num_days: int = 7) -> 
     return [
         (str(r["day"]), float(r["value"]))
         for r in vault.execute(
-            "SELECT day, value FROM health_daily WHERE measure = ? AND day >= ? AND day <= ? ORDER BY day",
+            "SELECT day, value FROM health_effective WHERE measure = ? AND day >= ? AND day <= ? ORDER BY day",
             (measure, start, end),
         )
     ]
@@ -484,17 +502,18 @@ def answer_health_question(
             else "The encrypted vault is closed, so health data cannot be read right now."
         )
 
-    export_date = get_last_export_date(vault)
-    latest_row = vault.execute("SELECT MAX(day) AS d FROM health_daily").fetchone()
+    export_date = as_of_date(vault)
+    latest_row = vault.execute("SELECT MAX(day) AS d FROM health_effective").fetchone()
     if not latest_row or not latest_row["d"]:
         if use_zh:
             return (
                 "暫時未有匯入嘅健康數據。你可以喺 iPhone「健康」App 匯出全部健康資料（export.zip），"
-                "再喺 Vault 入面上載或者放入 Health 資料夾。"
+                "再喺 Vault 入面上載或者放入 Health 資料夾。亦可以直接話我知，例如「尋晚瞓咗七個鐘」。"
             )
         return (
             "There is no imported health data yet. Export your data from the iPhone Health app "
-            "(Export All Health Data) and upload export.zip in Vault, or drop it into your Health folder in Settings."
+            "(Export All Health Data) and upload export.zip in Vault, or drop it into your Health folder in Settings. "
+            "You can also just tell me, for example 'I slept 7 hours last night'."
         )
 
     end_day = _parse_day(str(latest_row["d"]))
@@ -517,6 +536,8 @@ def answer_health_question(
             usual, n = compute_usual(vault, "sleep_min", end_day)
             if use_zh:
                 line = f"最新一晚（{last_day}）瞓咗 {_fmt_hours_mins(last_val, zh=True)}"
+                if health_typed.find_typed(vault, "sleep_min", date.fromisoformat(last_day)) is not None:
+                    line += "（你自己輸入）"
                 if usual is not None:
                     line += f"（你平時約 {_fmt_hours_mins(usual, zh=True)}，{_cmp_phrase(last_val, usual, unit='min', zh=True)}）"
                 line += f"；最近 {len(srows)} 晚平均 {_fmt_hours_mins(avg, zh=True)}"
@@ -527,6 +548,8 @@ def answer_health_question(
                 line = f"Latest night ({last_day}): {_fmt_hours_mins(last_val)}"
                 if usual is not None:
                     line += f", {_cmp_phrase(last_val, usual, unit='min', zh=False)} ({_fmt_hours_mins(usual)})"
+                if health_typed.find_typed(vault, "sleep_min", date.fromisoformat(last_day)) is not None:
+                    line += " (you typed this)"
                 line += f"; {len(srows)}-night average {_fmt_hours_mins(avg)}"
                 if usual is None:
                     line += f" (not enough data yet for your usual: need at least {USUAL_MIN_DAYS} of the 28 days before, have {n})"
@@ -615,13 +638,21 @@ def answer_health_question(
             parts.append("最近 7 日未有心率記錄。" if use_zh else "No heart rate records in the last 7 days.")
 
     if ask_workout or ask_all:
+        week = ((end_day - timedelta(days=6)).isoformat(), end_day.isoformat())
         wrows = list(
             vault.execute(
-                "SELECT day, value, detail_json FROM health_daily WHERE measure = 'workouts' AND day >= ? AND day <= ? ORDER BY day",
-                ((end_day - timedelta(days=6)).isoformat(), end_day.isoformat()),
+                "SELECT day, value, detail_json FROM health_effective WHERE measure = 'workouts' AND day >= ? AND day <= ? ORDER BY day",
+                week,
             )
         )
-        if wrows:
+        typed = vault.execute("SELECT 1 FROM health_typed WHERE measure = 'exercise_min' AND day >= ? AND day <= ?",
+                              week).fetchone()
+        if typed:
+            minutes = _recent_rows(vault, "exercise_min", end_day, 7)
+            total = _fmt_hours_mins(sum(v for _, v in minutes), zh=use_zh)
+            parts.append(f"最近 7 日有 {len(minutes)} 日做過運動，共 {total}。" if use_zh else
+                         f"Exercise in the last 7 days: {total} on {len(minutes)} day(s).")
+        elif wrows:
             total_sessions = int(round(sum(float(r["value"]) for r in wrows)))
             total_min = 0.0
             for r in wrows:
@@ -674,7 +705,7 @@ def lighter_day_suggestion(
 
     # Latest actual asleep night must be last night (wake-up date == today).
     latest = vault.execute(
-        "SELECT day, value FROM health_daily WHERE measure = 'sleep_min' ORDER BY day DESC LIMIT 1"
+        "SELECT day, value FROM health_effective WHERE measure = 'sleep_min' ORDER BY day DESC LIMIT 1"
     ).fetchone()
     if latest is None or str(latest["day"]) != today_str:
         return None
@@ -694,7 +725,7 @@ def lighter_day_suggestion(
     if not open_blocks:
         return None
 
-    export_date = get_last_export_date(vault) or today_str
+    export_date = as_of_date(vault) or today_str
     deficit = int(round(usual_min - last_min))
     return {
         "show": True,
