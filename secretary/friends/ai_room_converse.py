@@ -507,7 +507,7 @@ def generate_running_summary(
         return None
     prompt = (
         f"Existing summary:\n{existing_summary.strip() or '(none yet)'}\n\n"
-        f"New messages to fold in:\n" + "\n".join(lines) + "\n\n"
+        f"New messages to fold in:\n" + wrap_untrusted("\n".join(lines), "ai-group-chat") + "\n\n"
         "Return JSON with fields topic, decided, open, facts_to_check (total under 200 words)."
     )
     try:
@@ -553,10 +553,7 @@ def generate_debate_summary(
     """Build Local AI's closing debate summary (agree, disagree, one open question)."""
     note = " (Note: Muse was missing and did not complete the debate.)" if muse_missing else ""
     fallback = (
-        f"Debate summary on \"{question}\":{note}\n"
-        f"- Agree: Both sides focus on answering the core question.\n"
-        f"- Disagree: {'Muse was missing, so no counter-position was given.' if muse_missing else 'Key trade-offs remain between the two perspectives.'}\n"
-        f"- Open question: Which point matters most to you?"
+        f"The debate on \"{question}\" is over.{note} The local AI could not write a summary, so please read the messages above."
     )
     if llm is None or (hasattr(llm, "offline") and llm.offline()):
         return fallback
@@ -568,7 +565,7 @@ def generate_debate_summary(
     prompt = (
         f"Debate question: {question}\n"
         f"Muse missing: {'yes' if muse_missing else 'no'}\n\n"
-        "Debate transcript:\n" + "\n".join(lines)
+        "Debate transcript:\n" + wrap_untrusted("\n".join(lines), "ai-group-chat")
     )
     try:
         out = llm.complete_json(

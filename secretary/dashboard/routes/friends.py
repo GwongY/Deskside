@@ -5,6 +5,7 @@ Held drafts are signed T2 cards via `ApprovalBroker`.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -844,15 +845,19 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         mgr = parts.ai_room_manager
         if mgr is None:
             raise HTTPException(status_code=503, detail="AI room manager unavailable.")
-        vault = parts.chat_service.open_vault()
-        try:
-            res = mgr.owner_send(group_id, text, target=target, vault=vault)
-            if not res.get("ok"):
-                raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not send message."))
-            return res
-        finally:
-            if vault is not None:
-                vault.close()
+
+        def _send() -> dict[str, Any]:  # may write a summary or an email first, so never on the page's own thread
+            vault = parts.chat_service.open_vault()
+            try:
+                return mgr.owner_send(group_id, text, target=target, vault=vault)
+            finally:
+                if vault is not None:
+                    vault.close()
+
+        res = await asyncio.to_thread(_send)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not send message."))
+        return res
 
     @app.post("/api/ai-groups/{group_id}/claude/call-anyway", dependencies=[Depends(guard_mutation)])
     async def api_ai_group_claude_call_anyway(group_id: int) -> dict[str, Any]:

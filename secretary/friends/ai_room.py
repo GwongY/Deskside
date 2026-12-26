@@ -181,6 +181,7 @@ class AIRoomManager:
         muse_smtp_factory: Callable[[str, int, float], Any] | None = None,
         mono_fn: Callable[[], float] | None = None,
         free_reply: bool = False,
+        offline_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.db_path = str(db_path)
         self.now_fn = now_fn
@@ -188,6 +189,7 @@ class AIRoomManager:
         self.llm = llm
         self.vault_fn = vault_fn
         self.free_reply = bool(free_reply)
+        self.offline_fn = offline_fn or (lambda: False)
         self._local_again: dict[int, tuple[str | None, str | None]] = {}
         self.listening_window_s = float(listening_window_s)
         self.turn_timeout_s = float(TURN_TIMEOUT_S if turn_timeout_s is None else turn_timeout_s)
@@ -220,7 +222,7 @@ class AIRoomManager:
         self._local_running: set[int] = set()
         self._claude_busy: bool = False
         self._claude_queue: deque[dict[str, Any]] = deque()
-        self._claude_cancel = threading.Event()
+        self._claude_job: dict[str, Any] | None = None  # the call running now
         self._claude_proc: Any | None = None
         self._claude_ctx: dict[int, dict[str, Any]] = {}
         self._claude_pending_override: dict[int, dict[str, Any]] = {}
@@ -299,8 +301,9 @@ class AIRoomManager:
             pass
 
     def shutdown(self) -> None:
-        self._claude_cancel.set()
         with self._lock:
+            if self._claude_job is not None:
+                self._claude_job["cancel"].set()
             for t in list(self._timers.values()):
                 t.cancel()
             self._timers.clear()
@@ -1066,6 +1069,11 @@ class AIRoomManager:
                 return {"ok": False, "blocked": True, "kinds": verdict.kinds, "error": _format_blocked_reason(verdict.kinds)}
 
             seq = fstore.next_group_seq(conn, group_id)
+            if held_id:
+                waiting = conn.execute("SELECT 1 FROM friend_group_message WHERE id = ? AND status = 'held'", (held_id,)).fetchone()
+                if waiting is None:
+                    conn.rollback()
+                    return {"ok": False, "error": "This draft was already sent or dropped."}
             mid = str(uuid.uuid4())
             fstore.insert_group_message(
                 conn,
@@ -1099,13 +1107,16 @@ class AIRoomManager:
             ai_keys = [ai_member_key(int(a["id"])) for a in ais]
             local_on = bool(int(grp.get("local_ai_enabled") or 0))
             with self._lock:
-                self._state(group_id).owner_wrote(
-                    "everyone",
-                    ai_keys,
-                    local_ai_enabled=local_on if author == "human" else False,
-                    now_mono=self.mono_fn(),
-                    listening_window_s=self.listening_window_s,
-                )
+                if self.free_reply:
+                    self._state(group_id).owner_wrote_queue([], now_mono=self.mono_fn())
+                else:
+                    self._state(group_id).owner_wrote(
+                        "everyone",
+                        ai_keys,
+                        local_ai_enabled=local_on if author == "human" else False,
+                        now_mono=self.mono_fn(),
+                        listening_window_s=self.listening_window_s,
+                    )
         finally:
             conn.close()
 
@@ -1209,6 +1220,7 @@ class AIRoomManager:
                                                        "Start it in Settings, Model.", now=now)
             if reply is None:
                 with self._lock:
+                    self._debates.pop(int(group_id), None)  # a debate cannot go on without it
                     self._state(group_id).yield_to_owner()
                 self.notify_group(group_id)
                 return {"posted": False, "reason": "model_unavailable"}
@@ -1260,6 +1272,9 @@ class AIRoomManager:
         now: datetime,
         vault: Any | None,
     ) -> dict[str, Any]:
+        grp = fstore.get_group(conn, group_id)  # paused or switched off while it was writing
+        if grp is None or grp["status"] != "active" or not int(grp.get("local_ai_enabled") or 0):
+            return {"posted": False, "reason": "local_disabled"}
         # Rule 7: check_outbound(..., channel="ai_room") before storing
         verdict = outbound.check_outbound(conn, vault, text, channel="ai_room")
         if not verdict.ok or verdict.hits:
@@ -1430,6 +1445,10 @@ class AIRoomManager:
     ) -> dict[str, Any]:
         gid = int(group_id)
         now = self.now_fn()
+        if self.offline_fn():
+            self._post_system_msg(gid, "Offline mode is on, so Claude was not asked.")
+            self._advance_past_claude(gid)
+            return {"ok": False, "offline": True}
         with self._lock:
             ctx = dict(self._claude_ctx.get(gid) or {})
         question = str(ctx.get("question") or "").strip()
@@ -1449,6 +1468,8 @@ class AIRoomManager:
         finally:
             conn.close()
 
+        with self._lock:  # calls still running or waiting count too
+            used += len(self._claude_queue) + int(self._claude_busy)
         if not force_override and used >= self.claude_calls_per_day:
             with self._lock:
                 self._claude_pending_override[gid] = {"question": question, "model": model, "owner_seq": owner_seq}
@@ -1459,18 +1480,17 @@ class AIRoomManager:
             self._advance_past_claude(gid)
             return {"ok": False, "limit_reached": True, "used": used, "limit": self.claude_calls_per_day}
 
-        job = {"group_id": gid, "question": question, "model": model, "owner_seq": owner_seq}
+        job = {"group_id": gid, "question": question, "model": model, "owner_seq": owner_seq, "cancel": threading.Event()}
         with self._lock:
             self._claude_pending_override.pop(gid, None)
             if self._claude_busy:
-                if len(self._claude_queue) >= 3:
+                if len(self._claude_queue) >= air_claude.CLAUDE_MAX_QUEUE:
                     over_limit = True
                 else:
                     self._claude_queue.append(job)
                     return {"ok": True, "queued": True, "queue_len": len(self._claude_queue)}
             else:
                 self._claude_busy = True
-                self._claude_cancel.clear()
                 over_limit = False
 
         if over_limit:
@@ -1495,7 +1515,8 @@ class AIRoomManager:
                 self._post_system_msg(int(job["group_id"]), "Claude hit an unexpected error.")
                 self._advance_past_claude(int(job["group_id"]))
             with self._lock:
-                if self._claude_queue and not self._claude_cancel.is_set():
+                self._claude_job = None
+                if self._claude_queue:
                     job = self._claude_queue.popleft()
                 else:
                     self._claude_busy = False
@@ -1503,6 +1524,8 @@ class AIRoomManager:
 
     def _execute_claude_job(self, job: dict[str, Any]) -> None:
         gid = int(job["group_id"])
+        with self._lock:
+            self._claude_job = job
         question = str(job.get("question") or "").strip()
         model = str(job.get("model") or "sonnet").strip() or "sonnet"
         owner_seq = int(job.get("owner_seq") or 0)
@@ -1520,7 +1543,6 @@ class AIRoomManager:
                 self._advance_past_claude(gid, trigger_next=False)
                 return
             ais = fstore.list_group_ais(conn, gid)
-            ai_names = {int(a["id"]): str(a["name"]) for a in ais}
             raw_msgs = fstore.list_ai_room_messages(conn, gid, limit=25)
             recent_msgs: list[dict[str, Any]] = []
             for m in raw_msgs:
@@ -1530,7 +1552,7 @@ class AIRoomManager:
                     continue
                 sender_label = str(m.get("sender_label") or "").strip()
                 if m.get("direction") == "in":
-                    sender = ai_names.get(int(m.get("ai_id") or 0), "AI")
+                    sender = str(m.get("sender_ai_name") or "AI")
                 elif sender_label:
                     sender = sender_label
                 elif m.get("author") == "ai":
@@ -1569,7 +1591,7 @@ class AIRoomManager:
             model=model,
             timeout_s=self.claude_timeout_s,
             claude_cmd_override=self.claude_cmd_override,
-            cancel_event=self._claude_cancel,
+            cancel_event=job["cancel"],
             on_process=_on_proc,
         )
         with self._lock:
@@ -1609,6 +1631,7 @@ class AIRoomManager:
                 if not already_skipped:
                     self._post_system_msg(gid, "Claude didn't answer, skipped.")
             else:
+                logger.warning("Claude call failed: %s", res.error or "unknown error")
                 self._post_system_msg(gid, f"Claude failed: {res.error or 'unknown error'}")
             self._advance_past_claude(gid)
             return
@@ -1628,6 +1651,9 @@ class AIRoomManager:
                 nxt_key = "owner"
         conn = connect(self.db_path)
         try:
+            grp = fstore.get_group(conn, gid)
+            if grp is None or grp["status"] != "active":  # paused or deleted while Claude was writing
+                return
             seq = fstore.next_group_seq(conn, gid)
             mid = str(uuid.uuid4())
             fstore.insert_group_message(
@@ -1687,7 +1713,6 @@ class AIRoomManager:
             cur = fstore.get_group_summary(conn, gid)
             last_seq = int(cur.get("last_seq") or 0)
             ais = fstore.list_group_ais(conn, gid)
-            ai_names = {int(a["id"]): str(a["name"]) for a in ais}
             raw_msgs = fstore.list_ai_room_messages(conn, gid, after_seq=last_seq, limit=100)
         finally:
             conn.close()
@@ -1702,7 +1727,7 @@ class AIRoomManager:
                 continue
             sender_label = str(m.get("sender_label") or "").strip()
             if m.get("direction") == "in":
-                sender = ai_names.get(int(m.get("ai_id") or 0), "AI")
+                sender = str(m.get("sender_ai_name") or "AI")
             elif sender_label:
                 sender = sender_label
             elif m.get("author") == "ai":
@@ -1766,7 +1791,6 @@ class AIRoomManager:
     def stop_room(self, group_id: int) -> dict[str, Any]:
         """Spec §5: /stop ends any debate, clears the queue, and cancels a running Claude call."""
         gid = int(group_id)
-        self._claude_cancel.set()
         with self._lock:
             self._debates.pop(gid, None)
             self._state(gid).yield_to_owner()
@@ -1774,7 +1798,11 @@ class AIRoomManager:
             self._cancel_muse_wait_timer_locked(gid)
             self._claude_pending_override.pop(gid, None)
             self._claude_queue = deque(j for j in self._claude_queue if int(j.get("group_id") or 0) != gid)
-            proc = self._claude_proc
+            job = self._claude_job  # another group's call is left alone
+            mine = job is not None and int(job["group_id"]) == gid
+            if mine:
+                job["cancel"].set()
+            proc = self._claude_proc if mine else None
         if proc is not None:
             try:
                 proc.terminate()
@@ -1791,7 +1819,6 @@ class AIRoomManager:
         conn = connect(self.db_path)
         try:
             ais = fstore.list_group_ais(conn, gid)
-            ai_names = {int(a["id"]): str(a["name"]) for a in ais}
             raw_msgs = fstore.list_ai_room_messages(conn, gid, limit=16)
         finally:
             conn.close()
@@ -1802,7 +1829,7 @@ class AIRoomManager:
                 continue
             sl = str(m.get("sender_label") or "").strip()
             if m.get("direction") == "in":
-                sender = ai_names.get(int(m.get("ai_id") or 0), "AI")
+                sender = str(m.get("sender_ai_name") or "AI")
             elif sl:
                 sender = sl
             elif m.get("author") == "ai":
@@ -1932,7 +1959,8 @@ class AIRoomManager:
             conn.close()
 
         if not ok:
-            self._post_system_msg(gid, f"Could not email Muse ({err}), skipped.")
+            logger.warning("Wake email to Muse failed: %s", err)
+            self._post_system_msg(gid, "Could not email Muse, skipped.")
             self._skip_muse_in_queue(gid, muse_key)
             return {"emailed": False, "error": err, "skipped": True}
 
@@ -2215,10 +2243,6 @@ def build_ai_room_app(
         if cl and cl.isdigit() and int(cl) > MAX_REQUEST_BYTES:
             return await JSONResponse({"error": "too large"}, 413)(scope, receive, send)
 
-        # Whole-port wrong-key rate limit
-        if wrong_key_rates.is_limited("port"):
-            return await JSONResponse({}, 429)(scope, receive, send)
-
         # Bearer key check (401 with no detail; never log key)
         auth_hdr = headers.get(b"authorization", b"").decode("utf-8", errors="ignore")
         token = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
@@ -2235,6 +2259,8 @@ def build_ai_room_app(
 
         ai_row = await asyncio.to_thread(_lookup)
         if ai_row is None:
+            if wrong_key_rates.is_limited("port"):  # a right key is never slowed by someone else's wrong ones
+                return await JSONResponse({}, 429)(scope, receive, send)
             wrong_key_rates.record("port")
             return await JSONResponse({}, 401)(scope, receive, send)
 

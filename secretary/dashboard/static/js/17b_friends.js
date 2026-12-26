@@ -3,6 +3,15 @@ function loadFriends() {
   var container = document.getElementById('friends-body');
   if (!container) return;
 
+  // "15:37" today, "26 Dec, 15:37" on another day, in this PC's own time.
+  function _fWhen(iso) {
+    var t = new Date(iso);
+    if (isNaN(t)) return '';
+    var clock = t.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return t.toDateString() === new Date().toDateString() ? clock
+      : t.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + clock;
+  }
+
   function _fHeaders() {
     return { 'Content-Type': 'application/json', 'X-Secretary-Request': '1' };
   }
@@ -141,7 +150,7 @@ function loadFriends() {
     if (Number(m.is_late || 0) || m.late) {
       who = who + ' (late)';
     }
-    var ts = m.created_at ? (' · ' + String(m.created_at).slice(0, 19).replace('T', ' ')) : '';
+    var ts = m.created_at ? (' · ' + _fWhen(m.created_at)) : '';
     var row = _fEl('div', null, 'fmsg-row ' + (isMe ? 'out' : 'in'));
     row.appendChild(_fAvatar(isSystem ? 'Sys' : who));
     var bubble = _fEl('div', null, 'fmsg ' + (isMe ? 'out' : 'in') + (isSystem ? ' muted' : ''));
@@ -546,6 +555,7 @@ function loadFriends() {
         chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
       }
       chatSec.appendChild(chatBox);
+      requestAnimationFrame(function () { chatBox.scrollTop = chatBox.scrollHeight; });
 
       var sendRow = _fEl('div', null, 'friends-send-row');
       var msgInput = document.createElement('input');
@@ -964,6 +974,7 @@ function loadFriends() {
         chatBox.appendChild(_fEl('p', 'No group messages yet.', 'muted small'));
       }
       chatSec.appendChild(chatBox);
+      requestAnimationFrame(function () { chatBox.scrollTop = chatBox.scrollHeight; });
 
       var sendRow = _fEl('div', null, 'friends-send-row');
       var msgInput = document.createElement('input');
@@ -1210,7 +1221,7 @@ function loadFriends() {
   var aiSection = _fEl('div', null, 'sec');
   aiSection.appendChild(_fEl('h2', 'AI Groups'));
   aiSection.appendChild(
-    _fEl('p', 'Host a group chat on this PC with your Local AI and outside AIs (such as Claude Duet and Meta Muse) over MCP.', 'muted small')
+    _fEl('p', 'Chat with your Local AI and outside AIs, such as Claude and Muse, in one place. The chat is kept on this PC.', 'muted small')
   );
   var aiStatusLine = _fEl('div', '', 'pl-msg');
   aiStatusLine.setAttribute('role', 'status');
@@ -1374,7 +1385,7 @@ function loadFriends() {
   aiConnWrap.appendChild(aiTsPanel);
   aiConnWrap.appendChild(aiSetupInfo);
   aiSection.appendChild(aiCreateRow);
-  aiSection.appendChild(_fDetails('Connection & Tailscale setup', aiConnWrap));
+  aiSection.appendChild(_fDetails('Connection setup', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
   aiPaneLeft.appendChild(aiGroupListWrap);
   aiPaneLeft.appendChild(aiSection);
@@ -1417,6 +1428,7 @@ function loadFriends() {
         aiGroupDetailWrap.appendChild(_fEl('p', 'Could not load AI group.', 'muted'));
         return;
       }
+      _aiShape = _aiGroupShape(d);
       aiGroupDetailWrap.textContent = '';
       var g = d.group || {};
       var ais = d.ais || [];
@@ -1450,6 +1462,12 @@ function loadFriends() {
       var delBtn = _fEl('button', 'Delete group', 'btn sm');
       delBtn.type = 'button';
       delBtn.addEventListener('click', function () {
+        if (delBtn.dataset.sure !== '1') {
+          delBtn.dataset.sure = '1';
+          delBtn.textContent = 'Delete this group and its chat?';
+          setTimeout(function () { delBtn.dataset.sure = ''; delBtn.textContent = 'Delete group'; }, 6000);
+          return;
+        }
         delBtn.disabled = true;
         fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/delete', {
           method: 'POST', headers: _fHeaders(), body: '{}'
@@ -1570,7 +1588,7 @@ function loadFriends() {
         rightGrp.style.minWidth = '0';
         rightGrp.style.maxWidth = '100%';
         if (!a.listening) {
-          var promptCopyBtn = _fEl('button', 'Start prompt', 'btn sm');
+          var promptCopyBtn = _fEl('button', 'Copy first message', 'btn sm');
           promptCopyBtn.type = 'button';
           var pMsg = _fEl('span', '', 'muted small');
           promptCopyBtn.addEventListener('click', function () { _copyTextWithMsg(d.start_prompt || '', pMsg); });
@@ -1749,7 +1767,7 @@ function loadFriends() {
       var summaryInfo = d.summary || { text: '', last_seq: 0, updated_by: '' };
       var sumDetails = document.createElement('details');
       sumDetails.style.marginTop = '6px';
-      var sumSum = _fEl('summary', 'Running summary' + (summaryInfo.last_seq ? ' (up to #' + summaryInfo.last_seq + ')' : ''), 'muted small');
+      var sumSum = _fEl('summary', 'Summary so far', 'muted small');
       sumSum.dataset.aiSummaryLabel = '1';
       sumSum.style.cursor = 'pointer';
       sumDetails.appendChild(sumSum);
@@ -1783,7 +1801,7 @@ function loadFriends() {
             sumSaveBtn.disabled = false;
             sumStatus.textContent = res.ok ? 'Saved (Owner edit)' : ((res.j && res.j.detail) || 'Save failed');
             if (res.ok && res.j && res.j.summary) {
-              sumSum.textContent = 'Running summary' + (res.j.summary.last_seq ? ' (up to #' + res.j.summary.last_seq + ')' : '');
+              sumSum.textContent = 'Summary so far';
             }
           })
           .catch(function () { sumSaveBtn.disabled = false; sumStatus.textContent = 'Save failed'; });
@@ -1805,40 +1823,9 @@ function loadFriends() {
         chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
       }
       chatSec.appendChild(chatBox);
-
-      var attachedFile = null;
-      var attachChip = _fEl('div', null, 'f-attach-chip');
-      attachChip.hidden = true;
-      var fileIn = document.createElement('input');
-      fileIn.type = 'file';
-      fileIn.accept = 'image/*,.pdf,.doc,.docx,.txt,.md';
-      fileIn.hidden = true;
-      fileIn.addEventListener('change', function () {
-        attachedFile = (fileIn.files && fileIn.files[0]) ? fileIn.files[0] : null;
-        attachChip.textContent = '';
-        if (attachedFile) {
-          attachChip.hidden = false;
-          attachChip.appendChild(_fEl('span', '📎 ' + attachedFile.name));
-          var rm = _fEl('button', '×', 'btn sm');
-          rm.type = 'button';
-          rm.style.padding = '0 6px';
-          rm.addEventListener('click', function () {
-            attachedFile = null;
-            fileIn.value = '';
-            attachChip.hidden = true;
-          });
-          attachChip.appendChild(rm);
-        } else {
-          attachChip.hidden = true;
-        }
-      });
+      requestAnimationFrame(function () { chatBox.scrollTop = chatBox.scrollHeight; });
 
       var sendRow = _fEl('div', null, 'f-chatbar');
-      var attachBtn = _fEl('button', '📎', 'btn sm');
-      attachBtn.type = 'button';
-      attachBtn.title = 'Attach photo or document';
-      attachBtn.setAttribute('aria-label', 'Attach photo or document');
-      attachBtn.addEventListener('click', function () { fileIn.click(); });
       var inputWrap = _fEl('div', null, 'f-mention-input-wrap');
       var mentionMirror = _fEl('div', null, 'f-mention-mirror');
       mentionMirror.setAttribute('aria-hidden', 'true');
@@ -1857,17 +1844,12 @@ function loadFriends() {
 
       function doAiSend() {
         var raw = msgIn.value.trim();
-        if (!raw && !attachedFile) return;
-        var bodyText = raw;
-        if (attachedFile) {
-          var kind = (attachedFile.type || '').indexOf('image/') === 0 ? 'Photo' : 'Document';
-          bodyText = (raw ? raw + '\n' : '') + '[' + kind + ' attached on owner PC: ' + attachedFile.name + ']';
-        }
+        if (!raw) return;
         sendMsg.textContent = '';
         sendBtn.disabled = true;
         fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/send', {
           method: 'POST', headers: _fHeaders(),
-          body: JSON.stringify({ text: bodyText })
+          body: JSON.stringify({ text: raw })
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (body) {
             sendBtn.disabled = false;
@@ -1876,9 +1858,6 @@ function loadFriends() {
               return;
             }
             msgIn.value = '';
-            attachedFile = null;
-            fileIn.value = '';
-            attachChip.hidden = true;
             loadAiGroupDetail(gid);
           });
         }).catch(function () {
@@ -1950,12 +1929,9 @@ function loadFriends() {
         if (ev.key === 'Enter') { ev.preventDefault(); doAiSend(); }
       });
       sendBtn.addEventListener('click', doAiSend);
-      sendRow.appendChild(attachBtn);
-      sendRow.appendChild(fileIn);
       sendRow.appendChild(inputWrap);
       sendRow.appendChild(sendBtn);
       chatSec.appendChild(mentionPop);
-      chatSec.appendChild(attachChip);
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);
       aiGroupDetailWrap.appendChild(chatSec);
@@ -2286,7 +2262,7 @@ function loadFriends() {
         b.type = 'button';
         b.dataset.aiGroupId = String(g.id);
         b.appendChild(_fEl('span', g.name + (g.has_simulated ? ' [Simulated]' : '')));
-        b.appendChild(_fEl('span', g.status + ', ' + (g.ais ? g.ais.length : 0) + ' AIs', _statusTagCls(g.status)));
+        b.appendChild(_fEl('span', g.status === 'active' ? 'On' : 'Paused', _statusTagCls(g.status)));
         b.addEventListener('click', function () { loadAiGroupDetail(g.id); });
         aiGroupListWrap.appendChild(b);
       });
@@ -2299,6 +2275,14 @@ function loadFriends() {
     });
   }
 
+  var _aiShape = '';
+  function _aiGroupShape(d) {
+    var g = d.group || {};
+    return JSON.stringify([g.id, g.status, g.paused_reason, g.local_ai_enabled, (d.ais || []).length,
+      (d.messages || []).filter(function (m) { return m.direction === 'held'; }).map(function (m) { return m.id + m.status; }),
+      (d.held || []).map(function (m) { return m.id; })]);
+  }
+
   function _pollActiveAiGroup() {
     if (activeTab !== 'ai' || !selectedAiGroupId || document.hidden) return;
     if (!container.isConnected) {
@@ -2307,15 +2291,18 @@ function loadFriends() {
     }
     var gid = selectedAiGroupId;
     var chatBox = aiGroupDetailWrap.querySelector('[data-ai-chat-box="1"]');
-    var chatHead = aiPaneLeft.querySelector('[data-ai-chat-head="1"]');
     if (!chatBox) return;
     fetch('/api/ai-groups/' + encodeURIComponent(gid), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (d) {
       if (!d || selectedAiGroupId !== gid) return;
-      var turnInfo = d.turn || {};
-      // Turn indicator hidden in free-reply mode
+      // A new draft to approve, a pause or a new member changes more than the chat: draw the whole group again,
+      // but never under the person's hands.
+      var shape = _aiGroupShape(d);
+      var typing = document.activeElement && container.contains(document.activeElement)
+        && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.value;
+      if (_aiShape && shape !== _aiShape && !typing) { loadAiGroupDetail(gid); return; }
       var cu = d.claude_usage || null;
       if (cu) {
         var cc = aiPaneLeft.querySelector('[data-ai-claude-counter="1"]');
@@ -2328,7 +2315,7 @@ function loadFriends() {
       }
       if (d.summary) {
         var sl = aiPaneLeft.querySelector('[data-ai-summary-label="1"]');
-        if (sl) sl.textContent = 'Running summary' + (d.summary.last_seq ? ' (up to #' + d.summary.last_seq + ')' : '');
+        if (sl) sl.textContent = 'Summary so far';
         var si = aiPaneLeft.querySelector('[data-ai-summary-input="1"]');
         if (si && document.activeElement !== si) si.value = d.summary.text || '';
       }

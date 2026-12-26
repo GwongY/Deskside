@@ -847,6 +847,9 @@ def touch_group_ai_seen(
 
 
 def next_group_seq(conn: sqlite3.Connection, group_id: int) -> int:
+    """The next number, held for this writer until it commits: two members posting at once never share one."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     r = conn.execute(
         "SELECT COALESCE(MAX(seq), 0) AS mx FROM friend_group_message WHERE group_id = ?", (int(group_id),)
     ).fetchone()

@@ -12,6 +12,7 @@ Follows GROUP_CHAT_TOKEN_SAVER_SPEC sections 7, 8, and 10:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -25,6 +26,8 @@ from typing import Any
 
 from secretary.procutil import NO_WINDOW
 from secretary.safety import outbound
+
+logger = logging.getLogger(__name__)
 
 CLAUDE_SYSTEM_PROMPT = (
     "You are Claude, the reviewer in a group chat with Owner and two other AIs. "
@@ -328,7 +331,8 @@ def run_claude_cli(
         stderr_str = (err_chunks[0] if err_chunks else b"").decode("utf-8", errors="replace").strip()
 
         if not stdout_str:
-            err_msg = stderr_str[:240] if stderr_str else f"Claude exited with code {proc.returncode}."
+            logger.warning("claude exited with %s: %s", proc.returncode, stderr_str[:240])  # may name folders: never in the chat
+            err_msg = "the program stopped with an error."
             return ClaudeCallResult(ok=False, text="", error=err_msg, model=chosen_model, duration_s=dur)
 
         try:
@@ -350,7 +354,7 @@ def run_claude_cli(
         result_text = str(payload.get("result") or "").strip()
 
         if is_error or proc.returncode not in (0, None):
-            err_detail = result_text or stderr_str or "Claude reported an error."
+            err_detail = result_text or "Claude reported an error."
             return ClaudeCallResult(
                 ok=False,
                 text="",
@@ -389,11 +393,12 @@ def run_claude_cli(
             duration_s=round(time.monotonic() - t0, 3),
             missing_binary=True,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("Claude call failed")
         return ClaudeCallResult(
             ok=False,
             text="",
-            error=f"Claude call failed: {str(exc)[:180]}",
+            error="the call could not be made.",
             model=chosen_model,
             duration_s=round(time.monotonic() - t0, 3),
         )

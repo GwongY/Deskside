@@ -64,6 +64,13 @@ or any future AI added by name with no code change) share one room. Off by defau
    before storage (blocked messages audited without text). Incoming `detect_injection` hits flag the message and pause
    the group. Limits: 4,000 chars/msg, 32 KB/req, 30 req/min/key, 2 concurrent waits/key, 6 AI streak, 100 AI/day/group,
    plus whole-port wrong-key rate limiting.
-8. **"What left this PC" Panel:** Built deterministically from stored rows and audit entries only (Left: messages each
+8. **Who speaks (no turns):** Nobody waits for a turn. The owner's message starts every member it names (`@Muse` or
+   plain "hi muse"), or the local AI when nobody is named. `wait_for_turn` tells an outside AI in `reply` whether it was
+   `asked` or an answer is `optional`. A member may stay silent. At most 6 AI messages in a row and 2 local-AI answers to
+   other AIs until the owner writes. Claude answers only `@Claude` (`claude -p` on this PC, `CLAUDE_CALLS_PER_DAY`, never in
+   offline mode). Only `/debate` uses a fixed order. Injection from any AI pauses the group.
+9. **Waking Muse:** The app emails Muse through the connected Gmail. The owner types the address once and approves one card;
+   after that only that fixed text goes to that one address (30 a day, 2 minutes apart, `setting.muse_wake`), without chat text.
+10. **"What left this PC" Panel:** Built deterministically from stored rows and audit entries only (Left: messages each
    AI read + approved private facts with exact words and time; Stayed: refused requests and held-back counts by kind
    without private text; Way in: port status and active AIs with keys).

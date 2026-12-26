@@ -215,7 +215,7 @@ GET /learn/api/public/v1/users/me/courses | status=200 | rows=<N> | fields=<comm
   - **Live check with Claude Duet / Meta Muse (Bosco runs by hand):** set `AI_ROOM_ENABLED=true` in `.env`, save your `<pc>.<tailnet>.ts.net` host in **Friends → AI Groups**, start the app, and open Funnel by hand: `tailscale funnel --bg 8771` (close afterwards with `tailscale funnel --https=443 off`). If using friend chat `tailscale serve` at the same time, move Serve to `--https=8443`.
 - **Exact message / button:**
   1. Open **Friends → AI Groups**, press **New AI group**, add outside AIs (`Duet`, `Muse`), copy each one-time key, and toggle **Let the local AI speak**.
-  2. Send a message to **Everyone**, verify turn order, and test **Share from my app** (only title, date, course) on the signed T2 card.
+  2. Send a plain message (nobody has to wait for a turn), then one that names a member (only that member is asked), and test **Share from my app** (only title, date, course) on the signed T2 card.
   3. Have an outside AI ask for `course_deadlines` or `free_times` (produces `"I'll check with the owner."` + held draft T2 card showing exact words, who will read them, and `"Your timetable, mail and event names stay on this PC."`; test **Edit** creating a new card, **Send these words**, and **Don't share**).
   4. Have an outside AI ask for a Never topic such as grades (returns `"That stays on the owner's PC."`, zero fetch) and verify the **What left this PC** panel updates Left / Stayed / Way in from stored rows and audit entries.
   5. Press **Remove** on an AI while it is waiting in `wait_for_turn` and verify it is cut off immediately and gets `401` on the next call.
