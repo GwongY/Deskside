@@ -1,6 +1,6 @@
 # First start: setup guide and one-button AI download
 
-Built 23 Dec 2026. For a student who has just opened the app and has no model, no mail and no site.
+Built 23 Dec 2026. For someone who has just opened the app and has no model, no mail and no site.
 
 ## The guide
 
@@ -8,16 +8,35 @@ It opens once by itself when nothing is connected (`GET /api/first-start`; closi
 `FIRST_START_KEY`). Settings, **Open the setup guide** and Home, **Set up** open it again. Every step can be skipped.
 
 1. **Welcome.** What the app does, and that mail is read on this PC.
-2. **Set up the AI.** One button (below). The student can go on while it downloads.
-3. **Connect your school.** Choose the university, tick the sites, press Connect. Agent Chrome opens the sign-in
-   pages; the student signs in there. The app never types or sees the password.
-4. **First check.** Reads new messages and shows what it found.
-5. **Reminders.** Offers background work when Discord is set up; otherwise says where to add it.
+2. **Who are you?** Student, Working, Parent or family, Retired or Something else (below).
+3. **Set up the AI.** One button (below). The owner can go on while it downloads.
+4. **Connect your school** (student): choose the university, tick the sites, press Connect. **Your websites** (anyone
+   else): optional, an address of a website checked often, or Outlook email. Agent Chrome opens the sign-in pages; the
+   owner signs in there. The app never types or sees the password.
+5. **First check.** Reads new messages and shows what it found.
+6. **Reminders.** Offers background work when Discord is set up; otherwise says where to add it.
 
 Until mail or a site is connected, Home says "Connect your school to see deadlines", not "Nothing due soon". The setup
 checklist shows three essentials (`setup_status.ESSENTIAL`: AI, mail, school); the rest is behind **Show all checks and
 extras**. Chat answers "how do I set this up?" or "connect my Outlook" by code (`intents.detect_setup_request`), because
 the AI may not exist yet, and says "not set up yet" instead of "stopped" when no model was ever here.
+
+## Who are you? (`secretary/user_kind.py`)
+
+One setting, `setting.user_kind`: `student | working | family | retired | other`. **No value counts as student**, so an
+existing user sees no change; the guide is not forced open, and Settings, **About you** (basic) shows the question until
+it is answered. `GET` / `POST /api/about-you` (guarded; refused in the public sandbox). On the server
+`user_kind.is_student(conn)`, in the page `isStudent()` / `word(student, other)`.
+
+The owner can also say it: "I'm not a student", "I work in an office", "I'm a student", "我唔係學生", "我退咗休".
+`user_kind.detect_statement` reads it by code, only when the whole short message is such statements ("I'm a student at
+PolyU, when is ..." is answered as a question); the model cannot set it. It applies at once, can be undone, and shows in
+the timeline.
+
+For someone who is not a student: the school or website is not essential in the checklist and the class timetable row
+goes; the chat greeting, chips, "What can you do?" and the fixed help texts have no school features; **Study plan**
+becomes **Plan my time**; the class timetable, lecture tips, Opportunities, Grades and Course columns are hidden.
+Nothing is deleted, and a school feature asked for by chat still works.
 
 ## The download (`secretary/llm/setup_ai.py`)
 

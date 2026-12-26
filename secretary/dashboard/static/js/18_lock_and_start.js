@@ -12,7 +12,7 @@ function showLockScreen() {
   ov.hidden = false; msg.textContent = ''; updateLockBtn({passphrase_enabled: true, locked: true});
   if (cancel) cancel.hidden = (lockScope === 'full');
   if (desc) desc.textContent = (lockScope === 'full')
-    ? 'Your databases and saved secrets are encrypted on disk with AES-256. Enter your PIN or passphrase to unlock.'
+    ? 'Your databases and saved secrets are encrypted on disk. Enter your PIN or passphrase to unlock.'
     : 'Enter your PIN to unlock Finance, Personal details, and saved secrets. Home and Chat stay open.';
   setTimeout(function () { if (pass) pass.focus(); }, 30);
 }
@@ -26,6 +26,7 @@ function bootUnlocked() {
   if (appBooted) { route(); return; }
   appBooted = true;
   getJSON('/api/first-start').then(function (d) { if (d.show) Guide.open(0); }).catch(function () {});
+  loadUserKind();
   route(); placeLenses();
   layoutStrip();
   startTelemetry();

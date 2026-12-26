@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from secretary import (
-    corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, watch as watch_mod,
+    corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, user_kind, watch as watch_mod,
 )
 from secretary.bot import commands, messages
 from secretary.chat.admin_intents import capabilities_text
@@ -32,7 +32,7 @@ from secretary.chat.intents import (
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
     MarkDoneIntent, MarkInterestedIntent, OpenSitesIntent, PauseAgentIntent, PlanStudyIntent,
     ReadDeadlinesIntent, ReplayRecipeIntent, ResolveConflictIntent, RunPortalGoalIntent, SaveContactIntent,
-    SavePersonalDetailIntent, SearchMemoryIntent, SendEmailIntent, SetDiscordDetailIntent, SetEffortIntent, SetFriendRuleIntent,
+    SavePersonalDetailIntent, SearchMemoryIntent, SendEmailIntent, SetDiscordDetailIntent, SetEffortIntent, SetFriendRuleIntent, SetUserKindIntent,
     SettingsGuideIntent, ShowAuditIntent, ShowBrowserStepIntent, ShowDigestIntent, ShowGradesIntent,
     ShowLessonsIntent, ShowLogsIntent, ShowOpportunityIntent, ShowProfileIntent, ShowRecipeIntent,
     ShowSettingsIntent, ShowSkippedIntent, ShowTimelineIntent, SignInHandbackIntent, SnoozeItemIntent,
@@ -754,6 +754,10 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             if isinstance(intent_obj, SetDiscordDetailIntent):
                 return self._text_result(commands.cmd_discord_detail(conn, intent_obj.level, now=now), "discord_detail")
 
+            if isinstance(intent_obj, SetUserKindIntent):
+                return self._text_result(
+                    user_kind.set_kind(conn, intent_obj.kind, now=now, lang=intent_obj.reply_language), "user_kind")
+
             if isinstance(intent_obj, AgentStatusIntent):
                 return self._text_result(commands.cmd_status(conn, self.settings), "status")
 
@@ -952,7 +956,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     self._last_user_text,
                 )
             if isinstance(intent_obj, GeneralHelpIntent) and intent_obj.topic == "capabilities":
-                text = capabilities_text(intent_obj.reply_language)
+                text = capabilities_text(intent_obj.reply_language, student=user_kind.is_student(conn))
                 # the reply bubble already holds the whole list: the card only says so, so it is not shown twice
                 return IntentExecutionResult(summary_text=text, card_tool_name="render_help_card",
                                              card_payload={"message": text, "suggestions": [],
@@ -977,11 +981,13 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                                              card_payload={"message": text, "suggestions": [],
                                                            "same_as_reply": True})
             if isinstance(intent_obj, GeneralHelpIntent):
+                text, suggestions = intent_obj.clarification_prompt, list(intent_obj.suggestions)
+                if not user_kind.is_student(conn):
+                    text, suggestions = user_kind.plain_reply(text), user_kind.plain_suggestions(suggestions)
                 return IntentExecutionResult(
-                    summary_text=intent_obj.clarification_prompt,
+                    summary_text=text,
                     card_tool_name="render_help_card",
-                    card_payload={"message": intent_obj.clarification_prompt,
-                                  "suggestions": list(intent_obj.suggestions)},
+                    card_payload={"message": text, "suggestions": suggestions},
                 )
             raise TypeError(f"{type(intent_obj).__name__} is not a T0/T1 intent")
         finally:

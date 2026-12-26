@@ -8,6 +8,7 @@ import sqlite3
 from typing import Any, Callable
 
 from secretary.__main__ import _parse_host_port, _tcp_open
+from secretary import user_kind
 from secretary.config import Settings
 from secretary.llm import on_demand
 from secretary.llm.client import is_local
@@ -44,21 +45,22 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                  tcp_probe: Callable[[str, int], bool] = _tcp_open,
                  sandbox_public: bool = False) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
+    student = user_kind.is_student(conn)  # others: websites are optional and the school rows go
 
     # model
     if sandbox_public:
-        checks.append(_check("model", "Local model", "off", SANDBOX_DETAIL))
+        checks.append(_check("model", "AI on this PC", "off", SANDBOX_DETAIL))
     elif not is_local(settings.llm_base_url):
-        checks.append(_check("model", "Local model", "warn", "The model address is not on this PC",
-                             "Point LLM_BASE_URL at 127.0.0.1"))
+        checks.append(_check("model", "AI on this PC", "warn", "The AI address is not on this PC",
+                             "Set the AI address back to this PC in Advanced settings"))
     else:
         host, port = _parse_host_port(settings.llm_base_url, 8080)
         up = tcp_probe(host, port)
         if not up and on_demand.available(settings):
-            checks.append(_check("model", "Local model", "ok", "Resting. It loads when you chat or when mail waits"))
+            checks.append(_check("model", "AI on this PC", "ok", "Resting. It loads when you chat or when mail waits"))
         else:
-            checks.append(_check("model", "Local model", "ok" if up else "warn",
-                                 "The model is running" if up else "The model is not running",
+            checks.append(_check("model", "AI on this PC", "ok" if up else "warn",
+                                 "The AI is running" if up else "The AI is not running",
                                  "" if up else "Open the setup guide: one button downloads and starts it"))
 
     # gmail
@@ -87,7 +89,13 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
         course_sites = [x for x in repo.list_sites(conn) if x.enabled and x.kind != "outlook"]
     except sqlite3.Error:
         course_sites = []
-    if course_sites and all(x.last_status == "signed_out" for x in course_sites):
+    signed_out = bool(course_sites) and all(x.last_status == "signed_out" for x in course_sites)
+    if not student:
+        checks.append({**_check("school", "Your websites", "warn" if signed_out else "ok" if course_sites else "off",
+                                "Sign in needed in Agent Chrome" if signed_out else
+                                f"{len(course_sites)} added" if course_sites else "None added. This is optional"),
+                       "essential": False})
+    elif signed_out:
         checks.append(_check("school", "Course site", "warn", "Sign in needed in Agent Chrome",
                              "Settings -> Agent Chrome: open your course site and sign in"))
     else:
@@ -96,12 +104,13 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                              "" if course_sites else "Open the setup guide and choose your university"))
 
     # lms
+    browser = "Blackboard / Canvas browser" if student else "Browser for your websites"
     if sandbox_public:
-        checks.append(_check("lms", "Blackboard / Canvas browser", "off", SANDBOX_DETAIL))
+        checks.append(_check("lms", browser, "off", SANDBOX_DETAIL))
     else:
         host, port = _parse_host_port(settings.chrome_cdp_url, 9333)
         up = tcp_probe(host, port)
-        checks.append(_check("lms", "Blackboard / Canvas browser", "ok" if up else "warn",
+        checks.append(_check("lms", browser, "ok" if up else "warn",
                              "Chrome is reachable" if up else "Chrome is not reachable",
                              "" if up else "Settings -> Agent Chrome: press Start Agent Chrome"))
 
@@ -116,30 +125,32 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                          "Bot token is set" if token else "No bot token",
                          "" if token else "Paste it in Settings -> Discord bot"))
 
-    # timetable
-    has_tt = repo.get_timetable(conn) is not None
-    checks.append(_check("timetable", "Timetable", "ok" if has_tt else "warn",
-                         "Uploaded" if has_tt else "No timetable yet",
-                         "" if has_tt else "Upload your timetable .ics in Schedule"))
+    # timetable (classes: students only)
+    if student:
+        has_tt = repo.get_timetable(conn) is not None
+        checks.append(_check("timetable", "Timetable", "ok" if has_tt else "warn",
+                             "Uploaded" if has_tt else "No timetable yet",
+                             "" if has_tt else "Upload your timetable .ics in Schedule"))
 
     # study_plan
     plan = repo.approved_study_plan(conn)
+    label, ask = ("Study plan", "study plan") if student else ("Time plan", "plan")
     stale = repo.stale_study_items(conn)
     if plan is None:
-        checks.append(_check("study_plan", "Study plan", "off", "No approved plan",
-                             "Ask for a study plan in chat and approve it"))
+        checks.append(_check("study_plan", label, "off", "No approved plan",
+                             f"Ask for a {ask} in chat and approve it"))
     elif stale:
-        checks.append(_check("study_plan", "Study plan", "warn",
+        checks.append(_check("study_plan", label, "warn",
                              f"{len(stale)} item(s) changed since it was planned",
-                             "Ask for a new study plan in chat"))
+                             f"Ask for a new {ask} in chat"))
     else:
-        checks.append(_check("study_plan", "Study plan", "ok", "Approved and up to date"))
+        checks.append(_check("study_plan", label, "ok", "Approved and up to date"))
 
     # triage_labels
     counts = repo.triage_label_counts(conn)
     total = sum(counts.values())
     enough = total >= MIN_TRIAGE_LABELS
-    checks.append(_check("triage_labels", "Skipped-mail labels", "ok" if enough else "warn",
+    checks.append(_check("triage_labels", "Skipped mail checks", "ok" if enough else "warn",
                          f"{total} label(s), {counts['wrong_skip']} wrongly skipped",
                          "" if enough else "Review skipped mail in Settings to add labels"))
 

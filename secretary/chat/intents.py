@@ -398,6 +398,15 @@ class SetDiscordDetailIntent(_StrictBase):
     level: Literal["full", "minimal"]
 
 
+class SetUserKindIntent(_StrictBase):
+    """"I'm not a student" / "我係學生": who the owner is (setting `user_kind`, secretary/user_kind.py).
+    Built only by `user_kind.detect_statement` from the owner's own words, never by the model."""
+
+    intent: Literal["set_user_kind"] = "set_user_kind"
+    kind: Literal["student", "working", "family", "retired", "other", "not_student"]
+    reply_language: Literal["en", "zh-HK"] = "en"
+
+
 class PauseAgentIntent(_StrictBase):
     """/pause and /resume: stop or restart the collectors and alerts."""
 
@@ -740,6 +749,7 @@ IntentUnion = Annotated[
     | UpdatePreferencesIntent
     | PauseAgentIntent
     | SetDiscordDetailIntent
+    | SetUserKindIntent
     | UpdateProfileIntent
     | MarkInterestedIntent
     | AgentStatusIntent
@@ -877,6 +887,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "unsubscribe": IntentTier.T1_STATE,
     "send_email": IntentTier.T2S_SEND,
     "get_course_file": IntentTier.T1_STATE,
+    "set_user_kind": IntentTier.T1_STATE,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
 
@@ -932,23 +943,23 @@ _T3_RULES: list[tuple[re.Pattern[str], _T3Action, str]] = [
             re.IGNORECASE,
         ),
         "portal_submission",
-        "Direct LMS or portal submission is disabled (T3). I can create a pre-flight checklist and 48h reminder instead.",
+        "I never submit anything for you. I can make a checklist and a reminder 48 hours before instead.",
     ),
     (
         re.compile(_ZH_LEAD + r"(?:交|提交|上載|上传)(?:份)?(?:功課|功课|表格|申請|申请|assignment|report)", re.IGNORECASE),
         "portal_submission",
-        "Direct LMS or portal submission is disabled (T3). I can create a pre-flight checklist and 48h reminder instead.",
+        "I never submit anything for you. I can make a checklist and a reminder 48 hours before instead.",
     ),
     (
         re.compile(_EN_LEAD + r"(?:log\s*in|sign\s*in|enter\s+my\s+password)\b", re.IGNORECASE),
         "credential_login",
-        "The agent never types passwords or logs in for you (T3). Say \"open sign in for <site>\" and I open "
+        "The agent never types passwords or logs in for you. Say \"open sign in for <site>\" and I open "
         "the sign-in page in Agent Chrome; you sign in there yourself, then reply \"done\".",
     ),
     (
         re.compile(_ZH_LEAD + r"(?:登入|登录|login|log\s*in)|(?:幫|帮|替)我輸入密碼", re.IGNORECASE),
         "credential_login",
-        "The agent never types passwords or logs in for you (T3). Say \"open sign in for <site>\" and I open "
+        "The agent never types passwords or logs in for you. Say \"open sign in for <site>\" and I open "
         "the sign-in page in Agent Chrome; you sign in there yourself, then reply \"done\".",
     ),
 ]

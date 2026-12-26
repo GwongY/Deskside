@@ -20,7 +20,7 @@ from secretary.chat.admin_intents import (
 from secretary.chat.intents import (
     AddSiteIntent, AddTypedSiteIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
     ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
-    ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent,
+    ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent, SetUserKindIntent,
     ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
     UnsubscribeIntent, UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request,
     detect_ask_notes, detect_browser_step_request, detect_check_message_request, detect_correction,
@@ -40,6 +40,7 @@ from secretary.chat.routing import (
 from secretary.chat.smalltalk import chat_reply, greeting_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
+from secretary import user_kind
 from secretary.pipeline import mail_warn
 from secretary.pipeline.collect import MAIL_KINDS
 from secretary.safety import personal_detail, phishing
@@ -143,6 +144,11 @@ class RoutingMixin:
                     reply_language=lang,
                     confidence=1.0,
                 )
+            # "I'm not a student" / "我退咗休": who the owner is, read by code from his own words only
+            kind = user_kind.detect_statement(user_text)
+            if kind is not None:
+                return IntentEnvelope(parsed=SetUserKindIntent(kind=kind, reply_language=lang), reply_language=lang,
+                                      confidence=1.0)
             # "why did you skip the IAEE mail?": a short question read by code. It runs before the model router and
             # before the check-message rule (so "why is this mail phishing?" is explained, not re-scanned); a
             # provenance question ("why is the lab due Friday?") has no explain shape and still goes to show_audit.
@@ -557,8 +563,9 @@ class RoutingMixin:
         ):
             # Not a request: answer like a chatbot (checked text only, no data, no actions). A reply in the other
             # language is refused by chat_reply, and the fixed greeting in the owner's language is used instead.
+            student = await asyncio.to_thread(self._is_student)
             reply = await asyncio.to_thread(
-                chat_reply, self.llm, user_text, lang, self._route_context) or greeting_reply(user_text, lang)
+                chat_reply, self.llm, user_text, lang, self._route_context, student) or greeting_reply(user_text, lang)
             if reply:
                 envelope = IntentEnvelope(
                     parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
@@ -566,6 +573,13 @@ class RoutingMixin:
             elif bool(_ZH_RE.search(envelope.parsed.clarification_prompt or "")) != (lang == "zh-HK"):
                 envelope = _heuristic_route(user_text)  # the model's help text is in the other language
         return envelope
+
+    def _is_student(self) -> bool:
+        conn = connect(self.db_path)
+        try:
+            return user_kind.is_student(conn)
+        finally:
+            conn.close()
 
     def _never_set_up(self) -> bool:
         """No model files on this PC and none ever answered here: a new user, not a model that stopped."""

@@ -83,7 +83,7 @@ function loadDiscordDetail(host) {
 var SITE_STATUS = {ok: 'Read fine', partial: 'Read, some parts failed', signed_out: 'Needs you to sign in', chrome_closed: 'Chrome was not open', error: 'Error', not_built: 'Reader not built yet'};
 function loadSites(host) {
   var s = sec(host, 'Sites'), body = el('div'); s.appendChild(body);
-  body.appendChild(el('div', 'muted small', 'The private sites the agent opens in Agent Chrome, signed in by you. The scheduled reader only reads them. When you ask in chat, the agent can also follow links and type in search boxes; a step that changes the site (Submit, Register, Add, Save) waits for your approval card. It never signs in, types passwords, pays, drops a course or confirms a registration.'));
+  body.appendChild(el('div', 'muted small', 'The private sites the agent opens in Agent Chrome, signed in by you. The scheduled reader only reads them. When you ask in chat, the agent can also follow links and type in search boxes; a step that changes the site (Submit, Register, Add, Save) waits for your approval card. It never signs in, types passwords, pays, ' + word('drops a course or confirms a registration.', 'or confirms a booking.')));
   var list = el('div'); body.appendChild(list);
   var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
   function siteRow(x) {

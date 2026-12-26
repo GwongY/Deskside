@@ -56,8 +56,60 @@ function aiSetupBox(host, opts) {
   render();
 }
 
+/* "Who are you?": asked in the guide, changed in Settings under About you, or said in chat ("I'm not a student").
+   Someone who is not a student does not see the school parts. Nothing is deleted. */
+var KINDS = [['student', 'Student'], ['working', 'Working'], ['family', 'Parent or family'], ['retired', 'Retired'], ['other', 'Something else']];
+function applyUserKind(kind) {
+  if (S.userKind === (kind || null)) return;
+  var was = isStudent(); S.userKind = kind || null;
+  var hello = $('chat-hello');
+  if (hello) {
+    hello.querySelector('.hello-title').textContent = word('Hi! Ask me about your classes and deadlines.', 'Hi! Ask me what is coming up, or ask me to remind you.');
+    var chips = hello.querySelector('.chips'); clear(chips);
+    [word("What's due this week?", "What's on this week?"), word('Make me a study plan', 'Remind me to...'), 'What can you do?'].forEach(function (t) {
+      var c = el('button', 'chip', t); c.type = 'button';
+      if (t === 'Remind me to...') c.dataset.fill = 'Remind me to '; else c.dataset.ask = t;
+      chips.appendChild(c);
+    });
+  }
+  $('collect-now').title = word('Reads new mail and your school sites now', 'Reads new mail and your websites now');
+  if (was === isStudent() && S.view !== 'settings') return;
+  if (S.view === 'home') loadHome();
+  if (S.view === 'schedule') loadSchedule();
+  if (S.view === 'vault') loadVault();
+  if (S.view === 'settings') loadSettings();
+}
+function loadUserKind() { getJSON('/api/about-you').then(function (d) { applyUserKind(d.user_kind); }).catch(function () {}); }
+function kindButtons(host, done) {
+  var row = el('div', 'who'), msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Who are you?');
+  KINDS.forEach(function (k) {
+    var b = btn(k[1], S.userKind === k[0] ? 'primary' : ''); b.setAttribute('aria-pressed', String(S.userKind === k[0]));
+    b.onclick = function () {
+      sendJSON('POST', '/api/about-you', {user_kind: k[0]}).then(function (x) {
+        if (!x.httpOk) { msg.textContent = x.message || 'Not saved.'; return; }
+        applyUserKind(k[0]); done();
+      }).catch(function () { msg.textContent = 'Not saved. Try again.'; });
+    };
+    row.appendChild(b);
+  });
+  host.appendChild(row); host.appendChild(msg);
+}
+function loadAboutYou(host) {
+  var s = sec(host, 'About you'), body = el('div'); s.appendChild(body);
+  function ask() {
+    clear(body);
+    body.appendChild(el('p', null, 'Who are you? This only changes what I show you.'));
+    kindButtons(body, function () {});
+  }
+  if (!S.userKind) { ask(); return; }
+  var line = el('div', 'crow'), change = btn('Change');
+  line.appendChild(el('span', null, 'You are: ' + KINDS.filter(function (k) { return k[0] === S.userKind; })[0][1]));
+  line.appendChild(change); change.onclick = ask; body.appendChild(line);
+}
+
 var Guide = (function () {
-  var STEPS = [['Welcome', welcome], ['The AI', ai], ['Your school', school], ['First check', check], ['Reminders', reminders]];
+  var STEPS = [['Welcome', welcome], ['Who are you?', who], ['The AI', ai], ['Your websites', school], ['First check', check], ['Reminders', reminders]];
   var wrap = null, body, foot, dots, at = 0, back = null;
   function open(step) {
     if (wrap) { show(step || 0); return; }
@@ -91,10 +143,17 @@ var Guide = (function () {
 
   function welcome(host, h, next) {
     h.textContent = 'Never miss a deadline';
-    para(host, 'I read your school email and course sites, find what is due and when, and show it in one place.');
+    var mine = S.userKind === 'student';  // not asked yet: no school words
+    para(host, mine ? 'I read your school email and course sites, find what is due and when, and show it in one place.'
+      : 'I read your email and the websites you choose, find what is due and when, and show it in one place.');
     para(host, 'Your mail is read on this PC only. The AI runs here too, so nothing you receive is sent to a cloud AI.');
-    para(host, 'Setting up takes three things: the AI, your school sign-in, and a first check. You can skip any of them.');
+    para(host, 'Setting up takes three things: the AI, your ' + (mine ? 'school sign-in' : 'email sign-in') + ', and a first check. You can skip any of them.');
     next.textContent = 'Start';
+  }
+  function who(host, h) {
+    h.textContent = 'Who are you?';
+    para(host, 'Pick one. It only changes what I show you, and you can change it later in Settings.');
+    kindButtons(host, function () { if (wrap) show(at + 1); });
   }
   function ai(host, h) {
     h.textContent = 'Set up the AI';
@@ -102,15 +161,20 @@ var Guide = (function () {
     aiSetupBox(host);
   }
   function school(host, h) {
-    h.textContent = 'Connect your school';
-    para(host, 'Choose your university. A separate Chrome window opens, and you sign in there yourself. I never see or type your password, and I only read.');
+    var mine = isStudent();
+    h.textContent = mine ? 'Connect your school' : 'Your websites';
+    para(host, (mine ? 'Choose your university.' : 'This is optional. Add your email, or a website you check often.')
+      + ' A separate Chrome window opens, and you sign in there yourself. I never see or type your password, and I only read.');
     var pick = el('select', 'field'); pick.setAttribute('aria-label', 'Your university');
     var extra = el('div'), oRow = el('label', 'guide-tick'), oBox = el('input'), go = btn('Connect', 'primary'), msg = el('div', 'pl-msg'), list = el('div');
-    oBox.type = 'checkbox'; oBox.checked = true; oRow.appendChild(oBox); oRow.appendChild(document.createTextNode(' My school email (Outlook)'));
+    oBox.type = 'checkbox'; oBox.checked = mine; oRow.appendChild(oBox); oRow.appendChild(document.createTextNode(mine ? ' My school email (Outlook)' : ' My Outlook email'));
     msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
     var btns = el('div', 'pd-btns'); btns.appendChild(go);
+    var url = el('input', 'field'), urlLabel = mine ? 'Address of your course site' : 'Address of a website you check often';
+    url.type = mine ? 'url' : 'text'; url.placeholder = urlLabel; url.setAttribute('aria-label', urlLabel);
+    if (!mine) { pick.hidden = true; extra.appendChild(url); }
     [pick, extra, oRow, btns, msg, list].forEach(function (n) { host.appendChild(n); });
-    var url = el('input', 'field'); url.type = 'url'; url.placeholder = 'Address of your course site'; url.setAttribute('aria-label', 'Address of your course site');
+    if (!mine) para(host, 'Use Gmail? Add it later in Settings, Mail account.', 'muted small');
     var presets = [], ticks = [], timer = null;
     getJSON('/api/sites').then(function (d) {
       presets = (d.presets || []).filter(function (p) { return p.kind !== 'outlook'; });
@@ -129,9 +193,11 @@ var Guide = (function () {
     };
     go.onclick = function () {
       var want = ticks.filter(function (t) { return t[0].checked; }).map(function (t) { return {preset: t[1].code}; });
-      if (pick.value === 'other' && url.value.trim()) want.push({name: 'Course site', start_url: url.value.trim()});
+      var typed = url.value.trim();
+      if (!mine && typed) want.push({name: typed.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].slice(0, 40), start_url: typed});
+      if (mine && pick.value === 'other' && typed) want.push({name: 'Course site', start_url: typed});
       if (oBox.checked) want.push({preset: 'Outlook'});
-      if (!want.length) { msg.textContent = 'Choose your university or tick Outlook first.'; return; }
+      if (!want.length) { msg.textContent = mine ? 'Choose your university or tick Outlook first.' : 'Type a website address or tick Outlook first.'; return; }
       go.disabled = true; msg.textContent = 'Opening the sign-in window...';
       var had = {}, problem = '';
       getJSON('/api/sites').then(function (d) {
@@ -170,7 +236,7 @@ var Guide = (function () {
   }
   function check(host, h) {
     h.textContent = 'Your first check';
-    var intro = para(host, 'I read your new messages and course pages now. The first time can take a few minutes.');
+    var intro = para(host, 'I read your new messages and ' + word('course pages', 'websites') + ' now. The first time can take a few minutes.');
     var go = btn('Check now', 'primary'), btns = el('div', 'pd-btns'), msg = el('div', 'pl-msg'), out = el('div');
     msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
     btns.appendChild(go); host.appendChild(btns); host.appendChild(msg); host.appendChild(out);
