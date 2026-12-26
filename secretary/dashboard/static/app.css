@@ -632,7 +632,6 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-mention-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: transparent; border: 0; color: var(--text); font-size: 14px; font-weight: 500; cursor: pointer; text-align: left; width: 100%; }
 .f-mention-item:hover, .f-mention-item.active { background: var(--action); color: #fff; }
 .f-mention { color: #60a5fa; font-weight: 600; }
-.f-chatbar input.field.has-mention { color: #60a5fa; font-weight: 500; }
 #v-friends .glass, #v-friends .card { background: transparent; box-shadow: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
