@@ -99,6 +99,22 @@ function loadFriends() {
     return av;
   }
 
+  function _appendWithMentions(el, text) {
+    var s = String(text || '');
+    var re = /(@(?:Local AI|[A-Za-z0-9][A-Za-z0-9_.-]{0,31}))/g;
+    var last = 0;
+    var match;
+    while ((match = re.exec(s)) !== null) {
+      if (match.index > last) el.appendChild(document.createTextNode(s.slice(last, match.index)));
+      var sp = document.createElement('span');
+      sp.className = 'f-mention';
+      sp.textContent = match[1];
+      el.appendChild(sp);
+      last = match.index + match[1].length;
+    }
+    if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+  }
+
   function _renderAiBubble(m) {
     var who = m.direction === 'in'
       ? (m.sender_name || 'AI')
@@ -108,7 +124,9 @@ function loadFriends() {
     row.appendChild(_fAvatar(who));
     var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
     bubble.appendChild(_fEl('div', who + ts, 'fmsg-who'));
-    bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
+    var txt = _fEl('div', null, 'fmsg-text');
+    _appendWithMentions(txt, m.text || '');
+    bubble.appendChild(txt);
     row.appendChild(bubble);
     return row;
   }
@@ -1732,14 +1750,72 @@ function loadFriends() {
           sendMsg.textContent = 'Could not send message.';
         });
       }
-      sendBtn.addEventListener('click', doAiSend);
+      var mentionPop = _fEl('div', null, 'f-mention-pop');
+      mentionPop.hidden = true;
+      var mentionTargets = [];
+      ais.forEach(function (a) { mentionTargets.push({ name: a.name, label: '@' + a.name }); });
+      if (g.local_ai_enabled) mentionTargets.push({ name: 'Local AI', label: '@Local AI' });
+      mentionTargets.push({ name: 'Everyone', label: '@Everyone' });
+
+      function _updateMentionUI() {
+        var val = msgIn.value;
+        var hasMent = /@(?:Local AI|[A-Za-z0-9][A-Za-z0-9_.-]{0,31})/.test(val);
+        msgIn.classList.toggle('has-mention', hasMent);
+        var caret = msgIn.selectionStart == null ? val.length : msgIn.selectionStart;
+        var before = val.slice(0, caret);
+        var m = /(^|\s)@([^\s]*)$/.exec(before);
+        if (!m) {
+          mentionPop.hidden = true;
+          return;
+        }
+        var q = m[2].toLowerCase();
+        var hits = mentionTargets.filter(function (t) {
+          return !q || t.name.toLowerCase().indexOf(q) !== -1;
+        });
+        if (!hits.length) {
+          mentionPop.hidden = true;
+          return;
+        }
+        mentionPop.textContent = '';
+        hits.forEach(function (t) {
+          var btn = _fEl('button', null, 'f-mention-item');
+          btn.type = 'button';
+          btn.appendChild(_fAvatar(t.name));
+          btn.appendChild(_fEl('span', t.label));
+          btn.addEventListener('mousedown', function (ev) {
+            ev.preventDefault();
+            var startIdx = before.length - m[2].length - 1;
+            var after = val.slice(caret);
+            msgIn.value = val.slice(0, startIdx) + '@' + t.name + ' ' + after;
+            mentionPop.hidden = true;
+            msgIn.classList.add('has-mention');
+            msgIn.focus();
+          });
+          mentionPop.appendChild(btn);
+        });
+        mentionPop.hidden = false;
+      }
+
+      msgIn.addEventListener('input', _updateMentionUI);
+      msgIn.addEventListener('blur', function () { setTimeout(function () { mentionPop.hidden = true; }, 120); });
       msgIn.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') { mentionPop.hidden = true; return; }
+        if (ev.key === 'Enter' && !mentionPop.hidden) {
+          var first = mentionPop.querySelector('.f-mention-item');
+          if (first) {
+            ev.preventDefault();
+            first.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            return;
+          }
+        }
         if (ev.key === 'Enter') { ev.preventDefault(); doAiSend(); }
       });
+      sendBtn.addEventListener('click', doAiSend);
       sendRow.appendChild(attachBtn);
       sendRow.appendChild(fileIn);
       sendRow.appendChild(msgIn);
       sendRow.appendChild(sendBtn);
+      chatSec.appendChild(mentionPop);
       chatSec.appendChild(attachChip);
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);

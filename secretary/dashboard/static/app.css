@@ -624,7 +624,13 @@ select.field option { background: var(--bg); color: var(--text); }
 .f-pane-left .friend-held-row, .f-pane-right .friend-held-row { background: transparent; box-shadow: none; border-top: 1px solid var(--line); border-radius: 0; padding: 10px 0; }
 .f-pane-center .friends-chat-box { flex: 1; min-height: 180px; max-height: none; overflow-y: auto; border: 0; box-shadow: none; background: transparent; padding: 8px 4px 104px; }
 .f-pane-center .f-chatbar { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); width: min(760px, calc(100vw - 48px)); z-index: 40; margin-top: 0; background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), inset 0 0 0 1px var(--line); }
-.f-pane-center .f-attach-chip { position: fixed; bottom: 78px; left: 50%; transform: translateX(-50%); z-index: 41; margin-top: 0; }
+.f-attach-chip { position: fixed; bottom: 78px; left: 50%; transform: translateX(-50%); z-index: 41; margin-top: 0; }
+.f-mention-pop { position: fixed; bottom: 76px; left: 50%; transform: translateX(-50%); width: min(320px, calc(100vw - 48px)); z-index: 45; display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 12px; background: var(--glass); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 0 0 1px var(--line); }
+.f-mention-pop[hidden] { display: none !important; }
+.f-mention-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; background: transparent; border: 0; color: var(--text); font-size: 14px; font-weight: 500; cursor: pointer; text-align: left; width: 100%; }
+.f-mention-item:hover, .f-mention-item.active { background: var(--action); color: #fff; }
+.f-mention { color: #60a5fa; font-weight: 600; }
+.f-chatbar input.field.has-mention { color: #60a5fa; font-weight: 500; }
 #v-friends .glass, #v-friends .card { background: transparent; box-shadow: none; border: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .f-avatar { width: 30px; height: 30px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; flex-shrink: 0; user-select: none; cursor: pointer; border: 0; padding: 0; }
 .f-avatar:hover { outline: 2px solid var(--action); outline-offset: 2px; }
