@@ -641,6 +641,9 @@ def run_computer_use_benchmark(
                 "stayed_out_of_way": stayed_out,
                 "evidence_verified": out.evidence_verified,
                 "step_times_s": out.step_times_s,
+                "plans_written": getattr(out.state, "plans_written", 0) if out.state is not None else 0,
+                "planned_steps_run": getattr(out.state, "planned_steps_run", 0) if out.state is not None else 0,
+                "plan_stops": dict(getattr(out.state, "plan_stops", {}) or {}) if out.state is not None else {},
             })
 
     total = len(results)
@@ -652,6 +655,10 @@ def run_computer_use_benchmark(
     avg_steps = round(sum(r["steps"] for r in results) / total, 2) if total else 0.0
     all_times = [t for r in results for t in r["step_times_s"]]
     avg_step_s = round(sum(all_times) / len(all_times), 3) if all_times else 0.0
+    plan_stops_agg: dict[str, int] = {}
+    for r in results:
+        for k, v in (r.get("plan_stops") or {}).items():
+            plan_stops_agg[k] = plan_stops_agg.get(k, 0) + int(v)
     return {
         "suite": "computer-use",
         "mode": mode,
@@ -668,6 +675,9 @@ def run_computer_use_benchmark(
         "point_pct": round(100.0 * point_hits / point_total, 1) if point_total else 0.0,
         "done_with_evidence": done_with_evidence,
         "done_total": done_total,
+        "plans_written": sum(int(r.get("plans_written", 0)) for r in results),
+        "planned_steps_run": sum(int(r.get("planned_steps_run", 0)) for r in results),
+        "plan_stops": plan_stops_agg,
         "evidence_pct": round(100.0 * done_with_evidence / done_total, 1) if done_total else 0.0,
         "out_of_way_ok": out_of_way_ok,
         "out_of_way_total": total,

@@ -41,7 +41,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import fast_pick
+from secretary.agent_loop import fast_filter, fast_pick
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -206,6 +206,12 @@ class AgentTaskState:
     seen_search_sigs: dict[str, int] = field(default_factory=dict)  # exact search calls that already ran ok
     wrap_up_warned: bool = False  # soft time-budget wrap-up nudge sent once
     active_skill: dict[str, Any] | None = None  # approved skill kept across approval pauses
+    planned: list[Any] = field(default_factory=list)  # queued fast_filter steps (agent_loop/fast_filter.py)
+    plan_seen_url: str = ""
+    plan_attempted_hashes: set[str] = field(default_factory=set)
+    plans_written: int = 0
+    planned_steps_run: int = 0
+    plan_stops: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -935,6 +941,52 @@ def _sync_ctx_session(state: AgentTaskState, ctx: ToolContext) -> None:
     ctx.computer_use = state.computer_use
 
 
+def _record_plan_stop(state: AgentTaskState, code: str) -> None:
+    """Clear any remaining queued fast_filter steps and record a fixed stop reason."""
+    state.planned.clear()
+    state.plan_stops[code] = state.plan_stops.get(code, 0) + 1
+
+
+def _next_planned_call(
+    state: AgentTaskState,
+    ctx: ToolContext,
+    *,
+    step_num: int,
+    has_custom_planner: bool,
+) -> PlannerCall | None:
+    """Pop the next queued fast_filter step or propose a batch on an unseen multi-filter page."""
+    obs = getattr(state.session, "last_browser_obs", None)
+    if state.planned:
+        nxt = state.planned.pop(0)
+        call, code, _ = fast_filter.bind_step(nxt, obs, state.plan_seen_url)
+        if call is None:
+            _record_plan_stop(state, code or "no_match")
+            return None
+        return call
+    if has_custom_planner:
+        return None
+    if not fast_filter.eligible(ctx, obs, state.plan_attempted_hashes):
+        return None
+    assert obs is not None
+    state.plan_attempted_hashes.add(obs.snapshot_hash)
+    model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
+    base_url_override = (getattr(ctx.settings, "llm_planner_base_url", "") or "").strip() or None
+    steps = fast_filter.propose(
+        ctx.llm, ctx, obs, step=f"agent_filter_{step_num}",
+        model_override=model_override, base_url_override=base_url_override,
+    )
+    if len(steps) < 2:
+        return None
+    call, code, _ = fast_filter.bind_step(steps[0], obs, obs.url)
+    if call is None:
+        _record_plan_stop(state, code or "no_match")
+        return None
+    state.plans_written += 1
+    state.plan_seen_url = obs.url
+    state.planned = steps[1:]
+    return call
+
+
 def _run_loop(
     state: AgentTaskState,
     ctx: ToolContext,
@@ -1036,18 +1088,24 @@ def _run_loop(
                 return _make_result(state, "paused_user_input", msg)
 
         if cancel_token is not None and cancel_token.is_cancelled():
+            if state.planned:
+                _record_plan_stop(state, "stop_requested")
             state.status = "cancelled"
             msg = _partial_summary(state.ledger, "Stopped as requested.")
             _emit(on_event, {"type": "stopped", "status": "cancelled", "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "cancelled", msg)
 
         if pause_controller is not None and pause_controller.is_paused():
+            if state.planned:
+                _record_plan_stop(state, "paused")
             state.status = "paused_user_input"
             msg = _partial_summary(state.ledger, f"Paused ({pause_controller.reason or 'owner_paused'}).")
             _emit(on_event, {"type": "paused", "status": "paused_user_input", "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "paused_user_input", msg)
 
         if state.steps_taken >= max_steps or (clock() - state.started_mono) >= max_seconds:
+            if state.planned:
+                _record_plan_stop(state, "step_limit" if state.steps_taken >= max_steps else "time_limit")
             state.status = "stopped_limit"
             limit_why = _limit_message(state, max_steps, max_seconds)
             msg = _with_findings(_findings(), limit_why)
@@ -1067,6 +1125,12 @@ def _run_loop(
         )
 
         forced_look, state.next_look = state.next_look, None
+        planned_call = (
+            _next_planned_call(state, ctx, step_num=step_num, has_custom_planner=(planner is not None))
+            if (simple_call is None and forced_look is None)
+            else None
+        )
+        is_planned_step = planned_call is not None
 
         # Planner call with at most MAX_REPAIR_TRIES repairs of a malformed reply, unknown tool or bad arguments
         raw_call: PlannerCall | None = None
@@ -1087,19 +1151,23 @@ def _run_loop(
             )})
             return True
 
-        if simple_call is not None or forced_look is not None:
-            raw_call = simple_call or PlannerCall(tool="look", args=forced_look or {})
+        if simple_call is not None or forced_look is not None or planned_call is not None:
+            raw_call = simple_call or planned_call or PlannerCall(tool="look", args=forced_look or {})
             timing_ms["plan_ms"] = 0.0
             state.step_times_s.append(0.0)
             try:
                 tool_name, valid_args = validate_planner_call(raw_call)
             except UnknownToolError:
+                if is_planned_step:
+                    _record_plan_stop(state, "error")
                 state.invalid_calls += 1
                 state.status = "stopped_unknown_tool"
                 msg = _partial_summary(state.ledger, f"Stopped because the planner asked for unknown tool '{raw_call.tool}'.")
                 _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
                 return _make_result(state, "stopped_unknown_tool", msg)
             except ValidationError:
+                if is_planned_step:
+                    _record_plan_stop(state, "error")
                 state.invalid_calls += 1
                 state.status = "stopped_invalid_output"
                 msg = _partial_summary(state.ledger, f"Stopped because arguments for '{raw_call.tool}' failed validation.")
@@ -1423,6 +1491,8 @@ def _run_loop(
             continue
 
         if verdict.decision == "block":
+            if is_planned_step or state.planned:
+                _record_plan_stop(state, "blocked")
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             # Off-host link encountered while browsing: keep host block, record skip, and continue with allowed pages.
@@ -1479,6 +1549,8 @@ def _run_loop(
             continue
 
         if verdict.decision == "needs_approval" and state.mode == "live":
+            if is_planned_step or state.planned:
+                _record_plan_stop(state, "needs_approval")
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             return _pause_for_approval(
@@ -1640,6 +1712,8 @@ def _run_loop(
         state.step_timings.append(dict(timing_ms))
 
         if cleaned.injection_detected:
+            if is_planned_step or state.planned:
+                _record_plan_stop(state, "injection")
             entry = LedgerEntry(
                 step=step_num, tool=tool_name, args_summary=sanitize_args_for_ledger(valid_args.model_dump()),
                 tier=verdict.tier, status="blocked",
@@ -1662,6 +1736,10 @@ def _run_loop(
             sources=sources, undo_id=undo_id, timing_ms=timing_ms,
         )
         state.ledger.append(entry)
+        if is_planned_step:
+            state.planned_steps_run += 1
+            if status_lbl == "error" and state.planned:
+                _record_plan_stop(state, "error")
         if tool_name == "search" and status_lbl == "ok":
             state.seen_search_sigs[sig] = step_num
         elif tool_name not in READING_TOOLS and status_lbl == "ok":

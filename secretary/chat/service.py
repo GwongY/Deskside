@@ -1072,13 +1072,14 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             )
         )
         if fallback_site is not None:
-            goal = intent_obj.raw_query or f"Find the {intent_obj.kind or 'file'} for {intent_obj.course}"
+            base_goal = intent_obj.raw_query or f"Find the {intent_obj.kind or 'file'} for {intent_obj.course}"
+            goal = f"{base_goal} Use the download tool to save the matching file into my notes folder (do not just click the file link)."
             portal_intent = RunPortalGoalIntent(
                 url=fallback_site.start_url,
                 goal=goal,
                 reply_language="en",
             )
-            text, offer, _signin = self._run_portal_goal_full(conn, portal_intent, now)
+            text, offer, _signin = self._run_portal_goal_full(conn, portal_intent, now, allow_download=True)
             if not text.strip():
                 text = course_files.format_not_found_other_site(intent_obj.course).message
             return IntentExecutionResult(

@@ -255,12 +255,14 @@ def _pressed(approved: tuple[ApprovalRequest, ...], page_text: str) -> str:
 
 
 def run_site_goal(goal: str, *, surface: Any, allowed_hosts: tuple[str, ...], ctx: ToolContext,
-                  max_steps: int = MAX_STEPS, approved: tuple[ApprovalRequest, ...] = ()) -> GoalRunResult:
+                  max_steps: int = MAX_STEPS, approved: tuple[ApprovalRequest, ...] = (),
+                  allow_download: bool = False) -> GoalRunResult:
     """Run `goal` on the open tab until it is answered, needs the owner, or runs out of steps.
 
     `approved` are the steps of this request the owner already approved and that were pressed, oldest first."""
     box = SiteController(surface, allowed_hosts=tuple(allowed_hosts), goal=goal)
-    ctx.browser_steps, ctx.desktop_surface, ctx.allowed_tools = box, None, BROWSER_ONLY
+    tools = (BROWSER_ONLY | {"download"}) if allow_download else BROWSER_ONLY
+    ctx.browser_steps, ctx.desktop_surface, ctx.allowed_tools = box, None, tools
     if approved:
         try:
             obs = box.look()
