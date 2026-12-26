@@ -1269,18 +1269,38 @@ function loadFriends() {
       }
       ais.forEach(function (a) {
         var row = _fEl('div', null, 'friend-rule-row');
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.justifyContent = 'space-between';
+        row.style.gap = '12px';
+        row.style.flexWrap = 'wrap';
+
+        var leftGrp = _fEl('div', null);
+        leftGrp.style.display = 'flex';
+        leftGrp.style.alignItems = 'center';
+        leftGrp.style.gap = '10px';
+        leftGrp.style.minWidth = '0';
         var label = a.name + (a.provider ? ' (' + a.provider + ')' : '');
-        row.appendChild(_fEl('span', label));
+        leftGrp.appendChild(_fEl('span', label));
         if (a.listening) {
-          row.appendChild(_fEl('span', 'Listening', 'tag ok'));
+          leftGrp.appendChild(_fEl('span', 'Listening', 'tag ok'));
         } else {
-          row.appendChild(_fEl('span', a.name + ' is away', 'tag notice'));
-          var promptCopyBtn = _fEl('button', 'Copy start message', 'btn sm');
+          leftGrp.appendChild(_fEl('span', 'Away', 'tag notice'));
+        }
+        row.appendChild(leftGrp);
+
+        var rightGrp = _fEl('div', null);
+        rightGrp.style.display = 'flex';
+        rightGrp.style.alignItems = 'center';
+        rightGrp.style.gap = '8px';
+        rightGrp.style.flexShrink = '0';
+        if (!a.listening) {
+          var promptCopyBtn = _fEl('button', 'Start prompt', 'btn sm');
           promptCopyBtn.type = 'button';
           var pMsg = _fEl('span', '', 'muted small');
           promptCopyBtn.addEventListener('click', function () { _copyTextWithMsg(d.start_prompt || '', pMsg); });
-          row.appendChild(promptCopyBtn);
-          row.appendChild(pMsg);
+          rightGrp.appendChild(promptCopyBtn);
+          rightGrp.appendChild(pMsg);
         }
         var rotBtn = _fEl('button', 'New key', 'btn sm');
         rotBtn.type = 'button';
@@ -1307,8 +1327,9 @@ function loadFriends() {
             method: 'POST', headers: _fHeaders(), body: '{}'
           }).then(function () { loadAiGroupDetail(gid); });
         });
-        row.appendChild(rotBtn);
-        row.appendChild(remBtn);
+        rightGrp.appendChild(rotBtn);
+        rightGrp.appendChild(remBtn);
+        row.appendChild(rightGrp);
         memSec.appendChild(row);
       });
       aiGroupDetailWrap.appendChild(memSec);
