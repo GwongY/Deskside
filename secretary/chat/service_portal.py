@@ -216,7 +216,10 @@ class PortalMixin:
                     surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
                                                     sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
                     surface.goto(target_url)
-                    res = self._drive_portal(page, surface, intent.goal, allowed_hosts, allow_download=allow_download)
+                    if allow_download:
+                        res = self._drive_portal(page, surface, intent.goal, allowed_hosts, allow_download=True)
+                    else:
+                        res = self._drive_portal(page, surface, intent.goal, allowed_hosts)
                     last_url = str(getattr(page, "url", "") or "") or None
                 finally:
                     detach = getattr(surface, "detach", None) if surface is not None else None

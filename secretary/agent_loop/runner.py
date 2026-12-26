@@ -813,9 +813,12 @@ def _answer_so_far(state: AgentTaskState, ctx: ToolContext, plan_fn: PlannerFn) 
             e.status == "ok" and e.tool in _FOUND_BY for e in state.ledger.entries):
         return ""
     try:
-        out, _ = plan_fn(_messages_for_planner(_with_live_ledger([*state.messages, {"role": "user", "content": (
-            f"{_STOP_NOW}\nThe owner's message to answer: {state.owner_request[:600]}")}], state.ledger),
-            keep_reasoning=99), state.steps_taken + 1)
+        ledger_part = f"\n\n{_ledger_block(state.ledger)}" if state.ledger.entries else ""
+        stop_msg = f"{_STOP_NOW}{ledger_part}\nThe owner's message to answer: {state.owner_request[:600]}"
+        out, _ = plan_fn(
+            _messages_for_planner([*state.messages, {"role": "user", "content": stop_msg}], keep_reasoning=99),
+            state.steps_taken + 1,
+        )
         tool, args = validate_planner_call(out if isinstance(out, PlannerCall) else parse_planner_output(str(out)))
         if tool != "finish" or not isinstance(args, FinishArgs):
             return _found_for(state.owner_request, state.ledger)
