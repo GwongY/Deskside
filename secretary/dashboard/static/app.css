@@ -614,7 +614,7 @@ select.field option { background: var(--bg); color: var(--text); }
 .friends-main .friends-chat-box { max-height: 64vh; min-height: 300px; }
 .friends-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; width: 100%; }
 .friends-rail .sec, .f-pane-left .sec, .friends-inspector .friends-subsec:first-child, .f-pane-right .friends-subsec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-.f-pane-right .friend-rule-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.f-pane-right .friend-rule-row { flex-direction: column; align-items: flex-start; gap: 8px; }
 .f-pane-right .pd-btns { flex-wrap: wrap; }
 .f-pane-right input.field, .f-pane-right select.field { width: 100%; min-width: 0; flex: 0 0 auto; height: 42px; }
 .f-pane-right .friends-send-row, .f-pane-right .friends-invite-row { flex-direction: column; align-items: stretch; gap: 8px; }

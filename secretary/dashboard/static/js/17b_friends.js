@@ -1526,8 +1526,8 @@ function loadFriends() {
       ais.forEach(function (a) {
         var row = _fEl('div', null, 'friend-rule-row');
         row.style.display = 'flex';
-        row.style.alignItems = 'center';
-        row.style.justifyContent = 'space-between';
+        row.style.alignItems = 'flex-start';
+        row.style.justifyContent = 'flex-start';
         row.style.gap = '12px';
         row.style.flexWrap = 'wrap';
 
