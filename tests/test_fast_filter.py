@@ -37,7 +37,7 @@ def _obs(
 
 def _ctx(tmp_path: Path, llm: Any, *, multi: bool = True, req: str = "Check Sem 2 ABCT2326 timetable") -> ToolContext:
     settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db",
-                        agent_multi_step=multi, computer_use_enabled=True)
+                        agent_multi_step=multi, agent_fast_filter=False, computer_use_enabled=True)
     from datetime import datetime, timezone
     return ToolContext(
         db_path=settings.db_path,

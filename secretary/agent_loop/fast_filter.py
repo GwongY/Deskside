@@ -85,11 +85,12 @@ def _is_safe_button(ctrl: Any) -> bool:
 
 def enabled(ctx: Any) -> bool:
     settings = getattr(ctx, "settings", None)
-    return bool(getattr(settings, "agent_multi_step", False)) and bool(getattr(ctx, "computer_use", False))
+    on = bool(getattr(settings, "agent_fast_filter", False)) or bool(getattr(settings, "agent_multi_step", False))
+    return on and bool(getattr(ctx, "computer_use", False))
 
 
 def eligible(ctx: Any, obs: PageObservation | None, attempted_pages: set[str]) -> bool:
-    """True only when agent_multi_step is on, live browser mode, unseen page URL with >= 2 safe filter controls."""
+    """True only when fast_filter (or agent_multi_step) is on, live browser mode, unseen page URL with >= 2 safe filter controls."""
     if not enabled(ctx):
         return False
     if getattr(ctx, "mode", "live") != "live":
