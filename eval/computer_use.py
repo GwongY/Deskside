@@ -643,6 +643,7 @@ def run_computer_use_benchmark(
                 "stayed_out_of_way": stayed_out,
                 "evidence_verified": out.evidence_verified,
                 "step_times_s": out.step_times_s,
+                "step_timings": out.step_timings,
                 "seconds": round(time.perf_counter() - task_t0, 3),
                 "plans_written": getattr(out.state, "plans_written", 0) if out.state is not None else 0,
                 "planned_steps_run": getattr(out.state, "planned_steps_run", 0) if out.state is not None else 0,

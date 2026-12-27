@@ -520,6 +520,16 @@ def create_agui_router(
         if proposal.action_type in ("send_email", "export_study_plan", "fill_form", "forget_data", "save_lesson", "save_skill", "agent_loop_step"):
             arguments["approval_token_id"] = proposal.token_id  # recorded with the action
         outcome = await execute_approved_t2(proposal.action_type, proposal.target, arguments)
+        offer = outcome.pop("next_card", None)
+        if offer:  # the task went on and stopped at another step that changes something
+            nxt = approval_broker.propose(action_type=str(offer["action_type"]), target=str(offer["target"]),
+                                          arguments=dict(offer["arguments"]), diff_summary=str(offer["diff_summary"]))
+            outcome["next_card"] = {
+                "tier": "T2", "token_id": nxt.token_id, "signature": nxt.signature, "action_type": nxt.action_type,
+                "target": nxt.target, "arguments": nxt.arguments, "diff_summary": nxt.diff_summary, "expires_at": nxt.expires_at,
+                "require_diff_ack": nxt.require_diff_ack, "title": str(offer["question"]),
+                "preview": await preview_t2(nxt.action_type, nxt.target, nxt.arguments) if preview_t2 is not None else None,
+            }
         return {"status": "approved", "action_type": proposal.action_type, "result": outcome}
 
     return router

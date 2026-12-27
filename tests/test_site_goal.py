@@ -376,7 +376,9 @@ def test_auto_resume_signin_passwordless_autofill_and_empty_password():
         def content(self):
             return self._html
 
-        def evaluate(self, _js, *_a):
+        def evaluate(self, js, *_a):
+            if "readyState" in js:  # the page's size, not the question about a filled-in password
+                return None
             if self._autofill_seq:
                 return self._autofill_seq.pop(0)
             return False

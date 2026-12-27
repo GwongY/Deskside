@@ -283,3 +283,41 @@ def test_a_waiting_task_keeps_reading_so_that_new_tabs_can_load(monkeypatch):
     time.sleep(0.4)
     assert ctrl._worker.while_idle is None and ctrl._worker._thread.is_alive()
     ctrl.close()
+
+
+def test_a_new_tab_of_the_agent_opens_behind_and_falls_back_to_an_ordinary_one():
+    """An ordinary new tab brings a minimised Agent Chrome to the front of the owner's screen."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace as N
+
+    from secretary.collectors.cdp import quiet_tab
+
+    sent = []
+
+    class Cdp:
+        def send(self, name, params=None):
+            sent.append((name, params))
+            return {"targetInfo": {"browserContextId": "home"}}
+
+        def detach(self):
+            pass
+
+    @contextmanager
+    def expect_page(timeout):
+        yield N(value="quiet")
+
+    good = N(pages=["tab"], new_cdp_session=lambda _p: Cdp(), expect_page=expect_page, new_page=lambda: "ordinary")
+    assert quiet_tab(good) == "quiet"
+    assert sent[-1] == ("Target.createTarget", {"url": "about:blank", "background": True, "browserContextId": "home"})
+    assert quiet_tab(N(pages=[], new_page=lambda: "ordinary")) == "ordinary"
+
+
+def test_agent_code_never_opens_an_ordinary_tab_or_brings_one_forward():
+    """Kept on purpose: pages the owner asked to see or finish, teaching, sending through Outlook, the separate unsubscribe Chrome."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "secretary"
+    kept = {"browser_steps.py", "service_loop.py", "service_portal.py", "teach.py", "privacy_report.py", "unsubscribe.py", "cdp.py", "send_mail.py"}
+    loud = {f.name for f in root.rglob("*.py") if re.search(r"\.new_page\(\)|bring_to_front", f.read_text(encoding="utf-8"))}
+    assert loud <= kept, loud - kept

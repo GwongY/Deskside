@@ -263,6 +263,19 @@ class PointArgs(BaseModel):
     allow_foreground: bool = False
 
 
+def _finish_form() -> dict[str, Any]:
+    """The form of a finish when the page is known to state the answer. It has only the parts that are used: the note
+    beside each piece of evidence and the reason are never read."""
+    text = {"type": "string"}
+    item = {"type": "object", "properties": {"requirement": {"type": "string", "maxLength": 240}, "step": {"type": "integer"}},
+            "required": ["requirement", "step"], "additionalProperties": False}
+    args = {"type": "object", "properties": {"answer": text, "sources": {"type": "array", "items": text, "maxItems": 3},
+                                             "evidence": {"type": "array", "items": item, "maxItems": 3}},
+            "required": ["answer", "sources", "evidence"], "additionalProperties": False}
+    return {"type": "object", "properties": {"tool": {"const": "finish"}, "args": args}, "required": ["tool", "args"],
+            "additionalProperties": False}
+
+
 class PlannerCall(BaseModel):
     """Single JSON object emitted by the planner model per loop step."""
 
@@ -434,6 +447,9 @@ def validate_planner_call(call: PlannerCall) -> tuple[str, BaseModel]:
     return tool, schema.model_validate(args)
 
 
+_LEDGER_NOISE = frozenset({"snapshot_hash", "allow_foreground", "target", "limit"})
+
+
 def tools_prompt_block(computer_use: bool = False) -> str:
     """Concise tool list + JSON schemas sent to the planner (no vault values ever)."""
     lines = ["Available tools (return ONE PlannerCall JSON object: {\"tool\": ..., \"args\": {...}, \"reason\": ...}):"]
@@ -532,6 +548,17 @@ class LedgerEntry:
         return d
 
 
+def _only_finish(schema: dict[str, Any]) -> None:
+    schema.clear()
+    schema.update(_finish_form())
+
+
+class FinishCall(PlannerCall):
+    """The same call when the page on screen was just found to state the answer: only a finish can be written."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_only_finish)
+
+
 @dataclass
 class TaskLedger:
     """Memory of one agent-loop task: cleaned summaries only, never raw page or mail text."""
@@ -562,11 +589,17 @@ class TaskLedger:
                     out.append(s)
         return out
 
-    def to_planner_summary(self) -> str:
+    def to_planner_summary(self, shown_above: frozenset[int] = frozenset()) -> str:
+        """`shown_above`: steps whose result the planner still has in its messages. They get a short line: the whole
+        list is read again at every step, so repeating every page in it made each step slower than the one before."""
         if not self.entries:
             return "(no steps executed yet)"
         lines = []
         for e in self.entries:
+            if e.step in shown_above:
+                args = {k: v for k, v in e.args_summary.items() if k not in _LEDGER_NOISE and v not in (None, "")}
+                lines.append(f"Step {e.step}: {e.tool} ({e.tier}, {e.status}) args={json.dumps(args, ensure_ascii=False)}, result above")
+                continue
             src = f" [sources: {', '.join(e.sources[:3])}]" if e.sources else ""
             lines.append(
                 f"Step {e.step}: {e.tool} ({e.tier}, {e.status}) "

@@ -473,3 +473,32 @@ def test_a_task_still_knows_what_an_earlier_reply_found():
     data = SimpleNamespace(messages=[SimpleNamespace(role=r, content=c) for r, c in talk])
     assert found in _extract_recent_context(data, max_messages=10, max_chars=6000, per_message=1200)
     assert found not in _extract_recent_context(data)  # the router needs only the latest words
+
+
+def test_pages_were_read_and_searches_find_nothing_so_it_says_it_is_not_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "evaluate_call", lambda *_a, **_k: GateVerdict(tier="T0", decision="allow", reason=""))
+    monkeypatch.setattr(runner, "execute_tool", lambda tool, args, _c, **_k: ToolResult(
+        text="Timetable: no exam listed" if tool == "open" else f"No matches found for '{args.query}'.", sources=[]))
+    told = []
+
+    def run(first):
+        calls = iter([*first, *(PlannerCall(tool="search", args={"query": q}, reason="look") for q in ("a exam", "b test", "c quiz", "d mark"))])
+
+        def planner(msgs, _n):
+            told.append(str(msgs[-1]["content"]))
+            return (FINISH if "Do not search again" in told[-1] else next(calls)), None
+
+        return run_agent_loop("when is the exam?", _ctx(tmp_path), planner=planner, computer_use=True, require_evidence=False)
+
+    page = PlannerCall(tool="open", args={"site": "LMS", "url": f"https://{HOST}/timetable"}, reason="open it")
+    assert run([page]).status == "done" and "name the pages you looked at" in told[-1]
+    assert run([]).status == "stopped_no_progress"  # nothing was looked at: that is no answer
+
+
+def test_a_saved_file_whose_text_cannot_be_read_is_not_called_missing(tmp_path):
+    from secretary.agent_loop.schemas import ReadArgs
+    from secretary.agent_loop.tools import ToolExecutionError, run_read
+
+    (tmp_path / "sheet.pdf").write_bytes(b"%PDF-1.4 x")
+    with pytest.raises(ToolExecutionError, match="is in the notes folder"):
+        run_read(ReadArgs(path="notes_dir/sheet.pdf", question="what"), SimpleNamespace(settings=SimpleNamespace(notes_dir=str(tmp_path)), ocr_fn=None))

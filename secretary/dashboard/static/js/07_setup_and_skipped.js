@@ -479,8 +479,9 @@ function approvalCard(d) {
       }
       if (res.status !== 200) { resolve('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'danger'); return; }
       var result = res.body.result || {}, failed = result.ok === false;
-      resolve(failed ? 'Finished with a problem' : ((isMail || isLesson) && result.message ? result.message : 'Approved and done'), failed ? 'notice' : 'ok',
+      resolve(failed ? 'Finished with a problem' : ((isMail || isLesson) && result.message ? result.message : result.next_card ? 'Approved' : 'Approved and done'), failed ? 'notice' : 'ok',
         function (wrap) { showResult(wrap, result, (isMail || isLesson) && !failed); });
+      if (result.next_card) add(approvalCard(result.next_card));
       refreshHomeSoon();
     }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); });
   }

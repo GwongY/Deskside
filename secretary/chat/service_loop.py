@@ -296,6 +296,10 @@ class AgentLoopMixin:
                     allowed_apps=str(getattr(self.settings, "desktop_allowed_apps", "explorer,outlook,pdf,word")),
                     notes_dir=getattr(self.settings, "notes_dir", None),
                     extra_danger=danger_words_from(self.settings.portal_danger_words),
+                    # Apps the owner added are never used in an unattended run, and for a Discord message only when the
+                    # owner allowed that at the PC (`apps_from_phone`).
+                    owner_request="" if unattended or (str(via).startswith("discord")
+                                                       and not getattr(self.settings, "apps_from_phone", False)) else user_text,
                 )
             except Exception:  # noqa: BLE001 - UIA unavailable on non-Windows or headless session
                 desktop_surface = None
@@ -660,24 +664,7 @@ class AgentLoopMixin:
         payload = self._loop_payload(res)
         if res.status == "waiting_approval" and res.state is not None and res.pending_approval is not None:
             self._agent_tasks[res.task_id] = res.state
-            p = res.pending_approval
-            offer = {
-                "action_type": "agent_loop_step",
-                "target": res.task_id,
-                "arguments": {
-                    "task_id": res.task_id,
-                    "step": p["step"],
-                    "tool": p["tool"],
-                    "args": p["args"],
-                    "args_display": p["args_display"],
-                    "tier": p["tier"],
-                    "target": p["target"],
-                },
-                "diff_summary": p["diff_summary"],
-                "question": p["question"],
-                "approve_label": "Approve",
-                "cancel_label": "Cancel",
-            }
+            offer = self._step_offer(res)
             return IntentExecutionResult(
                 summary_text=res.answer,
                 card_tool_name="render_plan_progress",
@@ -1138,6 +1125,20 @@ class AgentLoopMixin:
             self._cancel_tokens.pop(run_id, None)
             self._pause_controllers.pop(run_id, None)
 
+    @staticmethod
+    def _step_offer(res: Any) -> dict[str, Any]:
+        """The card for the step a task waits on; it is signed by whoever shows it (the app or the Discord bot)."""
+        p = res.pending_approval
+        return {
+            "action_type": "agent_loop_step",
+            "target": res.task_id,
+            "arguments": {"task_id": res.task_id, **{k: p[k] for k in ("step", "tool", "args", "args_display", "tier", "target")}},
+            "diff_summary": p["diff_summary"],
+            "question": p["question"],
+            "approve_label": "Approve",
+            "cancel_label": "Cancel",
+        }
+
     def _execute_agent_loop_step(self, task_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
         from secretary.agent_loop.runner import resume_agent_loop
 
@@ -1193,6 +1194,8 @@ class AgentLoopMixin:
                 "steps": res.ledger.to_dicts(),
                 "sources": res.sources,
             }
+            if res.status == "waiting_approval" and p2 is not None and res.state is not None:
+                out["next_card"] = self._step_offer(res)  # one yes covers one step: the next one gets its own card
             if getattr(res, "evidence_verified", None) is not None:
                 out["evidence_verified"] = res.evidence_verified
             if getattr(res, "evidence_checks", None):

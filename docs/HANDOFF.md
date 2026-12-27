@@ -13,7 +13,7 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-**27 Dec 2026, overnight.** All offline tests pass (3,316 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
+**27 Dec 2026, overnight.** All offline tests pass (3,430 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
 
 New since 25 Dec:
 - **AI group:** Local AI, Claude and outside AIs in one chat, no turns, debate, daily limits, Muse wake email (built, never sent for real).
@@ -110,6 +110,13 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
 - SCNet cap US$60; check the price per card-hour first. No expert ships on made-up scores alone.
 
 ### 5b. Computer use
+- **Windows apps the owner adds** (design §9.8): worked in the background on practice apps and on our own real windows
+  `[Simulated]`. One try on Bosco's real Gemini app (27 Dec, he agreed): new chat and a pasted line in 5.6 s, not sent, pointer
+  and clipboard untouched `[Real]`. Gemini was already in front then, so the real app *behind* another window is still to be tried,
+  and so is really sending.
+- **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
+  (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
+- A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.
 - Links named "Book ..." or "Register ..." keep asking for approval (Bosco, 22 Dec).
 - **Try it on real school sites** in Agent Chrome, signed in: a mark, a due date, one file download. Only made-up pages so far.
 - New unseen set: `eval/cu_messy_site.py`, 13 tasks. Its first run may be quoted; later runs may not.
