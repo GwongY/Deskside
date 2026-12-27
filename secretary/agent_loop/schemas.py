@@ -264,14 +264,13 @@ class PointArgs(BaseModel):
 
 
 def _finish_form() -> dict[str, Any]:
-    """The form of a finish when the page is known to state the answer. It has only the parts that are used: the note
-    beside each piece of evidence and the reason are never read."""
+    """The form of a finish when the page is known to state the answer. It has only the parts that are used: the
+    sources come from the steps, and the reason is never read."""
     text = {"type": "string"}
     item = {"type": "object", "properties": {"requirement": {"type": "string", "maxLength": 240}, "step": {"type": "integer"}},
             "required": ["requirement", "step"], "additionalProperties": False}
-    args = {"type": "object", "properties": {"answer": text, "sources": {"type": "array", "items": text, "maxItems": 3},
-                                             "evidence": {"type": "array", "items": item, "maxItems": 3}},
-            "required": ["answer", "sources", "evidence"], "additionalProperties": False}
+    args = {"type": "object", "properties": {"answer": text, "evidence": {"type": "array", "items": item, "maxItems": 3}},
+            "required": ["answer", "evidence"], "additionalProperties": False}
     return {"type": "object", "properties": {"tool": {"const": "finish"}, "args": args}, "required": ["tool", "args"],
             "additionalProperties": False}
 
@@ -483,7 +482,7 @@ def tools_prompt_block(computer_use: bool = False) -> str:
             mark = "*" if k in req else ""
             arg_parts.append(f"{k}{mark}:{t}")
         if computer_use:
-            desc = desc.replace(" (must pass snapshot_hash; tier comes from that look)", "").replace(" (must pass snapshot_hash)", "")
+            desc = desc.replace(" (must pass snapshot_hash; tier comes from that look)", "").replace(" (must pass snapshot_hash)", "").replace("final answer, sources, and evidence", "final answer and evidence")
         lines.append(f"- {name}({', '.join(arg_parts)}): {desc}")
     lines.append("Never output raw personal details (HKID, passport, bank). Use placeholder \"vault:<key>\" in fill_form or type.")
     if computer_use:

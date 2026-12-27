@@ -909,4 +909,5 @@ def test_the_planner_is_not_asked_for_what_code_knows():
     from secretary.agent_loop.runner import COMPUTER_USE_PLANNER_SYSTEM as said
 
     assert "- click(n*:integer):" in said and "- finish(answer*:string, evidence:array):" in said
+    assert "sources" not in said[said.index("- finish("):]
     assert "pass snapshot_hash" not in said and "allow_foreground" not in said

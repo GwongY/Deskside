@@ -235,6 +235,7 @@ def test_a_question_whose_answer_is_on_the_page_can_only_be_finished(tmp_path: P
     _default_planner(ctx)([{"role": "user", "content": "Step 1 result (open, ok): Final exam 60%"}], 1)
     assert llm.forms == [form]
     assert FinishCall.model_json_schema()["properties"]["tool"] == {"const": "finish"}
+    assert set(FinishCall.model_json_schema()["properties"]["args"]["properties"]) == {"answer", "evidence"}  # sources come from the steps
 
 
 @pytest.mark.parametrize("goes_back,thought", [(True, [False]), (False, [False, True])])
