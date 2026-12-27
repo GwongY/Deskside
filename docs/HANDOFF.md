@@ -138,7 +138,7 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   question is left out when something has to be done, and `app_choice.sending` reads once whether the owner's own text is to be sent
   (16 of 17 sentences right; the wrong one only leads to a card): `ai_chat` 9 of 9 after 6 of 8. An app that puts its page aside while
   nobody looks is still read (`_pages_in`); typing into such a page may be refused. Starting a closed app quietly failed with a NameError
-  before 28 Dec. Next: the planner's own replies, most of the time left.
+  before 28 Dec. Goal-only tasks were not better: 3 of 6 in a run cut off by its time limit. Next: the planner's own replies, most of the time left.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.
