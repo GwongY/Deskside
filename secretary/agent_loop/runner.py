@@ -140,10 +140,10 @@ COMPUTER_USE_PLANNER_SYSTEM = (
     "dropdown options) rather than running repeated empty searches; sensitive fields pause safely for owner approval before Submit. "
     "When look already shows the requested answer (file name, notice text, blank field), call finish directly with 1-2 "
     "concise positive evidence items pointing to that observation step. "
-    "The answer goes straight to the student: start with what was found, in plain words. Do not write about steps, "
+    "The answer goes straight to the owner: start with what was found, in plain words. Do not write about steps, "
     "tools, evidence, approvals or the safety gate, and never say something was added, saved or sent unless a step did it. "
     "Do not use double quotation marks inside the answer. A deadline or task from a saved message still counts when a school site does "
-    "not list it: say where it comes from and that the site does not show it, and never tell the student to ignore it.\n\n"
+    "not list it: say where it comes from and that the site does not show it, and never tell the owner to ignore it.\n\n"
     + tools_prompt_block(computer_use=True)
 )
 
