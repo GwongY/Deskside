@@ -22,7 +22,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from secretary.config import Settings  # noqa: E402
-from secretary.llm.client import JsonLLM, LLMClient  # noqa: E402
+from secretary.llm.client import JsonLLM  # noqa: E402
+from secretary.llm.factory import make_llm  # noqa: E402
 from secretary.pipeline.extract import (  # noqa: E402
     _date_explicitly_in_text,
     extract_from_text,
@@ -236,14 +237,9 @@ def main() -> None:
     args = ap.parse_args()
 
     s = Settings()
-    base_url = args.server or s.llm_base_url
-    llm = LLMClient(
-        base_url=base_url,
-        model=s.llm_model,
-        timeout=s.llm_timeout_seconds,
-        reasoning_effort=s.llm_reasoning_effort,
-        lora_by_step=s.lora_by_step(),
-    )
+    if args.server:
+        s = s.model_copy(update={"llm_base_url": args.server})
+    llm = make_llm(s, record=False)
 
     splits = ["dev", "holdout"] if args.split == "both" else [args.split]
     results: dict[str, Any] = {}
