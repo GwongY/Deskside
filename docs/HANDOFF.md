@@ -135,6 +135,7 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   check. Known steps in the real apps, nothing sent: Gemini 14 of 14 (1.4 s for menu, new chat, paste), Muse 10 of 10 (1.0 s). With the
   model: Gemini 6 s, Muse 12 s a task, most of it the model. Next: skip the quick "is it answered?" question when the owner gave a text to
   paste (about 1 s), accept a finish whose paste code recorded (about 1 to 3 s), and find out why a Muse task finishes `not_checked`.
+  `cu_apps.py` `ai_chat` sometimes stops with the text pasted but not sent: 6 of 8 with the old reading, 6 of 10 with the new one.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.
