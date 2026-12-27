@@ -61,7 +61,7 @@ TRIAGE_MAP = {
 # Fields the deadline expert is taught to emit, in the product schema's order.
 EXTRACT_FIELDS = ("type", "item_type", "is_mandatory", "title", "course_code", "due_at", "due_date",
                   "due_time", "time_known", "weight", "evidence_quote", "suspicious",
-                  "life_kind", "invited_only", "payee", "amount", "currency")
+                  "life_kind", "invited_only", "date_range", "payee", "amount", "currency")
 
 _PROFILE_RE = re.compile(r"^Student profile:\s*(?P<profile>.+)$", re.MULTILINE)
 _SUBJECT_RE = re.compile(r"^Subject:\s*(?P<s>.*)$", re.MULTILINE)
@@ -139,7 +139,7 @@ def map_extraction_answer(answer: dict[str, Any], raw_text: str) -> tuple[dict[s
             return None, "bad_item"
         fields = {k: raw.get(k) for k in ("type", "item_type", "is_mandatory", "title", "course", "due_at",
                                           "time_known", "weight", "evidence_quote", "suspicious",
-                                          "life_kind", "invited_only", "payee", "amount", "currency") if k in raw}
+                                          "life_kind", "invited_only", "date_range", "payee", "amount", "currency") if k in raw}
         if fields.get("type") == "suspicious":  # the benchmark had an extra type; the product flags instead
             fields["type"] = "noise"
             fields["suspicious"] = True
