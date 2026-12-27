@@ -86,7 +86,7 @@ def test_planner_messages_stay_bounded_and_ledger_is_wrapped_once():
     assert text.count("Current ledger:") == 1 and text.count("source=ledger>>>") == 1
     assert sent[-1]["content"] == msgs[-1]["content"]
     assert sum(len(m["content"]) for m in sent) <= MAX_PLANNER_CHARS
-    assert "Step 1 result (look, ok): (older result cut; see the ledger)" in text
+    assert "Step 1 result (look, ok): (older result cut)" in text
     assert all(m["content"].rstrip().endswith("Choose the next tool call.") or "older result cut" in m["content"]
                for m in sent[3::2])
 

@@ -28,7 +28,7 @@ from typing import Callable, Iterable
 from urllib.parse import unquote, urlsplit
 
 from secretary.collectors.base import FetchedPage
-from secretary.collectors.cdp import SessionExpired, host_matches, is_identity_host, is_session_expired
+from secretary.collectors.cdp import SessionExpired, host_matches, is_identity_host, is_session_expired, quiet_tab
 from secretary.collectors.portal.capture import PageCapture, capture_html
 from secretary.collectors.portal.chooser import choose_links, verify_choice_snapshot
 from secretary.collectors.portal.links import Candidate, SafeLinks, normalize_visit, safe_links
@@ -455,7 +455,7 @@ def collect_generic(browser, *, now: datetime, base_url: str = "", start_url: st
     if deadline is None:
         deadline = clock() + time_limit_s
     context = browser.contexts[0] if browser.contexts else browser.new_context()
-    raw_page = context.new_page()
+    raw_page = quiet_tab(context)
     session_holder: dict = {}
 
     def timeout_ms() -> int:

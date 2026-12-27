@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from secretary.codes.detect import hide_codes
 from secretary.collectors.base import FetchedPage
-from secretary.collectors.cdp import SessionExpired, host_matches
+from secretary.collectors.cdp import SessionExpired, host_matches, quiet_tab
 from secretary.collectors.portal.readonly import ElementMissing, NavigationRefused, ReadOnlyPage
 from secretary.collectors.sites import OUTLOOK_HOSTS, SiteRunReport
 from secretary.safety import phishing
@@ -336,7 +336,7 @@ def collect_outlook_web(browser, *, now: datetime, start_url: str = "", base_url
         return max(1_000, int((deadline - clock()) * 1000))
 
     context = browser.contexts[0] if browser.contexts else browser.new_context()
-    page = ReadOnlyPage(context.new_page(), allowed_hosts=allowed, signin_hosts=tuple(signin_hosts),
+    page = ReadOnlyPage(quiet_tab(context), allowed_hosts=allowed, signin_hosts=tuple(signin_hosts),
                         timeout_ms=remaining_ms, read_post=owa_read_post, open_rows=True)
     out: list[FetchedPage] = []
     try:

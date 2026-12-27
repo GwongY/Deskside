@@ -146,7 +146,8 @@ class _LazyBrowserStepController:
         bctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
         existing = cdp_mod.find_open_tab(bctx, host) if host else cdp_mod.find_signed_in_tab(bctx, allowed)
         self._reused_page = existing is not None
-        self._page = page = existing if existing is not None else bctx.new_page()
+        self._page = page = (
+            existing if existing is not None else bctx.new_page() if self._leave_open else cdp_mod.quiet_tab(bctx))
         if existing is None:
             self._opened.append(page)
         self._allowed = allowed
@@ -200,6 +201,11 @@ class _LazyBrowserStepController:
     def open_url(self, url: str, allowed_hosts: tuple[str, ...] | list[str]) -> Any:
         self._lost_page = False
         return self._run(self._checked, lambda: self._ensure(allowed_hosts, url).open_url(url, allowed_hosts),
+                         limit_s=self.OPEN_LIMIT_S)
+
+    def open_together(self, url: str, also: list[str], allowed_hosts: tuple[str, ...] | list[str]) -> Any:
+        self._lost_page = False
+        return self._run(self._checked, lambda: self._ensure(allowed_hosts, url).open_together(url, also, allowed_hosts),
                          limit_s=self.OPEN_LIMIT_S)
 
     def look(self) -> Any:

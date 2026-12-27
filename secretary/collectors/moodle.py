@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 from secretary.collectors.base import FetchedPage
 from secretary.collectors.canvas_api import Fetch, playwright_fetcher
-from secretary.collectors.cdp import SessionExpired, is_session_expired
+from secretary.collectors.cdp import SessionExpired, is_session_expired, quiet_tab
 from secretary.collectors.moodle_api import MoodleApiReader, sesskey_from_html, userid_from_html
 from secretary.collectors.sites import SiteRunReport
 from secretary.safety.allowlist import is_site_url_allowed
@@ -190,7 +190,7 @@ def collect_moodle(
         return page.content()
 
     context = browser.contexts[0] if browser.contexts else browser.new_context()
-    page = context.new_page()
+    page = quiet_tab(context)
     pages: list[FetchedPage] = []
     try:
         try:

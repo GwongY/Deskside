@@ -16,7 +16,7 @@ from secretary.collectors.canvas_api import (
     page_fetcher,
     playwright_fetcher,
 )
-from secretary.collectors.cdp import SessionExpired, is_session_expired
+from secretary.collectors.cdp import SessionExpired, is_session_expired, quiet_tab
 from secretary.collectors.sites import SiteRunReport
 
 
@@ -199,7 +199,7 @@ class CanvasHtmlReader:
         if self.before_open is not None:
             self.before_open(url)  # raises RunLimit when the budget or the time is used up
         if self._page is None:
-            self._page = self.context.new_page()
+            self._page = quiet_tab(self.context)
         page = self._page
         page.goto(url, wait_until="networkidle", timeout=timeout)
         if is_session_expired(page.url, page.title(), signin_hosts=self.signin_hosts,

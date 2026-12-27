@@ -23,7 +23,7 @@ from typing import Any, Iterable
 
 from secretary import requestlog
 from secretary.collectors import sites as site_profiles
-from secretary.collectors.cdp import SessionExpired, connect_cdp
+from secretary.collectors.cdp import SessionExpired, connect_cdp, quiet_tab
 from secretary.collectors.portal import teach
 from secretary.collectors.portal.links import url_path
 from secretary.collectors.sites import Site, SiteError, SiteRunReport
@@ -269,7 +269,7 @@ def replay(conn: sqlite3.Connection, site: Site, *, cdp_url: str, now: datetime,
         with connect_cdp(cdp_url) as browser:
             ctx = browser.contexts[0] if browser.contexts else browser.new_context()
             holder: dict = {}
-            page = ReadOnlyPage(ctx.new_page(), allowed_hosts=site.allowed_hosts, signin_hosts=site.signin_hosts,
+            page = ReadOnlyPage(quiet_tab(ctx), allowed_hosts=site.allowed_hosts, signin_hosts=site.signin_hosts,
                                 extra_danger=tuple(extra_danger),
                                 timeout_ms=lambda: holder["s"].remaining_ms() if "s" in holder else 30_000)
             session = PortalSession(page=page, site_name=site.name, allowed_hosts=site.allowed_hosts,

@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     agent_multi_step: bool = False  # code-triggered non-thinking batch fill on multi-filter pages (agent_loop/fast_filter.py)
     agent_fast_filter: bool = True  # fill the search and filter boxes of a page in one short step (agent_loop/fast_filter.py)
     agent_planner_thinking_tokens: int = 1400  # thinking budget for planner calls (short trial uses 600)
+    agent_thinking_stop: int = 0  # words (tokens) of thinking after which the model must answer; 0 = only the limit above
+    agent_read_together: bool = True  # before "it is not there" is accepted, the likely pages are read at the same time
     agent_smart_planner: bool = True  # answer quickly first; think when stuck, before a question or a "not there" (runner.py)
     agent_quick_planner: bool = False  # start non-thinking, escalate to thinking on error/format/finish failure
     llm_planner_model: str = ""  # empty = use llm_model
@@ -54,6 +56,7 @@ class Settings(BaseSettings):
     computer_use_mode: Literal["live", "dry_run", "guide"] = "live"
     computer_use_max_steps: int = 30
     desktop_control_enabled: bool = False  # off until owner opts in (Windows UI Automation / MSAA)
+    apps_from_phone: bool = False  # a Discord message from the owner may use the apps added below; turned on at the PC only
     desktop_allowed_apps: str = "explorer,outlook,pdf,word"
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)

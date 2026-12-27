@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 from secretary.collectors.base import FetchedPage
-from secretary.collectors.cdp import SessionExpired, is_session_expired
+from secretary.collectors.cdp import SessionExpired, is_session_expired, quiet_tab
 
 
 class BlackboardStreamParser(HTMLParser):
@@ -111,7 +111,7 @@ def collect_blackboard(
 ) -> list[FetchedPage]:
     """Collect recent updates from Blackboard Learn Ultra activity stream (read only)."""
     context = browser.contexts[0] if browser.contexts else browser.new_context()
-    page = context.new_page()
+    page = quiet_tab(context)
     try:
         page.goto(f"{base_url}/ultra/stream", wait_until="networkidle", timeout=20000)
         if is_session_expired(page.url, page.title(), signin_hosts=signin_hosts, site_hosts=site_hosts,

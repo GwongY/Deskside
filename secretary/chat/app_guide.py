@@ -51,9 +51,10 @@ GUIDE: tuple[tuple[str, str, str], ...] = (
     ("friends and the AI group",
      "Open Friends. You can chat with a friend's assistant, choose what each friend may know, or start a group where several AIs talk.",
      "去 Friends，可以同朋友嘅助手傾、揀每個朋友可以知啲咩，或者開個 group 俾幾個 AI 一齊傾。"),
-    ("using it on the phone, Discord",
-     "Connect Discord in Settings, then message me from your phone. The PC has to be on.",
-     "喺 Settings 連接 Discord，之後就可以用手機搵我。部電腦要開住。"),
+    ("using it on the phone, Discord, controlling the PC or its apps from the phone",
+     "Connect Discord in Settings, then message me from your phone. The PC has to be on. To let me use your PC's apps from there too, "
+     "say \"turn on apps from my phone\" here on the PC.",
+     "喺 Settings 連接 Discord，之後就可以用手機搵我。部電腦要開住。想我喺手機都幫你用電腦嘅程式，就喺部電腦呢度講「turn on apps from my phone」。"),
     ("setting up the AI, the AI is not working",
      "Open Settings and press Open the setup guide. If the AI is resting, it starts when you send a message.",
      "去 Settings 撳「Open the setup guide」。AI 休息緊嘅話，你一出聲佢就會開。"),

@@ -77,6 +77,15 @@ def _never_load_the_real_ai(monkeypatch):
     monkeypatch.setenv("LLAMA_SERVER_BIN", "")
     monkeypatch.setenv("LLM_MODEL_FILE", "")
     monkeypatch.setattr(on_demand, "gpu", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _never_list_or_open_real_apps(monkeypatch):
+    """No test may read this PC's Start menu or start a program from it."""
+    from secretary.collectors.desktop import start_apps
+
+    monkeypatch.setattr(start_apps, "installed_apps", lambda: [])
+    monkeypatch.setattr(start_apps, "open_windows", lambda: [])
     yield
 
 

@@ -17,6 +17,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -94,8 +95,8 @@ class _QuietServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def local_site() -> Iterator[tuple[int, list[str]]]:
-    """Serve the pages over https on this PC; yields the port and the list of form posts that arrived."""
+def local_site(late_s: float = 0.0) -> Iterator[tuple[int, list[str]]]:
+    """Serve the pages over https on this PC, each `late_s` seconds late like a slow site; yields the port and the list of form posts that arrived."""
     posts: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -111,6 +112,8 @@ def local_site() -> Iterator[tuple[int, list[str]]]:
 
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
+            if late_s and "favicon" not in path:
+                time.sleep(late_s)
             if path.endswith(".pdf") and path.startswith("/files/COMP1011_wk"):
                 self._send(200, "%PDF-1.4\n" + path, "application/pdf")
                 return
@@ -174,14 +177,17 @@ class RecordingSurface(PlaywrightBrowserSurface):
 
 
 @contextmanager
-def real_surfaces() -> Iterator[Any]:
+def real_surfaces(late_s: float = 0.0) -> Iterator[Any]:
     from playwright.sync_api import sync_playwright
 
-    with local_site() as (port, posts), sync_playwright() as p:
+    with local_site(late_s) as (port, posts), sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=[f"--host-resolver-rules=MAP * 127.0.0.1:{port}"])
         try:
             def make(task: dict[str, Any]) -> RecordingSurface:
+                # "Reach everything directly": without it Windows looks for a proxy again and again in such a window, and
+                # a page then waits 4 to 7 seconds at random. Chrome with an ordinary profile does not do this.
                 page = browser.new_context(
+                    proxy={"server": "http://127.0.0.1:9", "bypass": "*"},
                     ignore_https_errors=True, extra_http_headers={"X-Test-Site": task.get("site", "")}).new_page()
                 return RecordingSurface(page, posts, allowed_hosts=(HOST,))
             yield make
