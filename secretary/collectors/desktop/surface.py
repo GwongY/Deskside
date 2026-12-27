@@ -172,6 +172,7 @@ class SafeDesktopSurface:
     ) -> None:
         self.backend = backend
         self.owner_words = words_about_the_task(owner_request)
+        self.task_apps: tuple[str, ...] = ()  # chosen from his allowed apps for his request (agent_loop/app_choice.py)
         self.mouse_ok = False  # the owner said yes to his real mouse and keyboard for this task
         self.typed_texts: list[str] = []  # what this task put into boxes: there a box shows the text, not its grey words
         self.allowed_apps: tuple[str, ...] = (
@@ -190,8 +191,9 @@ class SafeDesktopSurface:
 
     def may_use_front(self, app_id: str) -> bool:
         """Ordinary steps without a card, and the one question about his mouse and keyboard: only in an app the owner added
-        to the list and named for this task. The four built-in apps ask before every step that comes to the front."""
-        return app_id not in ALLOWED_APP_IDS and app_id in self.allowed_apps and names_app(app_id, self.owner_words)
+        to the list and that his request is about: he named it, or it was chosen from his own words. The four built-in apps ask before every step that comes to the front."""
+        return (app_id not in ALLOWED_APP_IDS and app_id in self.allowed_apps
+                and (names_app(app_id, self.owner_words) or (bool(self.owner_words) and app_id in self.task_apps)))
 
     def app_for_task(self) -> str:
         """The added app this task is about: the only one the owner named, or none."""
@@ -210,8 +212,8 @@ class SafeDesktopSurface:
         app_id = " ".join((app or "").casefold().split())
         if app_id not in self.allowed_apps or app_id in ALLOWED_APP_IDS:
             raise DesktopRefusedError(f"'{app}' is not one of the apps you let me open.")
-        if not names_app(app_id, self.owner_words):
-            raise DesktopRefusedError(f"You did not name {app}, so I did not open it.")
+        if not self.may_use_front(app_id):
+            raise DesktopRefusedError(f"Your request is not about {app}, so I did not open it.")
         win = self._window_of(app_id)
         if win is not None:
             return win

@@ -1291,6 +1291,7 @@ def _remember_typed(ctx: ToolContext, sess: ComputerUseSession) -> None:
     if ctx.desktop_surface is not None:
         ctx.desktop_surface.typed_texts = sess.desktop_typed
         ctx.desktop_surface.mouse_ok = sess.mouse_ok
+        ctx.desktop_surface.task_apps = sess.task_apps
 
 
 def _record_non_live(sess: ComputerUseSession, mode: str, *, tool: str, summary: str, detail: dict[str, Any]) -> ToolResult:
@@ -1422,6 +1423,8 @@ def run_look(args: LookArgs, ctx: ToolContext) -> ToolResult:
         note = _reconcile_note(sess, prev, obs) if prev is not None and prev.window_id == obs.window_id else ""
         sess.last_desktop_obs = obs
         sess.active_desktop_window = obs.window_id
+        if obs.app_id not in sess.apps_seen:
+            sess.apps_seen.append(obs.app_id)
         sess.record_hash(obs.snapshot_hash)
         _mark_reconciled(sess)
         _sync_disturbances(ctx, sess)

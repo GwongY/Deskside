@@ -146,6 +146,17 @@ class RoutingMixin:
                                   reply_language=lang, confidence=1.0)
         return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
 
+    def _needs_an_app(self, user_text: str) -> bool:
+        """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""
+        from secretary.agent_loop.app_choice import added_apps, apps_needed
+
+        allowed = str(getattr(self.settings, "desktop_allowed_apps", "") or "")
+        if (not getattr(self.settings, "desktop_control_enabled", False) or not added_apps(allowed) or not self._model_ready()
+                or personal_detail.contains_hkid_pattern(user_text)
+                or (self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False))):
+            return False
+        return bool(apps_needed(user_text, allowed, self.llm))
+
     def _matches_saved_skill_name(self, user_text: str) -> bool:
         from secretary.skills import match as skill_match
         from secretary.skills import store as skill_store
@@ -401,6 +412,8 @@ class RoutingMixin:
         portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
         if portal_goal is not None:
             return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
+        if await asyncio.to_thread(self._needs_an_app, user_text):  # "put on something calm": he named no app
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
         if not self._model_ready():
             if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
                 # "show my timetable" / "我嘅課表": read it from eStudent when the model is off.

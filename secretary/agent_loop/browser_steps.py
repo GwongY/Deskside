@@ -54,6 +54,10 @@ class ComputerUseSession:
     seen_links: dict[str, str] = field(default_factory=dict)  # address -> label of plain T0 links on pages read so far
     opened_urls: set[str] = field(default_factory=set)
     active_desktop_window: str | None = None
+    task_apps: tuple[str, ...] = ()  # the allowed apps this request is about, fixed before anything is read
+    apps_seen: list[str] = field(default_factory=list)  # which of them were looked at
+    asked_apps: bool = False  # told once that one of them was not looked at
+    asked_unseen: set[str] = field(default_factory=set)  # numbers in a text it wrote itself that no step had shown, said once
     desktop_steps: list[str] = field(default_factory=list)  # what was pressed in the app so far, for the card
     desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card
     texts_sent: list[str] = field(default_factory=list)  # texts that went out after the owner's yes

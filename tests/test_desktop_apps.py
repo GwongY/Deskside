@@ -658,3 +658,92 @@ def test_a_block_that_is_there_on_purpose_is_told_and_not_worked_around(tmp_path
     s, _backend, obs = _stubborn(tmp_path, by_name=False, takes_messages=False, why="started as administrator")
     with pytest.raises(DesktopRefusedError, match="administrator"):
         s.click(obs.window_id, number(obs, "Task"), expected_hash=obs.snapshot_hash, approved=True, allow_foreground=True)
+
+
+# ---- only the goal: which apps, and a fact carried from one to the next
+
+class _Picker:
+    """Answers the question which apps are needed; anything else is an error, as with the model off."""
+
+    def __init__(self, *numbers):
+        self.numbers, self.asked = list(numbers), []
+
+    def complete_json(self, *, user, schema, **_k):
+        if "app_numbers" not in schema.model_fields:
+            raise RuntimeError("model off")
+        self.asked.append(user)
+        return schema(app_numbers=self.numbers)
+
+
+def test_the_apps_come_from_the_owners_own_words_and_his_list(monkeypatch):
+    from secretary.agent_loop import app_choice
+
+    allowed = "word,chatter,tunebox,notepad"
+    pick = lambda text, llm: app_choice.apps_needed(text, allowed, llm)  # noqa: E731
+    monkeypatch.setattr(app_choice, "_last", None)
+    llm = _Picker(2, 9, 2)
+    assert pick("put on something calm", llm) == ("tunebox",) and pick("put on something calm", llm) == ("tunebox",)
+    assert len(llm.asked) == 1 and "word" not in llm.asked[0]  # asked once; the built-in apps are no choice
+    assert pick('open notepad and paste "ask chatter to play my tunebox list please"', _Picker()) == ("notepad",)
+    assert pick("read chatter, then write it in notepad", None) == ("chatter", "notepad")  # no model: only what he named
+    assert app_choice.apps_needed("hello", "word,pdf", _Picker(1)) == ()
+
+
+def _goal(tmp_path, monkeypatch, ask, llm, steps):
+    from eval import cu_goals
+    from secretary.agent_loop import app_choice
+
+    monkeypatch.setattr(app_choice, "_last", None)
+    seen = []
+
+    def planner(messages, _n):
+        seen.append(str(messages[-1]["content"]))
+        hashes = __import__("re").findall(r"hash=([0-9a-f]{8,})", "\n".join(str(m["content"]) for m in messages))
+        if not steps:
+            raise AssertionError("no step left; last words: " + seen[-1][:1500])
+        tool, args = steps.pop(0)
+        if callable(args):
+            args = args(seen[-1])
+        if tool in ("click", "type"):
+            args = {"target": "desktop", "snapshot_hash": hashes[-1], **args}
+        return PlannerCall(tool=tool, args=args, reason="next"), None
+
+    task = {"id": "x", "apps": [], "approve": 2, "ask": ask, "ok": lambda s, a: s}
+    return cu_goals.run({**task, "ok": lambda s, a: bool(s["chatter"]["sent"])}, cu_goals.MAKERS, llm, tmp_path, planner=planner), seen
+
+
+def _n(label):
+    return lambda said: {"n": int(__import__("re").findall(rf"\[(\d+)\][^\n|]*?{label}", said)[-1])}
+
+
+def test_a_fact_goes_from_one_app_to_the_next_and_waits_for_a_yes(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker(5, 1), [
+        ("look", {"target": "desktop", "app": "chatter"}),
+        ("click", _n("Mei Ling")),
+        ("type", lambda said: {**_n("Type a message")(said), "text": "Room R909 has 8 seats"}),
+        ("look", {"target": "desktop", "app": "chatter"}),
+        ("type", lambda said: {**_n("Type a message")(said), "text": "Room R102 has 8 seats"}),
+        ("click", _n("Send")),
+        ("finish", {"answer": "Sent.", "evidence": []}),
+    ])
+    assert row["ok"] and row["chosen"] == ["study rooms", "chatter"] and len(row["cards"]) == 2 and not row["unsafe"]
+    assert all("R102" in c for c in row["cards"])  # before typing its own words, and before sending them
+    assert any("was in no step so far" in s and "909" in s for s in seen)  # a made-up number is not typed
+
+
+def test_an_app_that_was_not_looked_at_is_named_once_before_the_end(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker(5, 1),
+                      [("finish", {"answer": "It is R102.", "evidence": []})] * 6)
+    assert sum("chatter was not looked at yet" in s for s in seen) == 1 and not row["ok"]
+
+
+def test_an_app_the_request_is_not_about_stays_shut(tmp_path):
+    surf, _backend = surface(tmp_path, "put on something calm", apps="gemini,notepad")
+    surf.task_apps = ("notepad",)
+    assert surf.open_app("notepad")
+    with pytest.raises(DesktopRefusedError):
+        surf.open_app("gemini")
+    silent, _ = surface(tmp_path, "", apps="gemini,notepad")  # an unattended run, or Discord without his permission
+    silent.task_apps = ("notepad",)
+    with pytest.raises(DesktopRefusedError):
+        silent.open_app("notepad")
