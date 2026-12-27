@@ -747,3 +747,32 @@ def test_an_app_the_request_is_not_about_stays_shut(tmp_path):
     silent.task_apps = ("notepad",)
     with pytest.raises(DesktopRefusedError):
         silent.open_app("notepad")
+
+
+def test_the_fast_picker_offers_only_harmless_buttons_and_the_next_app(tmp_path):
+    from secretary.agent_loop import fast_pick
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+
+    surf, _backend = surface(tmp_path, "open gemini")
+    obs = surf.observe(surf.open_app("gemini").window_id)
+    sess = ComputerUseSession(last_desktop_obs=obs, task_apps=("gemini", "notepad"), apps_seen=["gemini"], desktop_steps=["Chat"])
+    offered = fast_pick.controls_to_offer(sess, "open gemini")
+    assert "New chat" in offered and offered["go to notepad"]["tool"] == "look"
+    assert not {"Ask Gemini", "Chat"} & set(offered)  # a text box, and what was pressed before
+    assert offered["New chat"]["args"]["n"] == number(obs, "New chat")
+
+    class Llm:
+        sure = 0.95
+
+        def short_reply(self, **k):
+            assert "OTHER" in k["messages"][-1]["content"]
+            return "Task", self.sure
+
+    from types import SimpleNamespace as Is
+    ctx = Is(session=sess, computer_use=True, mode="live", owner_request="open gemini, use Task", settings=Is(agent_fast_pick=True))
+    told = [{"role": "user", "content": f"Step 1 result (look, ok):\nhash={obs.snapshot_hash} app=gemini"}]
+    assert fast_pick.choose(Llm(), told, ctx, step="x").call.args["n"] == number(obs, "Task")
+    Llm.sure = 0.6
+    assert fast_pick.choose(Llm(), told, ctx, step="x") is None  # not sure: the planner decides
+    sess.desktop_typed.append("a text that waits")
+    assert not fast_pick.controls_to_offer(sess, "open gemini")
