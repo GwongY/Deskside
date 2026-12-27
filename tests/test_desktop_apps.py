@@ -858,3 +858,53 @@ def test_a_button_that_moved_while_the_window_went_on_loading_is_found_again():
     assert s._where_it_is_now(now, "old", 1) == 2
     assert s._where_it_is_now(now, "old", 2) == 0  # a step with a card keeps the exact check
     assert s._where_it_is_now(replace(now, controls=(*now.controls, control(4, "Chat"))), "old", 1) == 0  # two of them: not sure
+
+
+def _state_after(message, desktop=None, browser=None):
+    from types import SimpleNamespace as NS
+
+    return NS(messages=[{"role": "system", "content": "s"}, {"role": "user", "content": message}],
+              session=NS(last_desktop_obs=desktop, last_browser_obs=browser))
+
+
+def test_code_fills_in_the_window_and_the_hash_of_the_look_that_was_shown():
+    from types import SimpleNamespace as NS
+
+    from secretary.agent_loop.runner import _filled_in
+    from secretary.agent_loop.schemas import PlannerCall
+
+    window, page = NS(snapshot_hash="aaaa1111", window_id="win_1"), NS(snapshot_hash="bbbb2222")
+    click = PlannerCall(tool="click", args={"n": 4})
+    shown = _state_after("Step 1 result: hash=aaaa1111 app=chatter", window, page)
+    assert _filled_in(click, shown).args == {"n": 4, "target": "desktop", "snapshot_hash": "aaaa1111"}
+    assert _filled_in(click, _state_after("hash=bbbb2222 url=x", window, page)).args["target"] == "browser"
+    assert _filled_in(PlannerCall(tool="scroll", args={}), shown).args == {"target": "desktop", "app": "win_1"}
+    # A look the planner never read is not filled in, an older hash it writes itself stays and is refused later.
+    assert _filled_in(click, _state_after("nothing was looked at", window, page)).args == {"n": 4}
+    old = PlannerCall(tool="click", args={"n": 4, "snapshot_hash": "0ld"})
+    assert _filled_in(old, shown).args["snapshot_hash"] == "0ld"
+    assert _filled_in(PlannerCall(tool="look", args={"app": "chatter"}), shown).args["target"] == "desktop"
+
+
+def test_the_owners_exact_words_are_typed_when_only_the_end_mark_differs():
+    from secretary.agent_loop.runner import _in_his_words
+
+    asked = "tell the study group on chatter that I'm on my way"
+    assert _in_his_words("I'm on my way!", asked) == "I'm on my way"
+    assert _in_his_words("I'm on my way, wait for me", asked) == "I'm on my way, wait for me"  # new words keep their own card
+    assert _in_his_words("ok!", asked) == "ok!"
+
+
+def test_the_finish_is_cut_when_its_answer_is_complete():
+    from secretary.agent_loop.runner import _answer_written
+
+    assert _answer_written('{"tool": "finish", "args": {"answer": "Sent \\"hi\\" to') is None
+    assert _answer_written('{"tool": "finish", "args": {"answer": "Sent \\"hi\\" to Ann.", "evi') == 'Sent "hi" to Ann.'
+    assert _answer_written('{"tool": "click", "args": {"n": 1') is None
+
+
+def test_the_planner_is_not_asked_for_what_code_knows():
+    from secretary.agent_loop.runner import COMPUTER_USE_PLANNER_SYSTEM as said
+
+    assert "- click(n*:integer):" in said and "- finish(answer*:string, evidence:array):" in said
+    assert "pass snapshot_hash" not in said and "allow_foreground" not in said

@@ -138,7 +138,12 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   question is left out when something has to be done, and `app_choice.sending` reads once whether the owner's own text is to be sent
   (16 of 17 sentences right; the wrong one only leads to a card): `ai_chat` 9 of 9 after 6 of 8. An app that puts its page aside while
   nobody looks is still read (`_pages_in`); typing into such a page may be refused. Starting a closed app quietly failed with a NameError
-  before 28 Dec. Goal-only tasks were not better: 3 of 6 in a run cut off by its time limit. Next: the planner's own replies, most of the time left.
+  before 28 Dec. Goal-only tasks were not better: 3 of 6 in a run cut off by its time limit.
+  **Short step form (28 Dec), old against new in turns, same power state, all `[Simulated]`:** 12 practice app tasks 34 s to 22 s (12 of 12
+  both; the finished form took 23, 23 and 53 s, the last because of two long thinking spells), unseen apps average 4.1 s to 2.8 s (12 of 12 both), school websites three
+  runs 100 to 105 of 111 and 16% less time, goal-only first set three runs 12 to 17 of 24. No gain in accuracy on sets never tuned on:
+  goal-only `--third` and `--fresh` 6 of 16 both, `holdout` websites 2 of 6 both (average time there 18.5 s to 24.1 s, one run). 0 unsafe
+  steps in all. Next: after the training, goal-only tasks and the long thinking spells.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.
