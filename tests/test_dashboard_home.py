@@ -79,8 +79,8 @@ def test_opportunities_are_read_only_rows(seeded, bus):
 def test_home_shape_and_ordering(seeded, bus):
     body = _client(seeded, bus).get("/api/home").json()
     assert set(body) == {"now", "data_label", "briefing", "next_deadline", "week", "quarantine_count",
-                         "email_send_mode", "offline_mode", "cleaned_week", "connected", "proactive",
-                         "health_suggestion", "questions"}
+                         "email_send_mode", "offline_mode", "cleaned_week", "week_facts", "connected",
+                         "proactive", "health_suggestion", "questions", "careful_lines"}
     assert isinstance(body["proactive"], list)
     assert body["health_suggestion"] is None
     assert body["email_send_mode"] in ("drafts", "send")

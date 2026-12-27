@@ -214,7 +214,7 @@ def inventory(conn: sqlite3.Connection, settings: Settings, vault: Any | None = 
 
 _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable", "calendar_source", "calendar_event",
-                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "egress_event",
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "scam_check", "egress_event",
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_ai", "friend_group_ai_rule", "friend_group_message", "friend_group_plan", "friend_group_summary", "claude_call_log", "muse_wake_log",
@@ -253,7 +253,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
                     "tables": ("profile", "setting", "contact", "sender_feedback", "timetable", "calendar_source", "calendar_event")},
     "mail_items": {"label": "Collected mail and items",
                    "tables": ("source", "raw_item", "item", "opportunity", "portfolio_entry", "item_revision",
-                              "form_upload", "triage_label", "mail_warning")},
+                              "form_upload", "triage_label", "mail_warning", "scam_check")},
     "study_plans": {"label": "Study plans", "tables": ("study_plan", "study_block"), "requires": ("mail_items",)},
     "notes_index": {"label": "Notes index", "tables": (), "notes": True},
     "finance_vault": {"label": "Finance vault and personal details", "tables": (), "vault": True},
@@ -535,7 +535,7 @@ RESTORE_NOT_FRESH = ("Restore works on a fresh start. Export your current data, 
 # Parents before children, so the foreign keys hold at every insert.
 _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback", "profile", "setting", "action",
                   "contact", "portfolio_entry", "run_log", "audit", "item_revision", "audit_chain", "timetable", "calendar_source", "calendar_event",
-                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "correction", "lesson",
+                  "study_plan", "study_block", "form_upload", "triage_label", "mail_warning", "scam_check", "correction", "lesson",
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_ai", "friend_group_ai_rule", "friend_group_message", "friend_group_plan", "friend_group_summary", "claude_call_log", "muse_wake_log",
@@ -1033,6 +1033,7 @@ def _delete_rows(conn: sqlite3.Connection, scope: str, ids: dict[str, Any], now:
             account_vault.purge(conn, raw_ids)  # the vault copies go too (docs/LOYAL_UPGRADES_SPEC.md B4)
             conn.execute(f"DELETE FROM triage_label WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
             conn.execute(f"DELETE FROM mail_warning WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
+            conn.execute(f"DELETE FROM scam_check WHERE raw_item_id IN ({_in(raw_ids)})", raw_ids)
             if scope == "item":
                 # keep the (blank) message row: its hash stops the same mail from being read again
                 conn.execute(

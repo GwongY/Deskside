@@ -895,7 +895,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 return self._text_result(self._resolve_conflict(conn, intent_obj, now), "resolve_conflict")
 
             if isinstance(intent_obj, CheckMessageIntent):
-                return self._text_result(self._check_message(conn, intent_obj), "check_message")
+                llm = self.llm if self._model_ready() else None
+                return self._text_result(self._check_message(conn, intent_obj, llm=llm), "check_message")
 
             if isinstance(intent_obj, AskNotesIntent):
                 return self._ask_notes(conn, intent_obj)

@@ -45,10 +45,30 @@
         <div class="date" id="h-date">&nbsp;</div>
         <p class="brief" id="h-brief" hidden></p>
         <div id="h-questions" hidden aria-label="Needs your decision"></div>
+        <div id="h-careful" hidden aria-label="Be careful notices"></div>
         <div class="proactive-list" id="h-proactive" hidden aria-label="Reminders"></div>
         <div class="srcline" id="health-suggestion" hidden></div>
+        <p class="muted small" id="h-week-facts" hidden></p>
         <p class="muted small" id="h-cleaned" hidden></p>
-        <div class="pd-btns"><button type="button" class="btn" id="collect-now" title="Reads new mail and your school sites now">Check for new updates</button><span class="muted small" id="collect-msg" role="status" aria-live="polite"></span></div>
+        <div class="pd-btns">
+          <button type="button" class="btn" id="collect-now" title="Reads new mail and your websites now">Check for new updates</button>
+          <button type="button" class="btn" id="scam-check-open" aria-expanded="false" aria-controls="scam-check-box">Is this a scam?</button>
+          <span class="muted small" id="collect-msg" role="status" aria-live="polite"></span>
+        </div>
+        <section class="scam-box" id="scam-check-box" hidden aria-label="Is this a scam?">
+          <div class="scam-head">
+            <h3>Is this a scam?</h3>
+            <button type="button" class="btn icon" id="scam-check-close" aria-label="Close scam check"><span data-icon="x"></span></button>
+          </div>
+          <p class="muted small">Works for SMS, WhatsApp, or email. Stays on this PC only and is not saved.</p>
+          <textarea class="field scam-textarea" id="scam-check-input" rows="6" maxlength="20000" placeholder="Paste the message here" aria-label="Paste the message here"></textarea>
+          <div class="pd-btns">
+            <button type="button" class="btn primary" id="scam-check-run">Check message</button>
+            <button type="button" class="btn" id="scam-check-clear">Clear</button>
+            <span class="muted small" id="scam-check-status" role="status" aria-live="polite"></span>
+          </div>
+          <div class="scam-out" id="scam-check-out" hidden aria-live="polite"></div>
+        </section>
         <div class="next">
           <div class="label">Next deadline</div>
           <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>

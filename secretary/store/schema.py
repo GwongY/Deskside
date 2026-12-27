@@ -677,6 +677,19 @@ CREATE TABLE IF NOT EXISTS calendar_event (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_calendar_event_source ON calendar_event(source_id, uid);
+
+-- Local AI scam check result per message (pipeline/scam_check.py).
+CREATE TABLE IF NOT EXISTS scam_check (
+  raw_item_id    INTEGER PRIMARY KEY REFERENCES raw_item(id) ON DELETE CASCADE,
+  status         TEXT NOT NULL CHECK (status IN ('checked', 'not_checked', 'failed')),
+  verdict        TEXT NOT NULL CHECK (verdict IN ('scam', 'careful', 'no_signs', 'not_checked')),
+  pretends_to_be TEXT NOT NULL DEFAULT 'none',
+  wants          TEXT NOT NULL DEFAULT 'nothing',
+  reason         TEXT NOT NULL DEFAULT '',
+  quote          TEXT NOT NULL DEFAULT '',
+  raised_by      TEXT NOT NULL DEFAULT '',
+  checked_at     TEXT NOT NULL
+);
 """
 SCHEMA = SCHEMA + LECTURES_DDL
 

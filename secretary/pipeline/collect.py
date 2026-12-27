@@ -198,9 +198,17 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     for source_id in source_ids.values():
         repo.mark_source_run(conn, source_id, status="ok", when=now)
     if defer_ai:
+        # AI is off: record `not_checked` for new mail so it will be judged once the AI is on again
+        for rid in repo.unchecked_scam_raw_ids(conn, limit=50):
+            if repo.get_scam_check(conn, rid) is None:
+                repo.upsert_scam_check(conn, rid, status="not_checked", verdict="not_checked", now=now)
         stats["waiting"] = repo.count_pending_raw_items(conn)
         repo.audit(conn, "collector", "ingest_deferred", stats, now=now)
         return stats
+
+    # Every new or previously unchecked mail is judged once by the local AI before the sorter may skip it.
+    for rid in repo.unchecked_scam_raw_ids(conn):
+        mail_warn.run_ai_scam_check(conn, llm, rid, now=now)
 
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)

@@ -96,6 +96,10 @@ CODES: dict[str, tuple[str, str, str]] = {
                       "佢叫你寄電郵俾人。攻擊 AI 助理嘅訊息都會用同樣字眼，所以我扣住咗，等你話我知。"),
     "ip_link": (MEDIUM, "A link goes to a bare number address instead of a website name.",
                 "有連結指向一串數字地址，而唔係網站名稱。"),
+    "ai_scam": (HIGH, "The local AI found scam signs in this message.",
+                "本機 AI 喺呢封訊息發現詐騙跡象。"),
+    "ai_careful": (MEDIUM, "The local AI suggests being careful with this message.",
+                   "本機 AI 建議小心留意呢封訊息。"),
 }
 
 # code -> (English headline, Cantonese headline) for the banner: "Possible phishing: ..."
@@ -108,6 +112,8 @@ _HEADLINES: dict[str, tuple[str, str]] = {
     "reply_to_differs": ("Reply address differs", "回覆地址不同"),
     "asks_to_email": ("Your decision", "等你決定"),
     "ip_link": ("Unusual link", "異常連結"),
+    "ai_scam": ("This looks like a scam", "呢個似係詐騙"),
+    "ai_careful": ("Be careful", "請小心留意"),
     **{c: _PHISH for c in ("lookalike_sender", "lookalike_link", "link_mismatch", "link_via_tracker", "login_link",
                            "login_link_unverified", "credential_request", "credential_request_soft",
                            "brand_mismatch", "finance_phishing")},

@@ -158,18 +158,23 @@ function sourceBlock(rec) {
   tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
   return [line, panel];
 }
-/* A held message that asks to "send an email": the owner says yes or no. Message text goes through textContent only. */
+/* Held messages (scam check or send-email attack): the owner says yes or no. Message text goes through textContent only. */
 function drawHeldQuestions(list) {
   var host = $('h-questions'), key = JSON.stringify(list);
   if (host.dataset.key === key) return; /* keep the buttons (and focus) while nothing changed */
   host.dataset.key = key; clear(host); host.hidden = !list.length;
   list.forEach(function (q) {
-    var card = el('div', 'mw-card'), row = el('div', 'pd-btns'), msg = el('div', 'muted small'); msg.setAttribute('role', 'status');
-    card.appendChild(el('h3', null, 'Is this message fine?'));
+    var isScam = q.code === 'ai_scam';
+    var card = el('div', isScam ? 'mw-card high' : 'mw-card'), row = el('div', 'pd-btns'), msg = el('div', 'muted small'); msg.setAttribute('role', 'status');
+    card.appendChild(el('h3', null, isScam ? 'This looks like a scam' : 'Is this message fine?'));
     card.appendChild(el('div', null, (q.title || '(no subject)') + ' \u00b7 ' + (q.source || 'unknown sender')));
     if (q.quote) card.appendChild(el('div', 'muted small mw-evidence', 'It says: \u201c' + q.quote + '\u201d'));
-    card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. ' + word('Teachers often write this for enquiries', 'Real messages often say this') + ', but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
-    var yes = btn('It is fine, show it', 'primary'), no = btn('Keep it hidden');
+    if (isScam) {
+      card.appendChild(el('div', 'mw-line', q.reason || 'Its items are held back until you check it.'));
+    } else {
+      card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. ' + word('Teachers often write this for enquiries', 'Real messages often say this') + ', but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
+    }
+    var yes = btn(isScam ? "It's fine" : 'It is fine, show it', 'primary'), no = btn('Keep it hidden');
     function answer(path) {
       yes.disabled = no.disabled = true; msg.textContent = '';
       sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(q.raw_item_id) + '/' + path, {confirm: true}).then(function (r) {
@@ -181,9 +186,37 @@ function drawHeldQuestions(list) {
     row.appendChild(yes); row.appendChild(no); card.appendChild(row); card.appendChild(msg); host.appendChild(card);
   });
 }
+/* One-line AI careful notices on Home (textContent only). */
+function drawCarefulLines(list) {
+  var host = $('h-careful');
+  if (!host) return;
+  clear(host); host.hidden = !list.length;
+  list.forEach(function (c) {
+    var line = el('div', 'careful-line');
+    var txt = 'Be careful: ' + (c.title || '(no subject)');
+    if (c.source) txt += ' (' + c.source + ')';
+    if (c.reason) txt += ' \u2014 ' + c.reason;
+    line.textContent = txt;
+    host.appendChild(line);
+  });
+}
+
+function renderWeekFacts(wf) {
+  var elWf = $('h-week-facts');
+  if (!elWf) return;
+  if (!wf) { elWf.hidden = true; elWf.textContent = ''; return; }
+  var m = wf.messages_read || 0, t = wf.things_to_do || 0, w = wf.warnings_shown || 0, c = wf.clashes_found || 0;
+  if (m === 0 && t === 0 && w === 0 && c === 0) { elWf.hidden = true; elWf.textContent = ''; return; }
+  elWf.textContent = 'This week: ' + plural(m, 'message', 'messages') + ' read \u00b7 ' +
+    plural(t, 'thing', 'things') + ' to do found \u00b7 ' +
+    plural(w, 'warning', 'warnings') + ' shown \u00b7 ' +
+    plural(c, 'clash', 'clashes') + ' found.';
+  elWf.hidden = false;
+}
 
 function renderHome(h) {
   var off = $('offline-tag'); if (off) off.hidden = !(h && h.offline_mode);
+  renderWeekFacts(h && h.week_facts);
   var cw = h && h.cleaned_week, cl = $('h-cleaned');
   if (cl) {
     var bits = [];
@@ -200,6 +233,7 @@ function renderHome(h) {
   var brief = $('h-brief');
   if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
   drawHeldQuestions((h && h.questions) || []);
+  drawCarefulLines((h && h.careful_lines) || []);
   var pro = $('h-proactive');
   if (pro) {
     clear(pro);
@@ -279,6 +313,72 @@ var homeTimer = 0;
   b.onclick = function () {
     b.disabled = true; m.textContent = 'Checking your mail and ' + word('school sites', 'websites') + '...';
     sendJSON('POST', '/api/collect', {}).then(function (x) { m.textContent = x.message || ''; if (x.httpOk) poll(); else b.disabled = false; });
+  };
+})();
+/* Is this a scam? box on Home: pasted text goes only to the local AI and is never saved. */
+(function () {
+  var openBtn = $('scam-check-open'), box = $('scam-check-box'), closeBtn = $('scam-check-close');
+  var inp = $('scam-check-input'), runBtn = $('scam-check-run'), clearBtn = $('scam-check-clear');
+  var status = $('scam-check-status'), out = $('scam-check-out');
+  if (!openBtn || !box) return;
+  function setOpen(show) {
+    box.hidden = !show;
+    openBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+    if (show && inp) inp.focus();
+  }
+  openBtn.onclick = function () { setOpen(box.hidden); };
+  if (closeBtn) closeBtn.onclick = function () { setOpen(false); };
+  if (clearBtn) clearBtn.onclick = function () {
+    if (inp) inp.value = '';
+    if (status) status.textContent = '';
+    if (out) { clear(out); out.hidden = true; }
+    if (inp) inp.focus();
+  };
+  function renderScamResult(r) {
+    clear(out);
+    var card = el('div', 'scam-result scam-' + (r.verdict || 'not_checked'));
+    var p1 = el('div', 'scam-part');
+    p1.appendChild(el('div', 'label', r.lang === 'zh-HK' ? '\u6211\u5605\u7747\u6cd5' : 'What I think'));
+    p1.appendChild(el('div', 'scam-verdict', r.what_i_think || ''));
+    if (r.caveat) p1.appendChild(el('div', 'muted small', r.caveat));
+    card.appendChild(p1);
+    var p2 = el('div', 'scam-part');
+    p2.appendChild(el('div', 'label', r.lang === 'zh-HK' ? '\u539f\u56e0' : 'Why'));
+    p2.appendChild(el('div', null, r.why || ''));
+    card.appendChild(p2);
+    var p3 = el('div', 'scam-part');
+    p3.appendChild(el('div', 'label', r.lang === 'zh-HK' ? '\u4f9d\u5bb6\u9ede\u505a' : 'What to do now'));
+    var ul = el('ul', 'scam-steps');
+    (r.what_to_do || []).forEach(function (step) { ul.appendChild(el('li', null, step)); });
+    p3.appendChild(ul);
+    if (r.helpline) {
+      var hl = el('div', 'muted small scam-helpline');
+      hl.appendChild(document.createTextNode(r.helpline + ' '));
+      if (r.helpline_url) {
+        var a = document.createElement('a');
+        a.href = r.helpline_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.textContent = r.helpline_url;
+        hl.appendChild(a);
+      }
+      p3.appendChild(hl);
+    }
+    card.appendChild(p3);
+    out.appendChild(card);
+    out.hidden = false;
+  }
+  if (runBtn) runBtn.onclick = function () {
+    var txt = (inp && inp.value || '').trim();
+    if (!txt) { status.textContent = 'Paste a message first.'; return; }
+    var hasZh = /[\u4e00-\u9fff]/.test(txt);
+    runBtn.disabled = true; status.textContent = 'Checking on this PC...';
+    sendJSON('POST', '/api/scam-check', {text: txt, lang: hasZh ? 'zh-HK' : 'en'}).then(function (r) {
+      runBtn.disabled = false; status.textContent = '';
+      if (r.httpOk === false) { status.textContent = r.message || 'Could not check that message.'; return; }
+      r.lang = hasZh ? 'zh-HK' : 'en';
+      renderScamResult(r);
+    }).catch(function (e) {
+      runBtn.disabled = false; status.textContent = 'Could not check that message: ' + e.message;
+    });
   };
 })();
 function loadHome() {

@@ -49,7 +49,7 @@ NEWSLETTER = mail("Campus life newsletter, November", "Photos from the arts fest
 def test_promo_verdict_skips_the_mail_before_extraction(conn, settings):
     llm = ScriptedLLM()
     stats = ingest(conn, llm, settings, [NEWSLETTER], now=NOW)
-    assert llm.steps == ["triage"]  # never sent to full extraction
+    assert llm.steps == ["scam_check", "triage"]  # scam-checked once, never sent to full extraction
     assert stats["filtered"] == 1 and stats["triaged_out"] == 1
     (row,) = repo.filtered_raw_items(conn)
     assert row["filtered_reason"] == TRIAGE_REASON
@@ -59,7 +59,8 @@ def test_promo_verdict_skips_the_mail_before_extraction(conn, settings):
 def test_other_verdicts_go_to_extraction(conn, settings, bucket):
     llm = ScriptedLLM(bucket)
     stats = ingest(conn, llm, settings, [NEWSLETTER], now=NOW)
-    assert llm.steps[0] == "triage" and len(llm.steps) == 2 and stats["filtered"] == 0
+    non_scam = [s for s in llm.steps if s != "scam_check"]
+    assert non_scam[0] == "triage" and len(non_scam) == 2 and stats["filtered"] == 0
 
 
 def test_a_triage_error_keeps_the_mail(conn, settings):
@@ -99,14 +100,14 @@ def test_a_muted_sender_is_still_skipped_without_a_model_call(conn, settings):
         repo.record_sender_feedback(conn, "spam@club.org", kept=False, now=NOW)
     llm = ScriptedLLM("course_or_deadline")
     stats = ingest(conn, llm, settings, [mail("Club news", "Hello", sender="spam@club.org")], now=NOW)
-    assert llm.steps == [] and stats["filtered"] == 1
+    assert [s for s in llm.steps if s != "scam_check"] == [] and stats["filtered"] == 1
 
 
 def test_triage_can_be_switched_off(conn, tmp_path):
     s = Settings(_env_file=None, db_path=tmp_path / "o.db", data_label="simulated", llm_triage=False)
     llm = ScriptedLLM()
     ingest(conn, llm, s, [NEWSLETTER], now=NOW)
-    assert llm.steps == ["extract"]
+    assert [s for s in llm.steps if s != "scam_check"] == ["extract"]
 
 
 def test_a_list_change_sends_triaged_mail_back_to_the_model(conn, settings):

@@ -121,6 +121,10 @@ class PipelinePersonalizationPort:
 
     def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
         from secretary.pipeline import collect as collect_mod
+        from secretary.store import repo as repo_mod
+
+        if repo_mod.has_high_mail_warning(self.conn, int(self.row["id"])):
+            return 1.0, 1.0
 
         skip, reason = collect_mod.mail_skip_decision(
             self.row, self.interests, self.muted, use_model=self.settings.llm_triage

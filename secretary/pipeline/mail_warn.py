@@ -53,6 +53,61 @@ def apply_to_items(conn: sqlite3.Connection, raw_item_id: int) -> int:
 
 
 ASK_CODE = "asks_to_email"
+AI_SCAM_CODE = "ai_scam"
+AI_CAREFUL_CODE = "ai_careful"
+QUESTION_CODES = (ASK_CODE, AI_SCAM_CODE)
+
+
+def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, now: datetime,
+                      force: bool = False) -> Any:
+    """Judge one stored mail with the local AI once, before the sorter may skip it.
+    If the AI is off, stores `not_checked` so it is checked when the AI is on again."""
+    from secretary.pipeline import scam_check as sc
+
+    existing = repo.get_scam_check(conn, raw_item_id)
+    if existing is not None and existing["status"] == "checked" and not force:
+        return sc.ScamCheckResult(
+            status="checked",
+            verdict=existing["verdict"],
+            pretends_to_be=existing["pretends_to_be"],
+            wants=existing["wants"],
+            reason=existing["reason"],
+            quote=existing["quote"],
+            raised_by=tuple(x for x in (existing["raised_by"] or "").split(",") if x),
+        )
+    mail = repo.raw_item_mail(conn, raw_item_id)
+    if mail is None:
+        return None
+    res = sc.check_message(
+        llm,
+        sender=sender_of(mail["name"]),
+        subject=mail["title"],
+        body=mail["body_text"] or "",
+        meta=mail["meta_json"],
+        conn=conn,
+        exclude_raw_item_id=raw_item_id,
+    )
+    repo.upsert_scam_check(
+        conn, raw_item_id,
+        status=res.status,
+        verdict=res.verdict,
+        pretends_to_be=res.pretends_to_be,
+        wants=res.wants,
+        reason=res.reason,
+        quote=res.quote,
+        raised_by=",".join(res.raised_by),
+        now=now,
+    )
+    if res.status == "checked" and res.verdict == "scam":
+        repo.add_mail_warnings(conn, raw_item_id, [(AI_SCAM_CODE, phishing.HIGH)], now=now)
+        apply_to_items(conn, raw_item_id)
+        repo.audit(conn, "collector", "mail_warning",
+                   {"raw_item_id": raw_item_id, "codes": [AI_SCAM_CODE], "high": True}, now=now)
+    elif res.status == "checked" and res.verdict == "careful":
+        repo.add_mail_warnings(conn, raw_item_id, [(AI_CAREFUL_CODE, phishing.MEDIUM)], now=now)
+        repo.audit(conn, "collector", "mail_warning",
+                   {"raw_item_id": raw_item_id, "codes": [AI_CAREFUL_CODE], "high": False}, now=now)
+    return res
 
 
 def ask_about_held(conn: sqlite3.Connection, *, now: datetime) -> int:
@@ -79,27 +134,74 @@ def ask_about_held(conn: sqlite3.Connection, *, now: datetime) -> int:
 
 
 def open_questions(conn: sqlite3.Connection, *, limit: int = 5, unasked_only: bool = False) -> list[dict[str, Any]]:
-    """Messages waiting for the owner's yes or no, newest first. Title, sender and quote are untrusted text."""
+    """Messages waiting for the owner's yes or no (asks_to_email or ai_scam), newest first.
+    Title, sender, reason and quote are untrusted text."""
     out = []
-    for r in conn.execute("SELECT raw_item_id FROM mail_warning WHERE code = ? AND dismissed_at IS NULL"
-                          + (" AND alerted_at IS NULL" if unasked_only else "") + " ORDER BY raw_item_id DESC LIMIT ?",
-                          (ASK_CODE, limit)).fetchall():
-        mail = repo.raw_item_mail(conn, r[0])
-        if mail is not None:
-            out.append({"raw_item_id": int(r[0]), "title": mail["title"][:200],
+    q_sql = ("SELECT raw_item_id, code FROM mail_warning WHERE code IN (?, ?) AND dismissed_at IS NULL"
+             + (" AND alerted_at IS NULL" if unasked_only else "")
+             + " ORDER BY raw_item_id DESC LIMIT ?")
+    seen: set[int] = set()
+    for r in conn.execute(q_sql, (ASK_CODE, AI_SCAM_CODE, limit)).fetchall():
+        rid = int(r[0])
+        if rid in seen:
+            continue
+        seen.add(rid)
+        code = str(r[1])
+        mail = repo.raw_item_mail(conn, rid)
+        if mail is None:
+            continue
+        if code == AI_SCAM_CODE:
+            sc_row = repo.get_scam_check(conn, rid)
+            reason = (sc_row["reason"] if sc_row else "") or phishing.CODES[AI_SCAM_CODE][1]
+            quote = (sc_row["quote"] if sc_row else "") or ""
+            out.append({"raw_item_id": rid, "kind": AI_SCAM_CODE, "code": AI_SCAM_CODE, "title": mail["title"][:200],
                         "source": repo.source_display_label(mail["kind"], mail["name"])[0][:200],
-                        "quote": phishing.asks_to_email_line(f"{mail['title']}\n{mail['body_text'] or ''}") or ""})
+                        "reason": reason[:280], "quote": quote[:200]})
+        else:
+            out.append({"raw_item_id": rid, "kind": ASK_CODE, "code": ASK_CODE, "title": mail["title"][:200],
+                        "source": repo.source_display_label(mail["kind"], mail["name"])[0][:200],
+                        "reason": "", "quote": phishing.asks_to_email_line(f"{mail['title']}\n{mail['body_text'] or ''}") or ""})
+    return out
+
+
+def open_careful_lines(conn: sqlite3.Connection, *, limit: int = 5) -> list[dict[str, Any]]:
+    """Messages marked `careful` by the AI (shown as one line on Home; items are not held)."""
+    out = []
+    for r in conn.execute(
+        "SELECT raw_item_id FROM mail_warning WHERE code = ? AND dismissed_at IS NULL ORDER BY raw_item_id DESC LIMIT ?",
+        (AI_CAREFUL_CODE, limit),
+    ).fetchall():
+        rid = int(r[0])
+        mail = repo.raw_item_mail(conn, rid)
+        if mail is None:
+            continue
+        sc_row = repo.get_scam_check(conn, rid)
+        out.append({
+            "raw_item_id": rid,
+            "title": mail["title"][:200],
+            "source": repo.source_display_label(mail["kind"], mail["name"])[0][:200],
+            "reason": ((sc_row["reason"] if sc_row else "") or phishing.CODES[AI_CAREFUL_CODE][1])[:280],
+        })
     return out
 
 
 def keep_hidden(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> bool:
-    """The owner's "no": the question is closed and the items stay held. False = nothing was asked."""
-    if not any(r["code"] == ASK_CODE for r in repo.mail_warning_rows(conn, raw_item_id)):
+    """The owner's 'Keep it hidden': the question is closed and the items stay held. Recorded in corrections."""
+    rows = repo.mail_warning_rows(conn, raw_item_id)
+    matched = [r["code"] for r in rows if r["code"] in QUESTION_CODES]
+    if not matched:
         return False
     tr = undo.begin(conn, "mail_warning_dismiss", {"raw_item_id": raw_item_id})
-    conn.execute("UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND code = ? AND dismissed_at IS NULL",
-                 (repo.utc_iso(now), raw_item_id, ASK_CODE))
-    repo.audit(conn, "owner", "mail_warning_kept", {"raw_item_id": raw_item_id}, now=now)
+    conn.execute(
+        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND code IN (?, ?) AND dismissed_at IS NULL",
+        (repo.utc_iso(now), raw_item_id, ASK_CODE, AI_SCAM_CODE),
+    )
+    repo.audit(conn, "owner", "mail_warning_kept", {"raw_item_id": raw_item_id, "codes": matched}, now=now)
+    conn.execute(
+        "INSERT INTO correction(ts, kind, raw_item_id, item_id, sender, before, after) VALUES (?, ?, ?, NULL, NULL, ?, ?)",
+        (repo.utc_iso(now), "scam_confirmed", raw_item_id, ",".join(sorted(set(matched))), "kept_hidden"),
+    )
+    conn.commit()
     undo.finish(tr, conn, now=now)
     return True
 
@@ -163,6 +265,22 @@ def warnings_for_raw(conn: sqlite3.Connection, raw_item_id: int, *, include_dism
             fresh = {}
         if line := phishing.asks_to_email_line(f"{mail['title']}\n{mail['body_text'] or ''}"):
             fresh[ASK_CODE] = dataclasses.replace(phishing.generic_warning(ASK_CODE), evidence_line=line)
+    sc_row = repo.get_scam_check(conn, raw_item_id)
+    if sc_row is not None and sc_row["status"] == "checked":
+        if sc_row["verdict"] == "scam":
+            fresh[AI_SCAM_CODE] = MailWarning(
+                AI_SCAM_CODE, phishing.HIGH,
+                sc_row["reason"] or phishing.CODES[AI_SCAM_CODE][1],
+                sc_row["reason"] or phishing.CODES[AI_SCAM_CODE][2],
+                sc_row["quote"] or "",
+            )
+        elif sc_row["verdict"] == "careful":
+            fresh[AI_CAREFUL_CODE] = MailWarning(
+                AI_CAREFUL_CODE, phishing.MEDIUM,
+                sc_row["reason"] or phishing.CODES[AI_CAREFUL_CODE][1],
+                sc_row["reason"] or phishing.CODES[AI_CAREFUL_CODE][2],
+                sc_row["quote"] or "",
+            )
     out = [fresh.get(r["code"]) or phishing.generic_warning(r["code"]) for r in rows]
     return phishing.sort_warnings(w for w in out if w is not None)
 
@@ -208,7 +326,7 @@ def warned_mails(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str,
 
 
 def dismiss(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime, actor: str = "owner") -> dict[str, Any] | None:
-    """'This is fine': owner override for ONE message. Audited with ids and codes only. None = nothing to dismiss."""
+    """'It's fine': owner override for ONE message. Audited with ids and codes only, and recorded in corrections."""
     rows = repo.mail_warning_rows(conn, raw_item_id)
     if not rows:
         return None
@@ -217,6 +335,12 @@ def dismiss(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime, actor:
     dismissed, released = repo.dismiss_mail_warnings(conn, raw_item_id, now=now)
     repo.audit(conn, actor, "mail_warning_dismissed",
                {"raw_item_id": raw_item_id, "codes": codes, "items_released": released}, now=now)
+    if actor == "owner" and any(c in (AI_SCAM_CODE, AI_CAREFUL_CODE) for c in codes):
+        conn.execute(
+            "INSERT INTO correction(ts, kind, raw_item_id, item_id, sender, before, after) VALUES (?, ?, ?, NULL, NULL, ?, ?)",
+            (repo.utc_iso(now), "not_phishing", raw_item_id, ",".join(sorted(set(codes))), "dismissed"),
+        )
+        conn.commit()
     if tr is not None:
         undo.finish(tr, conn, now=now)
     repo.append_audit_chain(conn, run_id=f"mail-warning-{raw_item_id}", node_name="mail_warning_dismissed",

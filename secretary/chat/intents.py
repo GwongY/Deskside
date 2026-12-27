@@ -1488,6 +1488,7 @@ _BAD_WORD = r"(?:safe|legit(?:imate)?|trustworthy|dodgy|suspicious|scam(?:my)?|p
 _REAL_WORD = r"(?:real|genuine|fake|ok(?:ay)?|a\s+scam|a\s+phish\w*)"
 _CHECK_EN = re.compile(
     rf"\bis\s+(?:this|that|the|my)\s+(?:(?:[\w'-]+\s+){{0,2}}?{_MSG_NOUN}\s+)?{_BAD_WORD}\b"
+    rf"|\bis\s+(?:this|that)\s+(?:a\s+)?(?:scam|phish\w*|fake)\b"
     rf"|\bis\s+(?:this|that|the|my)\s+(?:[\w'-]+\s+){{0,2}}?{_MSG_NOUN}\s+(?:{_REAL_WORD}|from\s+[\w .'-]{{2,40}}\s+(?:real|legit|fake))\b"
     rf"|\bis\s+(?:e-?mail|mail|message)\s*#?\d+\s+(?:{_BAD_WORD}|{_REAL_WORD})\b"
     rf"|\b(?:check|scan|assess|vet|examine)\s+(?:(?:this|that)\s+(?:[\w'-]+\s+){{0,2}}?{_MSG_NOUN}|(?:e-?mail|mail|message)\s*#\d+)\b"
@@ -1497,14 +1498,14 @@ _CHECK_EN = re.compile(
 _CHECK_ZH = re.compile(
     r"(?:呢|這|这|嗰|個|个)?(?:封|個|个|條|条|則|则)?(?:電郵|电邮|郵件|邮件|信|訊息|短訊|簡訊|連結|鏈接|附件)[^\n]{0,12}?"
     r"(?:安全|安唔安全|可疑|真定假|真係咪|係咪(?:真|假|詐騙|釣魚)|係唔係(?:詐騙|釣魚|假)|詐騙|釣魚|钓鱼|有冇問題|有無問題)"
+    r"|(?:呢個|這個|呢條|呢段)?(?:係咪|係唔係|是不是)(?:詐騙|騙案|釣魚|假嘅|假的)"
     r"|幫我(?:睇|檢查|check)[^\n]{0,6}?(?:封|個)?(?:電郵|郵件|信|訊息)")
 _CHECK_ID = re.compile(r"(?:e-?mail|mail|message|電郵|郵件|信|訊息)\s*#(\d{1,9})|#(\d{1,9})")
 _MIN_PASTE = 25
 
 
 def detect_check_message_request(user_text: str) -> CheckMessageIntent | None:
-    """'Is this email safe?' with the message pasted below, or 'check email #12'. Read without the model: the
-    pasted text is only ever scanned by code (safety/phishing.py)."""
+    """'Is this a scam?' / 'Is this email safe?' with the message pasted below, or 'check email #12'."""
     t = (user_text or "").strip()
     if not t:
         return None
@@ -1514,7 +1515,9 @@ def detect_check_message_request(user_text: str) -> CheckMessageIntent | None:
     lang: Literal["en", "zh-HK"] = "zh-HK" if _CANTONESE_HINT.search(m.group(0)) else "en"  # the question's language
     rest = (t[:m.start()] + "\n" + t[m.end():]).strip(" \t\r\n?:：-—–.,!！？")
     ident = _CHECK_ID.search(m.group(0) + " " + t[m.end():m.end() + 12])
-    if len(re.sub(r"\s+", "", rest)) >= _MIN_PASTE:
+    compact_len = len(re.sub(r"\s+", "", rest))
+    has_link = "http" in rest.lower() or "www." in rest.lower()
+    if compact_len >= _MIN_PASTE or (not ident and (has_link or ("\n" in t and compact_len >= 6))):
         return CheckMessageIntent(text=rest[:12000], reply_language=lang)
     if ident:
         return CheckMessageIntent(item_id=ident.group(1) or ident.group(2), reply_language=lang)

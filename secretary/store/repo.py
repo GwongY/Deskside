@@ -499,6 +499,77 @@ def mail_warning_dms_since(conn: sqlite3.Connection, *, since: datetime) -> int:
                             (utc_iso(since),)).fetchone()[0])
 
 
+def upsert_scam_check(
+    conn: sqlite3.Connection,
+    raw_item_id: int,
+    *,
+    status: str,
+    verdict: str,
+    pretends_to_be: str = "none",
+    wants: str = "nothing",
+    reason: str = "",
+    quote: str = "",
+    raised_by: str = "",
+    now: datetime,
+    commit: bool = True,
+) -> None:
+    """Store or update the local AI scam check for one message."""
+    conn.execute(
+        """INSERT INTO scam_check(raw_item_id, status, verdict, pretends_to_be, wants, reason, quote, raised_by, checked_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(raw_item_id) DO UPDATE SET
+             status=excluded.status, verdict=excluded.verdict, pretends_to_be=excluded.pretends_to_be,
+             wants=excluded.wants, reason=excluded.reason, quote=excluded.quote,
+             raised_by=excluded.raised_by, checked_at=excluded.checked_at""",
+        (raw_item_id, status, verdict, pretends_to_be, wants, reason, quote, raised_by, utc_iso(now)),
+    )
+    if commit:
+        conn.commit()
+
+
+def get_scam_check(conn: sqlite3.Connection, raw_item_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM scam_check WHERE raw_item_id = ?", (raw_item_id,)).fetchone()
+
+
+def unchecked_scam_raw_ids(conn: sqlite3.Connection, *, limit: int = 10000) -> list[int]:
+    """Mail raw_items not yet checked by the AI (e.g. collected while the AI was off)."""
+    rows = conn.execute(
+        """SELECT r.id FROM raw_item r JOIN source s ON s.id = r.source_id
+           LEFT JOIN scam_check sc ON sc.raw_item_id = r.id
+           WHERE s.kind = 'outlook' AND (sc.raw_item_id IS NULL OR sc.status = 'not_checked')
+           ORDER BY r.id DESC LIMIT ?""",
+        (limit,),
+    ).fetchall()
+    return [int(r[0]) for r in rows]
+
+
+def week_fact_counts(conn: sqlite3.Connection, *, since: datetime) -> dict[str, int]:
+    """Stored factual counts for the last 7 days (never estimates of time or money saved)."""
+    ts = utc_iso(since)
+    messages_read = int(conn.execute(
+        """SELECT COUNT(*) FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE s.kind != 'decoy' AND r.fetched_at >= ?""",
+        (ts,),
+    ).fetchone()[0])
+    things_to_do = int(conn.execute(
+        """SELECT COUNT(*) FROM item i JOIN raw_item r ON r.id = i.raw_item_id
+           JOIN source s ON s.id = r.source_id
+           WHERE s.kind != 'decoy' AND i.suspicious = 0 AND i.created_at >= ?""",
+        (ts,),
+    ).fetchone()[0])
+    warnings_shown = int(conn.execute(
+        """SELECT COUNT(DISTINCT w.raw_item_id) FROM mail_warning w
+           JOIN raw_item r ON r.id = w.raw_item_id JOIN source s ON s.id = r.source_id
+           WHERE s.kind != 'decoy' AND w.created_at >= ?""",
+        (ts,),
+    ).fetchone()[0])
+    return {
+        "messages_read": messages_read,
+        "things_to_do": things_to_do,
+        "warnings_shown": warnings_shown,
+    }
+
+
 def suspicious_items(conn: sqlite3.Connection, *, since: datetime) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM item WHERE suspicious = 1 AND created_at >= ? ORDER BY id", (utc_iso(since),)

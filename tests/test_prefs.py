@@ -24,6 +24,8 @@ class CountingLLM:
         self.calls = []
 
     def complete_json(self, *, user, **kw):
+        if kw.get("step") == "scam_check":
+            return ExtractResult(items=[])
         self.calls.append(user)
         if "free coffee" in user:
             return ExtractResult(items=[ExtractedItem(

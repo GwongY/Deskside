@@ -13,9 +13,10 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-**27 Dec 2026, overnight.** All offline tests pass (3,316 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
+**27 Dec 2026.** All offline tests pass (3,327 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
 
 New since 25 Dec:
+- **AI scam check, pasted check, Home "This week", and user trial (`feature/scam-check-and-trial`):** `safety/message_facts.py`, `pipeline/scam_check.py`, Home **Is this a scam?** (`POST /api/scam-check`) + chat paste (EN/Cantonese, never stored, fixed 18222 helpline), Home **This week** stored counts, `eval/everyday_scams.jsonl` (160 made-up HK messages, 50/30 `dev`/`holdout`), `eval/scam_eval.py`, `eval/scam_dev_train.jsonl` (100 `dev`-only training examples), `scripts/trial.py` (isolated temp-dir A/B trial for 5–10 people), `eval/trial_report.py`, and `docs/submission/TRIAL_GUIDE.md`. Offline `[Simulated]` baseline for old word lists on `everyday_scams.jsonl`: 17/50 `dev` scams caught, 9/30 `holdout` scams caught (0 honest flagged); `eval/redteam_300.py` holds at 100.0% detect / 0.0% ASR. Live 3-way AI eval (`eval/scam_eval.py`) is pending a free GPU; old word lists stay active in `phishing.py` until the live model passes the held-out gate.
 - **AI group:** Local AI, Claude and outside AIs in one chat, no turns, debate, daily limits, Muse wake email (built, never sent for real).
 - **Calendar for everyone:** import, private link sync (read only), add, edit and remove, clash warnings with a better time, reminders,
   by chat with a card. Tested with made-up calendars only; no real Google, Apple or Outlook link has been tried.
@@ -69,6 +70,8 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
 - Re-run `secretary eval` and `eval\compare_multi.py --no-prompt` with Nanbeige: the current reports predate the switch.
 - Run `pytest -m live` with Nanbeige (the last pass was with Qwen4). Optional mail such as career talks is skipped by default; each student
   chooses topics to keep or skip in Settings (advanced, Memory), in chat or with `/interests`.
+- Run `.venv\Scripts\python eval\scam_eval.py --runs 3` when the GPU is free (not shared with Prompt 1 or training). If the live model passes the held-out gate (`>=27/30` caught, `>=23/30` scam, `<=1/30` honest scam, `<=4/30` honest careful, 3 runs within 1), remove the old phrase/company word lists in `secretary/safety/phishing.py` (`_claims`, `_ACCOUNT_CLAIM`, `_STRONG_LOGIN`, `_WEAK_LOGIN`, pressure words); otherwise train a LoRA adapter from `eval/scam_dev_train.jsonl`.
+- Run the in-person user trial with 5–10 people (`.venv\Scripts\python scripts\trial.py`, following `docs/submission/TRIAL_GUIDE.md`), then generate `docs/submission/USER_TRIAL.md` with `.venv\Scripts\python eval\trial_report.py`.
 
 ### 3. Submission pack (hard deadline 3 Jan 2027)
 - **Demo:** 3 minutes, simulated data only (`scripts\seed_sim_workstation.py`, then the dashboard with

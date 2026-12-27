@@ -155,6 +155,8 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
              for o in calendar_book.expand(conn, start=local, end=local + timedelta(days=WEEK_DAYS))
              if not o.suspicious and (o.title.casefold(), o.start.isoformat()) not in listed]
     week.sort(key=lambda w: datetime.fromisoformat(w["start"]))
+    week_counts = repo.week_fact_counts(conn, since=now - timedelta(days=WEEK_DAYS))
+    week_counts["clashes_found"] = len(calendar_book.clashes(conn, now=now, tz=settings.tz, days=WEEK_DAYS))
     return {
         "now": now.astimezone(settings.tz).isoformat(timespec="seconds"),
         "data_label": settings.data_label,
@@ -168,7 +170,9 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "connected": connected(settings, conn),  # false: Home says what to connect, not "Nothing due soon"
         # what was removed from mail before the model read it, last 7 days (counts only)
         "cleaned_week": repo.cleaning_totals(conn, since=now - timedelta(days=7)),
+        "week_facts": week_counts,  # messages read, things to do found, warnings shown, clashes found
         "proactive": proactive.home_proactive(conn, settings, now=now),
         "questions": mail_warn.open_questions(conn),  # held messages that need the owner's yes or no
+        "careful_lines": mail_warn.open_careful_lines(conn),  # one-line AI careful notices
         "health_suggestion": health_suggestion,
     }

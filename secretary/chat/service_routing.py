@@ -102,13 +102,14 @@ class RoutingMixin:
         is_health = health_pipe.is_health_question(user_text) or (
             isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health"
         )
-        if is_health:
+        is_pasted_scam = isinstance(envelope.parsed, CheckMessageIntent) and bool(envelope.parsed.text)
+        if is_health or is_pasted_scam:
             self._skip_remember_turn = True
         try:
             rid = await asyncio.to_thread(
-                self._write_request, via, "" if is_health else user_text,
+                self._write_request, via, "" if (is_health or is_pasted_scam) else user_text,
                 "general_help" if is_health else envelope.parsed.intent,
-                redact or is_health,
+                redact or is_health or is_pasted_scam,
             )
             requestlog.CURRENT.set(rid)
         except sqlite3.Error:
@@ -666,14 +667,16 @@ class RoutingMixin:
                               reply_language=lang, confidence=envelope.confidence)
 
     @staticmethod
-    def _check_message(conn: sqlite3.Connection, intent: CheckMessageIntent) -> str:
-        """'Is this email safe?' Rules only (safety/phishing.py): pasted text or a stored message is scanned by
-        code, nothing is sent to the model, no link is opened. Host names are shown defanged."""
+    def _check_message(conn: sqlite3.Connection, intent: CheckMessageIntent, *, llm: Any = None) -> str:
+        """'Is this a scam?' / 'Is this email safe?' Pasted text goes to the local AI (scam_check) and is never
+        stored; stored messages by #id are checked from their saved content. No link is ever opened."""
         lang = intent.reply_language
         zh = lang == "zh-HK"
         if intent.text:
-            sender, subject, body, meta = phishing.parse_pasted(intent.text)
-            return phishing.chat_text(phishing.assess_message(sender, subject, body, meta), lang)
+            from secretary.pipeline import scam_check
+
+            res = scam_check.check_pasted_text(llm, intent.text)
+            return scam_check.format_chat_reply(res, lang=lang)
         raw = str(intent.item_id or "").strip().lstrip("#")
         if not raw.isdigit():
             from secretary.agent_loop.tools import flagged_lines

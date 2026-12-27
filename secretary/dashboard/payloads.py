@@ -237,3 +237,11 @@ class SandboxInjectPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: str = Field(default="simulated_email", max_length=64)
     payload_text: str = Field(..., min_length=1, max_length=12000)
+
+
+class ScamCheckPayload(BaseModel):
+    """Pasted SMS, WhatsApp, or email text for the local AI scam check (never stored)."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(..., min_length=1, max_length=20000)
+    lang: Literal["en", "zh-HK"] = "en"

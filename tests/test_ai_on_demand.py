@@ -59,7 +59,14 @@ def test_reading_later_uses_the_arrival_time_not_the_fetch_time(settings, monkey
         return real(**kw)
 
     monkeypatch.setattr(collect, "PipelineExtractorPort", spy)
-    collect.read_waiting(settings, NoModel(), now=NOON + dt.timedelta(hours=7))
+
+    class _ExtractOnlyNoModel:
+        def complete_json(self, **kw):
+            if kw.get("step") == "scam_check":
+                return None
+            raise AssertionError("the model must not be called")
+
+    collect.read_waiting(settings, _ExtractOnlyNoModel(), now=NOON + dt.timedelta(hours=7))
     assert seen and seen[0] == NOON - dt.timedelta(days=2)
 
 

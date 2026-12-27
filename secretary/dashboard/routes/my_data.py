@@ -15,10 +15,10 @@ from secretary import lessons, mydata, requestlog, timeline, undo
 from secretary.bot import commands
 from secretary.dashboard.parts import DashboardParts
 from secretary.dashboard.payloads import (
-    ConfirmPayload, ExportPayload, FixDatePayload, ItemTextPayload, MyDataDeletePayload, WipePayload,
-    _one_line,
+    ConfirmPayload, ExportPayload, FixDatePayload, ItemTextPayload, MyDataDeletePayload, ScamCheckPayload,
+    WipePayload, _one_line,
 )
-from secretary.pipeline import mail_warn
+from secretary.pipeline import mail_warn, scam_check
 from secretary.pipeline.collect import MUTE_AFTER
 from secretary.safety import outbound_preview
 from secretary.safety.approval_token import ApprovalError, AutomationBiasGuardError
@@ -278,6 +278,15 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {"ok": True, "message": "It stays hidden."}
         finally:
             conn.close()
+
+    @app.post("/api/scam-check", dependencies=[Depends(guard_mutation)])
+    async def api_scam_check(body: ScamCheckPayload) -> dict[str, Any]:
+        """Check pasted SMS, WhatsApp, or email text using the local AI. Never stored anywhere."""
+        llm = parts.llm
+        if llm is not None and callable(getattr(llm, "offline", None)) and llm.offline():
+            llm = None
+        result = await asyncio.to_thread(scam_check.check_pasted_text, llm, body.text)
+        return {"ok": True, **scam_check.format_result(result, lang=body.lang)}
 
     @app.get("/api/lessons")
     def api_lessons() -> dict[str, Any]:
