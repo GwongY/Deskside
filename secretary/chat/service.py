@@ -557,8 +557,12 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                         continue
                     if intent_obj.only_urgent_48h and datetime.fromisoformat(r["due_at"]) > now + timedelta(hours=48):
                         continue
+                    row_lk = r["life_kind"] if "life_kind" in r.keys() else "none"
+                    if intent_obj.life_kind and row_lk != intent_obj.life_kind:
+                        continue
                     items.append({
                         "id": int(r["id"]), "title": r["title"], "course": r["course"], "type": r["type"],
+                        "life_kind": row_lk,
                         "due_at": r["due_at"], "previous_due_at": r["previous_due_at"],
                         "time_known": bool(r["time_known"]), "weight": r["weight"],
                         "evidence_quote": r["evidence_quote"],

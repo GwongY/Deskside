@@ -298,6 +298,8 @@ def build_skipped(rows: list[sqlite3.Row], *, tz: ZoneInfo) -> str:
 
 def reason_text(reason: str) -> str:
     """Plain-English reason a mail was skipped (shared with the dashboard review)."""
+    if reason.startswith("offline:"):
+        return f"{reason_text(reason[8:])} (not read by the AI yet)"
     if reason.startswith("skip:"):
         return f"you skip “{reason[5:]}”"
     return {"sender_muted": "you marked this sender not relevant 3 times",

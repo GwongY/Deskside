@@ -109,6 +109,7 @@ class FlatIntentCall(BaseModel):
     course_code: str | None = None
     only_moved: bool = False
     only_urgent_48h: bool = False
+    life_kind: Literal["bill", "renewal", "appointment", "pickup"] | None = None
     query: str | None = None
     item_id: str | None = None
     opp_id: str | None = None
@@ -161,7 +162,8 @@ class FlatIntentCall(BaseModel):
         hint = self.title_hint or self.query
         if self.intent == "read_deadlines":
             parsed = ReadDeadlinesIntent(window_days=self.window_days, course_code=self.course_code,
-                                         only_moved=self.only_moved, only_urgent_48h=self.only_urgent_48h)
+                                         only_moved=self.only_moved, only_urgent_48h=self.only_urgent_48h,
+                                         life_kind=self.life_kind)
         elif self.intent == "calendar":
             parsed = CalendarIntent(text=raw_text[:600])
         elif self.intent == "app_setting":

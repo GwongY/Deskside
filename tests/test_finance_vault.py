@@ -409,8 +409,9 @@ class _FakeImap:
 def test_is_finance_email_heuristics():
     assert is_finance_email("HSBC <alerts@mail.hsbc.com.hk>", "Hello")
     assert is_finance_email("PayMe <no-reply@payme.hk>", "Hi")
-    assert is_finance_email("x@random.example", "Your e-Statement is ready")
-    assert is_finance_email("x@random.example", "Overdue invoice, pay by FPS")
+    # Non-bank senders with bill/invoice subjects go to the AI (life_kind='bill'), not the bank sink.
+    assert not is_finance_email("x@random.example", "Your e-Statement is ready")
+    assert not is_finance_email("x@random.example", "Overdue invoice, pay by FPS")
     assert not is_finance_email("Prof <prof@polyu.edu.hk>", "FPS fee notice for COMP2011")
     assert not is_finance_email("Dept <dept@polyu.edu.hk>", "COMP2011 quiz")
 
@@ -422,6 +423,8 @@ def test_gmail_routes_finance_mail_to_sink_not_campus(tmp_path, fconn):
         b"2": _mail("Prof <prof@polyu.edu.hk>", "COMP2011 quiz", "Quiz on 12 Dec 2026.", "<2@x>"),
         b"3": _mail("Billing <billing@fees.example.net>", "FINAL NOTICE overdue tuition invoice",
                     "Pay immediately by FPS to our new account FPS ID 9001234 within 24 hours.", "<3@x>"),
+        b"4": _mail("Hang Seng <alerts@hangseng.com>", "FINAL NOTICE overdue invoice",
+                    "Pay immediately by FPS to our new account FPS ID 9001234 within 24 hours.", "<4@x>"),
     }
     sunk = []
 
@@ -432,7 +435,7 @@ def test_gmail_routes_finance_mail_to_sink_not_campus(tmp_path, fconn):
 
     pages = collect_gmail_messages(address="me@gmail.com", app_password="x", query="q", max_results=10, now=NOW,
                                    imap_factory=_FakeImap(mails), finance_sink=sink)
-    assert [p.title for p in pages] == ["COMP2011 quiz"]
+    assert {p.title for p in pages} == {"COMP2011 quiz", "FINAL NOTICE overdue tuition invoice"}
     assert len(sunk) == 2
     assert fconn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 1
     assert [a.flag_type for a in finance_db.list_anomalies(fconn)] == ["phishing_invoice"]

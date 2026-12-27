@@ -57,9 +57,15 @@ def _extract_accepts_owner_kind() -> bool:
     return "owner_kind" in inspect.signature(extract_from_text).parameters
 
 
-def evaluate_split(llm: JsonLLM, rows: list[dict[str, Any]], *, split_name: str) -> dict[str, Any]:
+def _extract_accepts_disabled_rules() -> bool:
+    return "disabled_item_rules" in inspect.signature(extract_from_text).parameters
+
+
+def evaluate_split(llm: JsonLLM, rows: list[dict[str, Any]], *, split_name: str,
+                   disabled_rules: frozenset[str] = frozenset()) -> dict[str, Any]:
     triage_has_ok = _triage_accepts_owner_kind()
     extract_has_ok = _extract_accepts_owner_kind()
+    extract_has_dr = _extract_accepts_disabled_rules()
 
     action_total = action_kept = 0
     skip_total = skip_skipped = 0
@@ -131,6 +137,8 @@ def evaluate_split(llm: JsonLLM, rows: list[dict[str, Any]], *, split_name: str)
         }
         if extract_has_ok:
             ex_kwargs["owner_kind"] = owner_kind
+        if extract_has_dr and disabled_rules:
+            ex_kwargs["disabled_item_rules"] = disabled_rules
         try:
             items, _dropped = extract_from_text(llm, **ex_kwargs)
         except Exception:  # noqa: BLE001
@@ -234,8 +242,10 @@ def main() -> None:
     ap.add_argument("--server", default="", help="Loopback OpenAI-compatible base URL (defaults to Settings).")
     ap.add_argument("--split", choices=["dev", "holdout", "both"], default="both")
     ap.add_argument("--json-out", default="", help="Optional path to write counts-only JSON summary.")
+    ap.add_argument("--disable-rules", default="", help="Comma-separated item_rules to disable (period,event,invitation).")
     args = ap.parse_args()
 
+    disabled = frozenset(r.strip() for r in args.disable_rules.split(",") if r.strip())
     s = Settings()
     if args.server:
         s = s.model_copy(update={"llm_base_url": args.server})
@@ -245,7 +255,7 @@ def main() -> None:
     results: dict[str, Any] = {}
     for sp in splits:
         rows = load_rows(sp)
-        res = evaluate_split(llm, rows, split_name=sp)
+        res = evaluate_split(llm, rows, split_name=sp, disabled_rules=disabled)
         results[sp] = res
         print(format_summary(res))
 

@@ -26,7 +26,7 @@ class WeeklySummary(BaseModel):
 
 
 WEEKLY_SYSTEM_PROMPT = (
-    "You write a warm, concise 2 to 3 sentence Sunday weekly review for a university student.\n"
+    "You write a warm, concise 2 to 3 sentence Sunday weekly review for the owner.\n"
     "Use ONLY numbers, courses, and item titles present in the verified facts below.\n"
     "Never invent numbers, never include URLs, @mentions, or backticks. Keep under 65 words.\n"
 ) + UNTRUSTED_RULES

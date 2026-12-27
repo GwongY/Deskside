@@ -46,22 +46,12 @@ FINANCE_SENDER_DOMAINS = (
     "citibank.com.hk", "citi.com", "payme.hsbc", "payme.hk", "octopus.com.hk", "alipayhk.com",
     "wechatpay.com.hk", "hkicl.com.hk",
 )
-_CAMPUS_SENDER_DOMAINS = ("polyu.edu.hk", "connect.polyu.hk")
-_FINANCE_SUBJECT_RE = re.compile(
-    r"(e-?statement|transaction alert|card alert|credit card|debit card|\bFPS\b|faster payment|payme|"
-    r"(?:overdue|final notice|unpaid|outstanding)[^\n]{0,40}(?:invoice|bill|fee|tuition|payment)|\binvoice\b|"
-    r"octopus|alipay\s?hk|wechat\s?pay|bank statement|bill (?:due|reminder)|payment (?:received|due))",
-    re.IGNORECASE)
-
-
 def is_finance_email(sender: str, subject: str) -> bool:
-    """Heuristic: sender domain of a known HK bank/e-wallet, or a finance subject from a non-campus sender."""
+    """Privacy routing: mail from a known HK bank/e-wallet domain goes straight to the local finance vault
+    and is never read by the AI. Non-bank bills and invoices are read by the AI (life_kind='bill')."""
+    _ = subject
     domain = parseaddr(sender)[1].rsplit("@", 1)[-1].lower()
-    if any(domain == d or domain.endswith("." + d) for d in FINANCE_SENDER_DOMAINS):
-        return True
-    if any(domain == d or domain.endswith("." + d) for d in _CAMPUS_SENDER_DOMAINS):
-        return False
-    return bool(_FINANCE_SUBJECT_RE.search(subject))
+    return any(domain == d or domain.endswith("." + d) for d in FINANCE_SENDER_DOMAINS)
 
 
 def _default_finance_sink(page: "FetchedPage") -> None:

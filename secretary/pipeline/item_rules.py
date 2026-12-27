@@ -212,9 +212,13 @@ def _event_not_deadline(it: ItemRow, unit: str, tz: ZoneInfo) -> ItemRow:
 
 
 def apply_item_rules(items: list[ItemRow], text: str, *, tz: ZoneInfo, line_of: Callable[[str, str], str],
-                     clock_of: Callable[[str], tuple[int, int] | None]) -> tuple[list[ItemRow], int]:
-    """The items with the three rules applied, and how many became the same item as another one and were dropped."""
-    invited = is_only_invited(text)
+                     clock_of: Callable[[str], tuple[int, int] | None],
+                     disabled_rules: frozenset[str] = frozenset()) -> tuple[list[ItemRow], int]:
+    """The items with the three rules applied, and how many became the same item as another one and were dropped.
+
+    `disabled_rules` may contain any of {"period", "event", "invitation"} to score each rule removal alone.
+    """
+    invited = False if "invitation" in disabled_rules else is_only_invited(text)
     out: list[ItemRow] = []
     seen: set[tuple] = set()
     dropped = 0
@@ -222,8 +226,11 @@ def apply_item_rules(items: list[ItemRow], text: str, *, tz: ZoneInfo, line_of: 
         if not it.suspicious and it.due_at is not None:
             unit = _around(line_of(it.evidence_quote, text), it.evidence_quote)
             if it.type in ("deadline", "opportunity"):
-                moved = _last_day_of_period(it, unit, tz, clock_of)
-                it = _event_not_deadline(it, unit, tz) if moved is it and it.type == "deadline" else moved
+                moved = it if "period" in disabled_rules else _last_day_of_period(it, unit, tz, clock_of)
+                if moved is it and it.type == "deadline" and "event" not in disabled_rules:
+                    it = _event_not_deadline(it, unit, tz)
+                else:
+                    it = moved
             if it.type == "event" and invited and not it.course and not _GRADED_RE.search(it.title) \
                     and "invit" not in it.title.lower() and "邀請" not in it.title:
                 it = dataclasses.replace(it, title=INVITATION + it.title, is_mandatory=False)

@@ -334,7 +334,7 @@ def test_e2e_extraction_keeps_optional_events_but_counts_them_as_diagnostic(use_
     items, _, _, err = call_e2e_extraction(client, cfg, _E2E_MAIL, "2026-12-01T09:00:00+08:00", "outlook")
     assert err is None
     # the product extraction prompt (asks for item_type / is_mandatory) was used
-    assert any("You extract a university student's action items" in k["messages"][0]["content"] for k in sent)
+    assert any("You extract one person's action items" in k["messages"][0]["content"] for k in sent)
     by_title = {it["title"]: it for it in items}
     assert by_title["Optional seminar"]["item_type"] == "optional_event"
     assert by_title["Optional seminar"]["is_mandatory"] is False

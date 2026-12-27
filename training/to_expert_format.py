@@ -60,7 +60,8 @@ TRIAGE_MAP = {
 
 # Fields the deadline expert is taught to emit, in the product schema's order.
 EXTRACT_FIELDS = ("type", "item_type", "is_mandatory", "title", "course_code", "due_at", "due_date",
-                  "due_time", "time_known", "weight", "evidence_quote", "suspicious")
+                  "due_time", "time_known", "weight", "evidence_quote", "suspicious",
+                  "life_kind", "invited_only", "payee", "amount", "currency")
 
 _PROFILE_RE = re.compile(r"^Student profile:\s*(?P<profile>.+)$", re.MULTILINE)
 _SUBJECT_RE = re.compile(r"^Subject:\s*(?P<s>.*)$", re.MULTILINE)
@@ -137,7 +138,8 @@ def map_extraction_answer(answer: dict[str, Any], raw_text: str) -> tuple[dict[s
         if not isinstance(raw, dict):
             return None, "bad_item"
         fields = {k: raw.get(k) for k in ("type", "item_type", "is_mandatory", "title", "course", "due_at",
-                                          "time_known", "weight", "evidence_quote", "suspicious") if k in raw}
+                                          "time_known", "weight", "evidence_quote", "suspicious",
+                                          "life_kind", "invited_only", "payee", "amount", "currency") if k in raw}
         if fields.get("type") == "suspicious":  # the benchmark had an extra type; the product flags instead
             fields["type"] = "noise"
             fields["suspicious"] = True
@@ -172,7 +174,9 @@ def build_deadline_example(meta: dict[str, Any], answer: dict[str, Any], *, rng:
     if mapped is None:
         return None, reason
     source = f"outlook:{_first(_SENDER_RE, raw_text) or 'sender'}"
-    parts = build_extract_parts(text=raw_text, source=source, received=received, now=now, tz=TZ)
+    owner_kind = str(meta.get("owner_kind") or "student")
+    parts = build_extract_parts(text=raw_text, source=source, received=received, now=now, tz=TZ,
+                                owner_kind=owner_kind)
     if not parts:
         return None, "auto_quarantined"  # the product never sends this mail to the model
     if len(parts) > 1:
@@ -230,8 +234,9 @@ def build_triage_example(meta: dict[str, Any], answer: dict[str, Any], user_msg:
         return None, "schema"
     profile, keep = profile_from_user_msg(user_msg, rng)
     interests = Interests(keep=tuple(keep)) if rng.random() < 0.5 else Interests()
+    owner_kind = str(meta.get("owner_kind") or "student")
     ((system, user),) = build_triage_messages(sender=sender, title=title, body=body,
-                                              interests=interests, profile=profile)
+                                              interests=interests, profile=profile, owner_kind=owner_kind)
     return {"messages": [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
