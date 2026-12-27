@@ -306,9 +306,11 @@ def upcoming_lines(conn: sqlite3.Connection, now: datetime, *, limit: int = 8, d
     lines = []
     for r in rows:
         course = f" [{r['course']}]" if r["course"] else ""
+        lk = r["life_kind"] if "life_kind" in r.keys() else "none"
+        kind_tag = f", {lk}" if lk and lk != "none" else ""
         tk = r["time_known"] if "time_known" in r.keys() else 1
         due = _format_due_local(r["due_at"], tk, tz)
-        lines.append(f"- #{r['id']} ({r['type']}){course} {r['title']} \u2014 {due}{_why_saved(conn, r['id'])}")
+        lines.append(f"- #{r['id']} ({r['type']}{kind_tag}){course} {r['title']} \u2014 {due}{_why_saved(conn, r['id'])}")
     return lines, [f"item:#{r['id']}" for r in rows]
 
 
@@ -353,7 +355,7 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
             if not hits:
                 like = f"%{q}%"
                 hits = list(conn.execute(
-                    "SELECT id, type, title, course, due_at, time_known, status, suspicious FROM item "
+                    "SELECT id, type, title, course, due_at, time_known, status, suspicious, life_kind FROM item "
                     "WHERE status != 'dismissed' AND (title LIKE ? OR course LIKE ? OR evidence_quote LIKE ?) "
                     "ORDER BY due_at IS NULL, due_at ASC LIMIT ?",
                     (like, like, like, fetch_lim),
@@ -365,7 +367,9 @@ def run_search(args: SearchArgs, ctx: ToolContext) -> ToolResult:
                     continue
                 due = _format_due_local(row.get("due_at"), row.get("time_known"), tz)
                 course = f" [{row['course']}]" if row.get("course") else ""
-                lines.append(f"- #{row['id']} ({row.get('type', 'item')}){course} {row['title']} — {due}"
+                lk = row.get("life_kind") or "none"
+                kind_tag = f", {lk}" if lk != "none" else ""
+                lines.append(f"- #{row['id']} ({row.get('type', 'item')}{kind_tag}){course} {row['title']} — {due}"
                              f"{_why_saved(conn, row['id'])}")
                 sources.append(f"item:#{row['id']}")
 

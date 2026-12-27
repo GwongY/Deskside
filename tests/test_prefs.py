@@ -85,7 +85,7 @@ def test_promo_mail_never_reaches_the_llm(conn, settings):
     assert stats["filtered"] == 1 and stats["extracted"] == 1
     assert len(llm.calls) == 1 and "sports day" in llm.calls[0]
     (row,) = repo.filtered_raw_items(conn)
-    assert row["title"] == PROMO.title and row["filtered_reason"] == "promo_keyword_in_title"
+    assert row["title"] == PROMO.title and row["filtered_reason"] == "offline:promo_keyword_in_title"
     assert ingest(conn, llm, settings, [PROMO], now=NOW)["filtered"] == 0  # not re-checked every run
     assert len(llm.calls) == 1
 

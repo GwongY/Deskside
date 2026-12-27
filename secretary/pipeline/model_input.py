@@ -42,9 +42,12 @@ def build(conn: sqlite3.Connection, settings: Settings, item_id: int, *, now: da
     received = datetime.fromisoformat(row["fetched_at"])
     text = f"{row['title']}\n\n{row['body_text']}".strip()
     source = f"{row['kind']}:{row['name']}"
+    from secretary import user_kind
+
+    owner_kind = user_kind.stored(conn) or "student"
     approved = lessons.active_examples(conn)  # the same examples `ingest` loads: the owner sees them here too
     parts = build_extract_parts(text=text, source=source, received=received, now=now, tz=settings.tz,
-                                chunk_tokens=settings.chunk_tokens, lessons=approved)
+                                chunk_tokens=settings.chunk_tokens, lessons=approved, owner_kind=owner_kind)
     out: dict[str, Any] = {"available": True, "note": NOTE if parts else NOTE + " " + HELD,
                            "system": parts[0].system if parts else "",
                            "user_parts": [p.user for p in parts], "triage": None}
@@ -52,6 +55,6 @@ def build(conn: sqlite3.Connection, settings: Settings, item_id: int, *, now: da
         sender = row["name"].split(":", 1)[-1]
         ((t_system, t_user),) = triage.build_triage_messages(
             sender=sender, title=row["title"], body=row["body_text"], interests=load_interests(conn),
-            profile=repo.get_profile(conn), lessons=approved)
+            profile=repo.get_profile(conn), lessons=approved, owner_kind=owner_kind)
         out["triage"] = {"system": t_system, "user": t_user}
     return out

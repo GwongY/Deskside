@@ -80,6 +80,7 @@ def row_to_candidate(row: ItemRow, tz: ZoneInfo, *, quote: str | None = None) ->
         item_type=row.item_type,
         is_mandatory=bool(row.is_mandatory),
         confidence=max(0.0, min(1.0, float(row.confidence))),
+        life_kind=row.life_kind,
     )
 
 
@@ -118,6 +119,7 @@ class PipelinePersonalizationPort:
     triaged_out: bool = False
     filtered_detail: str | None = None  # the model's triage reason (untrusted), stored as a quote only
     lessons: list = field(default_factory=list)  # approved LessonExample rows, loaded once per ingest
+    owner_kind: str = "student"
 
     def score_relevance(self, text: str, sender: str) -> tuple[float, float]:
         from secretary.pipeline import collect as collect_mod
@@ -131,7 +133,8 @@ class PipelinePersonalizationPort:
         )
         if reason == collect_mod.MODEL:
             skipped, detail = collect_mod.triage_outcome(
-                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now, lessons=self.lessons
+                self.conn, self.llm, self.row, self.interests, self.profile, now=self.now,
+                lessons=self.lessons, owner_kind=self.owner_kind,
             )
             if skipped:
                 self.filtered_reason = collect_mod.TRIAGE_REASON
@@ -141,6 +144,8 @@ class PipelinePersonalizationPort:
             return 1.0, 1.0
         if skip:
             self.filtered_reason = reason
+            if reason.startswith("offline:"):
+                self.filtered_detail = "Not read by the AI yet"
             return 0.0, 0.0
         return 1.0, 1.0
 
@@ -159,6 +164,7 @@ class PipelineExtractorPort:
     items_by_title: dict[tuple[str, str], ItemRow | None] = field(default_factory=dict)
     dropped: int = 0
     lessons: list = field(default_factory=list)  # approved LessonExample rows (type examples go into the user message)
+    owner_kind: str = "student"
 
     def extract(self, wrapped_untrusted_text: str, sent_at: str,
                 repair_feedback: list[dict[str, str]] | None = None) -> list[ExtractedCandidate]:
@@ -172,7 +178,11 @@ class PipelineExtractorPort:
         source = f"{self.row['kind']}:{self.row['name']}"
         llm = RepairNoteLLM(self.llm, format_repair_note(repair_feedback or []))
 
-        extra = {"lessons": self.lessons} if self.lessons else {}  # only when there are some: old stubs stay valid
+        extra: dict[str, object] = {}
+        if self.lessons:
+            extra["lessons"] = self.lessons
+        if not using_stub:
+            extra["owner_kind"] = self.owner_kind
         items, dropped = extract_fn(
             llm,
             text=clean_text,
@@ -282,9 +292,10 @@ class PipelineCommitPort:
 
         if state.filtered_reason:
             reason = self.personalization.filtered_reason or state.filtered_reason
+            detail = (self.personalization.filtered_detail
+                      if (self.personalization.triaged_out or reason.startswith("offline:")) else None)
             collect_mod.repo.mark_filtered(
-                self.conn, state.doc.raw_item_id, reason,
-                detail=self.personalization.filtered_detail if self.personalization.triaged_out else None)
+                self.conn, state.doc.raw_item_id, reason, detail=detail)
             self.stats["filtered"] += 1
             if self.personalization.triaged_out:
                 self.stats["triaged_out"] += 1
@@ -293,6 +304,7 @@ class PipelineCommitPort:
         inserted_count = 0
         moved_count = 0
         conflicts: list[dict[str, object]] = []
+        vault_bills: list[ItemRow] = []
         try:
             for verified in state.verified_items:
                 cand = verified.candidate
@@ -331,10 +343,14 @@ class PipelineCommitPort:
                         is_mandatory=cand.is_mandatory,
                         due_date=due_date_str,
                         due_time=due_time_str,
+                        life_kind=cand.life_kind,
                     )
                 item_id = collect_mod.repo.insert_item(
                     self.conn, state.doc.raw_item_id, item_row, now=self.now, commit=False
                 )
+                if (item_row.life_kind == "bill" and not item_row.suspicious and item_row.due_date
+                        and (item_row.bill_amount is not None or item_row.bill_payee)):
+                    vault_bills.append(item_row)
                 inserted_count += 1
                 if verified.status == VerificationStatus.CONFLICT_WITH_LMS:
                     conflicts.append(
@@ -360,6 +376,9 @@ class PipelineCommitPort:
             self.conn.rollback()
             raise
 
+        if vault_bills and not collect_mod.repo.has_high_mail_warning(self.conn, state.doc.raw_item_id):  # a scam's "bill" is no bill
+            self._store_bills_in_vault(state, vault_bills)
+
         for conflict in conflicts:
             collect_mod.repo.audit(
                 self.conn, "verifier_critic", "conflict_with_lms", conflict, now=self.now
@@ -383,6 +402,38 @@ class PipelineCommitPort:
         self.stats["items"] += inserted_count
         self.stats["dropped"] += self.extractor.dropped
         self.stats["moved"] += moved_count
+
+    def _store_bills_in_vault(self, state: AgentState, vault_bills: list[ItemRow]) -> None:
+        """Store extracted bill amounts in the isolated finance vault, never in the item table."""
+        try:
+            from secretary.collectors import finance_drop
+            from secretary.domain import BillDue
+            from secretary.store import finance_db
+
+            acct = finance_drop.detect_account(state.doc.body_text)
+            bills: list[BillDue] = []
+            for it in vault_bills:
+                if not it.due_date:
+                    continue
+                biller = (it.bill_payee or it.title).strip()[:120]
+                if it.bill_currency and it.bill_currency != "HKD" and f"({it.bill_currency})" not in biller:
+                    biller = f"{biller} ({it.bill_currency})"[:120]
+                bills.append(BillDue(
+                    biller=biller,
+                    amount_hkd=it.bill_amount,
+                    due_date=it.due_date,
+                    account_masked=acct,
+                    evidence_quote=(it.evidence_quote or it.title)[:500],
+                ))
+            if not bills:
+                return
+            fconn = finance_db.connect()
+            try:
+                finance_db.add_bills(fconn, state.doc.content_hash, bills)
+            finally:
+                fconn.close()
+        except Exception:  # noqa: BLE001 - finance vault errors must never break mail collection
+            pass
 
 
 @dataclass

@@ -161,6 +161,17 @@ def clear_filtered(conn: sqlite3.Connection, raw_item_ids: list[int]) -> None:
     conn.commit()
 
 
+def requeue_offline_filtered(conn: sqlite3.Connection) -> int:
+    """Requeue mail that was keyword-skipped while the AI was off so the AI judges it now."""
+    cur = conn.execute(
+        "UPDATE raw_item SET filtered_reason = NULL, filtered_detail = NULL "
+        "WHERE extracted_at IS NULL AND filtered_reason LIKE 'offline:%'"
+    )
+    if cur.rowcount:
+        conn.commit()
+    return int(cur.rowcount or 0)
+
+
 def filtered_raw_items(conn: sqlite3.Connection, *, since: datetime | None = None,
                        limit: int = 500) -> list[sqlite3.Row]:
     """Skipped mail, newest first, with source kind and name."""
@@ -249,11 +260,12 @@ def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, no
                 commit: bool = True) -> int:
     cur = conn.execute(
         """INSERT INTO item(raw_item_id, type, title, course, due_at, time_known, weight,
-                            confidence, evidence_quote, suspicious, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            confidence, evidence_quote, suspicious, created_at, life_kind)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (raw_item_id, item.type, item.title, item.course,
          utc_iso(item.due_at) if item.due_at else None, int(item.time_known), item.weight,
-         item.confidence, item.evidence_quote, int(item.suspicious), utc_iso(now)),
+         item.confidence, item.evidence_quote, int(item.suspicious), utc_iso(now),
+         item.life_kind or "none"),
     )
     if commit:
         conn.commit()
@@ -531,14 +543,18 @@ def get_scam_check(conn: sqlite3.Connection, raw_item_id: int) -> sqlite3.Row | 
     return conn.execute("SELECT * FROM scam_check WHERE raw_item_id = ?", (raw_item_id,)).fetchone()
 
 
-def unchecked_scam_raw_ids(conn: sqlite3.Connection, *, limit: int = 10000) -> list[int]:
-    """Mail raw_items not yet checked by the AI (e.g. collected while the AI was off)."""
+SCAM_CHECK_DAYS = 14  # older mail was read before this check existed: judging all of it at once only brings old alarms
+
+
+def unchecked_scam_raw_ids(conn: sqlite3.Connection, *, now: datetime, limit: int = 10000) -> list[int]:
+    """Recent mail not yet checked by the AI (e.g. collected while the AI was off)."""
     rows = conn.execute(
         """SELECT r.id FROM raw_item r JOIN source s ON s.id = r.source_id
            LEFT JOIN scam_check sc ON sc.raw_item_id = r.id
            WHERE s.kind = 'outlook' AND (sc.raw_item_id IS NULL OR sc.status = 'not_checked')
+             AND r.fetched_at >= ?
            ORDER BY r.id DESC LIMIT ?""",
-        (limit,),
+        (utc_iso(now - timedelta(days=SCAM_CHECK_DAYS)), limit),
     ).fetchall()
     return [int(r[0]) for r in rows]
 

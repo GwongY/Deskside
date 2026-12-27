@@ -14,6 +14,8 @@ ItemType = Literal[
     "opportunity",
 ]
 
+LifeKind = Literal["none", "bill", "renewal", "appointment", "pickup"]
+
 COURSE_CODE_RE = re.compile(r"^[A-Z]{2,5}\d{3,4}[A-Z]?$")
 
 
@@ -48,7 +50,11 @@ class Opportunity:
 
 @dataclass(frozen=True)
 class ItemRow:
-    """One extracted fact, ready to store. due_at must be timezone-aware."""
+    """One extracted fact, ready to store. due_at must be timezone-aware.
+
+    `bill_payee`, `bill_amount` and `bill_currency` are transient fields for the finance vault
+    and are never stored in the `item` table.
+    """
 
     type: str  # deadline | event | mark | announcement | opportunity | noise
     title: str
@@ -63,6 +69,10 @@ class ItemRow:
     is_mandatory: bool = True
     due_date: str | None = None
     due_time: str | None = None
+    life_kind: LifeKind = "none"
+    bill_payee: str | None = None
+    bill_amount: float | None = None
+    bill_currency: str | None = None
 
 
 @dataclass(frozen=True)

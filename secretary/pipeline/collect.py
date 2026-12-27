@@ -46,8 +46,9 @@ from secretary.pipeline.extract import extract_from_text
 from secretary.pipeline.filter import decide_mail
 from secretary.pipeline.lesson_prompt import LessonExample
 from secretary.pipeline.opportunities import sync_opportunity_cards
+from secretary import user_kind
 from secretary.pipeline.triage import should_triage, skip_reason, triage_mail
-from secretary.prefs import Interests, load_interests, sender_key
+from secretary.prefs import Interests, interest_verdict, load_interests, sender_key
 from secretary.safety import phishing
 from secretary.safety.untrusted import detect_injection
 from secretary.store import repo
@@ -82,11 +83,11 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
                        use_model: bool = False) -> tuple[bool, str]:
     """What happens to a pending raw item before full extraction.
 
-    Fixed guards first, whatever the model would say: course pages and mail naming a course code
-    are always read in full, and a mail that looks like an attack is never skipped (it must be
-    flagged). A sender the owner has dismissed 3 times is skipped unless a keep word matches.
-    Everything else: with use_model, (False, MODEL) - the model decides, with the owner's keep and
-    skip words as hints; without it, the keyword rules (keep -> skip -> built-in promo rules).
+    When the AI is on (`use_model=True`), the only fixed steps before it are course pages, a
+    possible attack (`detect_injection` / high phishing warning), mail naming a course code, and
+    senders the owner chose (keep_senders / skip_senders / muted, with owner keep words winning).
+    `decide_mail` keyword sorting runs only while the AI is off (`use_model=False`), and any mail
+    it skips is prefixed `offline:` so it is judged again once the AI is on.
     """
     if row["kind"] not in MAIL_KINDS:
         return False, "course_page"
@@ -100,25 +101,31 @@ def mail_skip_decision(row: sqlite3.Row, interests: Interests,
     sender_k = sender_key(sender)
     if sender_k and sender_k in interests.keep_senders:
         return False, "keep_sender"  # the owner approved "always keep mail from this sender": no model call
-    skip, reason = decide_mail(row["title"], row["body_text"], sender, interests)
-    if sender_k and sender_k in interests.skip_senders and not reason.startswith("keep:"):
+    verdict = interest_verdict(f"{row['title']}\n{row['body_text']}\n{sender}", interests)
+    owner_kept = bool(verdict and verdict[0] == "keep")
+    if sender_k and sender_k in interests.skip_senders and not owner_kept:
         return True, "skip_sender"  # a keep word still wins
-    if sender.strip().casefold() in muted and not reason.startswith("keep:"):
+    if sender.strip().casefold() in muted and not owner_kept:
         return True, "sender_muted"
     if use_model:
         return False, MODEL
-    return skip, reason
+    skip, reason = decide_mail(row["title"], row["body_text"], sender, interests)
+    if skip:
+        return True, f"offline:{reason}"
+    return False, reason
 
 
 def triage_outcome(conn: sqlite3.Connection, llm: JsonLLM, row: sqlite3.Row, interests: Interests,
                    profile: dict[str, str], *, now: datetime,
-                   lessons: list[LessonExample] | None = None) -> tuple[bool, str | None]:
+                   lessons: list[LessonExample] | None = None,
+                   owner_kind: str | None = "student") -> tuple[bool, str | None]:
     """(skip, the model's short reason). Any error keeps the mail (fail open).
     The reason is untrusted text the model wrote after reading the mail: store and show it only as a quote."""
     sender = row["name"].split(":", 1)[-1]
     try:
         decision = triage_mail(llm, sender=sender, title=row["title"], body=row["body_text"],
-                               interests=interests, profile=profile, lessons=lessons)
+                               interests=interests, profile=profile, lessons=lessons,
+                               owner_kind=owner_kind)
     except Exception as e:  # noqa: BLE001 - type only: messages may quote mail text
         repo.audit(conn, "collector", "triage_error", {"raw_item_id": row["id"], "error": type(e).__name__}, now=now)
         return False, None
@@ -199,7 +206,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         repo.mark_source_run(conn, source_id, status="ok", when=now)
     if defer_ai:
         # AI is off: record `not_checked` for new mail so it will be judged once the AI is on again
-        for rid in repo.unchecked_scam_raw_ids(conn, limit=50):
+        for rid in repo.unchecked_scam_raw_ids(conn, now=now, limit=50):
             if repo.get_scam_check(conn, rid) is None:
                 repo.upsert_scam_check(conn, rid, status="not_checked", verdict="not_checked", now=now)
         stats["waiting"] = repo.count_pending_raw_items(conn)
@@ -207,12 +214,15 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
         return stats
 
     # Every new or previously unchecked mail is judged once by the local AI before the sorter may skip it.
-    for rid in repo.unchecked_scam_raw_ids(conn):
+    for rid in repo.unchecked_scam_raw_ids(conn, now=now):
         mail_warn.run_ai_scam_check(conn, llm, rid, now=now)
 
+    if settings.llm_triage:
+        repo.requeue_offline_filtered(conn)
     interests = load_interests(conn)
     muted = repo.muted_senders(conn, threshold=MUTE_AFTER)
     profile = repo.get_profile(conn)
+    owner_kind = user_kind.stored(conn) or "student"
     lessons = lessons_mod.active_examples(conn)  # the examples the owner approved, loaded once per ingest
     audit_port = SqliteAuditPort(conn=conn, now=now, model_id=settings.llm_model)
     dead_letter_port = SqliteDeadLetterPort(conn=conn, now=now)
@@ -264,6 +274,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 profile=profile,
                 now=now,
                 lessons=lessons,
+                owner_kind=owner_kind,
             )
             extractor_port = PipelineExtractorPort(
                 llm=llm,
@@ -272,6 +283,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
                 received=received,
                 now=now,
                 lessons=lessons,
+                owner_kind=owner_kind,
             )
             commit_port = PipelineCommitPort(
                 conn=conn,

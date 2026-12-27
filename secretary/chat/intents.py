@@ -49,6 +49,7 @@ class ReadDeadlinesIntent(_StrictBase):
     course_code: str | None = Field(default=None, max_length=24)
     only_moved: bool = False
     only_urgent_48h: bool = False
+    life_kind: Literal["bill", "renewal", "appointment", "pickup"] | None = None
 
 
 class SearchMemoryIntent(_StrictBase):

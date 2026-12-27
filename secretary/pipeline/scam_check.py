@@ -308,7 +308,6 @@ def check_message(
                     facts=facts,
                 )
             raise
-            continue
 
         if not isinstance(cand, ScamJudgement):
             break
@@ -394,7 +393,7 @@ def format_result(res: ScamCheckResult, *, lang: str = "en", safe: bool = False)
     if res.verdict == "no_signs":
         what_i_think = f"{what_i_think}. {NO_SIGNS_CAVEAT[idx]}" if not zh else f"{what_i_think}。{NO_SIGNS_CAVEAT[idx]}"
 
-    if res.status == "not_checked":
+    if res.status != "checked":
         why = NOT_CHECKED_REASON[idx]
         what_to_do = ADVICE_NO_SIGNS[idx]
     else:

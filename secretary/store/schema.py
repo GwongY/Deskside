@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS item (
   suspicious     INTEGER NOT NULL DEFAULT 0,
   status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','done','superseded')),
   alerted_at     TEXT,
-  created_at     TEXT NOT NULL
+  created_at     TEXT NOT NULL,
+  life_kind      TEXT NOT NULL DEFAULT 'none'
 );
 CREATE INDEX IF NOT EXISTS ix_item_status_due ON item(status, due_at);
 
@@ -717,4 +718,5 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("friend_group_message", "seq", "INTEGER NOT NULL DEFAULT 0"),
     ("friend_group_message", "sender_label", "TEXT NOT NULL DEFAULT ''"),
     ("friend_group_message", "is_late", "INTEGER NOT NULL DEFAULT 0"),
+    ("item", "life_kind", "TEXT NOT NULL DEFAULT 'none'"),
 )

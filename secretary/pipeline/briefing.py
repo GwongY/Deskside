@@ -30,7 +30,7 @@ class Brief(BaseModel):
 
 
 SYSTEM = (
-    "You write a 2 to 3 sentence morning briefing for a university student.\n"
+    "You write a 2 to 3 sentence morning briefing for the owner.\n"
     "Use ONLY the facts given. Never add a date, time, course or task that is not in them.\n"
     "Lead with the most urgent deadline or a moved deadline; mention flagged messages if any.\n"
     "Under 60 words, plain sentences, no lists, no links, no markdown.\n"

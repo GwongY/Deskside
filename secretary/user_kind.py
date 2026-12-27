@@ -56,6 +56,20 @@ def label(kind: str) -> str:
     return _AS.get(kind, kind)
 
 
+_PROMPT_LINE = {
+    "student": "The owner is a university student.",
+    "working": "The owner is a working adult.",
+    "family": "The owner is a parent.",
+    "retired": "The owner is retired.",
+    "other": "The owner is not a student.",
+}
+
+
+def prompt_line(kind: str | None) -> str:
+    """One short line naming who the owner is, for triage and extraction prompts."""
+    return _PROMPT_LINE.get(kind or "student", _PROMPT_LINE["student"])
+
+
 # ---------------------------------------------------------------- "I'm not a student" in the owner's own words
 # Conservative: the whole short message must be statements about who he is. "I'm a student at PolyU, when is the
 # lab due?" is a question, so nothing here matches and it is answered as usual.

@@ -115,6 +115,7 @@ class ExtractedCandidate(BaseModel):
     item_type: str | None = None
     is_mandatory: bool = True
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    life_kind: Literal["none", "bill", "renewal", "appointment", "pickup"] = "none"
 
     @model_validator(mode="after")
     def _check_time_known(self) -> ExtractedCandidate:
