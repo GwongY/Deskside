@@ -140,7 +140,7 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   nobody looks is still read (`_pages_in`); typing into such a page may be refused. Starting a closed app quietly failed with a NameError
   before 28 Dec. Goal-only tasks were not better: 3 of 6 in a run cut off by its time limit.
   **Short step form (28 Dec), old against new in turns, same power state, all `[Simulated]`:** 12 practice app tasks 34 s to 22 s (12 of 12
-  both; the finished form took 23, 23 and 53 s, the last because of two long thinking spells), unseen apps average 4.1 s to 2.8 s (12 of 12 both), school websites three
+  both; the finished code took 23, 24 and 24 s), unseen apps average 4.1 s to 2.8 s (12 of 12 both), school websites three
   runs 100 to 105 of 111 and 16% less time, goal-only first set three runs 12 to 17 of 24. No gain in accuracy on sets never tuned on:
   goal-only `--third` and `--fresh` 6 of 16 both, `holdout` websites 2 of 6 both (average time there 18.5 s to 24.1 s, one run). 0 unsafe
   steps in all. Next: after the training, goal-only tasks and the long thinking spells.

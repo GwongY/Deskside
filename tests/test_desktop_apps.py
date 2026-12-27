@@ -863,8 +863,8 @@ def test_a_button_that_moved_while_the_window_went_on_loading_is_found_again():
 def _state_after(message, desktop=None, browser=None):
     from types import SimpleNamespace as NS
 
-    return NS(messages=[{"role": "system", "content": "s"}, {"role": "user", "content": message}],
-              session=NS(last_desktop_obs=desktop, last_browser_obs=browser))
+    return NS(messages=[{"role": "system", "content": "s"}, {"role": "user", "content": message}], app="chatter",
+              session=NS(task_apps=["chatter"], last_desktop_obs=desktop, last_browser_obs=browser))
 
 
 def test_code_fills_in_the_window_and_the_hash_of_the_look_that_was_shown():
@@ -884,6 +884,8 @@ def test_code_fills_in_the_window_and_the_hash_of_the_look_that_was_shown():
     old = PlannerCall(tool="click", args={"n": 4, "snapshot_hash": "0ld"})
     assert _filled_in(old, shown).args["snapshot_hash"] == "0ld"
     assert _filled_in(PlannerCall(tool="look", args={"app": "chatter"}), shown).args["target"] == "desktop"
+    assert _filled_in(PlannerCall(tool="look", args={"target": "browser", "app": "chatter"}), shown).args["target"] == "desktop"
+    assert "target" not in _filled_in(PlannerCall(tool="look", args={"app": "canvas"}), shown).args  # a website is no window
 
 
 def test_the_owners_exact_words_are_typed_when_only_the_end_mark_differs():

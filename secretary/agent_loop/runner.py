@@ -933,8 +933,12 @@ def _in_his_words(text: str, request: str) -> str:
 def _filled_in(call: PlannerCall, state: AgentTaskState) -> PlannerCall:
     """What code knows and the planner no longer writes: which page or window the newest look it read was of, and its hash.
     Only a look that stands in its messages counts: with none, the call stays without and is refused as before."""
-    if call.tool == "look" and "target" not in call.args and (call.args.get("app") or call.args.get("window_id")):
-        return call.model_copy(update={"args": {**call.args, "target": "desktop"}})  # only a window has an app; the gate judges it
+    if call.tool == "look" and call.args.get("target") != "desktop":
+        window = state.session.last_desktop_obs
+        apps = {state.app, *state.session.task_apps, getattr(window, "app_id", ""), getattr(window, "window_id", "")} - {"", None}
+        if {str(call.args.get(k) or "").casefold() for k in ("app", "window_id")} & {str(a).casefold() for a in apps}:
+            # It named this task's app and wrote "browser" or nothing: an app is a window. The gate judges it as any other look.
+            return call.model_copy(update={"args": {**call.args, "target": "desktop"}})
     fields = FILLED_BY_CODE.get(call.tool, frozenset()) - {"sources", "allow_foreground"}
     if not fields:
         return call
