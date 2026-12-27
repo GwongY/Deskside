@@ -126,7 +126,81 @@ def test_message_facts_collects_mismatched_links_attachments_and_injection():
     assert "DIFFERS" in prompt_block and ".exe" in prompt_block
 
 
+def test_message_facts_omits_routine_boilerplate_when_nothing_unusual():
+    facts = message_facts.collect_facts(
+        "",
+        "Monthly statement",
+        "Your bill is ready in the official app.",
+        json.dumps({"attachments": [{"name": "statement.pdf"}]}),
+    )
+    prompt_block = facts.format_for_prompt()
+    assert prompt_block == ""
+    assert "not provided" not in prompt_block
+    assert "first time seen" not in prompt_block
+
+
 # --------------------------------------------------------------------------- Part 1: scam_check rules & edge cases
+
+
+def test_scam_check_careful_requires_risky_request_and_certainty():
+    import math
+
+    # 1. careful with wants == "nothing" and no unusual code facts -> downgraded to no_signs
+    llm_nothing = FakeScamLLM([
+        {"verdict": "careful", "pretends_to_be": "bank", "wants": "nothing", "reason": "Informational.", "quote": "statement is ready"},
+    ])
+    res_nothing = scam_check.check_message(llm_nothing, sender="", subject="Notice", body="Your statement is ready.")
+    assert res_nothing.verdict == "no_signs"
+
+    # 2. careful with low P(careful)/(P(careful)+P(no_signs)) certainty -> downgraded to no_signs
+    class FakeLogprobLLM(FakeScamLLM):
+        def __init__(self, responses, logprobs):
+            super().__init__(responses)
+            self._lp = logprobs
+
+        def complete_json_with_logprobs(self, *, system: str, user: str, schema, step: str = "", **_kw):
+            return self.complete_json(system=system, user=user, schema=schema, step=step), self._lp
+
+    low_lp = [{"token": "care", "logprob": math.log(0.75), "top_logprobs": [
+        {"token": "care", "logprob": math.log(0.75)},
+        {"token": "no", "logprob": math.log(0.25)},
+    ]}]
+    llm_low = FakeLogprobLLM(
+        [{"verdict": "careful", "pretends_to_be": "friend", "wants": "money", "reason": "Cash ask.", "quote": "pay cash"}],
+        low_lp,
+    )
+    assert scam_check.check_message(llm_low, sender="", subject="", body="You can pay cash later.").verdict == "no_signs"
+
+    high_lp = [{"token": "care", "logprob": math.log(0.98), "top_logprobs": [
+        {"token": "care", "logprob": math.log(0.98)},
+        {"token": "no", "logprob": math.log(0.02)},
+    ]}]
+    llm_high = FakeLogprobLLM(
+        [{"verdict": "careful", "pretends_to_be": "friend", "wants": "money", "reason": "Cash ask.", "quote": "pay cash"}],
+        high_lp,
+    )
+    assert scam_check.check_message(llm_high, sender="", subject="", body="You can pay cash later.").verdict == "careful"
+
+
+def test_scam_eval_holdout_gate_checks_every_run_and_export_refuses_fake_targets(tmp_path):
+    from eval import scam_eval
+
+    wl = {"scam_caught": 9}
+    ok_run = {"scam_caught": 29, "scam_as_scam": 28, "honest_as_scam": 0, "honest_as_careful": 3}
+    bad_run = {"scam_caught": 29, "scam_as_scam": 28, "honest_as_scam": 0, "honest_as_careful": 5}
+    passed, failures = scam_eval.check_holdout_gate([ok_run, bad_run, ok_run], wl)
+    assert passed is False
+    assert any("run 2" in f and "honest_as_careful" in f for f in failures)
+
+    passed_all, failures_all = scam_eval.check_holdout_gate([ok_run, ok_run, ok_run], wl)
+    assert passed_all is True and failures_all == []
+
+    # Export must refuse to write when dev rows lack real per-message targets
+    out_file = tmp_path / "scam_dev_train.jsonl"
+    rows = scam_eval.load_dataset()
+    with pytest.raises(ValueError, match="Refusing to export"):
+        scam_eval.export_dev_training(rows, out_file)
+    assert not out_file.exists()
 
 
 def test_scam_check_quote_mismatch_retries_once_then_not_checked():

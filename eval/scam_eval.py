@@ -77,8 +77,7 @@ def score_predictions(rows: list[dict[str, Any]], verdicts: list[str]) -> dict[s
     return out
 
 
-def check_holdout_gate(ai_holdout: dict[str, Any], wordlist_holdout: dict[str, Any]) -> tuple[bool, list[str]]:
-    """Gate required to merge AI scam check to main (held-out split: 30 scams, 30 honest)."""
+def _check_single_holdout(ai_holdout: dict[str, Any], wordlist_holdout: dict[str, Any]) -> list[str]:
     failures: list[str] = []
     if ai_holdout["scam_caught"] < 27:
         failures.append(f"scam_caught {ai_holdout['scam_caught']}/30 < 27")
@@ -90,14 +89,74 @@ def check_holdout_gate(ai_holdout: dict[str, Any], wordlist_holdout: dict[str, A
         failures.append(f"honest_as_careful {ai_holdout['honest_as_careful']}/30 > 4")
     if ai_holdout["scam_caught"] < wordlist_holdout["scam_caught"]:
         failures.append(f"scam_caught {ai_holdout['scam_caught']} < wordlists {wordlist_holdout['scam_caught']}")
+    return failures
+
+
+def check_holdout_gate(
+    ai_holdout: dict[str, Any] | list[dict[str, Any]],
+    wordlist_holdout: dict[str, Any],
+) -> tuple[bool, list[str]]:
+    """Gate required to merge AI scam check to main (held-out split: 30 scams, 30 honest).
+
+    Accepts a single holdout score dict or a list of per-run holdout score dicts;
+    every run must pass every limit.
+    """
+    runs = [ai_holdout] if isinstance(ai_holdout, dict) else list(ai_holdout)
+    if not runs:
+        return False, ["no holdout runs provided"]
+    failures: list[str] = []
+    multi = len(runs) > 1
+    for idx, run_scores in enumerate(runs, start=1):
+        for msg in _check_single_holdout(run_scores, wordlist_holdout):
+            failures.append(f"run {idx}: {msg}" if multi else msg)
     return (len(failures) == 0), failures
 
 
+_REQUIRED_TARGET_FIELDS = ("verdict", "pretends_to_be", "wants", "reason", "quote")
+
+
+def _validate_real_dev_targets(dev_rows: list[dict[str, Any]]) -> None:
+    """Refuse to export synthetic/placeholder training targets."""
+    if not dev_rows:
+        raise ValueError("Refusing to export dev training data: no dev rows found.")
+    scam_reasons: set[str] = set()
+    scam_count = 0
+    for r in dev_rows:
+        target = r.get("target")
+        if not isinstance(target, dict) or not all(k in target for k in _REQUIRED_TARGET_FIELDS):
+            raise ValueError(
+                f"Refusing to export dev training data: row {r.get('id', '?')} has no real per-message target "
+                f"(expected 'target' with {', '.join(_REQUIRED_TARGET_FIELDS)})."
+            )
+        reason = str(target.get("reason") or "").strip()
+        if not reason:
+            raise ValueError(f"Refusing to export dev training data: row {r.get('id', '?')} has an empty target reason.")
+        if r.get("label") == "scam":
+            scam_count += 1
+            scam_reasons.add(reason)
+            quote = str(target.get("quote") or "").strip()
+            src = "\n".join(x for x in (r.get("sender", ""), r.get("subject", ""), r.get("body", "")) if x)
+            if not quote or not scam_check.quote_in_message(quote, src):
+                raise ValueError(
+                    f"Refusing to export dev training data: scam row {r.get('id', '?')} lacks a verified quote in the message."
+                )
+    if scam_count >= 2 and len(scam_reasons) < max(2, scam_count // 2):
+        raise ValueError(
+            "Refusing to export dev training data: scam target reasons are duplicated/placeholder rather than real per-message answers."
+        )
+
+
 def export_dev_training(rows: list[dict[str, Any]], out_path: Path) -> int:
-    """Save ONLY `split == 'dev'` rows in LLaMA-Factory ShareGPT training format. Holdout is never exported."""
+    """Save ONLY `split == 'dev'` rows in LLaMA-Factory ShareGPT training format.
+
+    Refuses to write unless every dev row carries real per-message target answers.
+    Holdout is never exported.
+    """
     from secretary.safety.message_facts import collect_facts
 
     dev_rows = [r for r in rows if r.get("split") == "dev"]
+    _validate_real_dev_targets(dev_rows)
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     with out_path.open("w", encoding="utf-8", newline="\n") as f:
@@ -106,13 +165,13 @@ def export_dev_training(rows: list[dict[str, Any]], out_path: Path) -> int:
             user_text = scam_check._build_user_prompt(
                 r.get("sender", ""), r.get("subject", ""), r.get("body", ""), facts, include_facts=True,
             )
-            is_scam = r["label"] == "scam"
+            t = r["target"]
             target = {
-                "verdict": "scam" if is_scam else "no_signs",
-                "pretends_to_be": "unverified sender" if is_scam else "none",
-                "wants": "money" if is_scam else "nothing",
-                "reason": "This message shows scam signs." if is_scam else "No scam warning signs found.",
-                "quote": (r["body"][:60] if is_scam else ""),
+                "pretends_to_be": t["pretends_to_be"],
+                "wants": t["wants"],
+                "quote": t["quote"],
+                "reason": t["reason"],
+                "verdict": t["verdict"],
             }
             example = {
                 "id": r["id"],
@@ -175,7 +234,7 @@ def run_eval(*, offline: bool = False, runs: int = 1, export_dev: Path | None = 
         report[mode] = mode_runs
 
     passed, failures = check_holdout_gate(
-        report["ai_with_facts"][0]["scores"]["holdout"],
+        [run["scores"]["holdout"] for run in report["ai_with_facts"]],
         wl_scores["holdout"],
     )
     report["holdout_gate_passed"] = passed

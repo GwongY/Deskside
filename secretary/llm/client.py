@@ -290,17 +290,40 @@ class LLMClient:
         """One retry for server-side or connection failures (e.g. local server unloading or
         reloading the model mid-request). Falls back once from json_schema to json_object only
         if the server explicitly rejects strict json_schema/grammar parameters."""
+        parsed, _ = self._complete_json_impl(
+            system=system, user=user, schema=schema, step=step,
+            private=private, max_tokens=max_tokens, top_logprobs=0,
+        )
+        return parsed
+
+    def complete_json_with_logprobs(self, *, system: str, user: str, schema: type[T], step: str,
+                                    private: bool = True, max_tokens: int = 2000,
+                                    top_logprobs: int = 5) -> tuple[T, list[dict[str, Any]]]:
+        """Like `complete_json`, also requesting token logprobs from the local server (empty list if omitted)."""
+        return self._complete_json_impl(
+            system=system, user=user, schema=schema, step=step,
+            private=private, max_tokens=max_tokens, top_logprobs=max(1, top_logprobs),
+        )
+
+    def _complete_json_impl(self, *, system: str, user: str, schema: type[T], step: str,
+                            private: bool, max_tokens: int, top_logprobs: int) -> tuple[T, list[dict[str, Any]]]:
         if private and not is_local(self.base_url):
             raise PrivacyError(f"refusing to send private data to non-local model at {self.base_url}")
         if self.offline():
             raise ModelOfflineError("the local model server is not running")
         try:
-            return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+            return self._attempt(
+                system=system, user=user, schema=schema, step=step,
+                max_tokens=max_tokens, top_logprobs=top_logprobs,
+            )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             # Nothing answers: one quick second try (a server that is just reloading), then give up at once.
             time.sleep(min(self._retry_wait_s, 0.3))
             try:
-                return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+                return self._attempt(
+                    system=system, user=user, schema=schema, step=step,
+                    max_tokens=max_tokens, top_logprobs=top_logprobs,
+                )
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._offline_until = time.monotonic() + OFFLINE_TTL_S
                 self._discovered_lora_ids = None
@@ -310,15 +333,18 @@ class LLMClient:
                 if self._is_schema_unsupported_error(e):
                     return self._attempt(
                         system=system, user=user, schema=schema, step=step,
-                        max_tokens=max_tokens, use_json_schema=False,
+                        max_tokens=max_tokens, use_json_schema=False, top_logprobs=top_logprobs,
                     )
                 if e.response.status_code < 500:
                     raise
             time.sleep(self._retry_wait_s)
-            return self._attempt(system=system, user=user, schema=schema, step=step, max_tokens=max_tokens)
+            return self._attempt(
+                system=system, user=user, schema=schema, step=step,
+                max_tokens=max_tokens, top_logprobs=top_logprobs,
+            )
 
     def _attempt(self, *, system: str, user: str, schema: type[T], step: str, max_tokens: int,
-                 use_json_schema: bool = True) -> T:
+                 use_json_schema: bool = True, top_logprobs: int = 0) -> tuple[T, list[dict[str, Any]]]:
         response_format: dict = (
             {
                 "type": "json_schema",
@@ -328,13 +354,16 @@ class LLMClient:
             if use_json_schema
             else {"type": "json_object"}
         )
-        body = {
+        body: dict[str, Any] = {
             "model": self.model,
             "temperature": 0,
             "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "response_format": response_format,
         }
+        if top_logprobs > 0:
+            body["logprobs"] = True
+            body["top_logprobs"] = top_logprobs
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
         if lora := self.lora_for_step(step):
@@ -353,13 +382,15 @@ class LLMClient:
                 raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
             usage = data.get("usage") or {}
             tokens_in, tokens_out = usage.get("prompt_tokens"), usage.get("completion_tokens")
-            content = _THINK_BLOCK.sub("", data["choices"][0]["message"]["content"] or "")
+            choice = data["choices"][0]
+            content = _THINK_BLOCK.sub("", choice["message"]["content"] or "")
+            token_logprobs = list((choice.get("logprobs") or {}).get("content") or []) if top_logprobs > 0 else []
             try:
-                return schema.model_validate_json(content)
+                return schema.model_validate_json(content), token_logprobs
             except ValidationError as e:
                 recovered = _wrap_bare_reply(schema, content)
                 if recovered is not None:
-                    return recovered  # type: ignore[return-value]
+                    return recovered, token_logprobs  # type: ignore[return-value]
                 # error_count only: pydantic messages quote the input, which may be private text
                 raise LLMOutputError(f"{step}: reply did not match {schema.__name__} ({e.error_count()} errors)") from None
         except Exception as e:

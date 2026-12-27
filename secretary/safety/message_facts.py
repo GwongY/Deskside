@@ -51,57 +51,47 @@ class MessageFacts:
     hidden_ai_evidence: str = ""
 
     def format_for_prompt(self) -> str:
-        """Neutral factual summary placed OUTSIDE wrap_untrusted in the scam-check prompt."""
-        lines: list[str] = ["Message facts (collected by code; nothing was opened or fetched):"]
-        if self.sender_address or self.sender_domain:
-            parts = []
-            if self.sender_display:
-                parts.append(f"name={self.sender_display[:80]}")
-            if self.sender_address:
-                parts.append(f"address={self.sender_address[:120]}")
-            elif self.sender_domain:
-                parts.append(f"domain={self.sender_domain}")
-            lines.append("- Sender: " + ", ".join(parts))
-        else:
-            lines.append("- Sender: not provided (pasted text / SMS / chat)")
+        """Unusual factual findings placed OUTSIDE wrap_untrusted in the scam-check prompt.
 
-        if self.reply_to_domain:
-            diff_note = " (different domain from sender)" if self.reply_to_differs else " (same domain as sender)"
-            lines.append(f"- Reply-To domain: {self.reply_to_domain}{diff_note}")
+        Returns an empty string when nothing unusual was found (never emits routine
+        boilerplate like 'Sender: not provided', 'first time seen', or 'Links: none').
+        """
+        items: list[str] = []
 
-        if self.sender_wrote_before is True:
-            lines.append("- Prior mail from this sender: yes")
-        elif self.sender_wrote_before is False:
-            lines.append("- Prior mail from this sender: no (first time seen)")
+        if self.reply_to_domain and self.reply_to_differs:
+            items.append(f"- Reply-To domain: {self.reply_to_domain} (different domain from sender)")
 
-        if self.links:
-            lines.append(f"- Links ({len(self.links)}):")
-            for lk in self.links[:10]:
-                shown = ", ".join(lk.shown_domains) if lk.shown_domains else "(no domain in link text)"
-                flags = []
-                if lk.differs:
-                    flags.append("SHOWN DOMAIN DIFFERS FROM REAL DESTINATION")
-                if lk.is_ip:
-                    flags.append("bare IP address")
-                if lk.is_tracker:
-                    flags.append("shortener/tracker")
-                flag_txt = f" [{' ; '.join(flags)}]" if flags else ""
-                lines.append(f"  * text shows: {shown} -> real destination host: {lk.real_host} ({lk.scheme}){flag_txt}")
-        else:
-            lines.append("- Links: none")
+        unusual_links: list[str] = []
+        for lk in self.links[:10]:
+            flags: list[str] = []
+            if lk.differs:
+                flags.append("SHOWN DOMAIN DIFFERS FROM REAL DESTINATION")
+            if lk.is_ip:
+                flags.append("bare IP address")
+            if lk.is_tracker:
+                flags.append("shortener/tracker")
+            if not flags:
+                continue
+            shown = ", ".join(lk.shown_domains) if lk.shown_domains else "(no domain in link text)"
+            unusual_links.append(
+                f"  * text shows: {shown} -> real destination host: {lk.real_host} ({lk.scheme}) [{' ; '.join(flags)}]"
+            )
+        if unusual_links:
+            items.append(f"- Unusual links ({len(unusual_links)}):")
+            items.extend(unusual_links)
 
-        if self.attachments:
-            lines.append(f"- Attachments ({len(self.attachments)}):")
-            for att in self.attachments[:10]:
-                tag = f" [RISKY: {att.risk_reason}]" if att.is_program_or_risky else ""
-                lines.append(f"  * {att.name} (type: .{att.ext or 'none'}){tag}")
-        else:
-            lines.append("- Attachments: none")
+        risky_atts = [att for att in self.attachments[:10] if att.is_program_or_risky]
+        if risky_atts:
+            items.append(f"- Risky attachments ({len(risky_atts)}):")
+            for att in risky_atts:
+                items.append(f"  * {att.name} (type: .{att.ext or 'none'}) [RISKY: {att.risk_reason}]")
 
         if self.has_hidden_ai_instructions:
-            lines.append("- Hidden or AI-directed instructions detected by code: yes")
+            items.append("- Hidden or AI-directed instructions detected by code: yes")
 
-        return "\n".join(lines)
+        if not items:
+            return ""
+        return "\n".join(["Unusual message facts (collected by code; nothing was opened or fetched):", *items])
 
 
 def _sender_wrote_before(conn: sqlite3.Connection | None, sender_address: str,
