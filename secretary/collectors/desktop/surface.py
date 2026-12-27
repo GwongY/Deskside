@@ -180,6 +180,7 @@ class SafeDesktopSurface:
         self.notes_dir = Path(notes_dir) if notes_dir else None
         self.extra_danger = tuple(extra_danger)
         self.last_obs: DesktopObservation | None = None
+        self._did_nothing: set[tuple[str, str, str, str]] = set()  # presses the app took without any effect
         self.focus_disturbances = 0
         self.cursor_disturbances = 0
 
@@ -285,6 +286,12 @@ class SafeDesktopSurface:
             self.let_go()
             self.backend.uses_the_mouse = True  # type: ignore[attr-defined]
         return yes
+
+    def _not_blocked_on_purpose(self, obs: DesktopObservation) -> None:
+        """Where the real mouse would not help either, the owner hears why instead of being asked for it."""
+        why = getattr(self.backend, "why_not", lambda _w: "")(obs.window_id)
+        if why:
+            raise DesktopRefusedError(why)
 
     def let_go(self) -> None:
         """The task stops or waits for the owner: every window is where they left it."""
@@ -517,12 +524,43 @@ class SafeDesktopSurface:
         if approved:
             self.backend.owner_approved()
 
-        ok_bg = ctrl.supports_background and self.backend.invoke_background(
-            obs.window_id, idx, ctrl.automation_id, ctrl.label
-        )
-        if not ok_bg and obs.front_ok and not self.mouse_ok:
-            ok_bg = self.backend.post_click(obs.window_id, idx, ctrl.automation_id, ctrl.label)
+        def by_name() -> bool:
+            return ctrl.supports_background and self.backend.invoke_background(obs.window_id, idx, ctrl.automation_id, ctrl.label)
+
+        def by_click() -> bool:
+            return self.backend.post_click(obs.window_id, idx, ctrl.automation_id, ctrl.label)
+
+        this = (obs.window_id, ctrl.label, ctrl.automation_id, obs.snapshot_hash)
+        ways = [by_name]
+        if obs.front_ok and not self.mouse_ok:
+            # Web apps often answer "pressed" to a press by name while their window is not the active one, and open nothing. What
+            # needs a card is pressed by name first: the name cannot move away under the click.
+            web = getattr(self.backend, "is_web", lambda _w: False)(obs.window_id)
+            click_first = (web and ctrl.tier == "T0") or this in self._did_nothing
+            ways = [by_click, by_name] if click_first else [by_name, by_click]
+        look = getattr(self.backend, "look_of", lambda _w: None)
+        looked, ok_bg, last = look(obs.window_id) if len(ways) > 1 else None, False, None
+        for i, way in enumerate(ways):
+            try:
+                ok_bg = way()
+            except BackgroundInputRefusedError:  # not in view, or something lies over it
+                if last is None and i == len(ways) - 1:
+                    raise
+                ok_bg = False
+            if not ok_bg:
+                continue
+            last = self._measure_after(obs.window_id, obs, before_fg, before_cursor, used_foreground=False)
+            if last.changed:
+                return last
+            # The app said yes and nothing is different. Showing something may be tried the other way at once; what needs a card
+            # may have worked unseen, so it is tried the other way only after a new card.
+            self._did_nothing.add(this)
+            if ctrl.tier != "T0" or ctrl.control_type in ("checkbox", "radiobutton") or looked is None or look(obs.window_id) != looked:
+                return last
+        if last is not None:
+            return last
         if not ok_bg:
+            self._not_blocked_on_purpose(obs)
             if not self._may_take_the_mouse(obs, allow_foreground, approved):
                 raise BackgroundInputRefusedError(
                     f"{obs.title or obs.app_id} refused background input for '{ctrl.label}'. "
@@ -561,6 +599,7 @@ class SafeDesktopSurface:
         if not ok_bg and obs.front_ok and not self.mouse_ok:
             ok_bg = self.backend.post_text(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         if not ok_bg:
+            self._not_blocked_on_purpose(obs)
             if not self._may_take_the_mouse(obs, allow_foreground, approved):
                 raise BackgroundInputRefusedError(
                     f"{obs.title or obs.app_id} refused background typing for '{ctrl.label}'. "
@@ -639,6 +678,7 @@ class SafeDesktopSurface:
             ok_bg = self.backend.invoke_background(obs.window_id, send[0].n - 1, send[0].automation_id, send[0].label)
         ok_bg = ok_bg or self.backend.send_key_background(obs.window_id, key)
         if not ok_bg:
+            self._not_blocked_on_purpose(obs)
             if not self._may_take_the_mouse(obs, allow_foreground, approved):
                 raise BackgroundInputRefusedError(
                     f"{obs.title or obs.app_id} refused background key '{key}'. Ask before bringing it to the front."

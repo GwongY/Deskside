@@ -27,6 +27,7 @@ from typing import Any
 from secretary.collectors.desktop.policy import (
     CAPTION_BUTTONS,
     BackgroundInputRefusedError,
+    DesktopError,
     DesktopUnavailableError,
     Rect,
     normalize_shortcut,
@@ -153,10 +154,13 @@ class Win32DesktopBackend:
         self._real: Any = None
         self._typed_at: dict[int, tuple[int, int]] = {}
         self._typed_into: dict[int, Any] = {}  # the box a text was sent to: its window, or for a web app what finds it again
-        self._awake = StayAwake(self._user32)
+        self._awake = StayAwake(self._user32, hold=self._shown_quietly)
         self.uses_the_mouse = False  # the owner allowed it for this task: the window comes to the front as it is
         self.quiet_start = False  # start an app without giving it the keyboard
         self._woken: set[int] = set()  # web apps that were asked for their buttons before
+        self._seen_nodes: tuple[RawDesktopNode, ...] = ()
+        self._roots: list[tuple[int, int, int]] = []  # the window and its open menus, with their first and last number
+        self._told_active: set[int] = set()  # windows that think they are in use since a click was sent to them
         self._on_this_thread()
 
     def _on_this_thread(self) -> None:
@@ -477,7 +481,7 @@ class Win32DesktopBackend:
             self._user32.ShowWindow(hwnd, 4)  # shown again without taking the keyboard
             time.sleep(0.4)
         info = self._window_info(hwnd)
-        nodes, text = self._walk_uia_nodes(hwnd)
+        nodes, text = self._walk_with_menus(hwnd)
         if web and hwnd not in self._woken:
             self._woken.add(hwnd)  # a web app lists its buttons only after the first question, a moment later
             for _ in range(8):
@@ -485,7 +489,7 @@ class Win32DesktopBackend:
                 if inside and len(nodes) > 25:
                     break
                 time.sleep(0.15)
-                again, text = self._walk_uia_nodes(hwnd)
+                again, text = self._walk_with_menus(hwnd)
                 done, nodes = inside and len(again) == len(nodes), again
                 if done:
                     break
@@ -500,6 +504,43 @@ class Win32DesktopBackend:
             if seen or long_text:
                 nodes, text, backend = named + seen, "\n".join([text, long_text]).strip(), PICTURE
         return RawDesktopTree(window=info, text=text, nodes=tuple(nodes), backend=backend)
+
+    def _menus_of(self, hwnd: int) -> list[int]:
+        """Open menus and drop-down lists of this window. Windows makes each one a window of its own, without a title."""
+        ctypes = self._ctypes
+        from ctypes import wintypes  # noqa: PLC0415
+
+        pid, found = wintypes.DWORD(0), []
+        thread = self._user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+        owner = self._user32.GetAncestor
+        owner.restype, owner.argtypes = ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(h, _lparam):
+            h = int(h)
+            if h == hwnd or not self._user32.IsWindowVisible(ctypes.c_void_p(h)):
+                return True
+            if self._user32.GetWindowThreadProcessId(ctypes.c_void_p(h), None) != thread or self._is_cloaked(h):
+                return True
+            rect, style = self._window_rect(h), self._user32.GetWindowLongW(ctypes.c_void_p(h), -16) & 0xFFFFFFFF
+            is_popup = style & 0x80000000 or self._class_of(h) == "ComboLBox"
+            if is_popup and rect and rect.width > 20 and rect.height > 15 and self._class_of(h) != "SysShadow" and (
+                    not self._window_title(h) and owner(h, 3) in (h, hwnd)):
+                found.append(h)
+            return len(found) < 4
+
+        self._user32.EnumWindows(_cb, 0)
+        return found
+
+    def _walk_with_menus(self, hwnd: int) -> tuple[list[RawDesktopNode], str]:
+        nodes, text = self._walk_uia_nodes(hwnd)
+        self._roots = [(hwnd, 0, len(nodes))]
+        for menu in self._menus_of(hwnd):
+            more, words = self._walk_uia_nodes(menu)
+            if more:
+                self._roots.append((menu, len(nodes), len(nodes) + len(more)))
+                nodes, text = [*nodes, *more], "\n".join(t for t in (text, words) if t)
+        return nodes, text
 
     def _read_picture(self, hwnd: int) -> tuple[list[RawDesktopNode], str]:
         rect = self._window_rect(hwnd)
@@ -517,12 +558,14 @@ class Win32DesktopBackend:
         if self._last_read is None or self._last_read[0] != picture:  # the same picture says the same: half a second saved
             self._last_read = (picture, self._reader.read(*picture))
         pieces = self._last_read[1]
+        by_x, by_y = rect.width / picture[0], rect.height / picture[1]
         nodes, long_text = [], []
         for p in pieces:
             if len(p.text) > _LONG_TEXT:
                 long_text.append(p.text)
                 continue
-            box = Rect(rect.left + p.left, rect.top + p.top, rect.left + p.right, rect.top + p.bottom)
+            box = Rect(rect.left + int(p.left * by_x), rect.top + int(p.top * by_y),
+                       rect.left + int(p.right * by_x), rect.top + int(p.bottom * by_y))
             if front and not self._input().shows_at(hwnd, *box.center):
                 continue  # drawn by another app that lies on top
             nodes.append(RawDesktopNode("text", p.text[:120], rect=box, supports_background=False, source=PICTURE))
@@ -541,6 +584,8 @@ class Win32DesktopBackend:
         if rect is None or rect.width <= 0 or rect.height <= 0:
             raise DesktopUnavailableError("Cannot capture a window with empty dimensions.")
         w, h = small or (rect.width, rect.height)
+        if not from_screen:  # an older app on a scaled screen draws itself smaller than it is shown
+            w, h = self._drawn_size(hwnd) or (w, h)
         source = None if from_screen else hwnd
         hwnd_dc = self._user32.GetDC(None) if from_screen else self._user32.GetWindowDC(hwnd)
         mem_dc = self._gdi32.CreateCompatibleDC(hwnd_dc)
@@ -582,6 +627,13 @@ class Win32DesktopBackend:
             self._gdi32.DeleteObject(bmp)
             self._gdi32.DeleteDC(mem_dc)
             self._user32.ReleaseDC(source, hwnd_dc)
+
+    def _drawn_size(self, hwnd: int) -> tuple[int, int] | None:
+        from ctypes import wintypes  # noqa: PLC0415
+
+        with self._measured_as(hwnd, wintypes.POINT(0, 0)):
+            own = self._window_rect(hwnd)
+        return (own.width, own.height) if own and own.width > 0 and own.height > 0 else None
 
     def settle(self, window_id: str) -> None:
         """Wait until the window stops changing (a menu opening), 1.5 s at most. A blinking caret does not count."""
@@ -636,6 +688,15 @@ class Win32DesktopBackend:
                 pass
 
     def _find_uia_element(
+        self, hwnd: int, node_index: int, automation_id: str, label: str, *, match_label_only: bool = False
+    ) -> Any:
+        if self._roots and self._roots[0][0] == hwnd:
+            for menu, first, end in self._roots[1:]:
+                if first <= node_index < end:
+                    return self._find_in(menu, node_index - first, automation_id, label, match_label_only=match_label_only)
+        return self._find_in(hwnd, node_index, automation_id, label, match_label_only=match_label_only)
+
+    def _find_in(
         self, hwnd: int, node_index: int, automation_id: str, label: str, *, match_label_only: bool = False
     ) -> Any:
         """Walk the UIA control view in the same order as `_walk_uia_nodes` and return a retained element pointer."""
@@ -814,8 +875,9 @@ class Win32DesktopBackend:
             if not stands:
                 return False
             if web:
-                if not self._tell_the_page(hwnd, el, text):
-                    return False
+                with self._front_kept(hwnd):
+                    if not self._tell_the_page(hwnd, el, text):
+                        return False
                 self._typed_into[hwnd] = (hwnd, node_index, automation_id, label)
             return True
         except Exception:  # noqa: BLE001
@@ -921,9 +983,16 @@ class Win32DesktopBackend:
 
     def let_go(self) -> None:
         """The task stops or waits: windows that were moved out of the way go back to their place."""
+        for hwnd in list(self._told_active):  # else a chat app goes on thinking that the owner is reading it
+            self._told_active.discard(hwnd)
+            if self._user32.IsWindow(hwnd) and self._user32.GetForegroundWindow() != hwnd:
+                for message in (0x0006, 0x0008):  # not active, no keyboard
+                    self._user32.PostMessageW(hwnd, message, 0, 0)
         self._awake.let_go()
 
-    # Windows messages to one window: the owner's mouse and keyboard are not touched. Web, WPF and Tk windows ignore them.
+    # Windows messages to one window: the owner's mouse and keyboard are not touched. Tried on our own windows (27 Dec): web apps
+    # (Chromium) take them for every kind of button, also where the accessibility press says "done" and nothing opens.
+    # WinForms and older windows mostly take them; WPF does not; Tk only partly.
 
     def _class_of(self, hwnd: int) -> str:
         name = self._ctypes.create_unicode_buffer(200)
@@ -931,7 +1000,7 @@ class Win32DesktopBackend:
         return name.value
 
     def _takes_messages(self, hwnd: int) -> bool:
-        return not self._class_of(hwnd).startswith(("Chrome_", "HwndWrapper", "Tk", "gdk", "SAL", "Windows.UI", "WinUI", "Mozilla", "Flutter"))
+        return not self._class_of(hwnd).startswith(("HwndWrapper", "gdk", "SAL", "Windows.UI", "WinUI", "Mozilla", "Flutter"))
 
     def _child_at(self, hwnd: int, x: int, y: int) -> tuple[int, int]:
         """The innermost window at this place of the screen, and the place inside it as a message wants it."""
@@ -940,15 +1009,35 @@ class Win32DesktopBackend:
 
         find = self._user32.ChildWindowFromPointEx
         find.restype, find.argtypes = ctypes.c_void_p, [ctypes.c_void_p, wintypes.POINT, wintypes.UINT]
-        here = int(hwnd)
-        for _ in range(12):
-            pt = wintypes.POINT(int(x), int(y))
-            self._user32.ScreenToClient(ctypes.c_void_p(here), ctypes.byref(pt))
-            inner = find(here, pt, 1 | 2)  # not the hidden or disabled ones
-            if not inner or int(inner) == here:
-                return here, ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
-            here = int(inner)
+        here, spot = int(hwnd), wintypes.POINT(int(x), int(y))
+        with self._measured_as(hwnd, spot):
+            for _ in range(12):
+                pt = wintypes.POINT(spot.x, spot.y)
+                self._user32.ScreenToClient(ctypes.c_void_p(here), ctypes.byref(pt))
+                inner = None if self._class_of(here).startswith("Chrome_") else find(here, pt, 1 | 2)  # not hidden or disabled ones
+                if not inner or int(inner) == here:
+                    break
+                here = int(inner)
         return here, ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+
+    @contextmanager
+    def _measured_as(self, hwnd: int, spot: Any) -> Iterator[None]:
+        """An older app on a scaled screen counts in its own, larger pixels: a place sent to it must be in those."""
+        ctypes, u = self._ctypes, self._user32
+        try:
+            of, use = u.GetWindowDpiAwarenessContext, u.SetThreadDpiAwarenessContext
+            convert = u.PhysicalToLogicalPointForPerMonitorDPI
+        except AttributeError:  # before Windows 10 1607
+            yield
+            return
+        of.restype, of.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+        use.restype, use.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+        convert(ctypes.c_void_p(hwnd), ctypes.byref(spot))
+        before = use(of(hwnd))
+        try:
+            yield
+        finally:
+            use(before)
 
     def _changed_by(self, hwnd: int, act: Any) -> bool:
         """Do it and see whether the window looks different: an app that ignores messages says nothing."""
@@ -961,16 +1050,142 @@ class Win32DesktopBackend:
                     return True
         return False
 
+    @contextmanager
+    def _front_kept(self, hwnd: int) -> Iterator[None]:
+        """A web app asks for the front when it is clicked. For this moment Windows says no, and its taskbar button stays calm."""
+        front = int(self._user32.GetForegroundWindow() or 0)
+        if front == hwnd:
+            yield
+            return
+        with self.front_stays():
+            yield
+        self._told_active.add(hwnd)
+        self._user32.FlashWindow(hwnd, 0)
+
+    @contextmanager
+    def _shown_quietly(self, hwnd: int) -> Iterator[None]:
+        """A minimised window is shown again. A web app that was never shown before takes the front all the same, once: then
+        the window the owner was in gets it back within some hundredths of a second."""
+        before = self._user32.GetForegroundWindow()
+        with self.front_stays(), self._quietly(hwnd):
+            yield
+            for _ in range(15):
+                time.sleep(0.02)
+                if before and before != hwnd and self._user32.GetForegroundWindow() == hwnd:
+                    self._user32.SwitchToThisWindow(self._ctypes.c_void_p(before), 1)
+
+    def _spot_to_press(self, hwnd: int, node_index: int, automation_id: str, label: str) -> tuple[int, int, int]:
+        """The window (the app's own or its open menu) and the place where a click is meant. Refused where something else of the
+        app lies over the control, or where the control is not in view."""
+        x, y = self._place_of(hwnd, node_index, automation_id, label)
+        root = next((menu for menu, first, end in self._roots[1:] if first <= node_index < end), hwnd)
+        rect = self._window_rect(root)
+        if rect is None or not (rect.left < x < rect.right and rect.top < y < rect.bottom):
+            raise BackgroundInputRefusedError(f"'{label}' is not in view.")
+        nodes = self._seen_nodes
+        me = next((i for i, n in enumerate(nodes) if n.label == label and n.rect and n.rect.center == (x, y)), None)
+        if me is not None and root == hwnd:
+            mine = nodes[me].rect
+            for n in nodes[me + 1:]:
+                r = n.rect
+                if n.control_type in ("button", "menuitem", "listitem", "hyperlink", "edit") and n.label != label and r and (
+                        r.left <= x < r.right and r.top <= y < r.bottom) and (r.width >= mine.width or r.height >= mine.height):
+                    raise BackgroundInputRefusedError(f"'{n.label or n.control_type}' lies over '{label}'.")
+        return root, x, y
+
     def post_click(self, window_id: str, node_index: int, automation_id: str, label: str) -> bool:
         self._on_this_thread()
         hwnd = self._hwnd_from_id(window_id)
         if not self._takes_messages(hwnd):
             return False
-        target, at = self._child_at(hwnd, *self._place_of(hwnd, node_index, automation_id, label))
+        root, x, y = self._spot_to_press(hwnd, node_index, automation_id, label)
+        target, at = self._child_at(root, x, y)
         if not self._takes_messages(target):
             return False
-        post = self._user32.PostMessageW
-        return self._changed_by(hwnd, lambda: [post(target, 0x0200, 0, at), post(target, 0x0201, 1, at), post(target, 0x0202, 0, at)])
+        with self._front_kept(hwnd):
+            seen = self._changed_by(hwnd, lambda: self._press_at(target, at))
+        return seen or self._class_of(target).startswith("Chrome_")  # a page takes it even when nothing looks different
+
+    def _level(self, process: int) -> int:
+        """How much Windows trusts a program: 0x2000 is an ordinary one, 0x3000 one started as administrator, 0 not known."""
+        ctypes, adv = self._ctypes, self._ctypes.windll.advapi32
+        from ctypes import wintypes  # noqa: PLC0415
+
+        ptr = ctypes.c_void_p
+        adv.GetSidSubAuthority.restype, adv.GetSidSubAuthority.argtypes = ctypes.POINTER(wintypes.DWORD), [ptr, wintypes.DWORD]
+        adv.GetSidSubAuthorityCount.restype, adv.GetSidSubAuthorityCount.argtypes = ctypes.POINTER(ctypes.c_ubyte), [ptr]
+        adv.OpenProcessToken.argtypes = [ptr, wintypes.DWORD, ctypes.POINTER(ptr)]
+        self._kernel32.OpenProcess.restype = ptr
+        handle, token = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, process), ptr()
+        try:
+            if not handle or not adv.OpenProcessToken(handle, 8, ctypes.byref(token)):
+                return 0
+            size, room = wintypes.DWORD(), ctypes.create_string_buffer(256)
+            if not adv.GetTokenInformation(token, 25, room, 256, ctypes.byref(size)):
+                return 0
+            sid = ctypes.cast(room, ctypes.POINTER(ptr))[0]
+            return int(adv.GetSidSubAuthority(sid, adv.GetSidSubAuthorityCount(sid)[0] - 1)[0])
+        finally:
+            for h in (token, ptr(handle)):
+                if h.value:
+                    self._kernel32.CloseHandle(h)
+
+    def why_not(self, window_id: str) -> str:
+        """A block that is there on purpose, which no way of clicking gets past and none should."""
+        self._on_this_thread()
+        ctypes = self._ctypes
+        pid = ctypes.c_ulong(0)
+        self._user32.GetWindowThreadProcessId(self._hwnd_from_id(window_id), ctypes.byref(pid))
+        if self._level(pid.value) > max(0x2000, self._level(self._kernel32.GetCurrentProcessId())):
+            return "This app was started as administrator, and Windows lets no ordinary program click in it. Open it the normal way first."
+        opened = self._user32.OpenInputDesktop
+        opened.restype = ctypes.c_void_p
+        desk = opened(0, False, 0x0001)
+        if desk:
+            self._user32.CloseDesktop(ctypes.c_void_p(desk))
+            return ""
+        return "The PC is locked, and this app takes no clicks while it is. Unlock the PC and ask again."
+
+    def look_of(self, window_id: str) -> Any:
+        """The window's picture, to see later whether a press did anything."""
+        self._on_this_thread()
+        try:
+            return self._capture(self._hwnd_from_id(window_id))
+        except DesktopError:
+            return None
+
+    def is_web(self, window_id: str) -> bool:
+        """Built with Chromium (Gemini, Slack, Teams, Electron): there a sent click does what a hand does, and it is one click."""
+        return self._class_of(self._hwnd_from_id(window_id)).startswith("Chrome_")
+
+    def _press_at(self, target: int, at: int) -> None:
+        ctypes, u = self._ctypes, self._user32
+        if self._class_of(target).startswith("Chrome_"):
+            u.PostMessageW(target, 0x0200, 0, at)
+            time.sleep(0.03)  # a page shows what is under the pointer first
+            u.PostMessageW(target, 0x0201, 1, at)
+            time.sleep(0.03)
+            u.PostMessageW(target, 0x0202, 0, at)
+            return
+        # Others ask Windows whether the button is really down. The answer is kept for each app, so only this app hears yes.
+        # Sent as one, because Windows tells the app a moment later that the pointer is not there.
+        me, other = self._kernel32.GetCurrentThreadId(), u.GetWindowThreadProcessId(target, None)
+        keys, joined = (ctypes.c_ubyte * 256)(), bool(u.AttachThreadInput(me, other, 1))
+
+        def tell(message: int, down: int) -> None:
+            if joined:
+                u.GetKeyboardState(keys)
+                keys[1] = 0x80 if down else 0
+                u.SetKeyboardState(keys)
+            u.SendMessageTimeoutW(target, message, down, at, 2, 500, None)
+
+        try:
+            tell(0x0200, 0)
+            tell(0x0201, 1)
+        finally:
+            tell(0x0202, 0)
+            if joined:
+                u.AttachThreadInput(me, other, 0)
 
     def post_text(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool:
         """One line only: a new line typed into a chat app would send it."""
@@ -978,7 +1193,8 @@ class Win32DesktopBackend:
         hwnd = self._hwnd_from_id(window_id)
         if "\n" in text or len(text) > 500 or not self._takes_messages(hwnd):
             return False
-        target, at = self._child_at(hwnd, *self._place_of(hwnd, node_index, automation_id, label))
+        root, x, y = self._spot_to_press(hwnd, node_index, automation_id, label)
+        target, at = self._child_at(root, x, y)
         if not self._takes_messages(target):
             return False
         units = text.encode("utf-16-le")
@@ -986,19 +1202,21 @@ class Win32DesktopBackend:
         post = self._user32.PostMessageW
 
         def act() -> None:
-            post(target, 0x0201, 1, at)
-            post(target, 0x0202, 0, at)
-            time.sleep(0.05)
+            self._press_at(target, at)
+            time.sleep(0.08)
             for code in codes:
                 post(target, 0x0102, code, 1)
 
         self._typed_into[hwnd] = target
-        return self._changed_by(hwnd, act)
+        with self._front_kept(hwnd):
+            return self._changed_by(hwnd, act)
 
     def send_key_background(self, window_id: str, key: str) -> bool:
         hwnd = self._hwnd_from_id(window_id)
         target = self._typed_into.get(hwnd)  # only the box this task typed into: no other place is known to be meant
         code = {"enter": 0x0D, "escape": 0x1B, "tab": 0x09}.get(normalize_shortcut(key))
+        if code == 0x1B and self.is_web(window_id):
+            target = hwnd  # closes the open menu, wherever the caret is
         if target is None or code is None:
             return False
         if isinstance(target, tuple):  # a web app: only while the caret is in the box that was typed into
@@ -1011,8 +1229,13 @@ class Win32DesktopBackend:
                 self._release(el)
         elif not self._takes_messages(target):
             return False
-        return self._changed_by(hwnd, lambda: [self._user32.PostMessageW(target, 0x0100, code, 1),
-                                               self._user32.PostMessageW(target, 0x0101, code, 0xC0000001)])
+        with self._front_kept(hwnd):
+            if target == hwnd:  # a page that thinks nobody uses its window drops the key
+                for message in (0x0006, 0x0007):
+                    self._user32.SendMessageTimeoutW(hwnd, message, message == 0x0006, 0, 2, 300, None)
+                time.sleep(0.05)
+            return self._changed_by(hwnd, lambda: [self._user32.PostMessageW(target, 0x0100, code, 1),
+                                                   self._user32.PostMessageW(target, 0x0101, code, 0xC0000001)])
 
     # ---- the real mouse and keyboard (the surface decides when they may be used)
 
@@ -1025,7 +1248,7 @@ class Win32DesktopBackend:
 
     def _place_of(self, hwnd: int, node_index: int, automation_id: str, label: str) -> tuple[int, int]:
         """Where the control is now. It is looked up again, so a button that moved is never clicked at its old place."""
-        nodes = self.observe_window(f"hwnd:{hwnd}").nodes
+        nodes = self._seen_nodes = self.observe_window(f"hwnd:{hwnd}").nodes
         same = [n for n in nodes if n.label == label and n.automation_id == automation_id and n.rect is not None and n.rect.width]
         if not same:
             raise BackgroundInputRefusedError(f"'{label}' is no longer shown.")

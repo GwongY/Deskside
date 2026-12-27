@@ -447,7 +447,28 @@ a box are not the box; a question back such as "shall I send it?" is what the ca
 owner's own windows; both checks fail when the front window changes or the pointer moves. Last rounds with the final version
 `[Simulated]`: 4 of 4 and 10 of 10 (6 to 11 s a task).
 
-Known limits: picture reading misses icon-only buttons and very short words; a lone Chinese send button may not be read (Enter
+**Stubborn apps (27 Dec, Bosco).** Many apps answer "pressed" to a press by its accessibility name and do nothing. `[Real]`: in
+the Gemini app, behind another window, the Folder button said yes and no menu opened, which is what stopped other tools too.
+Causes found on our own windows (`eval/cu_stubborn_apps.py`): the menu opens on the mouse going down, not on the press; the
+page closes it because its window is not the active one; the button is drawn or has no name. What the app does about it:
+
+- **A sent click** (`post_click`) goes to the window as messages, after the control was looked up again and nothing else of the
+  app lies over it. A Chromium page takes it for every kind of button. It also asks for the front, so for that moment Windows is
+  told to refuse (`_front_kept`), and at the end the page is told that nobody uses it, so a chat app does not mark things as read.
+- **Order.** Opening things (T0) in a web app: click first, then by name. Everything else: by name first. If the app said yes and
+  neither the controls nor the picture changed, a T0 press is done the other way at once. A step that needs a card is pressed
+  once for each yes; only after a new card is it done the other way.
+- **Older apps** ask Windows whether the button is really down: for that press the app's own key state says so
+  (`_press_at`). On a scaled screen they count in larger pixels, so places and pictures are converted (`_measured_as`).
+- **Menus** are windows of their own in many apps: they are listed with the window they belong to (`_menus_of`). Escape closes one.
+- **Blocks that are there on purpose stay.** An app started as administrator, and a locked PC, are named to the owner instead of
+  asking for his mouse, which would not help (`why_not`).
+
+Score `[Simulated]`: 12 of 20 buttons before, 19 of 20 now, each pressed exactly once. The one left is a drawn button in a WPF
+window; it still ends in the question about the mouse. `[Real]` Gemini behind another window: New Chat, Task, the Folder menu and
+typing worked in one round, nothing sent, never in front.
+
+Known limits: an app open on another virtual desktop is not found; picture reading misses icon-only buttons and very short words; a lone Chinese send button may not be read (Enter
 is used then); a drawing box or a game has nothing to read. Windows only.
 
 **From the phone (27 Dec, Bosco).** With `apps_from_phone` the owner asks the Discord bot, and the whole task runs on the PC. An

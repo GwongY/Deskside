@@ -594,3 +594,67 @@ def test_text_in_a_box_is_read_but_never_from_a_box_the_owner_fills_in(tmp_path)
         RawDesktopNode("edit", "Front", value="Which bone?"), RawDesktopNode("edit", "Password", value="hunter2"),
         RawDesktopNode("edit", "Code", value="hunter3", is_password=True))))
     assert "In the box 'Front': Which bone?" in obs.text and "hunter" not in obs.text
+
+
+# ---- apps that say "pressed" and do nothing
+
+class _Stubborn(PracticeApps):
+    """Presses by name are answered with yes and do nothing; a click sent to the window works."""
+
+    web, log, why = True, None, ""
+
+    def is_web(self, _window_id):
+        return self.web
+
+    def look_of(self, window_id):
+        return self.observe_window(window_id).text + str(len(self.observe_window(window_id).nodes))
+
+    def invoke_background(self, _w, _i, _a, label):
+        self.log.append(("name", label))
+        return True
+
+    def post_click(self, *a):
+        self.log.append(("click", a[-1]))
+        return self.takes_messages and self.invoke_foreground(*a)
+
+    def why_not(self, _window_id):
+        return self.why
+
+
+def _stubborn(tmp_path, *, by_name=True, **what):
+    from dataclasses import replace
+
+    backend = _Stubborn(tmp_path, {n: m() for n, m in MAKERS.items()})
+    backend.log = []
+    for k, v in what.items():
+        setattr(backend, k, v)
+    look = backend.observe_window
+    backend.observe_window = lambda w: (t := look(w)) and replace(t, nodes=tuple(replace(n, supports_background=by_name) for n in t.nodes))
+    s = SafeDesktopSurface(backend, allowed_apps="gemini", notes_dir=tmp_path, owner_request="use my Gemini app to send it")
+    return s, backend, s.observe(s.open_app("gemini").window_id)
+
+
+@pytest.mark.parametrize("web", [True, False])
+def test_a_press_that_opens_nothing_is_done_the_other_way(tmp_path, web):
+    s, backend, obs = _stubborn(tmp_path, web=web)
+    done = s.click(obs.window_id, number(obs, "Task"), expected_hash=obs.snapshot_hash)
+    assert done.changed and not done.used_foreground
+    assert backend.log == ([] if web else [("name", "Task")]) + [("click", "Task")]  # a web app gets the click at once, and only one
+
+
+def test_a_step_that_needs_a_card_is_never_pressed_twice_for_one_yes(tmp_path, monkeypatch):
+    from secretary.collectors.desktop import surface as surface_mod
+
+    monkeypatch.setattr(surface_mod, "classify_desktop_control", lambda **_k: ("T2", ""))
+    s, backend, obs = _stubborn(tmp_path)
+    press = {"expected_hash": obs.snapshot_hash, "approved": True}
+    assert not s.click(obs.window_id, number(obs, "Task"), **press).changed
+    assert backend.log == [("name", "Task")]
+    assert s.click(obs.window_id, number(obs, "Task"), **press).changed  # a second yes: now the other way
+    assert backend.log[1:] == [("click", "Task")]
+
+
+def test_a_block_that_is_there_on_purpose_is_told_and_not_worked_around(tmp_path):
+    s, _backend, obs = _stubborn(tmp_path, by_name=False, takes_messages=False, why="started as administrator")
+    with pytest.raises(DesktopRefusedError, match="administrator"):
+        s.click(obs.window_id, number(obs, "Task"), expected_hash=obs.snapshot_hash, approved=True, allow_foreground=True)

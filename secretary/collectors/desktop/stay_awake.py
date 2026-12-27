@@ -7,6 +7,7 @@ of its screen. It never becomes the active window, and it goes back to its exact
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import time
 from ctypes import wintypes
@@ -34,7 +35,8 @@ def edge_place(rect: tuple[int, int, int, int], screens: list[tuple[int, int, in
 
 
 class StayAwake:
-    def __init__(self, user32: Any) -> None:
+    def __init__(self, user32: Any, hold: Any = lambda _hwnd: contextlib.nullcontext()) -> None:
+        self._hold = hold  # while it lasts no program can put itself in front: some do when they are shown again
         self._u = user32
         self._moved: dict[int, tuple[tuple[int, int, int, int], tuple[int, int], int, bool]] = {}
 
@@ -92,7 +94,8 @@ class StayAwake:
         above.restype, above.argtypes = ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]
         prev = int(above(hwnd, 3) or 1)  # the window just above it, else the bottom of the pile
         if minimised:
-            self._u.ShowWindow(ctypes.c_void_p(hwnd), 4)
+            with self._hold(hwnd):
+                self._u.ShowWindow(ctypes.c_void_p(hwnd), 4)
         rect = self._rect(hwnd)
         screens, home = self._screens(hwnd)
         to = edge_place(rect, screens, home) if screens else None
