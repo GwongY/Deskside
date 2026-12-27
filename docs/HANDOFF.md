@@ -122,6 +122,13 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   in WPF windows (they still ask for the mouse), apps on another virtual desktop. Untested: a locked PC, where the app only says so.
   A minimised web app may still take the front for a moment when it is shown again (2 times in one practice run); the window the
   owner was in gets it back.
+- **Goal only, no app or button named** (design §9.8, `eval/cu_goals.py`, all `[Simulated]`, 28 Dec): first set 3 to 4 of 8 (last run 3),
+  new apps 4 of 8 on the first run and 4 of 8 on the second, practice website plus app 3 of 4 on single runs, never a send without a yes. About 1 s a step, 2 to 27 s a task. Results
+  vary between runs. Still wrong: which chat or app has the fact (it takes the time of another room), "Christmas day" read as 24 December,
+  the owner's request pasted instead of a message, a fact left out, a question back to the owner although the fact is on screen, a second
+  look for something that is not there. A task that needs more than three approvals stops at the card limit. The chat still reads "put on
+  something good for studying" as a study plan. The first set shares apps with `cu_unseen_apps.py`; the week grid was fixed because of it,
+  so its shift task no longer counts as unseen.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.

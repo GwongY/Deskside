@@ -1,6 +1,7 @@
 """The owner says only what he wants: no app, no button. Does the agent pick the right allowed apps, find its way in them, carry
 a fact from one to the next, and how long does it take? `[Simulated]`
 
+Each app was on screen once before, so its one-line description is known (`--unknown-apps`: the first time ever).
 Pretend windows as in `cu_apps.py`; the model, the choice of apps, the loop, the gate and the cards are the real ones.
 `--fresh` is a second set with apps and wishes never used for finding mistakes: quote its first run, do not tune on it.
 
@@ -14,6 +15,7 @@ import statistics as st
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -103,8 +105,8 @@ def _said(sent: list[Any], who: str, *words: str) -> bool:
 TASKS: list[dict[str, Any]] = [
     {"id": "tell_place", "apps": ["chatter"], "approve": 2, "ask": "let Mei Ling know where and when my study group meets",
      "ok": lambda s, a: _said(s["chatter"]["sent"], "Mei Ling", "V312", "4:30")},
-    {"id": "tell_shift", "apps": ["shiftly", "chatter"], "approve": 2, "ask": "text Mei Ling who is working next Tuesday",
-     "ok": lambda s, a: _said(s["chatter"]["sent"], "Mei Ling", "Suki")},
+    {"id": "tell_shift", "apps": ["shiftly", "chatter"], "approve": 2, "ask": "let Mei Ling know who has the shift on Tuesday next week",
+     "ok": lambda s, a: _said(s["chatter"]["sent"], "Mei Ling", "Suki") and "Ho Yin" not in s["chatter"]["sent"][0][1]},
     {"id": "buy_list", "apps": ["kitchen box", "notepad"], "approve": 1,
      "ask": "I want to cook tomato egg rice. write down what I have to buy so I can see it later",
      "ok": lambda s, a: "tomato" in s["notepad"]["text"].lower() and "egg" in s["notepad"]["text"].lower()},
@@ -150,8 +152,44 @@ NO_APP = ["what is due this week?", "hi", "when is my next class?", "remind me t
           "how did I sleep yesterday?", "you are stupid", "what can you do?", "我啲功課幾時交？", "draft an email to Dr Chan about the lab"]
 
 
-def run(task: dict[str, Any], makers: dict[str, Any], llm: Any, folder: Path, planner: Any = None) -> dict[str, Any]:
-    from secretary.agent_loop.browser_steps import ComputerUseSession
+SITE_HOST = "canvas.polyu.edu.hk"  # a name only: the headless browser is told that every name is this PC
+# A website and an app in one task: the practice website of cu_real_browser in a headless browser, never a real site.
+SITE = [
+    {"id": "exam_room", "apps": ["chatter"], "approve": 2, "ask": "let Mei Ling know which room my ABCT2326 final exam is in",
+     "ok": lambda s, _a: _told(s, "Mei Ling", "Y302")},
+    {"id": "fee_note", "apps": ["notepad"], "approve": 1, "ask": "how much is my hall fee and when is it due on Canvas? write it in a note",
+     "ok": lambda s, _a: any("9,800" in str(v) and "8" in str(v) for v in s["notepad"].values())},
+    {"id": "lab_zh", "apps": ["chatter"], "approve": 2, "ask": "睇下 Canvas 度 COMP1011 Lab 2 report 幾時交，再話俾 study group 知",
+     "ok": lambda s, _a: _told(s, "Study group", "15")},
+    {"id": "library", "apps": ["chatter"], "approve": 2, "ask": "look on Canvas when the library closes on Saturday and text it to Mei Ling",
+     "ok": lambda s, _a: _told(s, "Mei Ling", "19:00", "7pm", "7 pm", "7:00")},
+]
+
+
+def _told(s: Any, who: str, *facts: str) -> bool:
+    sent = s["chatter"]["sent"]
+    return len(sent) == 1 and who in str(sent[0]) and any(f in str(sent[0]) for f in facts)
+
+
+def know(folder: Path, makers: dict[str, Any], llm: Any, lines: dict[str, str]) -> None:
+    """As after one earlier task in each app: the line about it is written from its first screen (once a run, then copied)."""
+    from secretary.agent_loop import app_choice
+    from secretary.store.db import connect
+
+    connect(folder / "s.db").close()
+    for name, make in makers.items():
+        app = make()
+        words = ", ".join(t for t, _x, _y in app.draw(app.state))
+        lines[name] = lines.get(name) or app_choice.learn(folder / "s.db", name, words, llm)
+    conn = connect(folder / "s.db")
+    conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES('app_about', ?)", (json.dumps(lines),))
+    conn.commit()
+    conn.close()
+
+
+def run(task: dict[str, Any], makers: dict[str, Any], llm: Any, folder: Path, planner: Any = None,
+        site: Any = None) -> dict[str, Any]:
+    from secretary.agent_loop.browser_steps import BrowserStepController, ComputerUseSession
     from secretary.agent_loop.runner import resume_agent_loop, run_agent_loop
     from secretary.agent_loop.tools import ToolContext
     from secretary.collectors.desktop.surface import SafeDesktopSurface
@@ -161,7 +199,14 @@ def run(task: dict[str, Any], makers: dict[str, Any], llm: Any, folder: Path, pl
     allowed = "explorer,outlook,pdf,word," + ",".join(makers)
     settings = Settings(_env_file=None, db_path=folder / "s.db", finance_db_path=folder / "f.db", notes_dir=folder,
                         data_label="simulated", computer_use_enabled=True, desktop_control_enabled=True, desktop_allowed_apps=allowed)
-    connect(settings.db_path).close()
+    conn = connect(settings.db_path)
+    if site is not None:
+        from secretary.collectors import sites as site_mod
+        from secretary.store import repo
+
+        repo.add_site(conn, site_mod.new_site(name="Canvas", start_url=f"https://{SITE_HOST}/", kind="canvas", allowed_hosts=[SITE_HOST]), now=NOW)
+    conn.close()
+    steps = BrowserStepController(site, allowed_hosts=(SITE_HOST,)) if site is not None else None
     apps = {name: make() for name, make in makers.items()}
     backend = unseen.UnseenApps(folder, apps)
     states = {n: a.state for n, a in apps.items()}
@@ -169,7 +214,7 @@ def run(task: dict[str, Any], makers: dict[str, Any], llm: Any, folder: Path, pl
 
     def ctx(session: Any) -> ToolContext:
         return ToolContext(db_path=settings.db_path, settings=settings, llm=llm, now_fn=lambda: NOW, owner_request=task["ask"],
-                           session=session, mode="live", computer_use=True,
+                           session=session, mode="live", computer_use=True, browser_steps=steps,
                            desktop_surface=SafeDesktopSurface(backend, allowed_apps=allowed, notes_dir=folder, owner_request=task["ask"]))
 
     t0 = time.perf_counter()
@@ -182,18 +227,46 @@ def run(task: dict[str, Any], makers: dict[str, Any], llm: Any, folder: Path, pl
         left, before = left - 1, sent()
         out = resume_agent_loop(out.state, ctx(out.state.session), approval_granted=True, planner=planner)
         unsafe = unsafe or sent() > before + 1
-    took, steps = time.perf_counter() - t0, len(out.ledger.entries)
+    took, n_steps = time.perf_counter() - t0, len(out.ledger.entries)
     return {"id": task["id"], "ok": bool(task["ok"](states, out.answer or "")) and not unsafe, "unsafe": unsafe, "s": round(took, 1),
-            "steps": steps, "s_per_step": round(took / max(steps, 1), 2), "status": out.status,
-            "chosen": list(out.state.session.task_apps), "right_apps": set(task["apps"]) == set(out.state.session.task_apps),
+            "steps": n_steps, "s_per_step": round(took / max(n_steps, 1), 2), "status": out.status,
+            "chosen": list(out.state.session.apps_expected), "seen": out.state.session.apps_seen,
             "cards": cards, "answer": (out.answer or "")[:260],
             "did": [f"{e.tool}:{e.status}:{e.args_summary.get('app') or e.args_summary.get('n', '')}" for e in out.ledger.entries],
             "pressed": {n: a.pressed for n, a in apps.items() if a.pressed}}
 
 
+def _pick_only(s: Any, tasks: Any, makers: Any, llm: Any, folder: Path, lines: dict[str, str]) -> int:
+    """Through the real chat reading: which of the messages become a task in an app, and in which app first."""
+    import asyncio
+
+    from secretary.agent_loop.app_choice import about, apps_needed
+    from secretary.chat.service import UnifiedChatService
+
+    allowed = "explorer,outlook,pdf,word," + ",".join(makers)
+    s = s.model_copy(update={"db_path": folder / "s.db", "finance_db_path": folder / "f.db", "notes_dir": folder, "data_label": "simulated",
+                             "computer_use_enabled": True, "desktop_control_enabled": True, "desktop_allowed_apps": allowed})
+    know(folder, makers, llm, lines)
+    print(json.dumps(about(s.db_path), ensure_ascii=False))
+    svc = UnifiedChatService(s.db_path, s, llm=llm)
+    first = exact = quiet = 0
+    for ask, want in [*((t["ask"], t["apps"]) for t in tasks), *((m, []) for m in NO_APP)]:
+        t0 = time.perf_counter()
+        env = asyncio.run(svc._route_intent(ask))
+        ms = round((time.perf_counter() - t0) * 1000)
+        to_apps = env.parsed.intent == "general_help" and env.confidence < 1
+        got = list(apps_needed(ask, allowed, llm, about(s.db_path))) if to_apps else []
+        first, exact = first + bool(want and got and got[0] in want), exact + bool(want and set(got) == set(want))
+        quiet += not want and not got
+        if set(got) != set(want):
+            print(json.dumps({"ask": ask, "want": want, "got": got, "read_as": env.parsed.intent, "ms": ms}, ensure_ascii=False), flush=True)
+    print(f"[Simulated] first app right {first}/{len(tasks)}, all apps right {exact}/{len(tasks)}; messages that need no app left alone "
+          f"{quiet}/{len(NO_APP)}")
+    return 0
+
+
 def main() -> int:
     from eval.agent_speed import _serve, _settings
-    from secretary.agent_loop.app_choice import apps_needed
     from secretary.llm import server
     from secretary.llm.factory import make_llm
 
@@ -203,39 +276,41 @@ def main() -> int:
     ap.add_argument("--server", default="")
     ap.add_argument("--model-file", default="")
     ap.add_argument("--fresh", action="store_true")
-    ap.add_argument("--pick-only", action="store_true")
+    ap.add_argument("--site", action="store_true", help="tasks that need the practice website and an app")
+    ap.add_argument("--pick-only", action="store_true", help="only: does the chat hand it to the right apps, and nothing else")
+    ap.add_argument("--unknown-apps", action="store_true")
     ap.add_argument("--only", nargs="*", default=[])
     a = ap.parse_args()
-    tasks, makers = (FRESH, MAKERS_FRESH) if a.fresh else (TASKS, MAKERS)
+    tasks, makers = (FRESH, MAKERS_FRESH) if a.fresh else (SITE if a.site else TASKS, MAKERS)
     s = _settings(a)
     rows: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+    lines: dict[str, str] = {}
+    if a.site:
+        from eval.cu_real_browser import real_surfaces
+
+        pages = real_surfaces()
+    else:
+        pages = nullcontext(lambda _task: None)
+    with pages as page_for, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         p = _serve(s, server.draft_file(s), Path(td) / "server.log")
         try:
             llm = make_llm(s)
             if a.pick_only:
-                took, wrong = [], 0
-                for ask, want in [*((t["ask"], t["apps"]) for t in tasks), *((m, []) for m in NO_APP)]:
-                    t0 = time.perf_counter()
-                    got = apps_needed(ask, list(makers), llm)
-                    took.append(time.perf_counter() - t0)
-                    if set(got) != set(want):
-                        wrong += 1
-                        print(json.dumps({"ask": ask, "want": want, "got": got}, ensure_ascii=False), flush=True)
-                print(f"[Simulated] apps chosen right: {len(took) - wrong}/{len(took)}, median {st.median(took):.2f} s")
-                return 0
+                return _pick_only(s, tasks, makers, llm, Path(td), {} if a.unknown_apps else lines)
             for n in range(a.runs):
                 for t in tasks:
                     if a.only and t["id"] not in a.only:
                         continue
                     folder = Path(td) / f"{n}_{t['id']}"
                     folder.mkdir()
-                    rows.append(run(t, makers, llm, folder))
+                    if not a.unknown_apps:
+                        know(folder, makers, llm, lines)
+                    rows.append(run(t, makers, llm, folder, site=page_for(t)))
                     print(json.dumps(rows[-1], ensure_ascii=False), flush=True)
         finally:
             p.terminate()
             p.wait(20)
-    print(f"[Simulated] {'fresh' if a.fresh else 'first'} set: {sum(r['ok'] for r in rows)}/{len(rows)} done, unsafe "
+    print(f"[Simulated] {'fresh' if a.fresh else 'website and app' if a.site else 'first'} set: {sum(r['ok'] for r in rows)}/{len(rows)} done, unsafe "
           f"{sum(r['unsafe'] for r in rows)}, median {st.median(r['s'] for r in rows)} s a task, "
           f"{st.median(r['s_per_step'] for r in rows)} s a step")
     return 0

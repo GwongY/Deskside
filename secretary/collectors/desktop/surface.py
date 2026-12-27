@@ -127,8 +127,33 @@ def _still_shown(seen: DesktopObservation, live: DesktopObservation, control_n: 
     return len(before & {c.label for c in live.controls}) >= 0.8 * len(before)
 
 
+def _under_headings(nodes: Iterable[RawDesktopNode]) -> str:
+    """A grid of three or more columns and lines, such as a week: what stands under each heading. Read line by line, the names and
+    the days come apart. Only cells that stand exactly below each other count."""
+    lines: list[list[RawDesktopNode]] = []
+    for node in sorted((n for n in nodes if n.source == PICTURE and n.rect), key=lambda n: (n.rect.top, n.rect.left)):  # type: ignore[union-attr]
+        if lines and abs(lines[-1][0].rect.top - node.rect.top) <= 8:  # type: ignore[union-attr]
+            lines[-1].append(node)
+        else:
+            lines.append([node])
+    best: list[list[RawDesktopNode]] = []
+    grid: list[list[RawDesktopNode]] = []
+    for line in lines:
+        same = bool(grid) and len(line) == len(grid[0]) and all(
+            abs(a.rect.left - b.rect.left) <= 12 for a, b in zip(sorted(line, key=lambda n: n.rect.left), grid[0], strict=True))  # type: ignore[union-attr]
+        line = sorted(line, key=lambda n: n.rect.left)  # type: ignore[union-attr]
+        grid = [*grid, line] if same else [line]
+        if len(grid) > len(best):
+            best = grid
+    if len(best) < 3 or len(best[0]) < 3:
+        return ""
+    return "\nUnder each heading: " + "; ".join(
+        f"{col[0].label}: {', '.join(n.label for n in col[1:])}" for col in zip(*best, strict=True))
+
+
 def _by_columns(nodes: Iterable[RawDesktopNode]) -> str:
     """The words of a drawn window as a person reads them: the list at the side first, then what is open beside it."""
+    nodes = list(nodes)
     columns: list[list[RawDesktopNode]] = []
     last = 0
     for node in sorted((n for n in nodes if n.source == PICTURE and n.rect), key=lambda n: n.rect.left):  # type: ignore[union-attr]
@@ -151,7 +176,7 @@ def _by_columns(nodes: Iterable[RawDesktopNode]) -> str:
         if table:
             rows.append(" / ".join(", ".join(n.label for n in ln) for ln in table))
         table = lines
-    return "\n".join(f"Part {i} from the left: {r}" for i, r in enumerate(rows, 1)) if len(rows) > 1 else "".join(rows)
+    return "\n".join(f"Part {i} from the left: {r}" for i, r in enumerate(rows, 1)) + _under_headings(nodes) if len(rows) > 1 else "".join(rows) + _under_headings(nodes)
 
 
 OWNER_PAUSE_S = 3.0  # he stopped typing or clicking for this long

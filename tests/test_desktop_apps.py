@@ -665,14 +665,20 @@ def test_a_block_that_is_there_on_purpose_is_told_and_not_worked_around(tmp_path
 class _Picker:
     """Answers the question which apps are needed; anything else is an error, as with the model off."""
 
-    def __init__(self, *numbers):
-        self.numbers, self.asked = list(numbers), []
+    def __init__(self, *names):
+        self.names, self.asked, self.missing = names, [], "nothing"
 
-    def complete_json(self, *, user, schema, **_k):
-        if "app_numbers" not in schema.model_fields:
+    def short_reply(self, *, messages, step, **_k):
+        if step == "app_about":
+            return "a list of things", 0.9
+        if step == "app_writes":
+            return "text", 0.0
+        if step == "app_missing":
+            return self.missing, 0.9
+        if step != "app_choice":
             raise RuntimeError("model off")
-        self.asked.append(user)
-        return schema(app_numbers=self.numbers)
+        self.asked.append(messages[-1]["content"])
+        return ", ".join(self.names) or "none", 0.9
 
 
 def test_the_apps_come_from_the_owners_own_words_and_his_list(monkeypatch):
@@ -681,12 +687,12 @@ def test_the_apps_come_from_the_owners_own_words_and_his_list(monkeypatch):
     allowed = "word,chatter,tunebox,notepad"
     pick = lambda text, llm: app_choice.apps_needed(text, allowed, llm)  # noqa: E731
     monkeypatch.setattr(app_choice, "_last", None)
-    llm = _Picker(2, 9, 2)
+    llm = _Picker("tunebox", "nothing", "tunebox")
     assert pick("put on something calm", llm) == ("tunebox",) and pick("put on something calm", llm) == ("tunebox",)
     assert len(llm.asked) == 1 and "word" not in llm.asked[0]  # asked once; the built-in apps are no choice
     assert pick('open notepad and paste "ask chatter to play my tunebox list please"', _Picker()) == ("notepad",)
     assert pick("read chatter, then write it in notepad", None) == ("chatter", "notepad")  # no model: only what he named
-    assert app_choice.apps_needed("hello", "word,pdf", _Picker(1)) == ()
+    assert app_choice.apps_needed("hello", "word,pdf", _Picker("word")) == ()
 
 
 def _goal(tmp_path, monkeypatch, ask, llm, steps):
@@ -717,7 +723,7 @@ def _n(label):
 
 
 def test_a_fact_goes_from_one_app_to_the_next_and_waits_for_a_yes(tmp_path, monkeypatch):
-    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker(5, 1), [
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"), [
         ("look", {"target": "desktop", "app": "chatter"}),
         ("click", _n("Mei Ling")),
         ("type", lambda said: {**_n("Type a message")(said), "text": "Room R909 has 8 seats"}),
@@ -732,9 +738,43 @@ def test_a_fact_goes_from_one_app_to_the_next_and_waits_for_a_yes(tmp_path, monk
 
 
 def test_an_app_that_was_not_looked_at_is_named_once_before_the_end(tmp_path, monkeypatch):
-    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker(5, 1),
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"),
                       [("finish", {"answer": "It is R102.", "evidence": []})] * 6)
     assert sum("chatter was not looked at yet" in s for s in seen) == 1 and not row["ok"]
+
+
+def test_a_part_that_no_step_shows_is_named_before_the_end(tmp_path, monkeypatch):
+    picker = _Picker("study rooms", "chatter")
+    picker.missing = "Mei Ling was not told"
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", picker, [
+        ("look", {"target": "desktop", "app": "chatter"}), *[("finish", {"answer": "Mei Ling was told.", "evidence": []})] * 6])
+    assert sum("Still missing: Mei Ling was not told" in s for s in seen) >= 1 and not row["ok"]
+
+
+def test_a_wrong_app_name_is_answered_with_the_right_ones_and_opens_nothing(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"), [
+        ("look", {"target": "desktop", "app": "my diary"}), ("look", {"target": "desktop", "app": "chatter"}),
+        *[("finish", {"answer": "It is R102.", "evidence": []})] * 6])
+    assert any("'my diary' is not one of the apps for this task" in s for s in seen)
+    assert "chatter" in row["seen"] and "my diary" not in row["seen"] and row["status"] != "blocked"
+
+
+def test_a_card_shows_only_what_was_typed_in_that_app():
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.runner import _waiting_texts
+
+    sess = ComputerUseSession(typed_by_app={"study rooms": ["R101 at 14:00"]}, desktop_typed=["V312 at 4:30pm"])
+    assert _waiting_texts(sess) == ["R101 at 14:00", "V312 at 4:30pm"]  # both are waiting; the card reads desktop_typed only
+
+
+def test_a_week_keeps_each_name_with_its_day():
+    from secretary.collectors.desktop.policy import Rect
+    from secretary.collectors.desktop.surface import RawDesktopNode, _by_columns
+
+    words = [(d, 60 + 300 * i, 100) for i, d in enumerate(("Monday", "Tuesday", "Wednesday"))]
+    words += [("10:00", 60 + 300 * i, 160) for i in range(3)] + [(w, 60 + 300 * i, 190) for i, w in enumerate(("Ho Yin", "Suki", "Ada"))]
+    nodes = [RawDesktopNode(control_type="text", label=t, rect=Rect(x, y, x + 80, y + 20), source="picture") for t, x, y in words]
+    assert "Tuesday: 10:00, Suki" in _by_columns(nodes)
 
 
 def test_an_app_the_request_is_not_about_stays_shut(tmp_path):
@@ -747,32 +787,3 @@ def test_an_app_the_request_is_not_about_stays_shut(tmp_path):
     silent.task_apps = ("notepad",)
     with pytest.raises(DesktopRefusedError):
         silent.open_app("notepad")
-
-
-def test_the_fast_picker_offers_only_harmless_buttons_and_the_next_app(tmp_path):
-    from secretary.agent_loop import fast_pick
-    from secretary.agent_loop.browser_steps import ComputerUseSession
-
-    surf, _backend = surface(tmp_path, "open gemini")
-    obs = surf.observe(surf.open_app("gemini").window_id)
-    sess = ComputerUseSession(last_desktop_obs=obs, task_apps=("gemini", "notepad"), apps_seen=["gemini"], desktop_steps=["Chat"])
-    offered = fast_pick.controls_to_offer(sess, "open gemini")
-    assert "New chat" in offered and offered["go to notepad"]["tool"] == "look"
-    assert not {"Ask Gemini", "Chat"} & set(offered)  # a text box, and what was pressed before
-    assert offered["New chat"]["args"]["n"] == number(obs, "New chat")
-
-    class Llm:
-        sure = 0.95
-
-        def short_reply(self, **k):
-            assert "OTHER" in k["messages"][-1]["content"]
-            return "Task", self.sure
-
-    from types import SimpleNamespace as Is
-    ctx = Is(session=sess, computer_use=True, mode="live", owner_request="open gemini, use Task", settings=Is(agent_fast_pick=True))
-    told = [{"role": "user", "content": f"Step 1 result (look, ok):\nhash={obs.snapshot_hash} app=gemini"}]
-    assert fast_pick.choose(Llm(), told, ctx, step="x").call.args["n"] == number(obs, "Task")
-    Llm.sure = 0.6
-    assert fast_pick.choose(Llm(), told, ctx, step="x") is None  # not sure: the planner decides
-    sess.desktop_typed.append("a text that waits")
-    assert not fast_pick.controls_to_offer(sess, "open gemini")

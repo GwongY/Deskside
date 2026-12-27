@@ -6,10 +6,8 @@ own messages, so the model server has already read (and keeps) everything before
 planner goes on from the same place and little time is lost. It works with any model whose server reports token
 probabilities, on Windows and on a Mac.
 
-It can only do three things, and only when the model is nearly certain:
+It can only do two things, and only when the model is nearly certain:
 - open a plain link (T0, same website, not a file, not opened before) that is on the page now. The gate still judges it.
-- in a Windows app of the task: press a harmless button, tab or entry (T0, not pressed before) that is listed now, or look at
-  the next app of the task. Never while a text waits in a box. The gate judges this too.
 - say that the page just read already states the answer. The planner then writes it without thinking first, and the evidence check
   still has to accept it; if it does not, the planner thinks as usual.
 Everything else (typing, buttons, choices, files, other websites) is left to the planner.
@@ -23,8 +21,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from secretary.agent_loop.schemas import PlannerCall
-from secretary.agent_loop.tools import _SENDS_RE, _worth_listing
-from secretary.collectors.desktop.policy import CAPTION_BUTTONS, words_about_the_task
 from secretary.collectors.portal.links import openable_links
 from secretary.safety.untrusted import wrap_untrusted
 
@@ -69,37 +65,6 @@ def answered_question(request: str) -> str:
             "link's name or a mention that it is somewhere else does not count. Reply yes or no.")
 
 
-def controls_to_offer(session: Any, request: str) -> dict[str, dict[str, Any]]:
-    """What may be pressed or looked at next in the apps of this task: name -> tool call. A name two controls share is left out."""
-    obs = getattr(session, "last_desktop_obs", None)
-    if obs is None or not getattr(obs, "front_ok", False) or session.needs_reconcile or session.desktop_typed:
-        return {}
-    controls = obs.controls if obs.source_backend == "picture" else _worth_listing(obs.controls, obs.title, request)
-    pressed = {x.casefold() for x in session.desktop_steps}
-    names = [" ".join(c.label.split()) for c in controls]
-    out: dict[str, dict[str, Any]] = {}
-    for c, name in zip(controls, names, strict=True):
-        if (c.tier == "T0" and getattr(c, "is_enabled", True) and 0 < len(name) <= 60 and names.count(name) == 1
-                and name.casefold() not in pressed and name.casefold() not in CAPTION_BUTTONS
-                and c.control_type not in ("box", "edit", "combobox", "window", "pane", "document") and not _SENDS_RE.search(name)):
-            out[name] = {"tool": "click", "args": {"target": "desktop", "n": c.n, "snapshot_hash": obs.snapshot_hash}}
-    for app in session.task_apps:
-        if app not in session.apps_seen:
-            out[f"go to {app}"] = {"tool": "look", "args": {"target": "desktop", "app": app}}
-    return dict(list(out.items())[:MAX_LINKS])
-
-
-def app_question(request: str, names: list[str], pressed: list[str]) -> str:
-    listed = "\n".join(names)
-    return ("Quick choice. Do not write a tool call now.\n"
-            f"What can be pressed in the app now:\n{wrap_untrusted(listed, source='desktop:controls')}\n"
-            f"Pressed so far: {wrap_untrusted(', '.join(pressed[-8:]) or 'nothing', source='desktop:pressed')}\n"
-            f"The owner asked: {request.strip()[:500]}\n"
-            "If pressing one of these is clearly the next thing to do for that, reply with its name exactly as listed. "
-            f"If the window already shows what is needed, or something has to be typed, sent or finished, reply {NONE}.\n"
-            "Reply with that alone.")
-
-
 def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_a_row: int = 0,
            model_override: str | None = None, base_url_override: str | None = None) -> FastChoice | None:
     """The fast choice for this step, or None when the planner should think."""
@@ -109,10 +74,8 @@ def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_
             or not getattr(ctx.settings, "agent_fast_pick", True) or not messages
             or not _PAGE_RESULT_RE.match(str(messages[-1].get("content") or ""))):
         return None
+    links = links_to_offer(session)
     last = messages[-1]
-    app_now = getattr(session, "last_desktop_obs", None)
-    in_app = app_now is not None and f"hash={app_now.snapshot_hash} app=" in str(last.get("content") or "")
-    links = [] if in_app else links_to_offer(session)
 
     def put(text: str, begin: str) -> tuple[str, float]:
         reply, sure = ask(messages=[*messages[:-1], {**last, "content": f"{last['content']}\n\n{text}"}], step=step,
@@ -120,14 +83,6 @@ def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_
         return " ".join(str(reply).split()).strip("\"'`*.").casefold(), float(sure)
 
     try:
-        if in_app:
-            offered = controls_to_offer(session, ctx.owner_request)
-            if not offered:
-                return None
-            about = words_about_the_task(ctx.owner_request)
-            reply, sure = put(app_question(about, list(offered), session.desktop_steps), "Choice: **")
-            found = [n for n in offered if n.casefold() == reply]
-            return FastChoice(PlannerCall(**offered[found[0]], reason=f"Press {found[0]}"[:240])) if sure >= SURE and len(found) == 1 else None
         reply, sure = put(answered_question(ctx.owner_request), "Reply: **")  # first: a menu link also fits a page it led to
         if reply == "yes" and sure >= SURE_ANSWERED:
             return FastChoice()

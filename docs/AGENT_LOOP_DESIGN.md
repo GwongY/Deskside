@@ -481,3 +481,10 @@ planner has to name the text by its first words (`policy.texts_given`, `owners_t
 kept apart (`texts_sent`, `desktop_typed`), names after the current text are not pressed yet, and a finish with a text left
 over is sent back or says "Not sent: ..." (6 of 6 `[Simulated]`). "It is not there" is sent back once with the parts of the app
 that were not opened (`_parts_not_opened`).
+
+**A goal instead of an app (28 Dec).** `app_choice.apps_needed` asks the model which of the owner's allowed apps the wish takes, in order of
+use; the first is opened, the others he allowed may be looked at. Nothing outside his list can be opened, and typing the agent's own words
+and sending each still need his yes. Facts travel in the steps: a number that no step showed is sent back once, a line beside the only box
+means the box, a wrong app name is answered with the right names (three times, then the gate ends the task), and `missing_part` names the
+part of the wish that no recorded step shows (sent back twice, then said in the answer). A website and an app can be used in one task. The
+system prompt, the tool list and the step format are unchanged; only the note of the task is new.

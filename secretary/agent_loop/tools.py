@@ -20,6 +20,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary import undo, watch as watch_mod
+from secretary.agent_loop import app_choice
 from secretary.agent_loop.browser_steps import (
     ComputerUseSession,
     StaleSnapshotError,
@@ -1336,6 +1337,8 @@ def _note_sent(sess: ComputerUseSession, before: Any) -> None:
     """What stood in the window went out. A text left behind in another chat or page still waits there."""
     gone = [t for t in sess.desktop_typed if _text_is_shown(t, before)] or sess.desktop_typed[-1:]
     sess.texts_sent += gone
+    where = next((x for x in reversed(sess.desktop_steps) if not _SENDS_RE.search(x)), "")
+    sess.sent_log += [f'sent in {before.app_id}{f", chosen there: {where}" if where else ""}: "{t[:160]}"' for t in gone]
     sess.desktop_typed[:] = [t for t in sess.desktop_typed if t not in gone] if before.source_backend != "picture" else []
 
 
@@ -1421,10 +1424,18 @@ def run_look(args: LookArgs, ctx: ToolContext) -> ToolResult:
         obs = ctx.desktop_surface.observe(target)
         prev = sess.last_desktop_obs
         note = _reconcile_note(sess, prev, obs) if prev is not None and prev.window_id == obs.window_id else ""
+        if prev is not None and prev.app_id != obs.app_id:  # each app has its own list of what was pressed
+            sess.steps_by_app[prev.app_id] = list(sess.desktop_steps)
+            sess.desktop_steps[:] = sess.steps_by_app.pop(obs.app_id, [])
+            if sess.desktop_typed:  # and its own typed texts: a card shows what goes out of this app, not what waits in another
+                sess.typed_by_app[prev.app_id] = list(sess.desktop_typed)
+            sess.desktop_typed[:] = sess.typed_by_app.pop(obs.app_id, [])
         sess.last_desktop_obs = obs
         sess.active_desktop_window = obs.window_id
         if obs.app_id not in sess.apps_seen:
             sess.apps_seen.append(obs.app_id)
+            if obs.app_id in sess.task_apps:
+                app_choice.learn(ctx.db_path, obs.app_id, obs.text or ", ".join(c.label for c in obs.controls), ctx.llm)
         sess.record_hash(obs.snapshot_hash)
         _mark_reconciled(sess)
         _sync_disturbances(ctx, sess)

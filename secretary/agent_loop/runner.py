@@ -43,7 +43,7 @@ from secretary.agent_loop.browser_steps import (
     UncertainActionError,
 )
 from secretary.agent_loop import fast_filter, fast_pick
-from secretary.agent_loop.app_choice import apps_needed
+from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, listed, missing_part, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -70,7 +70,7 @@ from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
 from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, named_and_waiting, texts_to_come, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
-from secretary.collectors.desktop.policy import SENDS_RE, DesktopError, DesktopRefusedError, first_words, only_opens, text_to_paste, texts_given, words_about_the_task
+from secretary.collectors.desktop.policy import SENDS_RE, DesktopError, DesktopRefusedError, first_words, is_search_box, only_opens, text_to_paste, texts_given, words_about_the_task
 from secretary.llm.client import LLMOutputError, ReplyCutShort, server_failure
 from secretary.safety.untrusted import wrap_untrusted
 from secretary.store import repo
@@ -526,19 +526,22 @@ def _app_note(app: str, request: str) -> str:
     return note
 
 
-def _apps_note(apps: tuple[str, ...], request: str, *, sites: bool) -> str:
-    """The same for a request that needs several apps, or a fact carried from one place to another."""
-    listed = ", ".join(apps)
-    note = (f"This task uses these Windows apps: {listed}. {apps[0]} is opened for you and the first look at it follows. To go to another "
-            f"one, call look with target \"desktop\" and app \"{apps[1]}\": it is opened for you, and the numbers of its look count from then on. "
-            "The owner says what they want, not which buttons: find the way yourself. First find what is asked in the app that shows it, "
-            "then use exactly that fact in the next app. A text you write yourself is short, in the owner's language, and has only facts you "
-            "read in a step. A text box is listed as (box). To send what is in the box, click the send button, or if none is listed use "
-            "press_key with enter: the owner is asked first. Never send when the owner did not ask for it. Call finish when every part is done.")
+def _apps_note(expected: tuple[str, ...], may_use: tuple[str, ...], lines: dict[str, str], request: str, *, sites: bool) -> str:
+    """For a request that names a goal and not every app: which apps there are, and how to carry a fact from one to the next."""
+    note = ("The owner says what they want, not which app or button: find the way yourself. The Windows apps you may use, and what each has:\n"
+            + wrap_untrusted(listed(may_use, lines), source="desktop:apps")
+            + f"\n{expected[0]} is opened for you and the first look at it follows. To go to another app, call look with target \"desktop\" and "
+            "app set to its name: it is opened for you, and the numbers of its look count from then on. First find each fact that is asked "
+            "or needed in the app that has it, then use exactly that fact where it belongs. A text you write yourself is one short message, in "
+            "the owner's language, that tells the reader the facts themselves (place, name, time), read in a step; never the owner's request. "
+            "A text box is listed as (box). To send what is in the box, click the send button, or if none is listed use press_key with enter: the owner is asked first. Never send when the owner did not ask "
+            "for it. Call finish when every part is done.")
     if sites:
-        note += ' For something on a website of the Configured Sites, call open and use target "browser" there.'
+        note += (' For something on a website of the Configured Sites, call open and use target "browser" there. A fact about the '
+                 "owner's courses, exams, fees or bookings is on those websites or in search: an app that shows other things of the same "
+                 "kind does not have it.")
     if text_to_paste(request) or len(texts_given(request)) > 1:
-        note += "\n" + _app_note(apps[0], request).split("\n", 1)[1]
+        note += "\n" + _app_note(expected[0], request).split("\n", 1)[1]
     return note
 
 
@@ -789,6 +792,65 @@ def _parts_not_opened(state: AgentTaskState) -> list[str]:
         and c.label.casefold() not in done))[:20]
 
 
+def _waiting_texts(sess: ComputerUseSession) -> list[str]:
+    """Texts typed and not sent, in any app of this task."""
+    return [*(t for texts in sess.typed_by_app.values() for t in texts), *sess.desktop_typed]
+
+
+def _done_in_apps(sess: ComputerUseSession) -> str:
+    """What this task pressed, typed and sent, app by app, as code recorded it."""
+    steps = {**sess.steps_by_app}
+    if sess.last_desktop_obs is not None:
+        steps[sess.last_desktop_obs.app_id] = sess.desktop_steps
+    done = [f"pressed in {app}: {', '.join(pressed[-8:])}" for app, pressed in steps.items() if pressed]
+    waiting = {**sess.typed_by_app}
+    if sess.last_desktop_obs is not None:
+        waiting[sess.last_desktop_obs.app_id] = sess.desktop_typed
+    typed = [f'typed in {app}: "{t[:160]}"' for app, texts in waiting.items() for t in texts]
+    return "; ".join([*done, *typed, *sess.sent_log])
+
+
+def _missing_in_apps(state: AgentTaskState, ctx: ToolContext) -> str:
+    """For a goal in apps: the part of it that no recorded step shows. A question is finished by its answer."""
+    sess = state.session
+    if not (state.app or sess.task_apps) or not callable(getattr(ctx.llm, "short_reply", None)) or text_to_paste(state.owner_request) or (
+            len(sess.task_apps) < 2 and not (sess.task_apps and not named_apps(state.owner_request, sess.task_apps))):
+        return ""
+    if _is_question(words_about_the_task(state.owner_request)) and not wants_writing(state.owner_request, ctx.llm):
+        return ""
+    return missing_part(state.owner_request, _done_in_apps(sess), ctx.llm)
+
+
+def _not_one_of_the_apps(args: Any, state: AgentTaskState) -> str:
+    """The planner names an app the owner did not name and that is not among those of this task: say which there are, a few times.
+    After that the gate answers as always, which ends the task."""
+    sess, name = state.session, args.app.strip().casefold()
+    if (args.target != "desktop" or not name or args.window_id or not sess.task_apps or sess.wrong_apps >= 3
+            or name in (a.casefold() for a in sess.task_apps) or name in state.owner_request.casefold()
+            or name.startswith(("hwnd:", "win_"))):
+        return ""
+    return (f"Not opened: '{args.app.strip()[:40]}' is not one of the apps for this task. They are: {', '.join(sess.task_apps)}. "
+            "Use one of these names exactly as written. Not opened yet: "
+            + (", ".join(a for a in sess.task_apps if a not in sess.apps_seen) or "none") + ".")
+
+
+def _into_the_box(args: Any, state: AgentTaskState) -> tuple[Any, str]:
+    """In a window read from its picture a small model often takes the line beside the box. One box: that one is meant. None: said
+    before the owner is asked anything, once, because a box without grey words cannot be told from other words."""
+    obs, sess = state.session.last_desktop_obs, state.session
+    ctrl = next((c for c in getattr(obs, "controls", ()) or () if c.n == args.n), None)
+    if ctrl is None or obs.source_backend != "picture" or ctrl.control_type == "box" or ctrl.label in sess.not_boxes:
+        return args, ""
+    boxes = [c for c in obs.controls if c.control_type == "box" and not is_search_box(c.label)]
+    if len(boxes) == 1 and not sess.desktop_typed:
+        return args.model_copy(update={"n": boxes[0].n}), ""
+    if boxes or len(sess.task_apps) < 2:
+        return args, ""  # run_type names them
+    sess.not_boxes.add(ctrl.label)
+    return args, (f"Nothing was typed: [{ctrl.n}] is not a text box, and no text box is shown here now. First open the place to write in, such as "
+                  "the chat of the person or a new entry. If it is a box all the same, do the same step again.")
+
+
 _NUMBER_RE = re.compile(r"\d+(?:[:.,/]\d+)*")
 
 
@@ -804,7 +866,7 @@ def _numbers_not_seen(text: str, state: AgentTaskState) -> list[str]:
 def _texts_forgotten(state: AgentTaskState) -> list[str]:
     """Of several texts the owner gave, the ones this task never typed. None before the first one was typed."""
     given, sess = texts_given(state.owner_request), state.session
-    done = [*sess.texts_sent, *sess.desktop_typed]
+    done = [*sess.texts_sent, *_waiting_texts(sess)]
     if not state.app or len(given) < 2 or not any(t in done for t in given):
         return []
     return [t for t in given if t not in done]
@@ -834,7 +896,7 @@ def _starts_over(args: Any, state: AgentTaskState) -> str:
     if ctrl is None or ctrl.control_type in ("box", "edit") or ctrl.tier != "T0" or _SENDS_RE.search(ctrl.label) or ctrl.label in state.session.asked_named:
         return ""
     if texts_to_come(state.session, state.owner_request):
-        typed = len(state.session.desktop_typed) + len(state.session.texts_sent)
+        typed = len(_waiting_texts(state.session)) + len(state.session.texts_sent)
         return "" if state.session.asked_leaving == typed else ctrl.label
     return "" if ctrl.label in _named_but_not_pressed(state) else ctrl.label
 
@@ -1559,7 +1621,7 @@ def _run_steps(
         if again:
             more = texts_to_come(state.session, state.owner_request)
             if more:
-                state.session.asked_leaving = len(state.session.desktop_typed) + len(state.session.texts_sent)
+                state.session.asked_leaving = len(_waiting_texts(state.session)) + len(state.session.texts_sent)
             else:
                 state.session.asked_named.add(again)
             state.steps_taken = step_num
@@ -1569,6 +1631,28 @@ def _run_steps(
                 + wrap_untrusted(again, source="desktop:controls")
                 + "\n" + (_after_typing(state.session.last_desktop_obs, state.session, ctx) + " If neither fits, do the same step again."
                           if more else "Use what is there now. " + _how_to_send(state.session.last_desktop_obs)))})
+            continue
+        if tool_name == "type" and state.app and valid_args.target == "desktop":
+            valid_args, problem = _into_the_box(valid_args, state)
+            sess_now = state.session
+            if (not problem and len(sess_now.task_apps) > 1 and len(sess_now.apps_seen) < 2 and not sess_now.asked_facts
+                    and not valid_args.text.startswith(("owner:", "vault:")) and valid_args.text not in state.owner_request):
+                sess_now.asked_facts = True
+                problem = ("Not typed yet. The owner asked: " + words_about_the_task(state.owner_request)[:300] + "\nIf that needs a fact the "
+                           "owner did not say and you have not read, look at the app that has it first (call look with its name): "
+                           + ", ".join(a for a in sess_now.task_apps if a not in sess_now.apps_seen)
+                           + ". If your text is right and complete, do the same step again.")
+            if problem:
+                state.steps_taken = step_num
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": problem})
+                continue
+        other = _not_one_of_the_apps(valid_args, state) if tool_name == "look" and state.app else ""
+        if other:  # nothing is opened: a small model guesses app names, and one wrong guess must not end the task
+            state.session.wrong_apps += 1
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": other})
             continue
         made_up = _numbers_not_seen(valid_args.text, state) if tool_name == "type" and state.app else []
         if made_up:
@@ -1605,7 +1689,7 @@ def _run_steps(
                     + wrap_untrusted("\n".join(unopened), source="desktop:controls")
                     + "\nClick the most likely one now. If none of them can have it, call finish again with the same answer.")})
                 continue
-            unseen_apps = [a for a in state.session.task_apps if a not in state.session.apps_seen]
+            unseen_apps = [a for a in state.session.apps_expected if a not in state.session.apps_seen]
             if len(state.session.task_apps) > 1 and unseen_apps and not state.session.asked_apps and step_num < max_steps - 1:
                 state.session.asked_apps = True
                 state.last_call_sig = None
@@ -1613,6 +1697,20 @@ def _run_steps(
                     f"Not finished: {', '.join(unseen_apps)} was not looked at yet. If a part of the owner's request belongs there, call look with "
                     f"target \"desktop\" and app \"{unseen_apps[0]}\" now. If it is not needed, call finish again.")})
                 continue
+            missing = _missing_in_apps(state, ctx)
+            if missing and state.session.asked_missing < 2 and step_num < max_steps - 2:
+                state.session.asked_missing += 1
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": (
+                    f"Not finished. The owner's words: {words_about_the_task(state.owner_request)[:300]}\nWhat was really done so far: "
+                    + wrap_untrusted(_done_in_apps(state.session) or "nothing", source="steps")
+                    + f"\nStill missing: {missing}.\nDo that now: go to the app it belongs to (look with its name), then the right chat, entry or "
+                    "button. Only if it is impossible, call finish and say what was not done.")})
+                continue
+            if missing:
+                zh = re.search(r"[\u4e00-\u9fff]", state.owner_request)
+                valid_args = valid_args.model_copy(update={"answer": (f"有一部分未做到：{missing}。" if zh else f"One part is not done: {missing}. ")
+                                                           + valid_args.answer})
             forgotten = _texts_forgotten(state)
             if forgotten and not state.session.asked_texts and step_num < max_steps:
                 state.session.asked_texts = True
@@ -1634,11 +1732,11 @@ def _run_steps(
                                  "status": "not_checked", "observation": entry.observation, "steps": state.ledger.to_dicts()})
                 state.messages.append({"role": "user", "content": _still_in_the_box(state)})
                 continue
-            if state.app and state.session.desktop_typed and not _SAYS_UNSENT_RE.search(valid_args.answer):
+            if state.app and _waiting_texts(state.session) and not _SAYS_UNSENT_RE.search(valid_args.answer):
                 note = ("文字仍在輸入框內，未有傳送。" if re.search(r"[\u4e00-\u9fff]", valid_args.answer)
                         else "The text is in the box and was not sent.")
                 if len(texts_given(state.owner_request)) > 1:
-                    note = "Not sent: " + "; ".join(f'"{first_words(t)}"' for t in state.session.desktop_typed) + "."
+                    note = "Not sent: " + "; ".join(f'"{first_words(t)}"' for t in _waiting_texts(state.session)) + "."
                 valid_args = valid_args.model_copy(update={"answer": f"{valid_args.answer.rstrip()} {note}"})
             together = _read_together(places, state, ctx) if places else None
             if together is not None:
@@ -1666,7 +1764,7 @@ def _run_steps(
             assess_t0 = clock()
             can_retry = state.finish_retries < MAX_FINISH_RETRIES and step_num < max_steps
             # What was pressed, typed and sent in an app is recorded by code, so no second opinion is asked about it.
-            did_it = bool(state.app and (state.session.desktop_steps or state.session.desktop_typed)
+            did_it = bool(state.app and (state.session.desktop_steps or any(state.session.steps_by_app.values()) or _waiting_texts(state.session))
                           and (state.session.texts_sent or not _is_question(words_about_the_task(state.owner_request))))
             assessment = assess_completion(
                 state.owner_request,
@@ -2260,10 +2358,20 @@ def run_agent_loop(
     ctx.computer_use = cu
     ctx.mode = active_mode
     sys_prompt = COMPUTER_USE_PLANNER_SYSTEM if cu else PLANNER_SYSTEM
-    if cu and not sess.task_apps and getattr(ctx.desktop_surface, "owner_words", ""):
-        sess.task_apps = apps_needed(owner_request, ctx.desktop_surface.allowed_apps, ctx.llm)
+    lines: dict[str, str] = {}
+    if cu and not sess.apps_expected and getattr(ctx.desktop_surface, "owner_words", ""):
+        allowed = ctx.desktop_surface.allowed_apps
+        lines = about_apps(ctx.db_path) if added_apps(allowed) else {}
+        sess.apps_expected = apps_needed(owner_request, allowed, ctx.llm, lines)
+        only_named = len(sess.apps_expected) == 1 and named_apps(owner_request, allowed) == list(sess.apps_expected)
+        # A goal without an app: the first guess may miss one, so the others he allowed may be looked at too.
+        sess.task_apps = sess.apps_expected if only_named or not sess.apps_expected else tuple(
+            dict.fromkeys([*sess.apps_expected, *added_apps(allowed)]))
+        if (not sess.task_apps and ctx.browser_steps is not None and added_apps(allowed) and wants_writing(owner_request, ctx.llm)):
+            sess.task_apps = tuple(added_apps(allowed))  # "look on the site ... and text it to Joe": no app first, one for the writing
         ctx.desktop_surface.task_apps = sess.task_apps
-    apps = sess.task_apps if cu else ()
+    later = sess.task_apps if cu and not sess.apps_expected else ()
+    apps = sess.task_apps if cu and not later else ()
     app = apps[0] if apps else ""
     about = words_about_the_task(owner_request) if app else owner_request
     user_content = f"Owner request: {(_with_text_left_out(owner_request) if app else owner_request).strip()[:2000]}"
@@ -2284,10 +2392,13 @@ def run_agent_loop(
     if note:
         user_content += f"\n\n{note}"
     if app:
-        user_content += "\n\n" + (_apps_note(apps, owner_request, sites=ctx.browser_steps is not None) if len(apps) > 1
+        user_content += "\n\n" + (_apps_note(sess.apps_expected, apps, lines, owner_request, sites=ctx.browser_steps is not None) if len(apps) > 1
                                  else _app_note(app, owner_request))
     elif cu and not first_look and ctx.browser_steps is not None and getattr(ctx.browser_steps, "last_obs", None) is None:
         user_content += "\n\nNo web page is open yet: look and click work only after open. Start with search or open."
+    if later:
+        user_content += ("\n\nWindows apps you may use for the part that is written or told to somebody, once you have the fact (call look with "
+                         'target "desktop" and app set to the name):\n' + wrap_untrusted(listed(later, lines), source="desktop:apps"))
     if wants_read_only(about):
         user_content += "\n\nThe owner asked for no changes: only read. A step that could change something will not be run."
     if wants_preview_first(about):
