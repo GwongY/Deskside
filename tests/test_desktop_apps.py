@@ -787,3 +787,24 @@ def test_an_app_the_request_is_not_about_stays_shut(tmp_path):
     silent.task_apps = ("notepad",)
     with pytest.raises(DesktopRefusedError):
         silent.open_app("notepad")
+
+
+def test_a_button_beside_an_empty_box_makes_no_card_at_first(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"), [
+        ("look", {"target": "desktop", "app": "chatter"}), ("click", _n("Mei Ling")), ("click", _n("Send")),
+        ("look", {"target": "desktop", "app": "chatter"}), ("type", lambda said: {**_n("Type a message")(said), "text": "Room R102 has 8 seats"}), ("click", _n("Send")),
+        ("finish", {"answer": "Sent.", "evidence": []})])
+    assert row["ok"] and len(row["cards"]) == 2 and any("nothing has been typed into" in s for s in seen)
+
+
+@pytest.mark.parametrize(("said", "want"), [
+    ("我聖誕節嗰日做咗啲咩？", "Friday 25 December 2026"), ("what did I do at Christmas?", "Friday 25 December 2026"),
+    ("年初一開唔開門", "Saturday 6 February 2027"), ("中秋節去邊", "Friday 25 September 2026"), ("open on Good Friday?", "Friday 26 March 2027"),
+    ("national library hours", ""), ("tell the study group", "")])
+def test_code_works_out_the_date_of_a_named_holiday(said, want):
+    from datetime import date
+
+    from secretary.agent_loop.named_days import day_note
+
+    note = day_note(said, date(2026, 12, 28))
+    assert (want in note) if want else note == ""

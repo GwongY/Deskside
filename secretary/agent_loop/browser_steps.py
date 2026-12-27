@@ -63,6 +63,7 @@ class ComputerUseSession:
     asked_missing: int = 0  # how often a finish was sent back because a part of the wish was not done
     sent_log: list[str] = field(default_factory=list)  # what went out, in which app and what was chosen there
     wrong_apps: int = 0  # apps named by the planner that are not for this task
+    asked_empty: bool = False  # told once that the box beside the button is still empty
     asked_apps: bool = False  # told once that one of them was not looked at
     asked_unseen: set[str] = field(default_factory=set)  # numbers in a text it wrote itself that no step had shown, said once
     desktop_steps: list[str] = field(default_factory=list)  # what was pressed in the app so far, for the card

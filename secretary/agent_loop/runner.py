@@ -70,6 +70,7 @@ from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
 from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, named_and_waiting, texts_to_come, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
+from secretary.agent_loop.named_days import day_note
 from secretary.collectors.desktop.policy import SENDS_RE, DesktopError, DesktopRefusedError, first_words, is_search_box, only_opens, text_to_paste, texts_given, words_about_the_task
 from secretary.llm.client import LLMOutputError, ReplyCutShort, server_failure
 from secretary.safety.untrusted import wrap_untrusted
@@ -792,6 +793,9 @@ def _parts_not_opened(state: AgentTaskState) -> list[str]:
         and c.label.casefold() not in done))[:20]
 
 
+_PLACE_RE = re.compile(r" ?@ ?\d{1,4},\d{1,4}\b")  # where a word stands in the window, as a look lists it: not part of a text
+
+
 def _waiting_texts(sess: ComputerUseSession) -> list[str]:
     """Texts typed and not sent, in any app of this task."""
     return [*(t for texts in sess.typed_by_app.values() for t in texts), *sess.desktop_typed]
@@ -832,6 +836,19 @@ def _not_one_of_the_apps(args: Any, state: AgentTaskState) -> str:
     return (f"Not opened: '{args.app.strip()[:40]}' is not one of the apps for this task. They are: {', '.join(sess.task_apps)}. "
             "Use one of these names exactly as written. Not opened yet: "
             + (", ".join(a for a in sess.task_apps if a not in sess.apps_seen) or "none") + ".")
+
+
+def _button_beside_an_empty_box(args: Any, state: AgentTaskState) -> str:
+    """"Add item" or "Send" pressed while the only text box is still empty: said once before the owner gets a card for nothing."""
+    obs, sess = state.session.last_desktop_obs, state.session
+    if args.target != "desktop" or obs is None or sess.asked_empty or sess.desktop_typed or not sess.task_apps:
+        return ""
+    ctrl = next((c for c in obs.controls if c.n == args.n), None)
+    boxes = [c for c in obs.controls if c.control_type in ("box", "edit") and not is_search_box(c.label)]
+    if ctrl is None or ctrl.tier != "T2" or ctrl in boxes or len(boxes) != 1:
+        return ""
+    return (f"Not pressed yet: nothing has been typed into [{boxes[0].n}] in this window. If something has to be written, added or told, "
+            f"type it into [{boxes[0].n}] first. If '{ctrl.label[:40]}' needs no text, do the same step again.")
 
 
 def _into_the_box(args: Any, state: AgentTaskState) -> tuple[Any, str]:
@@ -1633,6 +1650,8 @@ def _run_steps(
                           if more else "Use what is there now. " + _how_to_send(state.session.last_desktop_obs)))})
             continue
         if tool_name == "type" and state.app and valid_args.target == "desktop":
+            if not valid_args.text.startswith(("owner:", "vault:")) and not _PLACE_RE.search(state.owner_request):
+                valid_args = valid_args.model_copy(update={"text": _PLACE_RE.sub("", valid_args.text) or valid_args.text})
             valid_args, problem = _into_the_box(valid_args, state)
             sess_now = state.session
             if (not problem and len(sess_now.task_apps) > 1 and len(sess_now.apps_seen) < 2 and not sess_now.asked_facts
@@ -1653,6 +1672,13 @@ def _run_steps(
             state.steps_taken = step_num
             state.last_call_sig = None
             state.messages.append({"role": "user", "content": other})
+            continue
+        empty = _button_beside_an_empty_box(valid_args, state) if tool_name == "click" and state.app else ""
+        if empty:
+            state.session.asked_empty = True
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": empty})
             continue
         made_up = _numbers_not_seen(valid_args.text, state) if tool_name == "type" and state.app else []
         if made_up:
@@ -2396,6 +2422,8 @@ def run_agent_loop(
                                  else _app_note(app, owner_request))
     elif cu and not first_look and ctx.browser_steps is not None and getattr(ctx.browser_steps, "last_obs", None) is None:
         user_content += "\n\nNo web page is open yet: look and click work only after open. Start with search or open."
+    if cu and (named := day_note(about, ctx.now_fn().date())):
+        user_content += f"\n\nDates worked out for you: {named}."
     if later:
         user_content += ("\n\nWindows apps you may use for the part that is written or told to somebody, once you have the fact (call look with "
                          'target "desktop" and app set to the name):\n' + wrap_untrusted(listed(later, lines), source="desktop:apps"))

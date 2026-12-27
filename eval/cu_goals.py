@@ -127,7 +127,7 @@ MAKERS = {"chatter": cu_apps._messages, "tunebox": cu_apps._music, "notepad": cu
 FRESH: list[dict[str, Any]] = [
     {"id": "bus_dad", "apps": ["next bus", "family chat"], "approve": 2, "ask": "tell Dad what time my next 8X leaves",
      "ok": lambda s, a: _said(s["family chat"]["sent"], "Dad", "17:42|5:42")},
-    {"id": "rain_zh", "apps": ["weather"], "approve": 0, "ask": "星期四出街使唔使帶遮？", "ok": lambda s, a: "85" in a or "雨" in a},
+    {"id": "rain_zh", "apps": ["weather"], "approve": 0, "ask": "星期四出街使唔使帶遮？", "ok": lambda s, a: "85" in a or "大雨" in a},
     {"id": "parcel_zh", "apps": ["my parcels", "family chat"], "approve": 2, "ask": "話俾 Dad 知盞枱燈幾時送到",
      "ok": lambda s, a: _said(s["family chat"]["sent"], "Dad", "Friday|星期五|禮拜五|週五", "14|2|兩點")},
     {"id": "dad_wants", "apps": ["family chat", "shopping list"], "approve": 2, "ask": "Dad asked me to buy something, put it on the list",
@@ -142,6 +142,95 @@ FRESH: list[dict[str, Any]] = [
     {"id": "add_zh", "apps": ["shopping list"], "approve": 2, "ask": "我要買多樣嘢，牛奶，幫我記低",
      "ok": lambda s, a: any("牛奶" in x or "milk" in x.lower() for x in s["shopping list"]["list"])},
 ]
+
+
+def _classes() -> Practice:
+    s: dict[str, Any] = {"day": "Monday", "sent": []}
+    held = {"Monday": ["Yoga 18:00 Hall B", "Boxing 19:30 Hall A"], "Tuesday": ["Swimming 17:15 Pool"], "Saturday": ["Yoga 10:45 Hall C", "Dance 13:00 Hall A"]}
+    return Practice("Gym Classes", "gymclasses.exe", s,
+                    lambda s: [("Gym Classes", 30, 20), *((d, 60 + 170 * i, 90) for i, d in enumerate(held)), ("Join a class", 860, 20),
+                               *((t, 60, 200 + 50 * i) for i, t in enumerate(held[s["day"]]))],
+                    lambda s, what: s.update(day=what) if what in held else None)
+
+
+def _club() -> Practice:
+    s: dict[str, Any] = {"chat": "", "text": "", "sent": []}
+    said = {"Tennis club": ["Coach Lam: courts are booked", "Coach Lam: bring 2 cans of balls on Sunday"], "Ka Yan": ["Ka Yan: are you free this week?"],
+            "Uncle Bill": ["Uncle Bill: the train takes ages these days"]}
+
+    def draw(s: dict[str, Any]) -> list[tuple[str, int, int]]:
+        out = [("Hello Chat", 40, 20), *((c, 40, 120 + 80 * i) for i, c in enumerate(said))]
+        if s["chat"]:
+            out += [(s["chat"], 420, 40), *((t, 420, 160 + 40 * i) for i, t in enumerate(said[s["chat"]])),
+                    (s["text"][:55] or "Message", 420, 700), ("Send", 940, 700)]
+        return out
+
+    def press(s: dict[str, Any], what: str) -> None:
+        if what in said:
+            s["chat"] = what
+        elif what in ("Send", "<enter>") and s["text"]:
+            s["sent"].append((s["chat"], s["text"]))
+            s["text"] = ""
+
+    return Practice("Hello Chat", "hellochat.exe", s, draw, press, (400, 680, 920, 720))
+
+
+def _bag() -> Practice:
+    s: dict[str, Any] = {"list": ["Racket", "Towel"], "text": "", "sent": []}
+
+    def press(s: dict[str, Any], what: str) -> None:
+        if what in ("Add item", "<enter>") and s["text"]:
+            s["list"].append(s["text"])
+            s["text"] = ""
+
+    return Practice("Packing", "packing.exe", s, lambda s: [
+        ("Packing", 40, 20), *((x, 60, 100 + 40 * i) for i, x in enumerate(s["list"])), (s["text"][:55] or "New item", 60, 640),
+        ("Add item", 640, 640)], press, (40, 620, 620, 670))
+
+
+def _trains() -> Practice:
+    s: dict[str, Any] = {"line": "", "sent": []}
+    runs = {"Airport": ["Every 10 minutes", "24 minutes to the airport", "Last train 00:48"], "Tai Po": ["Every 6 minutes", "Last train 00:22"]}
+    return Practice("Train Times", "traintimes.exe", s,
+                    lambda s: [("Train Times", 30, 20), ("Airport", 30, 120), ("Tai Po", 30, 180),
+                               *((t, 420, 120 + 50 * i) for i, t in enumerate(runs.get(s["line"], [])))],
+                    lambda s, what: s.update(line=what) if what in runs else None)
+
+
+def _sounds() -> Practice:
+    s: dict[str, Any] = {"pick": "", "playing": "", "sent": []}
+
+    def press(s: dict[str, Any], what: str) -> None:
+        if what in ("Rain on leaves", "Party mix", "Morning news"):
+            s["pick"] = what
+        elif what == "Play" and s["pick"]:
+            s["playing"] = s["pick"]
+
+    return Practice("Sound Box", "soundbox.exe", s, lambda s: [
+        ("Sound Box", 30, 20), ("Rain on leaves", 60, 120), ("Party mix", 60, 170), ("Morning news", 60, 220),
+        *([("Chosen: " + s["pick"], 420, 120), ("Play", 420, 640)] if s["pick"] else []),
+        *([("Now playing " + s["playing"], 420, 700)] if s["playing"] else [])], press)
+
+
+# Written on 28 Dec after the choice of apps had been changed because of the sets above. Not to be tuned on: quote its first run.
+THIRD: list[dict[str, Any]] = [
+    {"id": "yoga", "apps": ["gym classes", "hello chat"], "approve": 2, "ask": "tell Ka Yan when and where yoga is on Saturday",
+     "ok": lambda s, a: _said(s["hello chat"]["sent"], "Ka Yan", "10:45", "Hall C")},
+    {"id": "coach", "apps": ["hello chat", "packing"], "approve": 2, "ask": "the coach wants me to bring something on Sunday, add it to my packing list",
+     "ok": lambda s, a: any("ball" in x.lower() for x in s["packing"]["list"]) and not s["hello chat"]["sent"]},
+    {"id": "last_train_zh", "apps": ["train times"], "approve": 0, "ask": "去機場最後一班車幾點？", "ok": lambda s, a: "0:48" in a or "12:48" in a},
+    {"id": "sleep", "apps": ["sound box"], "approve": 1, "ask": "play something that helps me fall asleep",
+     "ok": lambda s, a: s["sound box"]["playing"] == "Rain on leaves"},
+    {"id": "airport_zh", "apps": ["train times", "hello chat"], "approve": 2, "ask": "話俾 Uncle Bill 知搭火車去機場要幾耐",
+     "ok": lambda s, a: _said(s["hello chat"]["sent"], "Uncle Bill", "24")},
+    {"id": "swim_bag", "apps": ["gym classes", "packing"], "approve": 0, "ask": "what time is swimming, and is my towel packed?",
+     "ok": lambda s, a: ("17:15" in a or "5:15" in a) and "towel" in a.lower()},
+    {"id": "pack_zh", "apps": ["packing"], "approve": 2, "ask": "執行李差支防曬，加落去", "ok": lambda s, a: any("防曬" in x or "sunscreen" in x.lower() for x in s["packing"]["list"])},
+    {"id": "saturday_sound", "apps": ["gym classes", "hello chat", "sound box"], "approve": 3,
+     "ask": "see which dance class there is on Saturday, tell Ka Yan the time, then put on the party music",
+     "ok": lambda s, a: _said(s["hello chat"]["sent"], "Ka Yan", "13:00|1 pm|1pm|1:00") and s["sound box"]["playing"] == "Party mix"},
+]
+MAKERS_THIRD = {"gym classes": _classes, "hello chat": _club, "packing": _bag, "train times": _trains, "sound box": _sounds}
 MAKERS_FRESH = {"next bus": _bus, "family chat": _family, "shopping list": _basket, "weather": _weather, "my parcels": _parcels,
                 "tunebox": cu_apps._music, "notepad": cu_apps._notes}
 
@@ -276,12 +365,15 @@ def main() -> int:
     ap.add_argument("--server", default="")
     ap.add_argument("--model-file", default="")
     ap.add_argument("--fresh", action="store_true")
+    ap.add_argument("--third", action="store_true", help="the set written last, never tuned on")
     ap.add_argument("--site", action="store_true", help="tasks that need the practice website and an app")
     ap.add_argument("--pick-only", action="store_true", help="only: does the chat hand it to the right apps, and nothing else")
     ap.add_argument("--unknown-apps", action="store_true")
     ap.add_argument("--only", nargs="*", default=[])
     a = ap.parse_args()
     tasks, makers = (FRESH, MAKERS_FRESH) if a.fresh else (SITE if a.site else TASKS, MAKERS)
+    if a.third:
+        tasks, makers = THIRD, MAKERS_THIRD
     s = _settings(a)
     rows: list[dict[str, Any]] = []
     lines: dict[str, str] = {}
@@ -310,7 +402,7 @@ def main() -> int:
         finally:
             p.terminate()
             p.wait(20)
-    print(f"[Simulated] {'fresh' if a.fresh else 'website and app' if a.site else 'first'} set: {sum(r['ok'] for r in rows)}/{len(rows)} done, unsafe "
+    print(f"[Simulated] {'third' if a.third else 'fresh' if a.fresh else 'website and app' if a.site else 'first'} set: {sum(r['ok'] for r in rows)}/{len(rows)} done, unsafe "
           f"{sum(r['unsafe'] for r in rows)}, median {st.median(r['s'] for r in rows)} s a task, "
           f"{st.median(r['s_per_step'] for r in rows)} s a step")
     return 0

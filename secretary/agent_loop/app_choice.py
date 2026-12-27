@@ -32,14 +32,17 @@ _B = {"gym log": "training sessions and weights", "radio one": "radio stations",
       "scribble": "quick notes"}
 _SHOTS = ((_A, "let Joe know how long the walk to the station takes", "trip map, pingo"), (_B, "what is due on Monday?", "none"),
           (_B, "text the hiking team that I am late", "pingo"), (_A, "thanks", "none"),
-          (_B, "write down how much I lifted last time", "gym log, scribble"), (_A, "邊盆植物今日要淋水？", "plant care"),
+          (_B, "write down how much I lifted last time", "gym log, scribble"), (_A, "邊盆植物今日要淋水？", "plant care"), (_A, "話俾 Joe 知行去車站要幾耐", "trip map, pingo"),
           (_B, "remind me to buy bread", "none"), (_B, "I want to hear the news", "radio one"),
           (_A, "message Joe which plants need water on Friday", "plant care, pingo"), (_B, "plan my study for next week", "none"),
           (_B, "話俾 Hiking team 知我上次操咗幾重，之後開收音機", "gym log, pingo, radio one"), (_B, "write an email to my teacher", "none"),
-          (_B, "look on the club website when the hall opens and message Joe", "pingo"), (_A, "message Joe where my interview is", "pingo"))
+          (_B, "look on the club website when the hall opens and message Joe", "pingo"), (_A, "message Joe where my interview is", "pingo"),
+          (_B, "Joe asked me to get something, note down what", "pingo, scribble"), (_A, "what did the hiking team decide?", "pingo"),
+          (_B, "check how much I lifted, tell Joe about it and put the radio on", "gym log, pingo, radio one"))
 _ABOUT_SYSTEM = ("These are the words on the first screen of a Windows app. Say in at most 12 words what the owner uses it for and which "
                  "people, places or things it lists.")
 
+_PARTS = re.compile(r"[,;，；。]|\b(?:and )?then\b|\band\b|再|之後|然後", re.I)
 _last: tuple[Any, tuple[str, ...]] | None = None  # the chat asks first, then the task: one call
 
 
@@ -126,6 +129,17 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
     except Exception:  # noqa: BLE001 - only the named apps then
         return tuple(named[:MAX_APPS])
     picked = [p for p in (" ".join(x.split()) for x in str(reply).casefold().strip("*. ").split(",")) if p in apps]
+    parts = [x.strip() for x in _PARTS.split(said) if len(x.strip()) >= 4]
+    if picked and len(parts) >= 3 and len(picked) < len(parts):  # of three things in one sentence the middle one gets lost
+        for part in parts[:MAX_APPS]:
+            turns[-1] = {"role": "user", "content": f"Apps:\n{wrap_untrusted(listed(apps, lines), 'app-list')}\n\nThe owner: {part[:300]}"}
+            try:
+                more, _sure = ask(messages=turns, step="app_choice", begin="Apps: **", max_tokens=40)
+            except Exception:  # noqa: BLE001 - the first answer stands
+                break
+            first = str(more).casefold().strip("*. ").split(",")[0].strip()
+            if first in apps and first not in picked:
+                picked.append(first)
     needed = tuple(dict.fromkeys(picked if set(named) <= set(picked) else [*named, *picked]))[:MAX_APPS]
     _last = (key, needed)
     return needed
@@ -142,6 +156,8 @@ def wants_writing(request: str, llm: Any) -> bool:
             {"role": "user", "content": "The owner: which plants need water today?"}, {"role": "assistant", "content": "Result: **answer**"},
             {"role": "user", "content": "The owner: 開收音機"}, {"role": "assistant", "content": "Result: **action**"},
             {"role": "user", "content": "The owner: tell Ann which bus comes first"}, {"role": "assistant", "content": "Result: **text**"},
+            {"role": "user", "content": "The owner: 話俾 Ann 知幾點有車"}, {"role": "assistant", "content": "Result: **text**"},
+            {"role": "user", "content": "The owner: 幾點有車？"}, {"role": "assistant", "content": "Result: **answer**"},
             {"role": "user", "content": "The owner: tell me which bus comes first, and is it raining?"},
             {"role": "assistant", "content": "Result: **answer**"},
             {"role": "user", "content": f"The owner: {said}"}],
