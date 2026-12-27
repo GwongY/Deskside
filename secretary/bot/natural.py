@@ -30,6 +30,7 @@ from secretary.bot.buttons import item_view
 from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.chat.intents import (
     AskNotesIntent,
+    ChangeSettingIntent,
     IntentTier,
     ProhibitedT3Intent,
     detect_explicit_t3_request,
@@ -51,6 +52,7 @@ log = logging.getLogger("secretary.bot")
 MAX_INPUT_CHARS = 2000
 RATE_LIMIT_MESSAGES = 10
 RATE_LIMIT_WINDOW_S = 60.0
+PC_ONLY_SETTINGS = frozenset({"apps_from_phone", "desktop_control_enabled", "desktop_allowed_apps"})
 
 _TEXT = {
     "clarify": ("Which item do you mean? Give me the course code or the exact title, and I'll stage it for your approval.",
@@ -63,6 +65,8 @@ _TEXT = {
     "stopping": ("Stopping. The step under way finishes first, then I'll tell you where I got to.",
                  "停緊。做緊嗰一步完咗就會停，之後話你知做到邊。"),
     "error": ("Something went wrong; check the console.", "出錯了，請查看主控台。"),
+    "at_pc": ("Change that in the app on your PC. From Discord I can use the apps you allowed, but not allow more.",
+              "呢個設定要喺電腦個 app 度改。經 Discord 我可以用你准咗嘅程式，但唔可以加多啲權限。"),
     "cancelled": ("Cancelled. Nothing was done.", "已取消，沒有做任何事。"),
     "closed": ("This request was cancelled.", "此請求已取消。"),
     "guild": ("I replied in your DMs.", "我已經喺私訊回覆你。"),
@@ -265,6 +269,14 @@ class ApprovalView(discord.ui.View):
                                allowed_mentions=NO_MENTIONS)
         else:
             await out.followup(self.handler.settings, interaction, reply.text, allowed_mentions=NO_MENTIONS)
+        if outcome.get("next_card"):  # the task stopped at another step that changes something: its own card
+            offer = outcome["next_card"]
+            nxt = self.handler.broker.propose(action_type=str(offer["action_type"]), target=str(offer["target"]),
+                                              arguments=dict(offer["arguments"]), diff_summary=str(offer["diff_summary"]))
+            prev = await self.handler.chat.preview_t2(nxt.action_type, nxt.target, nxt.arguments)
+            await out.followup(self.handler.settings, interaction,
+                               messages.fit_message(f"{defang(nxt.diff_summary)}\n\n{preview_text(prev)}"),
+                               view=ApprovalView(self.handler, nxt, self.lang), allowed_mentions=NO_MENTIONS)
 
 
 class SignInView(discord.ui.View):
@@ -416,6 +428,8 @@ class NaturalChat:
         if tier == IntentTier.T2S_SEND:
             return Reply(say("email", lang))  # never sent from Discord
 
+        if isinstance(parsed, ChangeSettingIntent) and parsed.name in PC_ONLY_SETTINGS:
+            return Reply(say("at_pc", lang))  # who may control this PC is decided at this PC
         if tier == IntentTier.T2_APPROVAL:
             if parsed.intent not in _ADMIN_T2 and await asyncio.to_thread(self._minimal):
                 # a card names items from mail: review it in the app

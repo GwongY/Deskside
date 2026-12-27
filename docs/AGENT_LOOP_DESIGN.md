@@ -392,3 +392,71 @@ Ideas only. No code is copied from any of them.
   - Its benchmark (Cua Driver Bench) scores whether the agent stayed out of the user's way (focus, window order,
     real cursor), which is worth adding to §9.4.
 
+
+### 9.8 Apps the owner adds, worked in the background (27 Dec, Bosco)
+
+Asked for: open an app, and at least the clicking and pasting part of handing a task to the Gemini app (new chat, Task,
+folder, paste the prompt, send), and without taking the owner's mouse and keyboard, "like Cua Driver".
+
+What it does:
+
+1. **Allow once.** "allow the Gemini app" and "turn on desktop app control" each end on the signed settings card. Kinds of app
+   that can never be added: Windows settings, terminals, browsers, code editors, installers, password and money apps.
+2. **Only when named.** An added app is opened and used only if the owner's own words name it. Words inside the text to paste
+   name nothing. Not in unattended runs; from Discord only after "turn on apps from my phone" was approved at the PC
+   (27 Dec, Bosco). The approval cards then come to the phone, and "stop" there ends the task.
+3. **Open** from the Start menu's own list; a name is looked up in it, no path or command can be given.
+4. **Read.** If a window lists fewer than three named controls, its picture is read with Windows' text reader (English and
+   Chinese). The picture stays in memory on this PC. Each piece of text gets a number, as a button would.
+5. **Act in the background.** The owner's mouse, keyboard and front window stay his. If an app takes nothing in the background,
+   one card per task asks "May I use your mouse and keyboard in X?"; only after a yes is the real mouse used, and then the task
+   stops when the owner touches either. Copied text is given back afterwards (a copied picture or file is not).
+6. **Ask.** Opening and showing things needs no card. Anything that sends, changes, buys or agrees does, also when the owner
+   named the button; the card shows the buttons pressed before and the whole text. T3 words stay the owner's step.
+
+How the background works (`win_uia.py`, `stay_awake.py`), found by trying it on our own windows:
+
+- The older Windows accessibility calls (`LegacyIAccessible` DoDefaultAction and SetValue) press and fill without bringing the
+  window forward. `Invoke` and `ValuePattern.SetValue` do bring it forward, so they come second and run while the window is
+  marked as one that cannot become active (`_quietly`). Plain windows that offer neither get posted mouse and key messages.
+- An app built on Chromium (Gemini for Windows) lists its controls only on the second look, and stops drawing when nothing of
+  it can be seen. Two pixels of it are then kept in view at the edge of its own screen, and it goes back to its exact place,
+  order and size, minimised if it was, when the task ends, pauses or fails.
+- Such a page does not notice text that Windows put in its box, so Send stays grey: one space is posted and, once it is seen
+  to have arrived, taken away again.
+- An app that starts cannot take the front (`front_stays`): a key that means nothing is pressed and Windows then lets us lock
+  the front window for that moment; a click or Alt of the owner ends the lock at once. If it still got there, the window the
+  owner was in gets the front back (`give_back_front`). Not when he only asked to open the app. In the test 0 of 973 looks at
+  the front window showed the app, and the pointer and the clipboard never changed; without the lock it was there 1 to 3.5 s.
+- The owner using the very window the agent works in: a step waits until he stops for 3 seconds or goes elsewhere, up to 25 s,
+  then the task says so (`_wait_for_the_owner`).
+- The owner typing or moving the mouse never pauses a background task; only the real-mouse mode stops then.
+
+What a small model needed, all of it facts from code rather than rules about wording: a list of what is pressed and what the
+owner named that is still to press; the exact text pasted by code (`owner:text`); text boxes marked as such; being told once
+that the text is still in the box, that something named was not chosen, or that a button would start over.
+
+**Apps it has never seen, also ones the owner built (27 Dec, Bosco).** An app is found by its program name or by its window
+title when a host such as Python, Electron or Java runs it; it opens from the Start menu or a desktop shortcut, or is used when
+already open. With desktop control on, asking for an app that is not allowed yet goes straight to the card that allows it. The
+first try on new pretend apps, six tasks a set, with fixes between the sets: 3, then 4, then 5 of 6 `[Simulated]`
+(`eval/cu_unseen_apps.py`). What the misses taught: a small model copies the look's code with one letter too many, so the
+nearest newest one is accepted; two texts in one request need `owner:<that text>`; a table must be read by line; the words beside
+a box are not the box; a question back such as "shall I send it?" is what the card already asks. A real WinForms window
+(`eval/cu_real_form.py`) and a window built the way the Gemini app is (`eval/cu_real_web_app.py`) are worked behind the
+owner's own windows; both checks fail when the front window changes or the pointer moves. Last rounds with the final version
+`[Simulated]`: 4 of 4 and 10 of 10 (6 to 11 s a task).
+
+Known limits: picture reading misses icon-only buttons and very short words; a lone Chinese send button may not be read (Enter
+is used then); a drawing box or a game has nothing to read. Windows only.
+
+**From the phone (27 Dec, Bosco).** With `apps_from_phone` the owner asks the Discord bot, and the whole task runs on the PC. An
+approved step that leads to another one that needs a yes brings a new card, on the phone and in the app (`next_card`).
+`eval/cu_from_phone.py` runs the bot's own code with the real model, practice apps and a pretend phone: 8 of 8, then the two
+messages below fixed `[Simulated]`.
+
+**Several texts in one request.** "tell A "..." and B "..."" sent only one of them and said both were sent (0 of 6). Now the
+planner has to name the text by its first words (`policy.texts_given`, `owners_text`), what went out and what still waits is
+kept apart (`texts_sent`, `desktop_typed`), names after the current text are not pressed yet, and a finish with a text left
+over is sent back or says "Not sent: ..." (6 of 6 `[Simulated]`). "It is not there" is sent back once with the parts of the app
+that were not opened (`_parts_not_opened`).

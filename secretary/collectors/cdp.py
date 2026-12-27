@@ -213,6 +213,23 @@ def _driver_stopper(manager) -> Callable[[], None]:  # noqa: ANN001
     return stop
 
 
+def quiet_tab(context):  # noqa: ANN001, ANN201
+    """A new tab behind the others. An ordinary new tab brings Agent Chrome to the front of the owner's screen when its
+    window is minimised; this one leaves the window, the tab in front and the owner's keyboard as they are."""
+    try:
+        near = context.pages[0]
+        cdp = context.new_cdp_session(near)
+        try:
+            home = cdp.send("Target.getTargetInfo")["targetInfo"].get("browserContextId")
+            with context.expect_page(timeout=2_000) as came:
+                cdp.send("Target.createTarget", {"url": "about:blank", "background": True, **({"browserContextId": home} if home else {})})
+            return came.value
+        finally:
+            cdp.detach()
+    except Exception:  # noqa: BLE001 - no tab open yet, or a browser that cannot do that
+        return context.new_page()
+
+
 def tab_answers(page, timeout_ms: int = TAB_ANSWER_MS) -> bool:  # noqa: ANN001
     """False when the tab does not respond (frozen, or its requests are being held). Asked before any call that has
     no time limit of its own."""

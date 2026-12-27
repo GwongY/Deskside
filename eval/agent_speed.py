@@ -58,11 +58,11 @@ def _settings(a: argparse.Namespace) -> Settings:
     return s.model_copy(update=up)
 
 
-def _serve(s: Settings, draft: str, log: Path) -> subprocess.Popen:
+def _serve(s: Settings, draft: str, log: Path, more: list[str] | None = None) -> subprocess.Popen:
     if llm_client.server_status(s.llm_base_url).get("up"):
         raise SystemExit("Something already answers on that port. Choose another with --port.")
     with open(log, "ab") as f:
-        p = subprocess.Popen(server.server_args(s, experts=False, draft=draft), stdout=f, stderr=subprocess.STDOUT, **NO_WINDOW)
+        p = subprocess.Popen([*server.server_args(s, experts=False, draft=draft), *(more or [])], stdout=f, stderr=subprocess.STDOUT, **NO_WINDOW)
     for _ in range(240):
         if p.poll() is not None:
             raise SystemExit(f"The model server stopped. See {log}")
@@ -80,6 +80,45 @@ def _ms(rows: list[int]) -> str:
     return f"{len(rows)} calls, median {st.median(rows):.0f} ms, slowest tenth from {rows[int(0.9 * (len(rows) - 1))]} ms"
 
 
+class _Copied(httpx.SyncByteStream):
+    """A reply stream that keeps a copy and hands it over, with the time it took, when it is closed."""
+
+    def __init__(self, inner: Any, done: Any) -> None:
+        self._inner, self._done, self._raw, self._t0 = inner, done, b"", time.perf_counter()
+
+    def __iter__(self) -> Any:
+        for chunk in self._inner:
+            self._raw += chunk
+            yield chunk
+
+    def close(self) -> None:
+        self._inner.close()
+        if self._done is not None:
+            done, self._done = self._done, None
+            done(self._raw, (time.perf_counter() - self._t0) * 1000)
+
+
+def _trace(path: Path, where: dict[str, str], resp: httpx.Response, data: dict[str, Any], t: dict[str, Any],
+           ms: float | None = None) -> None:
+    """One line per model call: what kind it was, how long reading and writing took, what was asked and answered."""
+    body = json.loads(resp.request.content or b"{}")
+    msgs = body.get("messages") or [{}]
+    msg = ((data.get("choices") or [{}])[0].get("message")) or {}
+    kw = body.get("chat_template_kwargs") or {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({
+            **where, "at": round(time.time(), 3), "thinking": bool(kw.get("enable_thinking")), "short": "logprobs" in body,
+            "schema": ((body.get("response_format") or {}).get("json_schema") or {}).get("name"),
+            "ms": round(resp.elapsed.total_seconds() * 1000 if ms is None else ms), "cut": bool(t.get("cut")), "messages": len(msgs),
+            "read": t.get("prompt_n"), "read_ms": round(t.get("prompt_ms") or 0), "cached": t.get("cache_n"),
+            "written": t.get("predicted_n"), "write_ms": round(t.get("predicted_ms") or 0),
+            "drafted": t.get("draft_n"), "accepted": t.get("draft_n_accepted"),
+            "system": str(msgs[0].get("content") or "")[:80], "request": str(msgs[1].get("content") or "")[:300] if len(msgs) > 1 else "",
+            "last": str(msgs[-2 if "logprobs" in body and len(msgs) > 1 else -1].get("content") or ""),
+            "reasoning": msg.get("reasoning_content") or "", "answer": msg.get("content") or ""}, ensure_ascii=False) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", nargs="+", default=["course"], choices=["course", "messy", "new", "filter", "holdout"])
@@ -88,7 +127,10 @@ def main() -> None:
     ap.add_argument("--server", default="")
     ap.add_argument("--model-file", default="")
     ap.add_argument("--log", default="data/agent-speed-server.log")
+    ap.add_argument("--late", type=float, default=0.0, help="every page answers this many seconds late, like a slow site")
+    ap.add_argument("--server-args", default="", help='more llama-server flags to try, such as "--ubatch-size 1024"')
     ap.add_argument("--json-out", default="")
+    ap.add_argument("--trace", default="", help="write every model call (made-up data only) to this .jsonl file")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     s = _settings(a)
@@ -97,12 +139,37 @@ def main() -> None:
 
     work = {"read": 0, "written": 0, "cached": 0}  # tokens the server really worked through: the same on any computer
 
+    where = {"setup": "", "tasks": ""}
+
     def count(resp: httpx.Response) -> None:
+        if "event-stream" in resp.headers.get("content-type", ""):
+            resp.stream = _Copied(resp.stream, lambda raw, ms: written_live(resp, raw, ms))
+            return
         resp.read()
         try:
-            t = resp.json().get("timings") or {}
-        except (ValueError, AttributeError):
+            data = resp.json()
+        except ValueError:
             return
+        if isinstance(data, dict):
+            add_up(resp, data)
+
+    def written_live(resp: httpx.Response, raw: bytes, ms: float) -> None:
+        """A reply read as it was written. One that was cut short has no last piece, so its tokens are counted from
+        the pieces and what was read stays unknown (0)."""
+        pieces = []
+        for line in raw.split(b"\n"):
+            try:
+                pieces.append(json.loads(line.removeprefix(b"data:")))
+            except ValueError:
+                pass
+        said = [((p.get("choices") or [{}])[0].get("delta") or {}).get("content") or "" for p in pieces]
+        t = next((p["timings"] for p in reversed(pieces) if p.get("timings")), {"predicted_n": sum(map(bool, said)), "cut": True})
+        add_up(resp, {"timings": t, "choices": [{"message": {"content": "".join(said)}}]}, ms)
+
+    def add_up(resp: httpx.Response, data: dict[str, Any], ms: float | None = None) -> None:
+        t = data.get("timings") or {}
+        if a.trace:
+            _trace(Path(a.trace), where, resp, data, t, ms)
         work["read"] += int(t.get("prompt_n") or 0)
         work["written"] += int(t.get("predicted_n") or 0)
         work["cached"] += int(t.get("cache_n") or 0)
@@ -137,14 +204,15 @@ def main() -> None:
             os.environ["AGENT_QUICK_PLANNER"] = "true" if quick is True else "false"
             os.environ["AGENT_SMART_PLANNER"] = "true" if quick == "smart" else "false"
             json_data["setups"].setdefault(name, {})
-            proc = _serve(s, draft, Path(a.log))
+            proc = _serve(s, draft, Path(a.log), a.server_args.split())
             try:
                 httpx.post(f"{s.llm_base_url}/chat/completions", timeout=120, json={
                     "model": s.llm_model, "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}]})
                 for tasks in a.tasks:
                     logs.clear()
+                    where.update(setup=name, tasks=tasks)
                     work.update(read=0, written=0, cached=0)
-                    with real_surfaces() as make:
+                    with real_surfaces(late_s=a.late) as make:
                         t0 = time.perf_counter()
                         r = cu.run_computer_use_benchmark(
                             "loop", tasks_path=ROOT / f"eval/open_tasks/computer_use_{tasks}_tasks.jsonl", base_url=s.llm_base_url,
@@ -179,6 +247,8 @@ def main() -> None:
                                 "status": x["status"],
                                 "seconds": float(x.get("seconds") or 0.0),
                                 "steps": int(x["steps"]),
+                                "answer": (x["answer"] or "")[:400],
+                                "timings": x.get("step_timings") or [],
                             }
                             for x in r["results"]
                         ],

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from secretary.collectors.desktop.policy import Rect
+from secretary.collectors.desktop.policy import DesktopError, Rect
 from secretary.collectors.desktop.surface import RawDesktopNode, RawDesktopTree, WindowInfo
 
 _TINY_PNG = (
@@ -172,6 +172,11 @@ class MockDesktopBackend:
             w.text = w.text + "\n[Saved]"
         self.mutations.append({"window_id": w.info.window_id, "action": "invoke", "label": label})
 
+    def post_click(self, *_a: Any) -> bool:
+        return False
+
+    post_text = post_click
+
     def invoke_background(self, window_id: str, node_index: int, automation_id: str, label: str) -> bool:
         w = self.windows[window_id]
         self.background_calls.append({"window_id": window_id, "action": "invoke", "label": label})
@@ -240,6 +245,19 @@ class MockDesktopBackend:
         self.foreground_window = window_id
         self.mutations.append({"window_id": window_id, "action": "key_fg", "key": key})
         return True
+
+    def scroll_foreground(self, window_id: str, direction: str) -> bool:
+        self.foreground_calls.append({"window_id": window_id, "action": "scroll", "direction": direction})
+        return self.scroll_background(window_id, direction)
+
+    def open_app(self, name: str) -> str:
+        raise DesktopError(f"I can't find an app called '{name}' in the Start menu.")
+
+    def settle(self, window_id: str) -> None:
+        return None
+
+    def owner_approved(self) -> None:
+        return None
 
     def foreground_window_id(self) -> str | None:
         return self.foreground_window

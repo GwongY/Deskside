@@ -254,7 +254,8 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
                 continue
             rows.append(_field(_nice.get(str(k), str(k).replace("_", " ").capitalize()), v))
         rows.extend(extra)
-        leaves = tool in ("browse", "draft", "open") or (
+        in_added_app = str(targs.get("target") or "") == "desktop" and target.endswith(" app")
+        leaves = in_added_app or tool in ("browse", "draft", "open") or (
             tool == "fill_form" and str(targs.get("kind") or "") == "web"
         ) or (
             tool == "schedule" and str(targs.get("kind") or "") == "watch"
@@ -272,7 +273,10 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         elif tool == "open":
             dest = f"Opens {targs.get('url') or target or 'the site'} in Agent Chrome."
         elif tool in ("click", "type", "choose", "press_key", "point"):
-            if tkind == "desktop":
+            if in_added_app:
+                dest = (f"Runs this one step in the {target}. What you send there goes wherever that app sends it, "
+                        "such as its company's servers.")
+            elif tkind == "desktop":
                 dest = (
                     f"Stays on this PC: runs {tool} in {target or 'the allowed desktop app'} "
                     "in the background (or brings it to the front if approved)."

@@ -189,7 +189,9 @@ def _close_password_post(page: Any) -> None:
 
 def open_muted_recording_tab(context: Any, url: str) -> Any:
     """Open `url` in a new Agent Chrome tab, muted, with video-download route guard installed."""
-    page = context.new_page()
+    from secretary.collectors.cdp import quiet_tab  # noqa: PLC0415
+
+    page = quiet_tab(context)
     _mute_page(page)
     allowed_host, _ = url_host_and_path(url)
     allow_pw_post = [False]

@@ -12,6 +12,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol, TypeVar, get_origin
 from urllib.parse import urlparse
@@ -128,6 +129,14 @@ def model_unreachable(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code >= 500
     return isinstance(exc, httpx.TransportError)
+
+
+class ReplyCutShort(Exception):
+    """A reply was stopped while it was being written, because the caller already knew enough. `text` is what came."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__("reply stopped early")
+        self.text = text
 
 
 class LLMOutputError(RuntimeError):
@@ -417,6 +426,8 @@ class LLMClient:
         preserve_thinking: bool = True,
         model_override: str | None = None,
         base_url_override: str | None = None,
+        stop_when: Callable[[str], bool] | None = None,
+        thinking_stop: int = 0,
     ) -> tuple[T, dict[str, Any]]:
         """One multi-turn planner call for the general agent loop.
 
@@ -427,6 +438,9 @@ class LLMClient:
           from json_schema to json_object if the server rejects strict schema parameters.
         - Parses both strict JSON and Nanbeige XML `<tool_call>...</tool_call>`.
         - Returns `(validated_model, assistant_message_dict)` so `reasoning_content` is kept across turns.
+        - `thinking_stop`: llama-server ends the thinking after this many tokens and the answer follows (0 = no such stop).
+        - `stop_when(text so far)`: the reply is read as it is written, and raises `ReplyCutShort` the moment this is
+          true, so that a reply that will not be used is not written to its end.
         """
         base_url = (base_url_override or "").strip().rstrip("/") or self.base_url
         if not is_local(base_url):  # a planner turn always carries the owner's request: loopback only
@@ -441,6 +455,7 @@ class LLMClient:
                 messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                 temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                 model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
+                stop_when=stop_when, thinking_stop=thinking_stop,
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             time.sleep(min(self._retry_wait_s, 0.3))
@@ -449,6 +464,7 @@ class LLMClient:
                     messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                     temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                     model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
+                    stop_when=stop_when, thinking_stop=thinking_stop,
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._offline_until = time.monotonic() + OFFLINE_TTL_S
@@ -463,12 +479,13 @@ class LLMClient:
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                         model=model, use_template_kwargs=False, use_json_schema=use_json_schema, base_url=base_url,
+                        stop_when=stop_when, thinking_stop=thinking_stop,
                     )
                 if self._is_schema_unsupported_error(e):
                     return self._planner_attempt(
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False, base_url=base_url,
+                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False, base_url=base_url, stop_when=stop_when, thinking_stop=thinking_stop,
                     )
             if e.response.status_code >= 500 and "structured_output_failed" in (e.response.text or "").lower():
                 try:
@@ -476,7 +493,7 @@ class LLMClient:
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                         model=model, use_template_kwargs=use_kwargs, use_json_schema=False,
-                        base_url=base_url, omit_response_format=True,
+                        base_url=base_url, omit_response_format=True, stop_when=stop_when, thinking_stop=thinking_stop,
                     )
                 except httpx.HTTPStatusError as retry_exc:
                     if retry_exc.response.status_code >= 500 and "structured_output_failed" in (retry_exc.response.text or "").lower():
@@ -491,7 +508,7 @@ class LLMClient:
                             messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                             temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                             model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
-                            base_url=base_url,
+                            base_url=base_url, stop_when=stop_when, thinking_stop=thinking_stop,
                         )
                     except httpx.HTTPStatusError as retry_exc:
                         if retry_exc.response.status_code < 500:
@@ -560,6 +577,8 @@ class LLMClient:
         use_json_schema: bool,
         base_url: str = "",
         omit_response_format: bool = False,
+        stop_when: Callable[[str], bool] | None = None,
+        thinking_stop: int = 0,
     ) -> tuple[T, dict[str, Any]]:
         response_format: dict[str, Any] = (
             {
@@ -584,6 +603,8 @@ class LLMClient:
                     "enable_thinking": True,
                     "preserve_thinking": bool(preserve_thinking),
                 }
+            if thinking_stop > 0:
+                body["reasoning_budget_tokens"] = int(thinking_stop)
         else:
             if use_template_kwargs:
                 body["chat_template_kwargs"] = {"enable_thinking": False}
@@ -596,13 +617,17 @@ class LLMClient:
         tokens_in = tokens_out = None
         error: str | None = None
         try:
-            with _GPU_LOCK:
-                resp = self._http.post(f"{base_url or self.base_url}/chat/completions", json=body)
-            resp.raise_for_status()
-            try:
-                data = resp.json()
-            except ValueError:
-                raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
+            url = f"{base_url or self.base_url}/chat/completions"
+            if stop_when is not None:
+                data = self._read_as_written(url, body, stop_when, step)
+            else:
+                with _GPU_LOCK:
+                    resp = self._http.post(url, json=body)
+                resp.raise_for_status()
+                try:
+                    data = resp.json()
+                except ValueError:
+                    raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
             usage = data.get("usage") or {}
             tokens_in, tokens_out = usage.get("prompt_tokens"), usage.get("completion_tokens")
             msg = data["choices"][0]["message"]
@@ -612,6 +637,8 @@ class LLMClient:
                 assistant_msg["reasoning_content"] = msg["reasoning_content"]
             parsed = parse_tool_call_text(raw_content, schema)
             return parsed, assistant_msg
+        except ReplyCutShort:
+            raise
         except Exception as e:
             error = f"{type(e).__name__}: {e}"[:300]
             raise
@@ -622,6 +649,52 @@ class LLMClient:
                     ms=int((time.perf_counter() - t0) * 1000), tokens_in=tokens_in,
                     tokens_out=tokens_out, error=error,
                 ))
+
+    def _read_as_written(self, url: str, body: dict[str, Any], stop_when: Callable[[str], bool], step: str) -> dict[str, Any]:
+        """The reply as one ordinary answer body, read piece by piece. Raises ReplyCutShort when `stop_when` says so:
+        closing the connection makes llama-server stop writing."""
+        text: list[str] = []
+        thoughts: list[str] = []
+        usage: dict[str, Any] = {}
+        body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+        with _GPU_LOCK, self._http.stream("POST", url, json=body) as resp:
+            if resp.status_code >= 400:
+                resp.read()  # the caller looks at the error text
+            resp.raise_for_status()
+            if "event-stream" not in resp.headers.get("content-type", ""):  # a server that does not stream
+                resp.read()
+                try:
+                    return resp.json()
+                except ValueError:
+                    raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
+            for line in _lines(resp):
+                part = line.removeprefix("data:").strip()
+                if not line.startswith("data:") or part == "[DONE]":
+                    continue
+                try:
+                    piece = json.loads(part)
+                except ValueError:
+                    raise LLMOutputError(f"{step}: malformed JSON response from local server") from None
+                if piece.get("error"):
+                    raise LLMOutputError(f"{step}: the local server stopped with an error")
+                usage = piece.get("usage") or usage
+                delta = ((piece.get("choices") or [{}])[0]).get("delta") or {}
+                thoughts.append(delta.get("reasoning_content") or "")
+                if delta.get("content"):
+                    text.append(delta["content"])
+                    if stop_when("".join(text)):
+                        raise ReplyCutShort("".join(text))
+        return {"usage": usage, "choices": [{"message": {"content": "".join(text), "reasoning_content": "".join(thoughts)}}]}
+
+
+def _lines(resp: httpx.Response) -> Iterator[str]:
+    """Lines ended by a newline only: `iter_lines` also splits at rarer characters that may be inside a reply."""
+    rest = b""
+    for chunk in resp.iter_bytes():
+        *whole, rest = (rest + chunk).split(b"\n")
+        yield from (x.decode("utf-8", "replace") for x in whole)
+    if rest:
+        yield rest.decode("utf-8", "replace")
 
 
 def server_status(base_url: str, *, timeout_s: float = 1.5,

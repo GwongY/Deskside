@@ -35,6 +35,7 @@ WORDS: dict[str, tuple[str, str]] = {
     "gmail_max_messages": ("how many emails I read each time", "每次讀幾多封電郵"),
     "discord_detail": ("how much I say on Discord", "Discord 訊息有幾詳細"),
     "notes_in_discord": ("answers from your notes on Discord", "喺 Discord 用你啲筆記答你"),
+    "apps_from_phone": ("using the apps on my PC from my phone, through Discord", "用手機經 Discord 控制電腦嘅程式"),
     "weekly_grades": ("grades in the weekly Discord message", "每星期 Discord 訊息入面嘅成績"),
     "egress_enforce": ("blocking unexpected connections", "封鎖唔明連線"),
     "offline_mode": ("offline mode", "離線模式"),

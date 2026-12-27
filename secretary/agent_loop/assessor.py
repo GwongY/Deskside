@@ -43,8 +43,19 @@ SECOND_LOOK_SYSTEM = (
 AssessorFn = Callable[[str, LedgerEntry], tuple[bool, str]]
 
 
+def _reason_only_when_refused(schema: dict[str, Any]) -> None:
+    """The verdict comes first, so words after a "yes" change nothing and only cost time. After a "no" the planner
+    needs the reason to correct its answer."""
+    reason = schema["properties"]["reason"]
+    schema.clear()
+    schema["anyOf"] = [
+        {"type": "object", "properties": {"proved": {"const": True}}, "required": ["proved"], "additionalProperties": False},
+        {"type": "object", "properties": {"proved": {"const": False}, "reason": reason}, "required": ["proved", "reason"],
+         "additionalProperties": False}]
+
+
 class EvidenceVerdict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_reason_only_when_refused)
 
     proved: bool
     reason: str = ""

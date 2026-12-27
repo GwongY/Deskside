@@ -19,6 +19,7 @@ WriteNeedsApproval. Only an owner-approved T2 action opens a short window where 
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import replace
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
@@ -40,7 +41,7 @@ from secretary.collectors.portal.agent_actions import (
     control_from_point,
     observe_parts,
 )
-from secretary.collectors.cdp import tab_answers
+from secretary.collectors.cdp import quiet_tab, tab_answers
 from secretary.collectors.portal.outlook_web import message_rows, owa_read_post, reading_pane
 from secretary.collectors.portal.readonly import READ_METHODS, decide_request
 from secretary.collectors.sites import OUTLOOK_HOSTS
@@ -50,6 +51,13 @@ _SCROLL_PX = 600
 _SETTLE_MS = 250  # let a click's requests start inside the guarded window
 _LOAD_WAIT_MS = 3_000  # how long observe() waits for domcontentloaded before reading the page
 _IDLE_WAIT_MS = 500  # brief wait for late XHRs when the page body isn't rendered yet
+_QUIET_MS = 120  # a short page that is loaded, asks for nothing and does not change for this long is finished
+_QUIET_STEP_MS = 40
+_ALMOST_EMPTY = 40  # characters: a page with less than this may still be starting, so it gets the whole wait
+_PAGE_SIZE_JS = "() => [document.readyState, document.getElementsByTagName('*').length, (document.body?.innerText || '').length]"
+_SHOWS_LOADING_JS = ("() => /^[^\\p{L}\\n]*(loading|please wait|\u8f09\u5165\u4e2d|\u52a0\u8f09\u4e2d|\u8b80\u53d6\u4e2d|\u52a0\u8f7d\u4e2d"
+                     "|\u8f7d\u5165\u4e2d)[^\\p{L}\\n]*$/imu.test(document.body?.innerText || '')")
+_LOADING_WAIT_MS = 4_000  # how long a page that says "Loading..." is given to show what it loads
 _ARIA_WAIT_MS = 1_500  # cap aria_snapshot so slow SPAs don't stall every step
 
 _NOISE_BANNER_RE = re.compile(
@@ -242,6 +250,11 @@ class PlaywrightBrowserSurface:
         self.signin_seen = False
         self._last_obs: PageObservation | None = None
         self._guarded_pages: list = []
+        self._loading: dict[int, object] = {}  # requests of this tab that have no answer yet
+        self._always_loading: set[str] = set()  # pages whose "Loading..." never goes away
+        self._settled: tuple[object, float] = (None, 0.0)  # the page's size before the last settling wait, and when it ended
+        self._listeners = (("popup", self._close_popup), ("request", self._request_began),
+                           ("requestfinished", self._request_ended), ("requestfailed", self._request_ended))
         self.attach()
 
     # ---- browser-side guard
@@ -255,8 +268,15 @@ class PlaywrightBrowserSurface:
             route("**/*", self._guard)
         on = getattr(self._page, "on", None)
         if on is not None:
-            on("popup", self._close_popup)
+            for name, fn in self._listeners:
+                on(name, fn)
         self._guarded_pages.append(self._page)
+
+    def _request_began(self, request) -> None:  # noqa: ANN001
+        self._loading[id(request)] = request
+
+    def _request_ended(self, request) -> None:  # noqa: ANN001
+        self._loading.pop(id(request), None)
 
     def _guard(self, route, request) -> None:  # noqa: ANN001
         method = (getattr(request, "method", "") or "").upper()
@@ -338,6 +358,15 @@ class PlaywrightBrowserSurface:
             pass
 
     def _settle(self) -> None:
+        ev = getattr(self._page, "evaluate", None)
+        try:
+            before = ev(_PAGE_SIZE_JS) if ev is not None else None
+        except Exception:  # noqa: BLE001 - moving to another page
+            before = None
+        self._settle_wait()
+        self._settled = (before, time.monotonic())
+
+    def _settle_wait(self) -> None:
         for name, args in (("wait_for_load_state", ("domcontentloaded",)), ("wait_for_timeout", (_SETTLE_MS,))):
             fn = getattr(self._page, name, None)
             if fn is None:
@@ -407,8 +436,9 @@ class PlaywrightBrowserSurface:
         would hold every request of that tab: nothing loads there, for the owner or for the next task. `attach`
         puts it back before the next step."""
         pages, self._guarded_pages = self._guarded_pages, []
+        self._loading.clear()
         for page in pages:
-            for name, args in (("unroute", ("**/*", self._guard)), ("remove_listener", ("popup", self._close_popup))):
+            for name, args in (("unroute", ("**/*", self._guard)), *(("remove_listener", x) for x in self._listeners)):
                 fn = getattr(page, name, None)
                 if fn is None:
                     continue
@@ -430,9 +460,6 @@ class PlaywrightBrowserSurface:
                 from secretary.collectors.cdp import page_signin_verdict
 
                 if page_signin_verdict(cur_url, self._page.title() or "", self._page.content() or "") == "signed_in":
-                    bring = getattr(self._page, "bring_to_front", None)
-                    if bring is not None:
-                        bring()
                     return
             except Exception:  # noqa: BLE001
                 pass
@@ -463,6 +490,34 @@ class PlaywrightBrowserSurface:
         if self._sso_auto:
             self._auto_resume_signin()
         self._assert_host(str(self._page.url))
+
+    def start_reading(self, url: str) -> "PlaywrightBrowserSurface":
+        """Begin loading one more page of the site in a tab of its own, behind this one, without waiting for it. The same
+        guard is on it (no form is sent, no other host). `finish_reading` waits for it and closes the tab."""
+        self._assert_host(url)
+        page = quiet_tab(self._page.context)
+        side = PlaywrightBrowserSurface(page, allowed_hosts=self._allowed, extra_danger=self._extra_danger, timeout_ms=self._timeout_ms)
+        side._spa_reads = True
+        page.evaluate("u => { setTimeout(() => { location.href = u }, 0) }", url)
+        return side
+
+    def finish_reading(self) -> PageObservation | None:
+        """What the page started above shows, or None when it did not come or wants a sign-in. Its tab is closed."""
+        try:
+            for _ in range(self._timeout_ms // 50):
+                if not str(self._page.url).startswith("about:"):
+                    break
+                self._page.wait_for_timeout(50)
+            obs = self.observe()
+            return None if obs.has_password else obs
+        except Exception:  # noqa: BLE001 - the page in front was read, and this one can still be opened by itself
+            return None
+        finally:
+            self.detach()
+            try:
+                self._page.close()
+            except Exception:  # noqa: BLE001 - already gone
+                pass
 
     def _signin_hop_ok(self, url: str) -> bool:
         host = (urlsplit(url).hostname or "").lower()
@@ -551,6 +606,7 @@ class PlaywrightBrowserSurface:
                 pass
         except Exception:  # noqa: BLE001
             pass
+        self._wait_while_it_says_loading()
         # If the page already has substantial rendered text, skip networkidle (works for any SPA).
         try:
             body_text = self._page.inner_text("body", timeout=_LOAD_WAIT_MS)
@@ -558,6 +614,8 @@ class PlaywrightBrowserSurface:
                 return
         except Exception:  # noqa: BLE001
             pass
+        if self._quiet_page():
+            return
         try:
             fn("networkidle", timeout=_IDLE_WAIT_MS)
         except TypeError:
@@ -567,6 +625,48 @@ class PlaywrightBrowserSurface:
                 pass
         except Exception:  # noqa: BLE001 - a page that never goes idle is read as it is
             pass
+
+    def _wait_while_it_says_loading(self) -> None:
+        """A page with a line that only says "Loading..." has not shown its content yet. Read too early, the agent
+        looks for the answer everywhere else. A page that says so for good is waited for once."""
+        ev, pause = getattr(self._page, "evaluate", None), getattr(self._page, "wait_for_timeout", None)
+        here = str(getattr(self._page, "url", "") or "").split("#", 1)[0]
+        if ev is None or pause is None or here in self._always_loading:
+            return
+        try:
+            for _ in range(_LOADING_WAIT_MS // 100):
+                if ev(_SHOWS_LOADING_JS) is not True:
+                    return
+                pause(100)
+            self._always_loading.add(here)
+        except Exception:  # noqa: BLE001 - moving to another page: it is read as it is
+            pass
+
+    def _quiet_page(self) -> bool:
+        """True once a short page is plainly finished: loaded, nothing on its way, unchanged for `_QUIET_MS`.
+
+        "networkidle" by itself always takes half a second, and that was about a third of the time of an everyday
+        task. False (wait as before) while anything still loads, and for a page that shows almost nothing yet."""
+        ev, pause = getattr(self._page, "evaluate", None), getattr(self._page, "wait_for_timeout", None)
+        if ev is None or pause is None:
+            return False
+        try:
+            before = ev(_PAGE_SIZE_JS)
+            seen, at = self._settled
+            if (isinstance(before, list) and before == seen and before[0] == "complete" and before[2] >= _ALMOST_EMPTY
+                    and not self._loading and time.monotonic() - at < 0.2):
+                return True  # the wait after the click already showed that nothing changes
+            for _ in range(_QUIET_MS // _QUIET_STEP_MS):
+                if not isinstance(before, list) or before[0] != "complete" or before[2] < _ALMOST_EMPTY or self._loading:
+                    return False
+                pause(_QUIET_STEP_MS)  # events of the tab arrive while waiting
+                now = ev(_PAGE_SIZE_JS)
+                if now[:2] != before[:2] or abs(now[2] - before[2]) > 3:  # a ticking clock may change a few letters
+                    return False
+                before = now
+            return not self._loading
+        except Exception:  # noqa: BLE001 - moving to another page: the ordinary wait handles it
+            return False
 
     def _frames(self) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
@@ -853,12 +953,6 @@ class PlaywrightBrowserSurface:
             return None
         self._page = target_page
         self.attach()
-        bring = getattr(target_page, "bring_to_front", None)
-        if callable(bring):
-            try:
-                bring()
-            except Exception:  # noqa: BLE001
-                pass
         return self.observe()
 
     def scroll(self, direction: str) -> None:

@@ -123,6 +123,29 @@ class RoutingMixin:
         finally:
             conn.close()
 
+    def _app_task(self, user_text: str, lang: Any) -> IntentEnvelope | None:
+        """Work in an app the owner added goes to the agent loop whole: its pasted text may contain any words, and none of
+        them is a request to us. Allowing one more app is read here from the owner's own words and ends on the signed card."""
+        from secretary.chat import app_requests
+
+        if personal_detail.contains_hkid_pattern(user_text):
+            return None
+        new_list = app_requests.list_with(user_text, self.settings)
+        if new_list is not None:
+            change = ChangeSettingIntent(name="desktop_allowed_apps", value=new_list)
+            problem = self._admin_problem(change)
+            parsed: Any = change if problem is None else GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
+            return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=1.0)
+        app = app_requests.added_app_named(user_text, self.settings)
+        if not app or not getattr(self.settings, "desktop_control_enabled", False):
+            return None
+        if self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False):
+            text = ("我而家未可以經 Discord 用其他程式。要用嘅話，喺電腦個 app 度講「turn on apps from my phone」。" if lang == "zh-HK"
+                    else "I may not use other apps from Discord yet. To allow it, say \"turn on apps from my phone\" in the app on your PC.")
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=text),
+                                  reply_language=lang, confidence=1.0)
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+
     def _matches_saved_skill_name(self, user_text: str) -> bool:
         from secretary.skills import match as skill_match
         from secretary.skills import store as skill_store
@@ -199,6 +222,9 @@ class RoutingMixin:
             # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                                   reply_language=lang, confidence=1.0)
+        app_task = await asyncio.to_thread(self._app_task, user_text, lang)  # "open Gemini, new chat, paste this: ..."
+        if app_task is not None:
+            return app_task
         if _detect_verification_code_request(user_text):
             return IntentEnvelope(
                 parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
@@ -314,6 +340,16 @@ class RoutingMixin:
         direct = parse_open(user_text, site_names, last_open, courses)
         if direct:
             return IntentEnvelope(parsed=direct, reply_language=lang, confidence=1.0)
+        if not any(_names_site(user_text, name) for name in site_names):
+            from secretary.chat import app_requests
+
+            how = await asyncio.to_thread(app_requests.how_to_allow, user_text, self.settings, lang == "zh-HK")
+            if how is not None:
+                kind, words = how
+                return IntentEnvelope(
+                    parsed=(ChangeSettingIntent(name="desktop_allowed_apps", value=words) if kind == "allow"
+                            else GeneralHelpIntent(reply_language=lang, clarification_prompt=words[:280])),
+                    reply_language=lang, confidence=1.0)
         # With the model running, grades / settings / logs / site lists are ordinary chat. A settings or site
         # change still has to be read from the owner's own words, because it ends on a signed card.
         admin = (detect_admin_change(user_text, site_names) if self._model_ready()

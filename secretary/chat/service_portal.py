@@ -207,7 +207,7 @@ class PortalMixin:
 
                 existing = cdp_mod.find_signed_in_tab(ctx, cdp_mod.same_site_hosts(read_url(target_url)[1]))
                 reused = existing is not None
-                page = existing if reused else ctx.new_page()
+                page = existing if reused else cdp_mod.quiet_tab(ctx)
                 surface = None
                 res = None
                 last_url = None

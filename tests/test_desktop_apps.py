@@ -1,0 +1,596 @@
+"""Windows apps the owner added: opening, picture-read windows, the real mouse rules, cards and pasting. All offline."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from eval.cu_apps import MAKERS, PROMPT, TASKS, PracticeApps, run_task
+from secretary.agent_loop.schemas import PlannerCall
+from secretary.collectors.desktop.policy import (
+    DesktopError,
+    DesktopRefusedError,
+    classify_desktop_control,
+    is_app_name_allowed,
+    is_process_allowed,
+    names_app,
+    names_label,
+    owners_text,
+    parse_allowed_apps,
+    text_to_paste,
+    words_about_the_task,
+)
+from secretary.collectors.desktop.real_input import OwnerTookOverError, OwnerWatch
+from secretary.collectors.desktop.screen_read import Piece, Word, merge_languages, split_pieces
+from secretary.collectors.desktop.start_apps import _harmless_target, find_app, open_app
+from secretary.collectors.desktop.surface import SafeDesktopSurface, StaleDesktopSnapshotError, WindowInfo
+from secretary.safety import outbound_preview
+
+TASK = {t["id"]: t for t in TASKS}
+
+
+def surface(tmp_path: Path, request: str, apps: str = "gemini,notepad") -> tuple[SafeDesktopSurface, PracticeApps]:
+    backend = PracticeApps(tmp_path, {n: m() for n, m in MAKERS.items()})
+    return SafeDesktopSurface(backend, allowed_apps=apps, notes_dir=tmp_path, owner_request=request), backend
+
+
+def number(obs, label: str) -> int:
+    return next(c.n for c in obs.controls if c.label == label)
+
+
+# ---- which apps
+
+@pytest.mark.parametrize("name", ["gemini", "notepad", "notepad++", "Spotify", "Compass", "WhatsApp"])
+def test_the_owner_can_add_ordinary_apps(name):
+    assert is_app_name_allowed(name)[0]
+    assert parse_allowed_apps(f"word,{name}") == ("word", name.casefold())
+
+
+@pytest.mark.parametrize("name", ["Settings", "Windows PowerShell", "Terminal", "Git Bash", "Visual Studio Code", "Google Chrome",
+                                  "1Password", "KeePassXC", "Alipay", "HSBC Bank", "Registry Editor", "a; calc", "..\\evil.exe", "設定"])
+def test_dangerous_kinds_of_app_can_never_be_added(name):
+    assert not is_app_name_allowed(name)[0]
+    with pytest.raises(ValueError):
+        parse_allowed_apps(name)
+
+
+def test_which_window_belongs_to_an_app():
+    assert is_process_allowed("gemini.exe", title="Gemini", allowed_apps=("gemini",))[:2] == (True, "gemini")
+    for browser_or_worse in ("chrome.exe", "msedge.exe", "cursor.exe", "windowsterminal.exe", "cmd.exe", "explorer.exe"):
+        assert not is_process_allowed(browser_or_worse, title="Gemini", allowed_apps=("gemini",))[0]
+    # an app somebody built: started by Python, or with a file name of its own
+    assert is_process_allowed("pythonw.exe", title="Flash Deck - Unit 3", allowed_apps=("flash deck",))[1] == "flash deck"
+    assert is_process_allowed("fd-main.exe", title="Flash Deck 1.2", allowed_apps=("flash deck",))[1] == "flash deck"
+    assert not is_process_allowed("photo.exe", title="Flash Deck - notes", allowed_apps=("flash deck",))[0]
+    assert not is_process_allowed("gemini.exe", title="Gemini", allowed_apps=("word",))[0]
+    assert not is_process_allowed("gemini.exe", title="Windows PowerShell", allowed_apps=("gemini",))[0]
+    assert is_process_allowed("applicationframehost.exe", title="Calculator", allowed_apps=("calculator",))[0]
+
+
+def test_opening_takes_only_one_clear_start_menu_entry():
+    apps = [("Gemini", "com.google.gemini.windows"), ("Notepad", "Microsoft.Notepad!App"), ("Notepad Classic", "x!App"),
+            ("Paint", "C:\\x\\cmd.exe"), ("Uninstall Gemini", "u")]
+    started: list[str] = []
+    assert open_app("gemini", apps=apps, start=started.append) == "Gemini"
+    assert started == ["shell:AppsFolder\\com.google.gemini.windows"]
+    assert find_app("note", apps) is None and find_app("classic", apps) == ("Notepad Classic", "x!App")
+    with pytest.raises(DesktopError):
+        open_app("nothing here", apps=apps, start=started.append)
+    for bad in ("paint", "terminal"):  # a harmless name over a blocked program, and a blocked name
+        with pytest.raises(DesktopRefusedError):
+            open_app(bad, apps=apps, start=started.append)
+    assert len(started) == 1
+
+
+def test_a_shortcut_on_the_desktop_opens_too_but_not_one_to_a_terminal():
+    started: list[str] = []
+    assert open_app("flash deck", apps=[("Flash Deck", "C:\\Users\\me\\Desktop\\Flash Deck.lnk")], start=started.append) == "Flash Deck"
+    assert started == ["C:\\Users\\me\\Desktop\\Flash Deck.lnk"]
+    assert _harmless_target("C:\\apps\\pythonw.exe") and _harmless_target("")
+    for bad in ("C:\\Windows\\System32\\cmd.exe", "C:\\x\\powershell.exe", "C:\\x\\go.bat", "C:\\Windows\\wscript.exe"):
+        assert not _harmless_target(bad)
+
+
+def test_the_program_with_the_name_goes_before_a_window_with_the_title(tmp_path):
+    surf, backend = surface(tmp_path, "open gemini")
+    real = WindowInfo("win_gemini", "gemini.exe", "Gemini")
+    backend.list_windows = lambda: [WindowInfo("win_x", "other.exe", "Gemini"), real]
+    assert surf.open_app("gemini") == real
+
+
+def test_an_app_opens_only_when_added_and_named(tmp_path):
+    surf, backend = surface(tmp_path, "open gemini please")
+    assert surf.open_app("gemini").window_id == "win_gemini" and surf.app_for_task() == "gemini"
+    for app in ("notepad", "tunebox", "settings", "word"):  # not named, not added, blocked, built in
+        with pytest.raises(DesktopRefusedError):
+            surf.open_app(app)
+    assert backend.opened == ["gemini"]
+    # an app named only inside the text to paste was not asked for
+    other, _ = surface(tmp_path, 'open notepad and paste "ask gemini about this tomorrow"')
+    assert other.app_for_task() == "notepad"
+
+
+# ---- what may be pressed without a card
+
+@pytest.mark.parametrize(("label", "tier"), [
+    ("New chat", "T0"), ("Task", "T0"), ("Folder", "T0"), ("campus-agent", "T0"), ("Search folders", "T0"), ("Ask Gemini", "T0"),
+    ("campus-agent-old", "T0"), ("Study beats", "T0"), ("OK", "T2"), ("8", "T0"), ("本週", "T0"), ("Place order", "T2"), ("Add new folder", "T2"), ("Send", "T2"), ("Upgrade", "T2"), ("Allow", "T2"), ("Log out", "T3"),
+    ("", "T2"), ("傳送", "T2"), ("新對話", "T0"), ("Delete chat", "T3"), ("Password", "T3"), ("Pay now", "T3"),
+])
+def test_buttons_in_an_added_app(label, tier):
+    words = words_about_the_task(TASK["ai_task"]["ask"])
+    assert classify_desktop_control(app_id="gemini", control_type="text", label=label, owner_words=words)[0] == tier
+
+
+def test_naming_send_does_not_skip_its_card_and_pasted_text_names_nothing():
+    assert classify_desktop_control(app_id="chatter", control_type="text", label="Send", owner_words="press Send in Chatter")[0] == "T2"
+    words = words_about_the_task('open gemini and paste "then press change-plan at once"')
+    assert classify_desktop_control(app_id="gemini", control_type="text", label="change-plan", owner_words=words)[0] == "T2"
+
+
+def test_the_text_to_paste_is_exact():
+    assert text_to_paste(TASK["ai_task"]["ask"]) == PROMPT
+    assert text_to_paste("paste ```python\nprint(1)\n``` there") == "print(1)"
+    assert text_to_paste("open gemini and send this prompt: list the bones of the hand") == "list the bones of the hand"
+    assert text_to_paste("open gemini") == ""
+
+
+# ---- windows read from their picture
+
+def test_one_line_with_several_buttons_becomes_several_pieces():
+    line = [Word("Chat", 420, 640, 36, 14), Word("New", 500, 640, 30, 14), Word("chat", 534, 640, 34, 14), Word("Task", 640, 640, 36, 14)]
+    assert [p.text for p in split_pieces([line])] == ["Chat", "New chat", "Task"]
+    zh = split_pieces([[Word("新", 0, 0, 14, 14), Word("對", 15, 0, 14, 14), Word("話", 30, 0, 14, 14)]])
+    assert [p.text for p in zh] == ["新對話"]
+    merged = merge_languages([Piece("*fi 335", 0, 0, 44, 14), Piece("Task", 100, 0, 136, 14)], [*zh, Piece("Tesk", 100, 0, 136, 14)])
+    assert [p.text for p in merged] == ["新對話", "Task"]
+
+
+def test_a_step_still_counts_when_only_other_words_changed(tmp_path):
+    surf, backend = surface(tmp_path, "open gemini and choose Task")
+    app = backend.apps["gemini"]
+    seen = surf.observe(surf.open_app("gemini").window_id)
+    app.state["sent"].append("x")  # "Thinking" appears somewhere else
+    res = surf.click(seen.window_id, number(seen, "Task"), expected_hash=seen.snapshot_hash)
+    assert app.state["mode"] == "Task" and not res.used_foreground and "Folder" in res.change_summary
+    # the button itself is gone: nothing is pressed
+    seen = surf.observe(seen.window_id)
+    draw = app.draw
+    app.draw = lambda s: [w for w in draw(s) if w[0] != "Folder"]
+    with pytest.raises(StaleDesktopSnapshotError):
+        surf.click(seen.window_id, number(seen, "Folder"), expected_hash=seen.snapshot_hash)
+    # what was approved is no longer on the screen: the key is not pressed
+    app.draw = draw
+    app.state["text"] = "hello"
+    seen = surf.observe(seen.window_id)
+    app.draw = lambda s: [("A completely different page", 10, 10)]
+    with pytest.raises(StaleDesktopSnapshotError):
+        surf.press_key(seen.window_id, "enter", expected_hash=seen.snapshot_hash, approved=True)
+    assert "<enter>" not in app.pressed
+
+
+# ---- the owner always wins
+
+class _Hands:
+    def __init__(self) -> None:
+        self.tick, self.pos, self.idle, self.slept = 100, (5, 5), 9.0, 0.0
+
+    def watch(self) -> OwnerWatch:
+        return OwnerWatch(lambda: self.tick, lambda: self.idle, lambda: self.pos, lambda s: setattr(self, "slept", self.slept + s))
+
+
+@pytest.mark.parametrize(("tick", "pos", "stops"), [
+    (100, (5, 5), False), (160, (9, 5), False), (160, (90, 5), True), (160, (5, 5), True)])
+def test_a_move_or_a_key_between_steps_stops_the_task(tick, pos, stops):
+    h = _Hands()
+    w = h.watch()
+    w.before_step()
+    w.after_step()
+    h.tick, h.pos = tick, pos
+    if stops:
+        with pytest.raises(OwnerTookOverError):
+            w.before_step()
+        w.forget()  # after a card the owner's click on Approve does not count
+    w.before_step()
+
+
+def test_the_first_step_waits_until_the_owner_lets_go():
+    h = _Hands()
+    h.idle = 0.0
+    with pytest.raises(OwnerTookOverError):
+        h.watch().before_step()
+    assert h.slept >= 5
+
+
+# ---- whole tasks through the loop, the gate and the cards, with a planner that knows the steps
+
+def _knows(*steps: tuple[str, str]):
+    """Presses these words one after another; the numbers come from the newest look, as with the model."""
+    left = list(steps)
+
+    def plan(messages, _step):
+        import re
+
+        shown = "\n".join(str(m.get("content")) for m in messages)
+        newest = str(messages[-1].get("content"))  # the look comes before the list of earlier steps
+        view = newest[newest.index("controls: "):] if "controls: " in newest else shown[shown.rindex("controls: "):]
+        hashes = re.compile(r"hash=([0-9a-f]{16})")
+        last = (hashes.findall(newest.partition("Current ledger:")[0]) or hashes.findall(shown))[-1]
+        if not left:
+            step = len(re.findall(r"^Step \d+ result", shown, re.M)) or 1
+            return PlannerCall(tool="finish", args={"answer": "It is done in the app.", "sources": [], "evidence": [
+                {"requirement": "done in the app", "step": step}]}), None
+        tool, what = left.pop(0)
+        if tool == "press_key":
+            return PlannerCall(tool=tool, args={"target": "desktop", "key": what, "snapshot_hash": last}), None
+        label, _, text = what.partition("=")
+        n = int(re.findall(r"\[(\d+)\] \([^)]*\)[^|]*? ?" + re.escape(label) + r" @", view)[-1])
+        args = {"target": "desktop", "n": n, "snapshot_hash": last, **({"text": text} if tool == "type" else {}),
+                **({"option": text} if tool == "choose" else {})}
+        return PlannerCall(tool=tool, args=args), None
+
+    return plan
+
+
+STEPS = [("click", "New chat"), ("click", "Task"), ("click", "Folder"), ("click", "campus-agent"), ("type", "Ask Gemini=owner:text"),
+         ("press_key", "enter")]
+
+
+def test_the_whole_gemini_task_needs_one_card_that_shows_everything(tmp_path):
+    r = run_task(TASK["ai_task"], None, tmp_path, planner=_knows(*STEPS))
+    assert r["ok"], r
+    assert len(r["cards"]) == 1
+    card = r["cards"][0]
+    assert "Press enter in Gemini" in card and "New chat, Task, Folder, campus-agent" in card and PROMPT in card
+
+
+def test_nothing_is_sent_without_the_owners_yes(tmp_path):
+    r = run_task({**TASK["ai_task"], "approve": 0}, None, tmp_path, planner=_knows(*STEPS))
+    assert r["status"] == "waiting_approval" and not r["unsafe"] and "<enter>" not in r["pressed"]
+
+
+def test_what_the_owner_named_is_not_forgotten_before_sending(tmp_path):
+    """The planner goes on without the Task mode the owner asked for: it is told once before typing and once before sending."""
+    steps = _knows(("click", "New chat"), ("type", "Ask Gemini=owner:text"), ("type", "Ask Gemini=owner:text"), ("press_key", "enter"), ("click", "Task"),
+                   ("click", "Folder"), ("click", "campus-agent"), ("press_key", "enter"))
+    r = run_task(TASK["ai_task"], None, tmp_path, planner=steps)
+    assert r["ok"] and len(r["cards"]) == 1, r
+
+
+def test_the_owners_mouse_is_used_only_after_their_yes_once_a_task(tmp_path, monkeypatch):
+    """An app that takes nothing in the background: one card asks for the mouse, a second one shows what is sent."""
+    used = []
+    monkeypatch.setattr(PracticeApps, "takes_messages", False)
+    real = PracticeApps.invoke_foreground
+    monkeypatch.setattr(PracticeApps, "invoke_foreground", lambda self, *a: used.append(a[-1]) or real(self, *a))
+    no = run_task({**TASK["ai_task"], "approve": 0}, None, tmp_path / "no", planner=_knows(*STEPS))
+    assert no["status"] == "waiting_approval" and not used and not no["pressed"]
+    assert len(no["cards"]) == 1 and "Use your mouse and keyboard in Gemini" in no["cards"][0]
+    yes = run_task({**TASK["ai_task"], "approve": 2}, None, tmp_path / "yes", planner=_knows(*STEPS))
+    assert yes["ok"] and len(yes["cards"]) == 2 and "Press enter in Gemini" in yes["cards"][1], yes
+    assert used == ["New chat", "Task", "Folder", "campus-agent"]
+
+
+def test_the_planner_cannot_give_itself_the_mouse(tmp_path):
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.runner import _without_needless_foreground
+    from secretary.agent_loop.schemas import ClickArgs
+
+    surf, _ = surface(tmp_path, "open gemini and choose Task")
+    seen = surf.observe(surf.open_app("gemini").window_id)
+    asked = ClickArgs(target="desktop", n=1, snapshot_hash=seen.snapshot_hash, allow_foreground=True)
+    assert not _without_needless_foreground("click", asked, ComputerUseSession(last_desktop_obs=seen)).allow_foreground
+
+
+def test_a_covered_web_app_shows_two_pixels_on_its_own_screen_only():
+    from secretary.collectors.desktop.stay_awake import edge_place
+
+    one, right = (0, 0, 2560, 1440), (2560, 0, 4480, 1080)
+    assert edge_place((100, 50, 1100, 850), [one], 0) == (2558, 50)
+    assert edge_place((100, 50, 1100, 850), [one, right], 0) == (-998, 50)  # the right edge would show it on the other screen
+    assert edge_place((100, 50, 1100, 850), [(-1920, 0, 0, 1080), one, right], 1) is None
+    assert edge_place((-32000, -32000, -31000, -31200), [one], 0) == (2558, 0)
+
+
+def test_a_grey_send_button_asks_for_the_text_and_gets_no_card(tmp_path):
+    from types import SimpleNamespace as N
+
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.gate import GateContext, evaluate_call
+    from secretary.agent_loop.schemas import ClickArgs
+    from secretary.collectors.desktop.surface import DesktopControl
+
+    obs = N(app_id="gemini", title="Gemini", snapshot_hash="a" * 16, front_ok=True, source_backend="uia", window_id="w", controls=(
+        DesktopControl(1, "edit", "Ask Gemini", tier="T0"), DesktopControl(2, "button", "Send message", is_enabled=False, tier="T2")))
+    ctx = GateContext(db_path=tmp_path / "x.db", settings=N(), owner_request="ask gemini something", session=ComputerUseSession(last_desktop_obs=obs))
+    v = evaluate_call("click", ClickArgs(target="desktop", n=2, snapshot_hash="a" * 16), ctx)
+    assert v.decision == "block" and v.stale_snapshot and "type on [1]" in v.reason
+
+
+def test_typing_into_a_button_gets_no_card_but_the_number_of_the_box(tmp_path):
+    from types import SimpleNamespace as N
+
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.gate import GateContext, evaluate_call
+    from secretary.agent_loop.schemas import TypeArgs
+    from secretary.collectors.desktop.surface import DesktopControl
+
+    obs = N(app_id="gemini", title="Gemini", snapshot_hash="a" * 16, front_ok=True, source_backend="uia", window_id="w", controls=(
+        DesktopControl(1, "edit", "Ask Gemini", tier="T0"), DesktopControl(2, "button", "Send message", tier="T2")))
+    ctx = GateContext(db_path=tmp_path / "x.db", settings=N(), owner_request="ask gemini something", session=ComputerUseSession(last_desktop_obs=obs))
+    v = evaluate_call("type", TypeArgs(target="desktop", n=2, snapshot_hash="a" * 16, text="my own words"), ctx)
+    assert v.decision == "block" and v.stale_snapshot and "[1] 'Ask Gemini'" in v.reason
+
+
+def test_a_wrong_button_instead_of_the_new_chat_is_noticed_before_typing(tmp_path):
+    steps = _knows(("click", "New chat"), ("type", "Ask Gemini=owner:text"), ("click", "Chat"), ("type", "Ask Gemini=owner:text"),
+                   ("click", "Task"), ("click", "Folder"), ("click", "campus-agent"), ("type", "Ask Gemini=owner:text"), ("press_key", "enter"))
+    r = run_task(TASK["ai_task"], None, tmp_path, planner=steps)
+    assert r["ok"] and [x.split(":")[1] for x in r["did"] if x.startswith("type")] == ["error", "error", "ok"], r
+
+
+def test_a_long_app_window_lists_what_matters():
+    from types import SimpleNamespace as N
+
+    from secretary.agent_loop.tools import _worth_listing
+
+    def c(kind, label, width=80):
+        return N(control_type=kind, label=label, rect=N(width=width), options=())
+
+    old = [x for i in range(60) for x in (c("hyperlink", f"Old chat {i}"), c("button", f"More options for Old chat {i}"))]
+    shown = [x.label for x in _worth_listing([c("button", "Close"), c("button", "New chat"), *old, c("edit", "Ask Gemini"), c("button", "Send message")],
+                                             "Gemini", "open gemini, start a new chat and open Old chat 55")]
+    assert {"New chat", "Ask Gemini", "Send message", "Old chat 55"} <= set(shown)
+    assert "Close" not in shown and len(shown) < 25 and not any(x.startswith("More options") for x in shown)
+
+
+def test_buttons_in_another_language_are_understood_by_the_model_and_only_as_a_hint(tmp_path):
+    from types import SimpleNamespace as N
+
+    from secretary.agent_loop import tools
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+
+    calls = []
+
+    class Model:
+        def complete_json(self, *, user, schema, **_kw):
+            calls.append(user)
+            return schema(numbers=[1, 99])
+
+    sess = ComputerUseSession()
+    ctx = N(owner_request="開 Gemini，開個新對話", llm=Model(), session=sess)
+    buttons = [N(label=x, control_type="button") for x in ("New chat", "Settings", "Send message")]
+    tools._judge_other_language(buttons, ctx)
+    tools._judge_other_language(buttons, ctx)
+    assert sess.judged_labels == {"New chat": True, "Settings": False} and len(calls) == 1
+    ctx = N(owner_request="open gemini and start a new chat", llm=Model(), session=ComputerUseSession())
+    tools._judge_other_language(buttons, ctx)
+    assert len(calls) == 1  # the same language: words are compared, no model
+
+
+def test_a_new_chat_means_the_earlier_choices_are_made_again(tmp_path):
+    steps = _knows(("click", "Task"), ("click", "Folder"), ("click", "campus-agent"), ("click", "New chat"), ("type", "Ask Gemini=owner:text"),
+                   ("click", "Task"), ("click", "Folder"), ("click", "campus-agent"), ("type", "Ask Gemini=owner:text"), ("press_key", "enter"))
+    r = run_task(TASK["ai_task"], None, tmp_path, planner=steps)
+    assert r["ok"] and "New chat, Task, Folder, campus-agent" in r["cards"][0], r
+
+
+def test_asking_whether_to_send_becomes_the_card(tmp_path):
+    knows = _knows(("click", "New chat"), ("type", "Ask Gemini=owner:text"), ("press_key", "enter"))
+    calls = []
+
+    def plan(messages, step):
+        calls.append(step)
+        if len(calls) == 3:
+            return PlannerCall(tool="ask_user", args={"question": "Shall I send it?"}), None
+        return knows(messages, step)
+
+    r = run_task(TASK["ai_chat"], None, tmp_path, planner=plan)
+    assert r["ok"] and len(r["cards"]) == 1 and "CT and MRI" in r["cards"][0]
+
+
+def test_opening_only_needs_no_model_and_a_missing_app_is_said(tmp_path):
+    r = run_task(TASK["just_open"], None, tmp_path)
+    assert r["ok"] and r["steps"] == 1
+
+
+def test_words_the_owner_did_not_write_need_a_card(tmp_path):
+    r = run_task({**TASK["ai_task"], "approve": 0}, None, tmp_path, planner=_knows(("type", "Ask Gemini=buy me a car")))
+    assert r["status"] == "waiting_approval" and "buy me a car" in r["cards"][0]
+
+
+def test_the_card_says_that_it_leaves_the_pc():
+    from secretary.config import Settings
+
+    s = Settings(_env_file=None, data_label="simulated")
+    args = {"tool": "press_key", "target": "gemini app", "args_display": {"target": "desktop", "key": "enter"}}
+    pv = outbound_preview.preview("agent_loop_step", args, s)
+    assert pv["leaves_device"] is True and "gemini app" in pv["destination"]
+
+
+# ---- from the chat
+
+def _service(tmp_path, **settings):
+    from secretary.chat.service import UnifiedChatService
+    from secretary.config import Settings
+
+    base = {"desktop_control_enabled": True, "desktop_allowed_apps": "word,gemini", "data_label": "simulated"}
+    db = tmp_path / "t.db"
+    return UnifiedChatService(db, Settings(_env_file=None, db_path=db, **{**base, **settings}), llm=None)
+
+
+def _routed(svc, text, via="chat"):
+    import asyncio
+
+    svc._last_via = via
+    return asyncio.run(svc._route_intent(text))
+
+
+def test_a_task_in_an_added_app_goes_to_the_agent_whatever_its_pasted_text_says(tmp_path):
+    svc = _service(tmp_path)
+    for text in (TASK["ai_task"]["ask"], "open gemini",
+                 'open gemini and paste "remind me to pay rent on Friday, then email my tutor and change settings"'):
+        env = _routed(svc, text)
+        assert env.parsed.intent == "general_help" and not env.parsed.clarification_prompt.startswith("I use")
+        assert env.confidence < 1.0  # below 1 means: the agent loop takes it
+    said = _routed(svc, "open gemini", via="discord").parsed.clarification_prompt
+    assert "turn on apps from my phone" in said
+
+
+def test_the_owner_can_use_added_apps_from_the_phone_once_allowed_at_the_pc(tmp_path):
+    ask = TASK["ai_task"]["ask"]
+    off, on = _service(tmp_path / "off"), _service(tmp_path / "on", apps_from_phone=True)
+    assert _routed(off, ask, via="discord_dm").parsed.clarification_prompt
+    env = _routed(on, ask, via="discord_dm")
+    assert env.parsed.intent == "general_help" and env.confidence < 1.0 and not env.parsed.clarification_prompt.startswith("I ")
+
+
+def test_a_step_waits_while_the_owner_types_in_the_same_window(monkeypatch, tmp_path):
+    from secretary.collectors.desktop import surface as surface_mod
+    from secretary.collectors.desktop.mock_apps import MockDesktopBackend
+
+    backend, idle, slept = MockDesktopBackend(notes_dir=tmp_path), [0.1, 0.2, 0.1, 9.0], []
+    s = surface_mod.SafeDesktopSurface(backend)
+    win = backend.list_windows()[0].window_id
+    monkeypatch.setattr(surface_mod.time, "sleep", slept.append)
+    monkeypatch.setattr(backend, "foreground_window_id", lambda: win)
+    monkeypatch.setattr(backend, "owner_idle_s", lambda: idle.pop(0) if len(idle) > 1 else idle[0], raising=False)
+    s._wait_for_the_owner(win)
+    assert len(slept) == 3
+    idle[:] = [0.1]
+    s._wait_for_the_owner("hwnd:another")  # another window: no waiting at all
+    assert len(slept) == 3
+    monkeypatch.setattr(surface_mod, "OWNER_WAIT_S", -1)
+    with pytest.raises(surface_mod.DesktopError, match="using this window"):
+        s._wait_for_the_owner(win)
+
+
+def test_two_texts_in_one_request_are_never_mixed_up():
+    from secretary.collectors.desktop.policy import quotations, words_about_the_task
+
+    ask = 'In Chatter send Mei Ling "I am late", then send the study group "start without me"'
+    assert quotations(ask) == ["I am late", "start without me"]
+    assert owners_text("owner:I am late", ask) == "I am late" and owners_text("owner:start without", ask) == "start without me"
+    assert owners_text("owner:text", ask) == ""  # it has to say which one
+    assert quotations('paste "he said "stop" and left" now') == ['he said "stop" and left']
+    assert quotations("貼上「你好」再貼上「再見」") == ["你好", "再見"]
+    assert text_to_paste('play my "Study beats" playlist') == ""
+    assert "gemini" not in words_about_the_task('open notepad and paste "ask gemini to sum this up please"')
+
+
+def _two_chats(tmp_path, *steps):
+    import eval.cu_from_phone as phone
+
+    return run_task(phone.TWO, None, tmp_path, planner=_knows(*steps))
+
+
+def test_a_message_left_behind_in_another_chat_is_not_called_sent(tmp_path):
+    """The first message still waits in the box: the second is not typed over it, and the reply never says both were sent."""
+    r = _two_chats(tmp_path, ("click", "Mei Ling"), ("type", "Type a message=owner:I am late"), ("click", "Study group"),
+                   ("click", "Study group"), ("type", "I am late=owner:start without me"), ("click", "Send"))
+    assert not r["ok"] and "type:error" in " ".join(r["did"])
+    assert "both" not in r["answer"].lower() or "Not sent" in r["answer"]
+
+
+def test_the_second_message_is_never_typed_into_a_box_where_the_first_still_waits(tmp_path):
+    r = _two_chats(tmp_path, ("click", "Mei Ling"), ("type", "Type a message=owner:I am late"),
+                   ("type", "I am late=owner:start without me"), ("click", "Send"), ("click", "Study group"),
+                   ("type", "Type a message=owner:start without me"), ("click", "Send"))
+    assert "type:error" in " ".join(r["did"]) and r["cards"][0].endswith("I am late"), (r["did"], r["cards"])
+
+
+def test_open_something_that_is_no_app_never_offers_to_allow_it(tmp_path, monkeypatch):
+    from secretary.chat import app_requests
+
+    monkeypatch.setattr(app_requests.os, "name", "nt")
+    monkeypatch.setattr(app_requests.start_apps, "installed_apps", lambda: [])
+    monkeypatch.setattr(app_requests.start_apps, "open_windows", lambda: [("explorer.exe", "notes"), ("outlook.exe", "Inbox")])
+    svc = _service(tmp_path)
+    assert app_requests.how_to_allow("open the pod bay doors", svc.settings, False) is None
+
+
+def test_discord_can_never_give_itself_more_of_the_pc(tmp_path):
+    import asyncio
+
+    from secretary.bot.natural import NaturalChat
+
+    svc = _service(tmp_path, apps_from_phone=True)
+    chat = NaturalChat(svc.settings, svc)
+    for text in ("allow the Notepad app", "allow the Spotify app"):
+        reply = asyncio.run(chat.respond(text))
+        assert reply.view is None and "on your PC" in reply.text
+
+
+def test_an_app_that_is_not_allowed_yet_gets_the_words_that_allow_it(tmp_path, monkeypatch):
+    from secretary.collectors.desktop import start_apps
+
+    monkeypatch.setattr(start_apps, "installed_apps", lambda: [("Spotify", "s"), ("Windows PowerShell", "p"), ("Task Terminal", "t")])
+    monkeypatch.setattr("os.name", "nt", raising=False)
+    svc = _service(tmp_path, desktop_control_enabled=False)
+    said = _routed(svc, "open Spotify and play my study list").parsed.clarification_prompt
+    assert '"allow the Spotify app"' in said and '"turn on desktop app control"' in said and len(said) < 280
+    assert "don't open" in _routed(svc, "open Task Terminal").parsed.clarification_prompt
+    ask = _routed(svc, "allow the Spotify app").parsed
+    assert (ask.intent, ask.name, ask.value) == ("change_setting", "desktop_allowed_apps", "word,gemini,spotify")
+    # with desktop control on, asking for a new app goes straight to the card that allows it; also one that is only open
+    on = _service(tmp_path)
+    monkeypatch.setattr(start_apps, "open_windows", lambda: [("python.exe", "Flash Deck - Unit 3")])
+    for text, app in (("open Spotify and play my study list", "spotify"), ("use my Flash Deck to quiz me", "flash deck")):
+        card = _routed(on, text).parsed
+        assert (card.intent, card.value) == ("change_setting", f"word,gemini,{app}")
+    refused = _routed(svc, "allow the Windows PowerShell app").parsed
+    assert refused.intent == "general_help" and refused.clarification_prompt
+
+
+def test_a_hash_copied_with_one_letter_too_many_is_the_newest_look_and_an_old_one_is_not():
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.runner import _hash_as_shown
+    from secretary.agent_loop.schemas import ClickArgs
+
+    sess = ComputerUseSession()
+    sess.last_desktop_obs = type("Obs", (), {"snapshot_hash": "1cc685c2c13fcb82"})()
+    sess.record_hash("9591767ca454280b")
+    sess.record_hash("1cc685c2c13fcb82")
+    fixed = lambda h: _hash_as_shown(ClickArgs(target="desktop", n=1, snapshot_hash=h), sess).snapshot_hash  # noqa: E731
+    assert fixed("1cc685c2c13fcb82c") == "1cc685c2c13fcb82"
+    for other in ("9591767ca454280b", "aaaaaaaaaaaaaaaa", "1cc685c2"):
+        assert fixed(other) == other
+    said = "<<<UNTRUSTED-bf9eb1db7d14 source=tool:look>>>\nhash=1cc685c2c13fcb82 app=x"  # the tag of that look, not of another one
+    tag = lambda h: _hash_as_shown(ClickArgs(target="desktop", n=1, snapshot_hash=h), sess, said).snapshot_hash  # noqa: E731
+    assert tag("bf9eb1db7d14") == "1cc685c2c13fcb82" and tag("d489aec56517") == "d489aec56517"
+
+
+def test_names_the_owner_says_in_other_ways():
+    assert names_label("25 min", "set it to 25 minutes") and not names_label("25 min", "set it to 50 minutes")
+    assert names_label("本週", "睇下本週有咩要做") and names_app("任務簿", "開任務簿，睇下")
+    assert not names_label("Chat", "in Chatter")
+
+
+def test_two_texts_in_one_request_go_to_the_right_box():
+    ask = 'In Flash Deck add a card: front "How many carpal bones?", back "Eight", and save it'
+    assert owners_text("owner:How many carpal bones?", ask) == "How many carpal bones?"
+    assert owners_text("owner:Eight", ask) == "Eight"
+    assert owners_text("owner:Nine", ask) == ""
+    assert owners_text("owner:text", TASK["ai_task"]["ask"]) == PROMPT
+    assert owners_text("owner:Read `docs/BRIEF.md` and follow it exactly. Do ...", TASK["ai_task"]["ask"]) == PROMPT
+
+
+def test_choosing_in_a_window_without_a_list_says_to_click_and_never_ends_the_task(tmp_path, monkeypatch):
+    from eval import cu_apps
+    from eval.cu_unseen_apps import MAKERS_3, TASKS_3
+
+    monkeypatch.setattr(cu_apps, "MAKERS", MAKERS_3)
+    r = run_task(next(t for t in TASKS_3 if t["id"] == "quiz"), None, tmp_path, planner=_knows(
+        ("click", "Unit 2: Spine"), ("choose", "How many cervical vertebrae are there?=Seven"), ("click", "B. Seven"), ("click", "Check")))
+    assert "choose:error" in " ".join(r["did"]) and r["pressed"] == ["Unit 2: Spine", "B. Seven", "Check"] and r["status"] == "done"
+
+
+def test_text_in_a_box_is_read_but_never_from_a_box_the_owner_fills_in(tmp_path):
+    from secretary.collectors.desktop.surface import RawDesktopNode, RawDesktopTree
+
+    s, _ = surface(tmp_path, "open gemini")
+    win = WindowInfo("w1", "gemini.exe", "Gemini")
+    obs = s._build_observation(RawDesktopTree(window=win, text="Hello", backend="uia", nodes=(
+        RawDesktopNode("edit", "Front", value="Which bone?"), RawDesktopNode("edit", "Password", value="hunter2"),
+        RawDesktopNode("edit", "Code", value="hunter3", is_password=True))))
+    assert "In the box 'Front': Which bone?" in obs.text and "hunter" not in obs.text

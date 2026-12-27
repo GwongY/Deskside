@@ -54,6 +54,20 @@ class ComputerUseSession:
     seen_links: dict[str, str] = field(default_factory=dict)  # address -> label of plain T0 links on pages read so far
     opened_urls: set[str] = field(default_factory=set)
     active_desktop_window: str | None = None
+    desktop_steps: list[str] = field(default_factory=list)  # what was pressed in the app so far, for the card
+    desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card
+    texts_sent: list[str] = field(default_factory=list)  # texts that went out after the owner's yes
+    mouse_ok: bool = False  # the owner said yes to his real mouse and keyboard in the app of this task
+    judged_labels: dict[str, bool] = field(default_factory=dict)  # buttons in another language: named by the owner or not
+    not_boxes: set[str] = field(default_factory=set)  # labels the planner was told once are not text boxes
+    asked_named: set[str] = field(default_factory=set)  # named by the owner, on the screen, and pointed out to the planner once
+    asked_order: list[int] = field(default_factory=list)  # told that something the owner named comes before typing, after this many presses
+    asked_leaving: int = -1  # told once for each text: it still waits in its box, and something else was about to be pressed
+    asked_to_conclude: bool = False  # told once to answer from the pages it read when only empty searches followed
+    asked_elsewhere: bool = False  # told once which parts of the app were not opened when it said "it is not there"
+    asked_texts: bool = False  # the planner was told once that one of several texts was never typed
+    asked_unsent: bool = False  # the planner was told once that this text still waits in the box
+    read_also: list[str] = field(default_factory=list)  # pages the next open reads at the same time (runner, "is it really not there?")
     uncertain_actions: set[str] = field(default_factory=set)
     needs_reconcile: bool = False
     reconcile_reason: str = ""
@@ -124,6 +138,23 @@ class BrowserStepController:
             raise
         self.last_obs = obs
         return obs
+
+    def open_together(self, url: str, also: list[str], allowed_hosts: tuple[str, ...] | list[str]) -> tuple[PageObservation, list[PageObservation]]:
+        """Open `url` as usual and read the pages `also` meanwhile, each in a tab of its own that is closed again."""
+        allowed = tuple(allowed_hosts) or self.allowed_hosts
+        start = getattr(self.surface, "start_reading", None)
+        side = []
+        for u in also if start is not None else ():
+            if is_site_url_allowed(u, allowed):
+                try:
+                    side.append(start(u))
+                except Exception:  # noqa: BLE001 - only a head start: the planner can still open that page
+                    pass
+        try:
+            obs = self.open_url(url, allowed)
+        finally:
+            read = [s.finish_reading() for s in side]
+        return obs, [o for o in read if o is not None]
 
     def look(self) -> PageObservation:
         try:

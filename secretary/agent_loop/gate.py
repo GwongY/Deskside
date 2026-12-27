@@ -47,7 +47,10 @@ from secretary.collectors.desktop.policy import (
     ALLOWED_APP_IDS as DESKTOP_ALLOWED_APP_IDS,
     DENIED_PROCESSES as DESKTOP_DENIED_PROCESSES,
     classify_shortcut,
+    is_search_box,
     parse_allowed_apps,
+    owners_text,
+    texts_given,
 )
 from secretary.collectors.portal.agent_actions import _T2_FORCE_RE, _T3_ACTION_RE, _T3_FIELD_RE
 from secretary.pipeline.form_fill import ALLOWED_KEYS as FORM_ALLOWED_KEYS
@@ -89,6 +92,9 @@ _DENIED_DESKTOP_NAMES = frozenset({
     "cmd", "powershell", "pwsh", "terminal", "windows terminal",
     "regedit", "registry", "taskmgr", "installer", "msiexec",
 })
+
+
+OWNER_TEXT = "owner:text"  # in `type`: the text the owner gave to paste, put in by code, word for word
 
 
 @dataclass(frozen=True)
@@ -677,9 +683,26 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 target=ctrl.label[:80],
                 guide_hint=hint,
             )
+        if target_kind == "desktop" and obs.front_ok and tool == "click" and not getattr(ctrl, "is_enabled", True):
+            box = [c for c in obs.controls if c.control_type in ("edit", "box") and not is_search_box(c.label)][-1:]
+            return GateVerdict(tier="T0", decision="block", stale_snapshot=True, target=ctrl.label[:80],
+                               reason=f"[{ctrl.n}] '{ctrl.label}' is greyed out now: something has to come first. " + (
+                                   f"To send a text, call type on [{box[0].n}] '{box[0].label}' first." if box else "Fill in or choose something."))
         if target_kind == "desktop" and tool == "type":
             assert isinstance(args, TypeArgs)
-            if not getattr(ctrl, "supports_background", True) and not args.allow_foreground:
+            boxes = [c for c in obs.controls if c.control_type in ("edit", "combobox") and not is_search_box(c.label)]
+            if obs.front_ok and obs.source_backend != "picture" and boxes and ctrl.control_type not in ("edit", "combobox", "document"):
+                return GateVerdict(tier="T0", decision="block", stale_snapshot=True, target=ctrl.label[:80],  # never worth a card
+                                   reason=f"[{ctrl.n}] '{ctrl.label}' is a {ctrl.control_type}, so nothing was typed. The text box is "
+                                          + " or ".join(f"[{c.n}] '{c.label}'" for c in boxes[-2:]) + ".")
+            if obs.front_ok:
+                if args.text.startswith("vault:") or not is_owners_text(args.text, ctx.owner_request):
+                    shown = args.text if args.text.startswith("vault:") else f"'{args.text[:300]}'"
+                    summary, card_target = _app_card(obs, ctx.session, f"Type {shown} into '{ctrl.label}'")
+                    return _apply_unattended(
+                        GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
+                                    reason="These words are not from your message, so they need your approval."), ctx)
+            elif not getattr(ctrl, "supports_background", True) and not args.allow_foreground:
                 return _apply_unattended(
                     GateVerdict(
                         tier="T2", decision="needs_approval",
@@ -703,14 +726,17 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             else:
                 assert isinstance(args, ChooseArgs)
                 summary = f"Choose '{args.option}' in '{ctrl.label}'."
-            if allow_fg and target_kind == "desktop":
+            card_target = ctrl.label[:80]
+            if target_kind == "desktop" and obs.front_ok:
+                summary, card_target = _app_card(obs, ctx.session, summary.split(" in ")[0].rstrip("."))
+            elif allow_fg and target_kind == "desktop":
                 summary += " (Brings window to the front briefly.)"
             return _apply_unattended(
                 GateVerdict(
                     tier="T2", decision="needs_approval",
                     reason=ctrl.block_reason or "This step needs your approval.",
                     diff_summary=summary,
-                    target=ctrl.label[:80],
+                    target=card_target,
                 ),
                 ctx,
             )
@@ -728,6 +754,11 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             hint = f"This shortcut is yours: please press '{args.key}' yourself if you intend to."
             return GateVerdict(tier="T3", decision="block", reason=f"{reason}. {hint}",
                                target=args.key, guide_hint=hint)
+        if tier == "T2" and args.target == "desktop" and obs.front_ok:
+            summary, card_target = _app_card(obs, ctx.session, f"Press {args.key}")
+            return _apply_unattended(
+                GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
+                            reason=reason or f"Pressing '{args.key}' needs your approval."), ctx)
         if tier == "T2" or (args.target == "desktop" and args.allow_foreground):
             return _apply_unattended(
                 GateVerdict(
@@ -822,8 +853,29 @@ def _check_desktop_app_allowed(app_name: str, ctx: GateContext) -> tuple[bool, s
     if not requested:
         return False, f"Desktop app '{app_name}' is not allowed."
     if any(a not in allowed for a in requested):
-        return False, f"Desktop app '{app_name}' is not enabled in Settings (desktop_allowed_apps)."
+        return False, (f"Desktop app '{app_name}' is not enabled in Settings (desktop_allowed_apps). "
+                       f"To let me use it, open Settings, Computer use, and add it to the allowed desktop apps.")
     return True, ""
+
+
+def _app_card(obs: Any, sess: Any, step: str) -> tuple[str, str]:
+    """(summary, target) of a card in an app the owner added: what will be pressed, and everything chosen and typed
+    before it, because that is what goes out with it."""
+    app = str(obs.app_id)
+    text = f"{step} in {app.title()}."
+    steps = list(getattr(sess, "desktop_steps", ()) or ())
+    typed = "\n".join(getattr(sess, "desktop_typed", ()) or ())
+    text += f" Chosen before: {', '.join(steps[-8:]) or 'nothing'}." if steps or typed else ""
+    if typed:
+        text += f" Text typed there ({len(typed)} characters): {typed[:1200]}{' ...' if len(typed) > 1200 else ''}"
+    return text, f"{app} app"
+
+
+def is_owners_text(text: str, request: str) -> bool:
+    """The words to type are the owner's own: the text given to paste, or words of the request."""
+    if text.startswith("owner:"):  # a small model writes it in several ways; code puts in the same text for all
+        return bool(owners_text(text, request)) or len(texts_given(request)) > 1  # which one is asked back when it types
+    return " ".join(text.split()).casefold() in " ".join((request or "").split()).casefold()
 
 
 def _require_obs_and_hash(ctx: GateContext, target_kind: str, expected_hash: str) -> tuple[Any, GateVerdict | None]:

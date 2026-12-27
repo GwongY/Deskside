@@ -17,6 +17,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from secretary import undo, watch as watch_mod
 from secretary.agent_loop.browser_steps import (
     ComputerUseSession,
@@ -58,18 +60,29 @@ from secretary.agent_loop.schemas import (
 from secretary.chat import profile_edit
 from secretary.collectors import notes_cortex
 from secretary.collectors.desktop.policy import (
+    ALLOWED_APP_IDS,
+    CAPTION_BUTTONS,
+    SENDS_RE,
     BackgroundInputRefusedError,
     DesktopRefusedError,
+    first_words,
+    is_search_box,
+    names_label,
+    owners_text,
     render_desktop_controls,
+    text_to_paste,
+    texts_given,
+    words_about_the_task,
 )
 from secretary.collectors.desktop.surface import StaleDesktopSnapshotError
 from secretary.collectors.portal.agent_actions import render_controls
 from secretary.collectors.portal.browser_surface import ActionRefused
 from secretary.pipeline import form_fill
+from secretary.llm.client import every_field
 from secretary.pipeline.deadlines import resolve_relative_date
 from secretary.safety import outbound, personal_detail
 from secretary.safety.allowlist import is_site_url_allowed
-from secretary.safety.untrusted import detect_injection
+from secretary.safety.untrusted import detect_injection, wrap_untrusted
 from secretary.store import repo
 from secretary.store.db import connect
 from secretary.store.repo import utc_iso
@@ -80,7 +93,11 @@ _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 class ToolExecutionError(RuntimeError):
-    """A tool could not complete safely."""
+    """A tool could not complete safely. `same_call_is_fine`: it was only a question back, so the same call may come again."""
+
+    def __init__(self, *args: Any, same_call_is_fine: bool = False) -> None:
+        super().__init__(*args)
+        self.same_call_is_fine = same_call_is_fine
 
 
 @dataclass(frozen=True)
@@ -572,7 +589,8 @@ def run_download(args: DownloadArgs, ctx: ToolContext) -> ToolResult:
                    now=now)
         uid = undo.finish(tr, conn, now=now)
         return ToolResult(
-            text=f"Saved {rel_label} ({len(data)} bytes) from {site['name']} into your notes folder. The download is complete.",
+            text=f"Saved {rel_label} ({len(data)} bytes) from {site['name']} into your notes folder. The download is complete. "
+                 "If the owner only asked to save it, call finish now; do not open it to check.",
             sources=[f"note:{rel_label}"],
             undo_id=uid,
             data={"path": str(dest), "relative": rel_label, "bytes": len(data)},
@@ -634,7 +652,11 @@ def run_read(args: ReadArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(text=answer, sources=[f"note:{rel_label}"])
 
     if ext == ".pdf":
-        pages = notes_cortex.read_pdf_pages(path.read_bytes())
+        try:
+            pages = notes_cortex.read_pdf_pages(path.read_bytes())
+        except Exception as exc:  # it is saved; only its text is out of reach
+            raise ToolExecutionError("The file is in the notes folder and is saved, but its text cannot be read here, as with a scan. "
+                                     "The download itself is fine; do not download it again.") from exc
         full = "\n".join(pages)
     elif ext in (".txt", ".md", ".csv", ".ics", ".json"):
         full = path.read_text(encoding="utf-8", errors="replace")
@@ -1062,7 +1084,8 @@ def _fit(pieces: list[str], words: set[str], room: int, *, keep_first: int) -> t
     return sorted(kept), True
 
 
-def _page_view(text: str, controls: Any, rendered: str, words: set[str], *, drop_labels: bool) -> list[str]:
+def _page_view(text: str, controls: Any, rendered: str, words: set[str], *, drop_labels: bool,
+               room: int = _TEXT_ROOM, control_room: int = _CONTROL_ROOM) -> list[str]:
     """Page text first, then the numbered controls. A school page has a long menu: its words are listed once, as
     controls, so they never crowd out the text the owner asked about."""
     labels = {" ".join(str(getattr(c, "label", "") or "").split()).lower() for c in controls} if drop_labels else set()
@@ -1070,37 +1093,184 @@ def _page_view(text: str, controls: Any, rendered: str, words: set[str], *, drop
     pieces = [ln[k:k + 400] for ln in lines for k in range(0, len(ln), 400)]
     out: list[str] = []
     if pieces:
-        kept, cut = _fit(pieces, words, _TEXT_ROOM, keep_first=4)
+        kept, cut = _fit(pieces, words, room, keep_first=4)
         out.append("text: " + " | ".join(pieces[i] for i in kept)
                    + (" | (long page: only the parts closest to the request are shown)" if cut else ""))
     ctrls = [ln[:200] for ln in rendered.splitlines() if ln.strip()]
     if ctrls:
-        kept, cut = _fit(ctrls, words, _CONTROL_ROOM, keep_first=0)
+        kept, cut = _fit(ctrls, words, control_room, keep_first=0)
         out.append("controls: " + " | ".join(ctrls[i] for i in kept)
                    + (f" | ({len(ctrls) - len(kept)} more controls not listed)" if cut else ""))
     return out
 
 
-def _format_browser_obs(obs: Any, ctx: ToolContext) -> str:
+def _format_browser_obs(obs: Any, ctx: ToolContext, others: list[Any] | None = None) -> str:
     controls = getattr(obs, "controls", ()) or ()
+    if others:  # pages read at the same time: their text only, the numbers belong to the page that is open
+        words, room = _request_words(ctx), _TEXT_ROOM * 3 // 2 // (len(others) + 1)
+        out = [f"hash={obs.snapshot_hash} url={obs.url} title={obs.title}",
+               *_page_view(getattr(obs, "text", ""), controls, "", words, drop_labels=True, room=room)]
+        for o in others:
+            _session(ctx).note_page(o)
+            out += [f"also read: url={o.url} title={o.title}", *_page_view(o.text, o.controls, "", words, drop_labels=True, room=room)]
+        return "\n".join([*out, *_page_view("", controls, render_controls(controls), words, drop_labels=True, control_room=900)])
     return "\n".join([f"hash={obs.snapshot_hash} url={obs.url} title={obs.title}",
                       *_page_view(getattr(obs, "text", ""), controls, render_controls(controls), _request_words(ctx),
                                   drop_labels=True)])
 
 
+def named_and_waiting(sess: ComputerUseSession, owner_request: str) -> list[str]:
+    """Buttons and entries on the screen that the owner's own words name and that this task has not pressed yet, in the
+    owner's order. "Chat" is not listed beside "New chat": the longer name is the one that was meant."""
+    obs = sess.last_desktop_obs
+    said = words_about_the_task(owner_request)
+    done = [set(x.casefold().split()) for x in (*sess.desktop_steps, getattr(obs, "app_id", "") or "")]
+    named = list(dict.fromkeys(
+        c.label for c in getattr(obs, "controls", ()) or ()
+        if c.control_type not in (("box",) if getattr(obs, "source_backend", "") == "picture" else ("box", "text", "edit", "window")) and c.tier != "T3"
+        and (names_label(c.label, said) or sess.judged_labels.get(c.label))
+        and not any(set(c.label.casefold().split()) <= d for d in done) and not _SENDS_RE.search(c.label)))
+    whole = [x for x in named if not any(set(x.casefold().split()) < set(y.casefold().split()) for y in named)]
+    low = said.casefold()
+    given = texts_given(owner_request)
+    whole = [x for x in whole if not (x.casefold() in ("back", "close", "next") and re.search(
+        rf'\b{x}\W{{1,3}}["\u201c\u300c]', owner_request or "", re.I))]  # back "Eight": a box of a card, not the Back button
+    if len(given) > 1:  # "tell A "..." and B "..."": B's turn comes after the text for A went out
+        now = next((t for t in reversed(sess.desktop_typed) if t in given), None) or next((t for t in given if t not in sess.texts_sent), "")
+        until = (owner_request or "").find(now) if now else len(owner_request or "")
+        whole = [x for x in whole if not (owner_request or "").casefold().find(x.casefold(), 0) > until]
+    return sorted(whole, key=lambda x: (not _NEW_ONE_RE.match(x), low.find(x.casefold()) if x.casefold() in low else len(low)))
+
+
+def _first_things_first(sess: ComputerUseSession, ctx: ToolContext, given: str) -> None:
+    """Typing before the new chat or the folder the owner named loses the text or sends it to the wrong place. Said once,
+    and once more when something else was pressed instead ("Chat" for "New chat")."""
+    pressed = len(sess.desktop_steps)
+    if len(sess.asked_order) > 1 or pressed in sess.asked_order:
+        return
+    request = ctx.owner_request
+    low, at = request.casefold(), request.find(given) if given else -1
+    before = [x for x in named_and_waiting(sess, request) if _NEW_ONE_RE.match(x) or 0 <= low.find(x.casefold()) < at]
+    if before:
+        sess.asked_order.append(pressed)
+        n = next((c.n for c in sess.last_desktop_obs.controls if c.label == before[0]), None)
+        raise ToolExecutionError(f"Nothing was typed yet: the owner also asked for '{before[0]}', and it has not been pressed. It comes "
+                                 f"before typing: click [{n}] now. If the owner did not ask for it, call type again.",
+                                 same_call_is_fine=True)
+
+
+def _where_we_are(sess: ComputerUseSession, ctx: ToolContext) -> str:
+    """A small model loses count of what it pressed: the steps so far and the ones left are listed by code."""
+    done, left = sess.desktop_steps[-8:], named_and_waiting(sess, ctx.owner_request)[:6]
+    then = f"; after that: {', '.join(left[1:])}" if left[1:] else ""
+    return (f" |\nPressed so far: {', '.join(done) or 'nothing yet'}"
+            + (f" |\nThe owner also named, to press next: {left[0]}{then}" if left else ""))
+
+
+_ENTRIES = 12  # of a long list (old chats, songs) these are shown, besides the ones the request is about
+_LIST_KINDS = ("hyperlink", "listitem", "treeitem", "dataitem")
+_KIND_ORDER = {"edit": 0, "combobox": 0, "menuitem": 1, "radiobutton": 1, "checkbox": 1, "tabitem": 1, "tab": 1, "button": 2,
+               "hyperlink": 3, "listitem": 3, "treeitem": 3, "dataitem": 3, "image": 5}
+
+
+class _Named(BaseModel):
+    model_config = ConfigDict(json_schema_extra=every_field)
+    numbers: list[int] = Field(default_factory=list, max_length=6)
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _judge_other_language(controls: Any, ctx: ToolContext) -> None:
+    """The owner writes Cantonese and the buttons are English (or the other way round): comparing words finds nothing, so the
+    model says which buttons the request names. Only a hint for the step list; every press is still judged by the gate."""
+    sess, said = _session(ctx), words_about_the_task(ctx.owner_request)
+    labels = list(dict.fromkeys(
+        c.label for c in controls if c.label and c.control_type in ("button", "menuitem", "radiobutton", "tabitem", "tab", "checkbox")
+        and len(c.label) <= 40 and c.label.casefold() not in CAPTION_BUTTONS and not c.label.startswith("More options")))
+    if bool(_CJK_RE.search(said)) == any(_CJK_RE.search(x) for x in labels):
+        return
+    new = [x for x in labels if x not in sess.judged_labels and not _SENDS_RE.search(x)][:30]
+    if not new or ctx.llm is None or not hasattr(ctx.llm, "complete_json"):
+        return
+    sess.judged_labels.update(dict.fromkeys(new, False))
+    listed = "\n".join(f"{i}. {x}" for i, x in enumerate(new, 1))
+    try:
+        out = ctx.llm.complete_json(
+            system="An owner's request to use an app, and the buttons of that app in another language. Give the numbers of the buttons "
+                   "that the request asks to press or choose, in its order. Most buttons are not asked for: leave them out. "
+                   "An empty list is a good answer. JSON only.",
+            user=f"Request: {said[:600]}\n\nButtons:\n{wrap_untrusted(listed, 'app-buttons')}",
+            schema=_Named, step="agent_plan", private=True, max_tokens=40)
+    except Exception:  # noqa: BLE001 - only a hint
+        return
+    for n in out.numbers:
+        if 1 <= n <= len(new):
+            sess.judged_labels[new[n - 1]] = True
+
+
+def _worth_listing(controls: Any, title: str, request: str) -> list[Any]:
+    """An app made with web parts lists hundreds of things: every old chat, each with its own "More options". The boxes, the
+    buttons and what the owner named stay; the numbers stay as they are. What is only text is in `text:` already."""
+    said = words_about_the_task(request)
+    asked = {w.lower() for w in _WORD_RE.findall(said)} - _COMMON_WORDS
+    names = {c.label.strip().casefold() for c in controls if c.label}
+    ranked: list[tuple[int, int, Any]] = []
+    for i, c in enumerate(controls):
+        label = c.label.strip()
+        if (not label and c.control_type != "edit") or c.control_type in ("pane", "document", "menubar", "scrollbar", "header"):
+            continue
+        if label.casefold() in CAPTION_BUTTONS or label == title or (c.rect is not None and c.rect.width <= 0):
+            continue
+        named = names_label(label, said)
+        belongs = c.control_type == "button" and any(label.casefold().endswith(" " + n) for n in names if len(n) > 3 and n != label.casefold())
+        if belongs and not named:
+            rank = 6  # "More options for <something else in the list>"
+        elif named:
+            rank = 0
+        else:
+            rank = _KIND_ORDER.get(c.control_type, 4) - (1 if any(w in label.casefold() for w in asked) else 0)
+        ranked.append((rank, i, c))
+    if len(ranked) <= 40:
+        return [c for _r, _i, c in ranked]
+    kept, room, entries = [], _CONTROL_ROOM, 0
+    for rank, i, c in sorted(ranked, key=lambda r: r[:2]):
+        entry = rank > 0 and c.control_type in _LIST_KINDS
+        entries += entry
+        size = min(len(c.label), 120) + 32 + 25 * len(c.options)
+        if rank < 6 and not (entry and entries > _ENTRIES) and size <= room:
+            kept.append((i, c))
+            room -= size
+    return [c for _i, c in sorted(kept, key=lambda k: k[0])]
+
+
 def _format_desktop_obs(obs: Any, ctx: ToolContext) -> str:
     controls = getattr(obs, "controls", ()) or ()
+    if getattr(obs, "front_ok", False):
+        _judge_other_language(controls, ctx)
+    if getattr(obs, "front_ok", False) and obs.source_backend != "picture":
+        controls = _worth_listing(controls, obs.title, ctx.owner_request)
     loc = f" folder={obs.folder_path}" if getattr(obs, "folder_path", "") else ""
     head = (
         f"hash={obs.snapshot_hash} app={obs.app_id} backend={obs.source_backend} "
         f"window={obs.window_id} title={obs.title}{loc}"
     )
-    return "\n".join([head, *_page_view(getattr(obs, "text", ""), controls, render_desktop_controls(controls),
+    view = "\n".join([head, *_page_view(getattr(obs, "text", ""), controls, render_desktop_controls(controls),
                                         _request_words(ctx), drop_labels=False)])
+    sess = _session(ctx)
+    return view + _where_we_are(sess, ctx) if getattr(obs, "front_ok", False) and obs is sess.last_desktop_obs else view
 
 
 def _resolve_single_value(raw: str, ctx: ToolContext) -> tuple[str, str]:
     """Resolve `vault:<key>` strictly inside execution code; never return the secret in the label."""
+    if raw.startswith("owner:"):
+        given = owners_text(raw, ctx.owner_request)
+        if not given and len(several := texts_given(ctx.owner_request)) > 1:
+            raise ToolExecutionError("The owner gave several texts, so nothing was typed. Say which one by its first words: "
+                                     + " or ".join(f'"owner:{first_words(t, 30).removesuffix(" ...")}"' for t in several[:6]) + ".")
+        if not given:
+            raise ToolExecutionError("The owner's message does not have that text. Copy the exact words to type from the request.")
+        return given, f"'{first_words(given)}'"
     if not raw.startswith("vault:"):
         return raw, f"({len(raw)} chars)"
     vkey = raw[len("vault:"):].strip()
@@ -1110,6 +1280,13 @@ def _resolve_single_value(raw: str, ctx: ToolContext) -> tuple[str, str]:
         raise ToolExecutionError(f"Vault detail '{vkey}' is not saved. Add it in Settings first.")
     masked = personal_detail.mask(vkey, actual) if vkey in personal_detail.KEYS else "(from profile)"
     return actual, f"vault:{vkey} ({masked})"
+
+
+def _remember_typed(ctx: ToolContext, sess: ComputerUseSession) -> None:
+    """The work after a card runs with a new surface; the task's own memory is in the session."""
+    if ctx.desktop_surface is not None:
+        ctx.desktop_surface.typed_texts = sess.desktop_typed
+        ctx.desktop_surface.mouse_ok = sess.mouse_ok
 
 
 def _record_non_live(sess: ComputerUseSession, mode: str, *, tool: str, summary: str, detail: dict[str, Any]) -> ToolResult:
@@ -1142,9 +1319,47 @@ def _reconcile_note(sess: ComputerUseSession, before: Any, after: Any) -> str:
                else "NOT changed since before that step, so it may not have taken effect.\n"))
 
 
-def _raise_foreground_card(tool: str, args_dict: dict[str, Any], obs: Any, ctrl: Any, msg: str) -> None:
+def _went_out(res: Any, sess: ComputerUseSession, ctx: ToolContext) -> bool:
+    """After a yes: sent, saved or started. False when the window looks the same and the text still stands there."""
+    after = ctx.desktop_surface.last_obs
+    if after is None or after.source_backend == "picture":  # there a saved text and a waiting one look the same
+        return True
+    return res.changed or not any(_text_is_shown(t, after) for t in sess.desktop_typed)
+
+
+def _note_sent(sess: ComputerUseSession, before: Any) -> None:
+    """What stood in the window went out. A text left behind in another chat or page still waits there."""
+    gone = [t for t in sess.desktop_typed if _text_is_shown(t, before)] or sess.desktop_typed[-1:]
+    sess.texts_sent += gone
+    sess.desktop_typed[:] = [t for t in sess.desktop_typed if t not in gone] if before.source_backend != "picture" else []
+
+
+def _mouse_card(tool: str, pending_args: dict[str, Any], obs: Any, step: str) -> StepNeedsApprovalError:
+    """The app takes nothing in the background, so its next steps would use the owner's own mouse and keyboard: he decides."""
+    app = str(obs.app_id).title()
+    text = (f"Use your mouse and keyboard in {app} for this task. {app} does not take clicks in the background. "
+            f"I stop as soon as you touch them. Next: {step}.")
+    return StepNeedsApprovalError(
+        text, pending_approval={"tool": tool, "args": pending_args, "diff_summary": text,
+                                "question": f"May I use your mouse and keyboard in {app}?"}, tier="T2")
+
+
+def _mouse_was_allowed(args: Any, sess: ComputerUseSession, ctx: ToolContext, obs: Any, approved: bool) -> None:
+    """Only the owner's yes to `_mouse_card` carries this mark: the planner's own is taken off before the gate."""
+    if approved and args.allow_foreground and obs.front_ok:
+        sess.mouse_ok = True
+        _remember_typed(ctx, sess)
+
+
+def _raise_foreground_card(tool: str, args_dict: dict[str, Any], obs: Any, ctrl: Any, msg: str, owner_request: str) -> None:
     pending_args = dict(args_dict)
     pending_args["allow_foreground"] = True
+    if obs.front_ok and ctrl.control_type in ("text", "document") and obs.source_backend != "picture" and not names_label(
+            ctrl.label, words_about_the_task(owner_request)):
+        raise ToolExecutionError(f"[{ctrl.n}] '{ctrl.label[:60]}' is only text to read: nothing happens when it is pressed. "
+                                 "Choose a button, link or box.")
+    if obs.front_ok:
+        raise _mouse_card(tool, pending_args, obs, f"{'Type the text into' if tool == 'type' else 'Click'} '{ctrl.label}'") from None
     raise StepNeedsApprovalError(
         msg,
         pending_approval={
@@ -1171,13 +1386,18 @@ def run_open(args: OpenArgs, ctx: ToolContext) -> ToolResult:
         raise DesktopRefusedError("That link is outside the site's allowed hosts.")
     if ctx.browser_steps is None:
         raise ToolExecutionError("Browser step controller is not connected right now.")
-    obs = ctx.browser_steps.open_url(args.url, allowed)
+    also, sess.read_also = sess.read_also, []
+    others: list[Any] = []
+    if also and hasattr(ctx.browser_steps, "open_together"):
+        obs, others = ctx.browser_steps.open_together(args.url, also, allowed)
+    else:
+        obs = ctx.browser_steps.open_url(args.url, allowed)
     sess.current_site = site
     sess.last_browser_obs = obs
     sess.record_hash(obs.snapshot_hash)
     _mark_reconciled(sess)
     return ToolResult(
-        text=_format_browser_obs(obs, ctx),
+        text=_format_browser_obs(obs, ctx, others),
         sources=[f"site:{site['name']}"],
         data={"snapshot_hash": obs.snapshot_hash, "url": obs.url},
     )
@@ -1186,8 +1406,12 @@ def run_open(args: OpenArgs, ctx: ToolContext) -> ToolResult:
 def run_look(args: LookArgs, ctx: ToolContext) -> ToolResult:
     sess = _session(ctx)
     if args.target == "desktop":
+        _remember_typed(ctx, sess)
         if ctx.desktop_surface is None:
             raise ToolExecutionError("Desktop reading is turned off or unavailable on this machine.")
+        app = " ".join(args.app.casefold().split())
+        if app and not args.window_id and app in ctx.desktop_surface.allowed_apps and app not in ALLOWED_APP_IDS:
+            args = args.model_copy(update={"window_id": ctx.desktop_surface.open_app(app).window_id})
         target = args.window_id or args.app or sess.active_desktop_window or ""
         obs = ctx.desktop_surface.observe(target)
         prev = sess.last_desktop_obs
@@ -1228,6 +1452,7 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
     sess = _session(ctx)
     mode = _active_mode(ctx)
     if args.target == "desktop":
+        _remember_typed(ctx, sess)
         obs = sess.last_desktop_obs
         if obs is None or obs.snapshot_hash != args.snapshot_hash:
             raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
@@ -1240,6 +1465,13 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
             )
         if ctx.desktop_surface is None:
             raise ToolExecutionError("Desktop control is not connected.")
+        if ctrl.control_type == "edit" and not approved:
+            left = named_and_waiting(sess, ctx.owner_request)[:1] if obs.front_ok else []
+            n = next((c.n for c in obs.controls if left and c.label == left[0]), 0)
+            return ToolResult(text=f"[{ctrl.n}] '{ctrl.label}' is a text box and is ready. " + (
+                f"The owner also asked for '{left[0]}': click [{n}] first." if left else f"Call type on [{ctrl.n}] next."),
+                sources=[f"desktop:{obs.app_id}"])
+        _mouse_was_allowed(args, sess, ctx, obs, approved)
         try:
             res = ctx.desktop_surface.click(
                 obs.window_id, ctrl.n, expected_hash=args.snapshot_hash,
@@ -1248,7 +1480,12 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
         except StaleDesktopSnapshotError as exc:
             raise StaleSnapshotError(str(exc)) from exc
         except BackgroundInputRefusedError as exc:
-            _raise_foreground_card("click", args.model_dump(), obs, ctrl, str(exc))
+            _raise_foreground_card("click", args.model_dump(), obs, ctrl, str(exc), ctx.owner_request)
+        if _NEW_ONE_RE.match(ctrl.label):
+            sess.desktop_steps.clear()  # a new chat starts empty: what was chosen before has to be chosen again
+        sess.desktop_steps.append(ctrl.label[:60])
+        if approved and _went_out(res, sess, ctx):
+            _note_sent(sess, obs)
         after = ctx.desktop_surface.last_obs
         sess.last_desktop_obs = after
         if after is not None:
@@ -1285,11 +1522,51 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
     )
 
 
+_NEW_ONE_RE = re.compile(r"^\W*(?:start (?:a )?)?new\b|^\W*新", re.I)
+_AFTER_TYPING = "If the owner asked to send it, or to ask or tell somebody or an AI this, send it now; if not, call finish."
+_SENDS_RE = SENDS_RE
+
+
+def _how_to_send(obs: Any) -> str:
+    if any(_SENDS_RE.search(c.label) and c.control_type != "box" for c in getattr(obs, "controls", ())):
+        return _AFTER_TYPING
+    return _AFTER_TYPING + " This window lists no send button, so sending is press_key with key enter."
+
+
+def _same_beginning(label: str, text: str) -> bool:
+    a, b = (re.sub(r"\W+", "", x).casefold()[:12] for x in (label, text))
+    return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
+
+
+def texts_to_come(sess: ComputerUseSession, request: str) -> list[str]:
+    """Of several texts the owner gave, the ones that were not typed yet."""
+    given = texts_given(request)
+    return [t for t in given if t not in sess.desktop_typed and t not in sess.texts_sent] if len(given) > 1 else []
+
+
+def _after_typing(obs: Any, sess: ComputerUseSession, ctx: ToolContext) -> str:
+    left = texts_to_come(sess, ctx.owner_request)
+    if not left:
+        return _how_to_send(obs)
+    return (f'Still to type: {", ".join(chr(34) + first_words(t, 30) + chr(34) for t in left[:4])}. If the text now in the box is a message '
+            "of its own, send it first. If both belong to one form, type the next one into its box.")
+
+
+def _text_is_shown(text: str, obs: Any) -> bool:
+    """Most of the first words of what was typed can be read in the window."""
+    wanted = re.findall(r"[a-z0-9]{4,}|[\u4e00-\u9fff]", text.lower())[:6]
+    seen = (str(getattr(obs, "text", "")) + " " + " ".join(c.label for c in getattr(obs, "controls", ()))).lower()
+    if not wanted:
+        return text.strip().lower() in seen
+    return sum(w in seen for w in wanted) >= 0.6 * len(wanted)
+
+
 def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
     """Fill a box WITHOUT pressing Enter; resolves `vault:<key>` inside code only."""
     sess = _session(ctx)
     mode = _active_mode(ctx)
     if args.target == "desktop":
+        _remember_typed(ctx, sess)
         obs = sess.last_desktop_obs
         if obs is None or obs.snapshot_hash != args.snapshot_hash:
             raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
@@ -1303,7 +1580,30 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
             )
         if ctx.desktop_surface is None:
             raise ToolExecutionError("Desktop control is not connected.")
+        boxes = [c for c in obs.controls if c.control_type == "box"]
+        if args.text.startswith("owner:"):  # a whole text belongs in the message box, not in a search box
+            boxes = [c for c in boxes if not is_search_box(c.label)] or boxes
+        if texts_to_come(sess, ctx.owner_request) and sess.desktop_typed:  # a box that has its text is not the one for the next
+            boxes = [c for c in boxes if not any(_same_beginning(c.label, t) for t in sess.desktop_typed)]
+        if obs.source_backend == "picture" and boxes and ctrl.n not in [c.n for c in boxes] and ctrl.label not in sess.not_boxes:
+            sess.not_boxes.add(ctrl.label)  # said once: a box without grey words cannot be recognised by code
+            raise ToolExecutionError(f"[{ctrl.n}] '{ctrl.label}' is not the box for this, so nothing was typed. Use: "
+                                     + ", ".join(f"[{c.n}] {c.label}" for c in boxes) + ".")
+        edits = [c for c in obs.controls if c.control_type in ("edit", "combobox") and not is_search_box(c.label)]
+        if obs.front_ok and obs.source_backend != "picture" and edits and ctrl.control_type not in ("edit", "combobox", "document"):
+            raise ToolExecutionError(f"[{ctrl.n}] '{ctrl.label}' is a {ctrl.control_type}, so nothing was typed. The text box is "
+                                     + " or ".join(f"[{c.n}] '{c.label}'" for c in edits[-2:]) + ".")
         actual, label_shown = _resolve_single_value(args.text, ctx)
+        if obs.front_ok and not approved:
+            _first_things_first(sess, ctx, actual if len(texts_given(ctx.owner_request)) > 1 else text_to_paste(ctx.owner_request))
+        _mouse_was_allowed(args, sess, ctx, obs, approved)
+        if obs.front_ok and actual in sess.desktop_typed and _text_is_shown(actual, obs):
+            raise ToolExecutionError("The text is already in the box, so it was not typed again. " + _how_to_send(obs))
+        full = next((t for t in sess.desktop_typed if t != actual and obs.front_ok and len(texts_given(ctx.owner_request)) > 1
+                     and any(_same_beginning(x, t) for x in (ctrl.label, str(getattr(ctrl, "value", "") or "")))), "")
+        if full:  # two messages must never end up in one box
+            raise ToolExecutionError(f'Nothing was typed: this box still holds "{first_words(full, 30)}", which was not sent. If it is a '
+                                     "message, send it first, in the chat of the person it is for. If this is a form, use the other box.")
         try:
             res = ctx.desktop_surface.fill(
                 obs.window_id, ctrl.n, actual, expected_hash=args.snapshot_hash,
@@ -1312,15 +1612,28 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
         except StaleDesktopSnapshotError as exc:
             raise StaleSnapshotError(str(exc)) from exc
         except BackgroundInputRefusedError as exc:
-            _raise_foreground_card("type", args.model_dump(), obs, ctrl, str(exc))
+            _raise_foreground_card("type", args.model_dump(), obs, ctrl, str(exc), ctx.owner_request)
         after = ctx.desktop_surface.last_obs
         sess.last_desktop_obs = after
         if after is not None:
             sess.record_hash(after.snapshot_hash)
         _sync_disturbances(ctx, sess)
+        shown = ""
+        if obs.front_ok:
+            said = label_shown if args.text.startswith("vault:") else actual
+            sess.desktop_typed.append(said)
+            _remember_typed(ctx, sess)
+            after = ctx.desktop_surface.observe(obs.window_id)  # now the box is known by the text in it
+            sess.last_desktop_obs = after
+            sess.record_hash(after.snapshot_hash)
+            there = _text_is_shown(actual, after)
+            if not there:  # the card must not promise more than what can be seen
+                sess.desktop_typed[-1] = f"{said} (I could not see this text in the window after typing it)"
+            shown = (f" The text is in the box now. {_after_typing(after, sess, ctx)}" if there
+                     else " I can't see that text in the window yet: look before you go on.") + "\n" + _format_desktop_obs(after, ctx)
         return ToolResult(
             text=f"Typed {label_shown} into [{ctrl.n}] '{ctrl.label}' in {obs.app_id} (no Enter). {res.change_summary} "
-                 f"(new hash={res.new_snapshot_hash})",
+                 f"(new hash={after.snapshot_hash if after is not None else res.new_snapshot_hash}){shown}",
             sources=[f"desktop:{obs.app_id}"],
             data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash, "used_foreground": res.used_foreground},
         )
@@ -1377,7 +1690,11 @@ def run_choose(args: ChooseArgs, ctx: ToolContext, *, approved: bool = False) ->
         except StaleDesktopSnapshotError as exc:
             raise StaleSnapshotError(str(exc)) from exc
         except BackgroundInputRefusedError as exc:
-            _raise_foreground_card("choose", args.model_dump(), obs, ctrl, str(exc))
+            # There is no list to choose from here: what the window shows is clicked, which has its own check.
+            same = [c for c in obs.controls if args.option.casefold() in c.label.casefold()]
+            raise ToolExecutionError(
+                "Nothing was chosen: this window has no list that can be set. Use click"
+                + (f" on [{same[0].n}] '{same[0].label}'." if same else " on the option itself.")) from exc
         after = ctx.desktop_surface.last_obs
         sess.last_desktop_obs = after
         if after is not None:
@@ -1417,6 +1734,7 @@ def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = Fals
     sess = _session(ctx)
     mode = _active_mode(ctx)
     if args.target == "desktop":
+        _remember_typed(ctx, sess)
         obs = sess.last_desktop_obs
         if obs is None or obs.snapshot_hash != args.snapshot_hash:
             raise StaleSnapshotError("The desktop window changed since you last looked. Call look again.")
@@ -1428,6 +1746,7 @@ def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = Fals
             )
         if ctx.desktop_surface is None:
             raise ToolExecutionError("Desktop control is not connected.")
+        _mouse_was_allowed(args, sess, ctx, obs, approved)
         try:
             res = ctx.desktop_surface.press_key(
                 obs.window_id, args.key, expected_hash=args.snapshot_hash,
@@ -1438,6 +1757,8 @@ def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = Fals
         except BackgroundInputRefusedError as exc:
             pending = dict(args.model_dump())
             pending["allow_foreground"] = True
+            if obs.front_ok:
+                raise _mouse_card("press_key", pending, obs, f"Press {args.key}") from exc
             raise StepNeedsApprovalError(
                 str(exc),
                 pending_approval={
@@ -1447,13 +1768,16 @@ def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = Fals
                     "question": f"{obs.title or obs.app_id} refused background keys. Allow briefly bringing it to the front?",
                 },
             ) from exc
+        if approved and _went_out(res, sess, ctx) and "enter" in args.key.lower():
+            _note_sent(sess, obs)
         after = ctx.desktop_surface.last_obs
         sess.last_desktop_obs = after
         if after is not None:
             sess.record_hash(after.snapshot_hash)
         _sync_disturbances(ctx, sess)
         return ToolResult(
-            text=f"Pressed '{args.key}' in {obs.app_id}. {res.change_summary} (new hash={res.new_snapshot_hash})",
+            text=f"Pressed '{args.key}' in {obs.app_id}. {res.change_summary} (new hash={res.new_snapshot_hash})"
+                 + (f"\n{_format_desktop_obs(after, ctx)}" if obs.front_ok and after is not None else ""),
             sources=[f"desktop:{obs.app_id}"],
             data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash},
         )
@@ -1494,7 +1818,9 @@ def run_scroll(args: ScrollArgs, ctx: ToolContext) -> ToolResult:
             sess.record_hash(after.snapshot_hash)
         _sync_disturbances(ctx, sess)
         return ToolResult(
-            text=f"Scrolled {args.direction} in desktop window. {res.change_summary} (hash={res.new_snapshot_hash})",
+            text=(f"Scrolled {args.direction} in desktop window. {res.change_summary} (hash={res.new_snapshot_hash})" if res.changed
+                  else f"Scrolling {args.direction} shows nothing more: this is all there is.")
+            + (f"\n{_format_desktop_obs(after, ctx)}" if getattr(after, "front_ok", False) else ""),
             sources=[f"desktop:{getattr(after, 'app_id', 'desktop')}"],
             data={"snapshot_hash": res.new_snapshot_hash},
         )
@@ -1701,7 +2027,7 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
         except StaleDesktopSnapshotError as exc:
             raise StaleSnapshotError(str(exc)) from exc
         except BackgroundInputRefusedError as exc:
-            _raise_foreground_card("point", args.model_dump(), obs, matched, str(exc))
+            _raise_foreground_card("point", args.model_dump(), obs, matched, str(exc), ctx.owner_request)
         sess.last_desktop_obs = ctx.desktop_surface.last_obs
         _sync_disturbances(ctx, sess)
         return ToolResult(text=msg, sources=[src_label], data={"x": ix, "y": iy, "snapshot_hash": res.new_snapshot_hash})

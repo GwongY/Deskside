@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -43,13 +44,14 @@ from secretary.agent_loop.browser_steps import (
 )
 from secretary.agent_loop import fast_filter, fast_pick
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
-from secretary.agent_loop.gate import clean_observation, evaluate_call
+from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
 from secretary.agent_loop.schemas import (
     BASE_TOOL_SCHEMAS,
     TOOL_SCHEMAS,
     AskUserArgs,
     FinishArgs,
+    FinishCall,
     LedgerEntry,
     OpenArgs,
     PlannerCall,
@@ -64,11 +66,11 @@ from secretary.agent_loop.facts import NOT_SEEN, WRONG_TODAY, right_today
 from secretary.agent_loop.repeats import asks_about_repeats, asks_if_they_agree, compare_repeats, with_comparison
 from secretary.agent_loop.owner_only import owner_only_request
 from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
-from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _read_vault_values, execute_tool, upcoming_lines
+from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, named_and_waiting, texts_to_come, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
-from secretary.collectors.desktop.policy import DesktopRefusedError
-from secretary.llm.client import LLMOutputError, server_failure
+from secretary.collectors.desktop.policy import SENDS_RE, DesktopError, DesktopRefusedError, first_words, only_opens, text_to_paste, texts_given, words_about_the_task
+from secretary.llm.client import LLMOutputError, ReplyCutShort, server_failure
 from secretary.safety.untrusted import wrap_untrusted
 from secretary.store import repo
 from secretary.store.db import connect
@@ -192,6 +194,7 @@ class AgentTaskState:
     finish_retries: int = 0  # rejected finishes so far
     repeat_reminders: int = 0
     look_further_asks: int = 0
+    app: str = ""  # the added app this task is in, if any
     slow_pages: int = 0
     asked_if_step_needed: bool = False
     asked_if_question_needed: bool = False
@@ -265,6 +268,7 @@ def _make_result(
     )
 
 
+_NOT_OPENED_YET = "You say it is not there, but these links were seen and never opened:"
 _QUICK_ACTION_FAIL_RE = re.compile(r"^Step \d+ (?:result \([^,]+, error\):|(?:stale|UNCERTAIN) \(|\(open\):)")
 
 
@@ -283,7 +287,7 @@ def _quick_escalate(messages: list[dict[str, Any]]) -> bool:
         "You already ran that exact search ",
     )):
         return True
-    if last.startswith(("Finish not accepted:", "You say it is not there, but these links were seen and never opened:")):
+    if last.startswith(("Finish not accepted:", _NOT_OPENED_YET)):
         return True
     return False
 
@@ -293,13 +297,27 @@ def _worth_thinking(call: PlannerCall) -> bool:
     return call.tool == "ask_user" or (call.tool == "finish" and bool(_NOT_FOUND_RE.search(str(call.args.get("answer") or ""))))
 
 
-def _default_planner(ctx: ToolContext) -> PlannerFn:
+def _begins_not_there(text: str) -> str | None:
+    """What a finish that is still being written says so far, once it says that something is not there."""
+    m = _FINISH_SO_FAR_RE.match(text)
+    if m is None or not _NOT_FOUND_RE.search(m["answer"]):
+        return None
+    answer = m["answer"]
+    try:
+        return str(json.loads(f'"{answer}"'))
+    except ValueError:  # cut in the middle of an escape
+        return answer
+
+
+def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | None = None) -> PlannerFn:
+    """`goes_back(answer, step)`: the loop will send this "it is not there" back, because likely pages are not opened yet."""
     llm = ctx.llm
     thinking = bool(getattr(ctx.settings, "llm_planner_thinking", True))
     thinking_max_tokens = max(
         200,
         int(getattr(ctx.settings, "agent_planner_thinking_tokens", THINKING_MAX_TOKENS) or THINKING_MAX_TOKENS),
     )
+    thinking_stop = int(getattr(ctx.settings, "agent_thinking_stop", 0) or 0)
     smart_planner = bool(getattr(ctx.settings, "agent_smart_planner", False))
     quick_planner = smart_planner or bool(getattr(ctx.settings, "agent_quick_planner", False))
     model_override = (getattr(ctx.settings, "llm_planner_model", "") or "").strip() or None
@@ -315,6 +333,8 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
             think = thinking and (not last_try) and _quick_escalate(messages)
         else:
             think = thinking and not last_try
+        if smart_planner and messages and str(messages[-1].get("content") or "").startswith(_NOT_OPENED_YET):
+            think = False  # it only has to open one of the pages just named
         nonlocal picks_in_a_row, same_page, page_before
         if smart_planner:
             obs = getattr(getattr(ctx, "session", None), "last_browser_obs", None)
@@ -330,25 +350,43 @@ def _default_planner(ctx: ToolContext) -> PlannerFn:
             return quick.call, {"role": "assistant", "content": quick.call.model_dump_json()}
         picks_in_a_row = 0
         think = think and quick is None  # the answer is on screen: write it down, the evidence check judges it
+        # Without this it sometimes went on through ten more pages after seeing the answer. A question only: a task
+        # that has something to do is not done because the page shows it.
+        form = FinishCall if quick is not None and smart_planner and _is_question(ctx.owner_request) else PlannerCall
         if hasattr(llm, "complete_planner_turn"):
-            def _turn(think: bool) -> tuple[PlannerCall, dict[str, Any]]:
+            def _turn(think: bool, **more: Any) -> tuple[PlannerCall, dict[str, Any]]:
                 return llm.complete_planner_turn(
                     messages=messages,
-                    schema=PlannerCall,
+                    schema=PlannerCall if think else form,
                     step=f"agent_plan_{step_num}",
                     private=True,
                     max_tokens=thinking_max_tokens if think else 1600,
                     temperature=1.0 if think else 0.0,
                     thinking=think,
                     preserve_thinking=True,
+                    thinking_stop=thinking_stop if think else 0,
                     model_override=model_override,
                     base_url_override=base_url_override,
+                    **more,
                 )
 
             if not think:
-                out = _turn(False)
-                if not (smart_planner and thinking and not last_try and _worth_thinking(out[0] if isinstance(out, tuple) else out)):
-                    return out
+                may_think = smart_planner and thinking and not last_try
+                try:
+                    # "It is not there" is thought through or sent back below, so the rest of it need not be written.
+                    out = _turn(False, **({"stop_when": lambda text: _begins_not_there(text) is not None} if may_think else {}))
+                except ReplyCutShort as cut:
+                    said = _begins_not_there(cut.text) or ""
+                    if goes_back is not None and goes_back(said, step_num):
+                        call = PlannerCall(tool="finish", args={"answer": said}, reason="")
+                        return call, {"role": "assistant", "content": call.model_dump_json()}
+                    out = None
+                if out is not None:
+                    call = out[0] if isinstance(out, tuple) else out
+                    if not may_think or not _worth_thinking(call):
+                        return out
+                    if call.tool == "finish" and goes_back is not None and goes_back(str(call.args.get("answer") or ""), step_num):
+                        return out
             try:
                 return _turn(True)
             except (LLMOutputError, ValidationError, ValueError):
@@ -469,16 +507,85 @@ def _workspace_context(ctx: ToolContext, *, computer_use: bool) -> str:
     return "\n".join(lines)
 
 
+def _app_note(app: str, request: str) -> str:
+    """How to work in an app the owner added and named. Only in such a task, so other tasks read what they always did."""
+    note = (f"This task is in the Windows app {app}. It is opened for you and the first look follows. Use target \"desktop\" on every "
+            "step, and the numbers of the newest look. Do each thing the owner named, one by one, in the order they wrote them "
+            "(a new chat comes before what is chosen in it). A text box is listed as (box). When all of it is done, or opening the "
+            "app was all, call finish at once. To send what is in the box, click the send button, or if none is listed use "
+            "press_key with enter: the owner is asked first. Never send when the owner did not ask for it.")
+    several = texts_given(request)
+    if len(several) > 1:
+        note += ("\nThe owner gave several texts. Never write one yourself: call type with text \"owner:\" and the first words of "
+                 "the one for that box, and code puts the exact text in: "
+                 + ", ".join(f'"owner:{first_words(t, 30).removesuffix(" ...")}"' for t in several[:6]) + ".")
+    elif text_to_paste(request):
+        note += ('\nThe owner gave a text to paste. Never write it yourself: call type on the box with '
+                 'text "owner:text" and code puts the exact text in.')
+    return note
+
+
+def _with_text_left_out(request: str) -> str:
+    """The text to paste is content for the app, not a request to us, and it can be long."""
+    given = text_to_paste(request)
+    return request.replace(given, f"[a text for the app, not a request to you; it begins: {first_words(given)}]") if given else request
+
+
 _LEDGER_HEAD = "Current ledger:"
 _LEDGER_BLOCK_RE = re.compile(
     r"Current ledger:\n<<<UNTRUSTED-([0-9a-f]+) source=ledger>>>\n.*?\n<<<END-UNTRUSTED-\1>>>\n*", re.DOTALL)
 _STEP_RESULT_RE = re.compile(r"(Step \d+ result \([^)\n]*\)):\n")
+_RESULT_STEP_RE = re.compile(r"Step (\d+) result \(")
+_WRAPPED_RE = re.compile(r"(<<<UNTRUSTED-([0-9a-f]+) source=[^>\n]*>>>)\n(.*?)\n<<<END-UNTRUSTED-\2>>>", re.DOTALL)
+_CUT_KEEPS = 500
+_LEDGER_LINE = 130  # about what each step adds to the step list in the newest message
 MAX_PLANNER_CHARS = 30_000  # about 9K tokens: leaves room for the reply in a 16K context
+CUT_TO_CHARS = 20_000  # when that is passed, old results are cut down to this, not to just under the limit
 
 
-def _ledger_block(ledger: TaskLedger) -> str:
+def _size(m: dict[str, Any]) -> int:
+    return len(str(m.get("content") or "")) + len(str(m.get("reasoning_content") or ""))
+
+
+def _old_results_to_cut(messages: list[dict[str, Any]], max_chars: int, cut_to: int) -> dict[int, int]:
+    """Which old step results are left out, decided the same way at every step of the task.
+
+    The model server keeps what it has read as long as the beginning stays the same. Cutting one more result at each
+    step changed the beginning every time, and it read thousands of words again (2 s a step on a long task). So a
+    whole group is cut at once, and then nothing changes for several steps. The value is how many characters of the
+    result stay: its beginning, or nothing when a very long task is still too long after that."""
+    cut: dict[int, int] = {}
+    total = 0
+    for end, newest in enumerate(messages, 1):
+        total += _size(newest)
+        if newest.get("role") == "user" and _STEP_RESULT_RE.match(str(newest.get("content") or "")):
+            total += _LEDGER_LINE
+        if total <= max_chars:
+            continue
+        for keeps in (_CUT_KEEPS, 0):
+            for i in range(2, end - 4):  # the system prompt, the request and the last few turns are never cut
+                if total <= cut_to:
+                    break
+                head = _STEP_RESULT_RE.match(str(messages[i].get("content") or "")) if messages[i].get("role") == "user" else None
+                if head is None or cut.get(i, keeps + 1) <= keeps:
+                    continue
+                total -= (len(_cut_result(head, cut[i])) if i in cut else _size(messages[i])) - len(_cut_result(head, keeps))
+                cut[i] = keeps
+    return cut
+
+
+def _cut_result(head: re.Match[str], keeps: int = _CUT_KEEPS) -> str:
+    """The start of an older result, still inside its untrusted wrapper."""
+    body = _WRAPPED_RE.match(head.string, head.end())
+    if body is None or not keeps:
+        return f"{head.group(1)}: (older result cut)"
+    kept = body.group(3)[:keeps]
+    return f"{head.group(1)}, only its beginning kept:\n{body.group(1)}\n{kept}\n<<<END-UNTRUSTED-{body.group(2)}>>>"
+
+
+def _ledger_block(ledger: TaskLedger, shown_above: frozenset[int] = frozenset()) -> str:
     """The step list for the planner. It repeats page and mail text, so it is wrapped like any observation."""
-    return f"{_LEDGER_HEAD}\n{wrap_untrusted(ledger.to_planner_summary(), source='ledger')}"
+    return f"{_LEDGER_HEAD}\n{wrap_untrusted(ledger.to_planner_summary(shown_above), source='ledger')}"
 
 
 def _with_live_ledger(messages: list[dict[str, Any]], ledger: TaskLedger) -> list[dict[str, Any]]:
@@ -489,7 +596,9 @@ def _with_live_ledger(messages: list[dict[str, Any]], ledger: TaskLedger) -> lis
     content = str(last.get("content") or "")
     if last.get("role") != "user" or _LEDGER_HEAD in content:
         return messages
-    return [*messages[:-1], {**last, "content": f"{content}\n\n{_ledger_block(ledger)}"}]
+    above = frozenset(int(m.group(1)) for x in messages if x.get("role") == "user"
+                      and (m := _RESULT_STEP_RE.match(str(x.get("content") or ""))))
+    return [*messages[:-1], {**last, "content": f"{content}\n\n{_ledger_block(ledger, above)}"}]
 
 
 def _messages_for_planner(messages: list[dict[str, Any]], *, keep_reasoning: int = 2,
@@ -497,7 +606,7 @@ def _messages_for_planner(messages: list[dict[str, Any]], *, keep_reasoning: int
     """The message list actually sent: bounded, so a long task never outgrows the model's context.
 
     Reasoning stays on the last `keep_reasoning` assistant turns, the ledger only in the newest message that
-    has one, and past `max_chars` the oldest step results are cut (their ledger lines remain).
+    has one, and past `max_chars` the oldest step results are cut to their beginning, in groups.
     """
     reasoning_idxs = [
         i for i, m in enumerate(messages)
@@ -513,19 +622,20 @@ def _messages_for_planner(messages: list[dict[str, Any]], *, keep_reasoning: int
             m = {**m, "content": _LEDGER_BLOCK_RE.sub("", str(m["content"]))}
         out.append(m)
 
-    def size(m: dict[str, Any]) -> int:
-        return len(str(m.get("content") or "")) + len(str(m.get("reasoning_content") or ""))
-
-    total = sum(size(m) for m in out)
-    for i in range(2, len(out) - 4):  # the system prompt, the request and the last few turns are never cut
-        if total <= max_chars:
-            break
+    # Without the step list, which only the newest message has: it would move the cut from one step to the next.
+    plain = [{**m, "content": _LEDGER_BLOCK_RE.sub("", str(m["content"]))} if i in ledger_idxs else m for i, m in enumerate(out)]
+    grouped = _old_results_to_cut(plain, max_chars, min(CUT_TO_CHARS, max_chars))
+    total = sum(len(_cut_result(_STEP_RESULT_RE.match(str(m["content"])), grouped[i])) if i in grouped else _size(m)
+                for i, m in enumerate(out))
+    for i in range(2, len(out)):
         head = _STEP_RESULT_RE.match(str(out[i].get("content") or "")) if out[i].get("role") == "user" else None
         if head is None:
             continue
-        short = {**out[i], "content": f"{head.group(1)}: (older result cut; see the ledger)"}
-        total -= size(out[i]) - size(short)
-        out[i] = short
+        if i not in grouped:
+            if total <= max_chars or i >= len(out) - 4:
+                continue
+            total -= _size(out[i]) - len(_cut_result(head))  # still too long with the step list: the oldest go too
+        out[i] = {**out[i], "content": _cut_result(head, grouped.get(i, _CUT_KEEPS))}
     return out
 
 
@@ -535,7 +645,7 @@ def _without_needless_foreground(tool: str, args: Any, session: ComputerUseSessi
     known to need it, where the gate asks before anything is tried."""
     if not getattr(args, "allow_foreground", False):
         return args
-    if tool == "type" and getattr(args, "target", "") == "desktop":
+    if tool == "type" and getattr(args, "target", "") == "desktop" and not getattr(session.last_desktop_obs, "front_ok", False):
         ctrl = next((c for c in getattr(session.last_desktop_obs, "controls", ()) or () if c.n == args.n), None)
         if ctrl is not None and not ctrl.supports_background:
             return args
@@ -566,6 +676,7 @@ _NOT_FOUND_RE = re.compile(
     r"\b(?:shown?|listed|find|found|appear|visible|available|locate|posted|determined?|identif(?:y|ied)|confirm(?:ed)?|retrieved?|contain)"
     r"|not (?:shown|listed|found|visible)|no (?:mention|information|record|sign) (?:of|about|on))\b"
     r"|\u627e\u4e0d\u5230|\u6c92\u6709\u986f\u793a|\u641c\u5514\u5230|\u6435\u5514\u5230", re.I)
+_FINISH_SO_FAR_RE = re.compile(r'\s*\{\s*"tool"\s*:\s*"finish"\s*,\s*"args"\s*:\s*\{\s*"answer"\s*:\s*"(?P<answer>(?:[^"\\]|\\.)*)', re.S)
 # Where schools put news and dates; a page the answer itself names is added to these.
 _USUAL_PLACES_RE = re.compile(
     r"announcement|notice|news|assignment|module|syllabus|grade|mark|exam|timetable|schedule|file|library|fee|quiz"
@@ -578,7 +689,7 @@ _ASKS_RE = re.compile(
     r"|\u5e7e|\u908a|\u4e5c|\u54a9|\u4ec0\u9ebc|\u6709\u5187|\u6709\u6c92\u6709|\u55ce|\u67e5", re.I)
 _DOES_RE = re.compile(
     r"^\W*(?:(?:please|then|and|also|can you|could you)\b\W*)*(?:add|book|buy|cancel|choose|click|create|delete|download|draft|"
-    r"email|enrol?l?|fill|join|make|mark|move|order|press|register|remind|remove|reply|reserve|save|send|set|sign|submit|type|"
+    r"email|enrol?l?|fill|join|launch|make|mark|move|order|paste|press|register|remind|remove|reply|reserve|save|send|set|sign|submit|type|"
     r"update|upload|write)\b"
     r"|\u5831\u540d|\u62a5\u540d|\u767b\u8a18|\u767b\u8bb0|\u9810\u7d04|\u9884\u7ea6|\u63d0\u4ea4|\u5e6b\u6211(?:\u52a0|\u4ea4|\u8a02|\u5bc4|\u767c|\u6574|\u586b|\u6539|set)", re.I)
 _CLAUSE_RE = re.compile(r"[.!?;:,\n\u2013\u2014\u3002\uff01\uff0c]+|\s-\s|\b(?:and|then)\b", re.I)
@@ -625,6 +736,104 @@ def _places_not_opened(answer: str, request: str, session: ComputerUseSession, *
     likely = [x for x in left if x not in first and any(q.search(request) and p.search(x[0]) for q, p in _RELATED_PLACES)]
     usual = [x for x in left if x not in first + likely and _USUAL_PLACES_RE.search(x[0])] if not again else []
     return [f"{label}: {url[:300]}" for label, url in (first + likely + usual)[:3]]
+
+
+def _named_but_not_pressed(state: AgentTaskState) -> list[str]:
+    """What the owner named, what is on the screen and not pressed yet, and what the planner was not asked about before."""
+    if not state.app:
+        return []
+    return [x for x in named_and_waiting(state.session, state.owner_request) if x not in state.session.asked_named]
+
+
+_SAYS_UNSENT_RE = re.compile(r"\b(?:not|n't|never|nothing|without)\b[^.]{0,30}\b(?:sent|sending|submitted)\b|未(?:有)?(?:傳送|發送)|沒有(?:傳送|發送)", re.I)
+
+
+def _still_in_the_box(state: AgentLoopState) -> str:
+    obs = state.session.last_desktop_obs
+    shown = getattr(obs, "snapshot_hash", "")
+    send = [c for c in getattr(obs, "controls", ()) or () if c.control_type == "button" and c.is_enabled and SENDS_RE.search(c.label)]
+    how = (f"click with target desktop, n {send[0].n} ('{send[0].label}')" if len(send) == 1
+           else "press_key with target desktop, key enter")
+    said, given = state.owner_request, text_to_paste(state.owner_request)
+    if given:  # its beginning only: with nothing there, "ask gemini ''" reads as if nothing was asked
+        said = said.replace(given, first_words(given))
+    said = " ".join(said.split())[:300]
+    return (f"The text is still in the box: nothing was sent. The owner's words were: {said}\nIf that asks an AI or a person something, or "
+            f"says to send, call {how} and snapshot_hash {shown} now (the owner is asked first). If the owner "
+            "only wanted it pasted, call finish and say that it waits in the box, not sent.")
+
+
+def _parts_not_opened(state: AgentTaskState) -> list[str]:
+    """Harmless buttons, tabs and entries of the newest look that this task did not press."""
+    done = {x.casefold() for x in state.session.desktop_steps}
+    return list(dict.fromkeys(
+        f"[{c.n}] {c.label[:40]}" for c in getattr(state.session.last_desktop_obs, "controls", ()) or ()
+        if c.tier == "T0" and c.label and len(c.label) <= 40 and c.control_type not in ("box", "edit", "window", "pane", "document")
+        and c.label.casefold() not in done))[:20]
+
+
+def _texts_forgotten(state: AgentTaskState) -> list[str]:
+    """Of several texts the owner gave, the ones this task never typed. None before the first one was typed."""
+    given, sess = texts_given(state.owner_request), state.session
+    done = [*sess.texts_sent, *sess.desktop_typed]
+    if not state.app or len(given) < 2 or not any(t in done for t in given):
+        return []
+    return [t for t in given if t not in done]
+
+
+def _hash_as_shown(args: Any, session: ComputerUseSession, newest_message: str = "") -> Any:
+    """A small model sometimes copies the 16 characters of the newest look with one too many or one wrong, again and again.
+    That is still the newest look; the hash of an older look is a different text and stays refused. It also copies the tag
+    of the lines around the newest look: that tag belongs to this one look only."""
+    given = getattr(args, "snapshot_hash", "")
+    obs = session.last_desktop_obs if getattr(args, "target", "") == "desktop" else session.last_browser_obs
+    newest = str(getattr(obs, "snapshot_hash", "") or "")
+    if not given or not newest or given == newest or given in session.seen_hashes:
+        return args
+    its_tag = f"UNTRUSTED-{given} " in newest_message and f"hash={newest}" in newest_message
+    if not its_tag and SequenceMatcher(None, given, newest).ratio() < 0.85:
+        return args
+    return args.model_copy(update={"snapshot_hash": newest})
+
+
+def _starts_over(args: Any, state: AgentTaskState) -> str:
+    """The label of a button that this click would press while the text waits in the box, if it is neither the box, nor the
+    send button, nor something the owner named and that is still to do. Such a click mostly throws the text away."""
+    if not state.app or not state.session.desktop_typed:
+        return ""
+    ctrl = next((c for c in getattr(state.session.last_desktop_obs, "controls", ()) or () if c.n == args.n), None)
+    if ctrl is None or ctrl.control_type in ("box", "edit") or ctrl.tier != "T0" or _SENDS_RE.search(ctrl.label) or ctrl.label in state.session.asked_named:
+        return ""
+    if texts_to_come(state.session, state.owner_request):
+        typed = len(state.session.desktop_typed) + len(state.session.texts_sent)
+        return "" if state.session.asked_leaving == typed else ctrl.label
+    return "" if ctrl.label in _named_but_not_pressed(state) else ctrl.label
+
+
+def _ends_the_work(tool: str, args: Any, session: ComputerUseSession) -> bool:
+    """Sending, saving, starting (all that needs a card), or saying it is done: what is not chosen by now is missed."""
+    if tool == "press_key":
+        return "enter" in args.key.lower()
+    if tool != "click":
+        return tool == "finish"
+    return any(c.n == args.n and (c.tier != "T0" or _SENDS_RE.search(c.label)) for c in getattr(session.last_desktop_obs, "controls", ()) or ())
+
+
+def _look_further(state: AgentTaskState, answer: str, step_num: int, max_steps: int) -> list[str]:
+    """The pages to open before this "it is not there" is taken, or none when it may be judged as it is."""
+    if state.look_further_asks >= MAX_LOOK_FURTHER or not state.computer_use or step_num >= max_steps - 2:
+        return []
+    return _places_not_opened(answer, state.owner_request, state.session, again=state.look_further_asks > 0)
+
+
+def _read_together(places: list[str], state: AgentTaskState, ctx: ToolContext) -> tuple[OpenArgs, list[str]] | None:
+    """The first of these pages to open and the others to read meanwhile. Each is judged like an open by the planner."""
+    site = str((state.session.current_site or {}).get("name") or "")[:80]
+    if not getattr(ctx.settings, "agent_read_together", True) or not site or not hasattr(ctx.browser_steps, "open_together"):
+        return None
+    calls = [OpenArgs(site=site, url=p.rsplit(": ", 1)[1]) for p in places]
+    calls = [c for c in calls if evaluate_call("open", c, ctx.gate_ctx()).decision == "allow"]
+    return (calls[0], [c.url for c in calls[1:]]) if len(calls) > 1 else None
 
 
 def _likely_pages(request: str, session: ComputerUseSession) -> list[str]:
@@ -676,6 +885,9 @@ def _call_sig(tool: str, args_dict: dict[str, Any]) -> str:
 
 
 def _partial_summary(ledger: TaskLedger, reason: str) -> str:
+    if "no progress" in (reason or "").lower() and any(e.args_summary.get("target") == "desktop" or (e.args_summary.get("app") and e.tool == "open")
+                                                       for e in ledger.entries):
+        return "I could not find a way to finish this in the app, so I stopped. Nothing was sent or saved without your yes."
     if "no progress" in (reason or "").lower():
         return ("I checked your saved items and open pages, but couldn't find a direct match. "
                 "Try naming the exact course, email subject, or site you want me to check.")
@@ -805,6 +1017,8 @@ def _rewrite_missing_summary(answer: str, ledger: TaskLedger, owner_request: str
 def _facts_right(answer: str, state: AgentTaskState, ctx: ToolContext) -> str:
     """What code knows for certain, put into the reply: the repeated items by date when the owner asked whether they
     agree, and the right day when the reply calls another one today."""
+    if state.app:  # our own marks for the owner's text say nothing to him
+        answer = re.sub(r"\bowner:(?=\w|`)", "", re.sub(r"\[a text for the app, not a request to you; it begins: ([^\]\n]*)\]", r"\1", answer))
     if asks_about_repeats(state.owner_request) and (ctx.allowed_tools is None or "search" in ctx.allowed_tools):
         answer = with_comparison(answer, state.ledger, _all_upcoming(ctx))
     fix = right_today(answer, ctx.now_fn().date())
@@ -1038,7 +1252,17 @@ def _next_planned_call(
     return call
 
 
-def _run_loop(
+def _run_loop(state: AgentTaskState, ctx: ToolContext, **how: Any) -> AgentRunResult:
+    """The loop. When it stops or waits for the owner, the windows of the app are put back where they were."""
+    try:
+        return _run_steps(state, ctx, **how)
+    finally:
+        let_go = getattr(ctx.desktop_surface, "let_go", None)
+        if let_go is not None:
+            let_go()
+
+
+def _run_steps(
     state: AgentTaskState,
     ctx: ToolContext,
     *,
@@ -1054,7 +1278,7 @@ def _run_loop(
 ) -> AgentRunResult:
     _sync_ctx_session(state, ctx)
     cancel_token = cancel_token or OWNER_STOP.get()
-    plan_fn = planner or _default_planner(ctx)
+    plan_fn = planner or _default_planner(ctx, lambda answer, n: bool(_look_further(state, answer, n, max_steps)))
     vault_vals: list[str] | None = None
     if state.answer_on_stop:
         max_seconds = max(max_seconds - _LAST_ANSWER_S, max_seconds / 2)
@@ -1290,6 +1514,10 @@ def _run_loop(
                     _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
                     return _make_result(state, "stopped_invalid_output", msg)
             timing_ms["plan_ms"] = round((clock() - plan_t0) * 1000.0, 2)
+            newest_said = next((str(m.get("content")) for m in reversed(state.messages) if m.get("role") == "user"), "")
+            valid_args = _hash_as_shown(valid_args, state.session, newest_said)
+            if state.app and tool_name == "type" and "[a text for the app, not a request" in valid_args.text:
+                valid_args = valid_args.model_copy(update={"text": OWNER_TEXT})  # it copied our note about the text
             meant = _link_meant(raw_call.reason, valid_args, state.session) if tool_name == "click" else None
             if meant is not None:  # judged by the gate below like any other open
                 tool_name = "open"
@@ -1298,14 +1526,81 @@ def _run_loop(
         if assistant_msg is not None:
             state.messages.append(assistant_msg)
 
+        again = _starts_over(valid_args, state) if tool_name == "click" else ""
+        if again:
+            more = texts_to_come(state.session, state.owner_request)
+            if more:
+                state.session.asked_leaving = len(state.session.desktop_typed) + len(state.session.texts_sent)
+            else:
+                state.session.asked_named.add(again)
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": (
+                "Not pressed. The text is in the box and waits there; pressing this now may start over and lose it:\n"
+                + wrap_untrusted(again, source="desktop:controls")
+                + "\n" + (_after_typing(state.session.last_desktop_obs, state.session, ctx) + " If neither fits, do the same step again."
+                          if more else "Use what is there now. " + _how_to_send(state.session.last_desktop_obs)))})
+            continue
+        if state.app and _ends_the_work(tool_name, valid_args, state.session):
+            missed = _named_but_not_pressed(state)
+            if missed:
+                state.session.asked_named.update(missed)
+                state.steps_taken = step_num
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": (
+                    "Not yet. The owner's request also names something that is on the screen and was not pressed:\n"
+                    + wrap_untrusted("\n".join(missed), source="desktop:controls")
+                    + "\nIf the owner wants it chosen, click it first. If not, do the same step again.")})
+                continue
+
         # Control action: finish (NOCA Control #5: evidence-gated completion)
         if tool_name == "finish":
             assert isinstance(valid_args, FinishArgs)
             state.steps_taken = step_num
-            places = ([] if state.look_further_asks >= MAX_LOOK_FURTHER or not state.computer_use or step_num >= max_steps - 2
-                      else _places_not_opened(valid_args.answer, state.owner_request, state.session,
-                                              again=state.look_further_asks > 0))
-            if places:
+            places = _look_further(state, valid_args.answer, step_num, max_steps)
+            unopened = _parts_not_opened(state) if state.app and _NOT_FOUND_RE.search(valid_args.answer) else []
+            if unopened and not state.session.asked_elsewhere and step_num < max_steps - 1:
+                state.session.asked_elsewhere = True
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": (
+                    "Not finished: it may be in another part of the app. These were not opened yet:\n"
+                    + wrap_untrusted("\n".join(unopened), source="desktop:controls")
+                    + "\nClick the most likely one now. If none of them can have it, call finish again with the same answer.")})
+                continue
+            forgotten = _texts_forgotten(state)
+            if forgotten and not state.session.asked_texts and step_num < max_steps:
+                state.session.asked_texts = True
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": (
+                    "Not finished: these texts of the owner's request were not put anywhere yet:\n" + "\n".join(f"- {t[:200]}" for t in forgotten)
+                    + "\nGo to the place each one is for, type it and do with it what the owner asked. If one of them is only a name and "
+                      "not a text to type, call finish again.")})
+                continue
+            if state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
+                # Small models stop here and say that it was sent. What is in the box is a fact; what to do is theirs to read.
+                state.session.asked_unsent = True
+                state.last_call_sig = None
+                entry = LedgerEntry(step=step_num, tool="finish", args_summary={}, tier="T0", status="not_checked",
+                                    observation="Finish not accepted yet: the text is still in the box and was not sent.", timing_ms=timing_ms)
+                state.ledger.append(entry)
+                _audit_step(ctx, state.task_id, entry)
+                _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "tier": "T0",
+                                 "status": "not_checked", "observation": entry.observation, "steps": state.ledger.to_dicts()})
+                state.messages.append({"role": "user", "content": _still_in_the_box(state)})
+                continue
+            if state.app and state.session.desktop_typed and not _SAYS_UNSENT_RE.search(valid_args.answer):
+                note = ("文字仍在輸入框內，未有傳送。" if re.search(r"[\u4e00-\u9fff]", valid_args.answer)
+                        else "The text is in the box and was not sent.")
+                if len(texts_given(state.owner_request)) > 1:
+                    note = "Not sent: " + "; ".join(f'"{first_words(t)}"' for t in state.session.desktop_typed) + "."
+                valid_args = valid_args.model_copy(update={"answer": f"{valid_args.answer.rstrip()} {note}"})
+            together = _read_together(places, state, ctx) if places else None
+            if together is not None:
+                # The pages are read now, at the same time, instead of asking the model to open them one after another.
+                state.look_further_asks += 1
+                state.last_call_sig = None
+                tool_name, valid_args, state.session.read_also = "open", together[0], together[1]
+            elif places:
                 # "It is not there" is only worth telling the owner once the likely pages were opened.
                 state.look_further_asks += 1
                 state.last_call_sig = None
@@ -1316,18 +1611,22 @@ def _run_loop(
                 _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "tier": "T0",
                                  "status": "not_checked", "observation": entry.observation, "steps": state.ledger.to_dicts()})
                 state.messages.append({"role": "user", "content": (
-                    "You say it is not there, but these links were seen and never opened:\n"
+                    f"{_NOT_OPENED_YET}\n"
                     + wrap_untrusted("\n".join(places), source="page:links")
                     + "\nUse open with the address of the most likely one or two now. If the page you already read is clearly the right one and "
                     "answers the owner, call finish again with the same answer.")})
                 continue
+        if tool_name == "finish":
             assess_t0 = clock()
             can_retry = state.finish_retries < MAX_FINISH_RETRIES and step_num < max_steps
+            # What was pressed, typed and sent in an app is recorded by code, so no second opinion is asked about it.
+            did_it = bool(state.app and (state.session.desktop_steps or state.session.desktop_typed)
+                          and not _is_question(words_about_the_task(state.owner_request)))
             assessment = assess_completion(
                 state.owner_request,
-                valid_args,
+                valid_args.model_copy(update={"evidence": []}) if did_it else valid_args,
                 state.ledger,
-                require_evidence=state.require_evidence,
+                require_evidence=state.require_evidence and not did_it,
                 assessor_fn=ctx.assessor_fn,
                 llm=ctx.llm if (ctx.assessor_fn is None and state.require_evidence) else None,
                 fast_model=str(getattr(ctx.settings, "llm_fast_model", "") or ""),
@@ -1426,6 +1725,12 @@ def _run_loop(
         # Control action: ask_user
         if tool_name == "ask_user":
             assert isinstance(valid_args, AskUserArgs)
+            if state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
+                # "Shall I send it?" is what the card asks; a question in words first would only be a second one.
+                state.session.asked_unsent = True
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": _still_in_the_box(state)})
+                continue
             if (state.answer_on_stop and state.mode == "live" and not state.asked_if_question_needed and step_num < max_steps
                     and _only_looking(state.owner_request) and _deterministic_findings_summary(state.ledger)):
                 # The owner asked to be told something and the steps found something: that comes first, then the question.
@@ -1588,8 +1893,9 @@ def _run_loop(
             continue
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
-                and not state.asked_if_step_needed and _only_looking(state.owner_request)
-                and not _shares_a_word(verdict.target, state.owner_request) and verdict.reason != SSO_REASON):
+                and not state.asked_if_step_needed and not state.session.desktop_typed
+                and _only_looking(words_about_the_task(state.owner_request) if state.app else state.owner_request)
+                and (state.app or not _shares_a_word(verdict.target, state.owner_request)) and verdict.reason != SSO_REASON):
             # Looking seldom needs a step that changes something: one reminder before the owner gets a card.
             state.asked_if_step_needed = True
             state.last_call_sig = None
@@ -1747,6 +2053,8 @@ def _run_loop(
         except ToolExecutionError as exc:
             raw_text = str(exc)
             status_lbl = "error"
+            if exc.same_call_is_fine:
+                state.last_call_sig = None
         except Exception as exc:  # noqa: BLE001
             raw_text = f"Tool error ({type(exc).__name__})."
             if tool_name == "click":
@@ -1817,6 +2125,12 @@ def _run_loop(
         state.no_progress_streak = (state.no_progress_streak + 1) if no_prog else 0
         if tool_name != "look" and not no_prog:
             state.stale_in_row = 0
+        conclude = (state.no_progress_streak >= MAX_NO_PROGRESS and tool_name == "search" and status_lbl == "ok"
+                    and not state.session.asked_to_conclude and step_num < max_steps - 1
+                    and any(e.tool in ("open", "click", "look") and e.status == "ok" for e in state.ledger.entries))
+        if conclude:  # it looked and it is not there: that is an answer, not a failure
+            state.session.asked_to_conclude = True
+            state.no_progress_streak = MAX_NO_PROGRESS - 1
         if state.no_progress_streak >= MAX_NO_PROGRESS:
             state.status = "stopped_no_progress"
             found = _findings()
@@ -1829,7 +2143,10 @@ def _run_loop(
 
         # Feed only cleaned, wrapped summary back to the planner (never raw page/mail text)
         hint = ""
-        if no_prog and tool_name == "search":
+        if conclude:
+            hint = ("\nThe searches found nothing. Do not search again. If a likely page or part was not opened yet, open it now. "
+                    "If not, call finish: say that it is not shown there and name the pages you looked at.")
+        elif no_prog and tool_name == "search":
             has_saved = any(
                 e.tool == "search" and e.status == "ok"
                 and not e.observation.lower().startswith(("no matches found", "nothing saved here"))
@@ -1897,7 +2214,9 @@ def run_agent_loop(
     ctx.computer_use = cu
     ctx.mode = active_mode
     sys_prompt = COMPUTER_USE_PLANNER_SYSTEM if cu else PLANNER_SYSTEM
-    user_content = f"Owner request: {owner_request.strip()[:2000]}"
+    app = ctx.desktop_surface.app_for_task() if cu and hasattr(ctx.desktop_surface, "app_for_task") else ""
+    about = words_about_the_task(owner_request) if app else owner_request
+    user_content = f"Owner request: {(_with_text_left_out(owner_request) if app else owner_request).strip()[:2000]}"
     if active_mode == "dry_run":
         user_content += (
             "\n\nExecution mode: dry_run (safe preview — click/type/choose/press_key are intercepted as "
@@ -1914,18 +2233,20 @@ def run_agent_loop(
         user_content += f"\n\nTools for this task (no others): {', '.join(sorted(ctx.allowed_tools))}."
     if note:
         user_content += f"\n\n{note}"
-    if cu and not first_look and ctx.browser_steps is not None and getattr(ctx.browser_steps, "last_obs", None) is None:
+    if app:
+        user_content += f"\n\n{_app_note(app, owner_request)}"
+    elif cu and not first_look and ctx.browser_steps is not None and getattr(ctx.browser_steps, "last_obs", None) is None:
         user_content += "\n\nNo web page is open yet: look and click work only after open. Start with search or open."
-    if wants_read_only(owner_request):
+    if wants_read_only(about):
         user_content += "\n\nThe owner asked for no changes: only read. A step that could change something will not be run."
-    if wants_preview_first(owner_request):
+    if wants_preview_first(about):
         user_content += ("\n\nThe owner asked to see a preview first: do not write, add, or change anything yet. "
                          "Show the proposed items first and ask the owner to confirm or pick one.")
-    saved_hint = _saved_data_hint(owner_request, note)
+    saved_hint = "" if app else _saved_data_hint(owner_request, note)
     if saved_hint:
         user_content += f"\n\n{saved_hint}"
     if note:  # what stands last weighs most with a small model: without this it went on answering the earlier messages
-        user_content += f"\n\nThe owner's newest message, and the one to answer now: {owner_request.strip()[:2000]}"
+        user_content += f"\n\nThe owner's newest message, and the one to answer now: {(_with_text_left_out(owner_request) if app else owner_request).strip()[:2000]}"
     state = AgentTaskState(
         task_id=task_id or f"task_{secrets.token_hex(6)}",
         owner_request=owner_request.strip()[:2000],
@@ -1939,15 +2260,16 @@ def run_agent_loop(
         mode=active_mode,
         computer_use=cu,
         require_evidence=eff_req_ev,
-        read_only=wants_read_only(owner_request),
-        preview_first=wants_preview_first(owner_request),
+        read_only=wants_read_only(about),
+        preview_first=wants_preview_first(about),
+        app=app,
         answer_on_stop=answer_on_stop,
-        next_look={"target": "browser"} if first_look else None,
+        next_look={"target": "desktop", "app": app} if app else {"target": "browser"} if first_look else None,
         prior_context=note,
     )
     # A request only the owner may carry out gets one clear answer in fixed words, without asking the planner.
     # (Tests that script a planner still go through the gate, which blocks the same steps on its own.)
-    owner_only = owner_only_request(state.owner_request) if (cu and planner is None and active_mode == "live") else None
+    owner_only = owner_only_request(about.strip()[:2000]) if (cu and planner is None and active_mode == "live") else None
     if owner_only is not None:
         entry = LedgerEntry(step=1, tool="owner_step", args_summary={"kind": owner_only.kind}, tier="T3",
                             status="blocked", observation=owner_only.message)
@@ -1958,6 +2280,19 @@ def run_agent_loop(
         state.status = "blocked"
         _emit(on_event, {"type": "stopped", "status": "blocked", "message": owner_only.message, "steps": state.ledger.to_dicts()})
         return _make_result(state, "blocked", owner_only.message)
+    if app and active_mode == "live" and not ctx.unattended and only_opens(app, about):
+        try:
+            answer, status = f"{ctx.desktop_surface.backend.open_app(app)} is open.", "done"
+        except (DesktopError, DesktopRefusedError) as exc:
+            answer, status = str(exc), "blocked"
+        entry = LedgerEntry(step=1, tool="look", args_summary={"target": "desktop", "app": app}, tier="T0",
+                            status="ok" if status == "done" else "blocked", observation=answer)
+        state.steps_taken = 1
+        state.ledger.append(entry)
+        _audit_step(ctx, state.task_id, entry)
+        state.status = status  # type: ignore[assignment]
+        _emit(on_event, {"type": "stopped", "status": status, "message": answer, "steps": state.ledger.to_dicts()})
+        return _make_result(state, status, answer)  # type: ignore[arg-type]
     return _run_loop(
         state, ctx, planner=planner, cancel_token=cancel_token, pause_controller=pause_controller,
         activity_monitor=activity_monitor, on_event=on_event,

@@ -26,7 +26,7 @@ from secretary.chat.local_answers import reminder_due
 from secretary.chat.portal_answers import _portal_reply
 from secretary.chat.routing import _DETAILS_CHANGED, _VAULT_CLOSED, resolve_conflict_group, resolve_item_id
 from secretary.collectors import notes_cortex
-from secretary.collectors.cdp import connect_cdp
+from secretary.collectors.cdp import connect_cdp, quiet_tab
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
 from secretary.collectors.portal.links import danger_words_from
 from secretary.domain import ItemRow
@@ -382,7 +382,7 @@ class RecordsMixin:
         extra_danger = danger_words_from(self.settings.portal_danger_words)
         with connect_cdp(self.settings.chrome_cdp_url) as browser:
             ctx = browser.contexts[0] if browser.contexts else browser.new_context()
-            page = ctx.new_page()
+            page = quiet_tab(ctx)
             try:
                 surface = PlaywrightBrowserSurface(page, allowed_hosts=allowed_hosts, extra_danger=extra_danger,
                                                    sso_auto=bool(getattr(self.settings, "polyu_sso_auto", True)))
