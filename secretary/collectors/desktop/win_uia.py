@@ -148,6 +148,8 @@ class Win32DesktopBackend:
         self._oleaut32 = ctypes.windll.oleaut32
         self._oleacc = ctypes.windll.oleacc
         self._thread = 0
+        self._held: dict[int, list[tuple[Any, RawDesktopNode]]] = {}  # the elements of the last look at each window
+        self._batches: dict[bool, Any] = {}
         self._uia_obj: Any = None
         self._reader: Any = None
         self._last_read: tuple[Any, Any] | None = None  # the newest picture and the words read from it
@@ -170,6 +172,7 @@ class Win32DesktopBackend:
             return
         self._thread = threading.get_ident()
         self._ole32.CoInitialize(None)
+        self._held, self._batches = {}, {}  # what another thread was given is of no use here
         try:
             self._user32.SetThreadDpiAwarenessContext(self._ctypes.c_void_p(-4))
         except AttributeError:  # before Windows 10 1607
@@ -323,84 +326,107 @@ class Win32DesktopBackend:
         finally:
             self._oleaut32.SysFreeString(ptr)
 
-    def _walk_uia_nodes(self, hwnd: int) -> tuple[list[RawDesktopNode], str]:
-        if self._uia_obj is None:
-            return [], ""
+    def _batch(self, whole: bool) -> Any:
+        """What Windows is to hand over in one answer: every field for an element and its children, or for all below it."""
+        if whole not in self._batches:
+            ctypes = self._ctypes
+            req = ctypes.c_void_p()
+            if self._vtbl_fn(self._uia_obj, 20, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(self._uia_obj, ctypes.byref(req)) != 0:
+                return None
+            for prop in (30001, 30003, 30005, 30010, 30011, 30019, 30020, 30024):
+                self._vtbl_fn(req, 3, ctypes.c_long, ctypes.c_int)(req, prop)
+            self._vtbl_fn(req, 7, ctypes.c_long, ctypes.c_int)(req, 7 if whole else 3)
+            self._batches[whole] = req
+        return self._batches[whole]
+
+    def _entries(self, hwnd: int) -> list[tuple[Any, RawDesktopNode]]:
+        """Every named control of a window in reading order, each with its element, which the caller releases.
+
+        One question for each element, and one for a whole web page, instead of eight for each: a look at a web app takes a
+        fraction of the time. A web page inside a Windows app lists its own window again below itself: seen once is enough."""
         ctypes = self._ctypes
         from ctypes import wintypes  # noqa: PLC0415
 
-        elem_ptr = ctypes.c_void_p()
-        hr = self._vtbl_fn(
-            self._uia_obj, _VTBL_UIA_ELEM_FROM_HANDLE, ctypes.c_long, wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)
-        )(self._uia_obj, hwnd, ctypes.byref(elem_ptr))
-        if hr != 0 or not elem_ptr.value:
-            return [], ""
+        void_p, int_p = ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int)
+        found: list[tuple[Any, RawDesktopNode]] = []
+        if self._uia_obj is None or self._batch(False) is None or self._batch(True) is None:
+            return found
+        root = ctypes.c_void_p()
+        hr = self._vtbl_fn(self._uia_obj, 10, ctypes.c_long, wintypes.HWND, ctypes.c_void_p, void_p)(
+            self._uia_obj, hwnd, self._batch(False), ctypes.byref(root))
+        if hr != 0 or not root.value:
+            return found
+        windows: set[int] = set()
 
-        walker = ctypes.c_void_p()
-        hr_w = self._vtbl_fn(
-            self._uia_obj, _VTBL_UIA_CONTROL_VIEW_WALKER, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p)
-        )(self._uia_obj, ctypes.byref(walker))
-        if hr_w != 0 or not walker.value:
-            self._release(elem_ptr)
-            return [], ""
+        def number(el: Any, index: int) -> int:
+            out = ctypes.c_int(0)
+            self._vtbl_fn(el, index, ctypes.c_long, int_p)(el, ctypes.byref(out))
+            return out.value
 
-        nodes: list[RawDesktopNode] = []
-        texts: list[str] = []
+        def words(el: Any, index: int) -> str:
+            out = ctypes.c_void_p()
+            self._vtbl_fn(el, index, ctypes.c_long, void_p)(el, ctypes.byref(out))
+            return self._read_bstr(out).strip()
 
-        def _visit(el: Any, depth: int) -> None:
-            if len(nodes) >= _MAX_NODES or depth > _MAX_DEPTH or not el.value:
+        def _visit(el: Any, depth: int, known: bool) -> None:
+            """`known`: everything below is here already."""
+            own = ctypes.c_void_p()
+            self._vtbl_fn(el, 68, ctypes.c_long, void_p)(el, ctypes.byref(own))
+            if own.value and own.value in windows:
                 return
-            name_bstr = ctypes.c_void_p()
-            aid_bstr = ctypes.c_void_p()
-            ctype_id = ctypes.c_int(0)
-            is_pw = ctypes.c_int(0)
-            is_en = ctypes.c_int(1)
-            rc = wintypes.RECT()
-            try:
-                self._vtbl_fn(el, _VTBL_ELEM_NAME, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(name_bstr))
-                self._vtbl_fn(el, _VTBL_ELEM_AUTOMATION_ID, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(aid_bstr))
-                self._vtbl_fn(el, _VTBL_ELEM_CONTROL_TYPE, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(el, ctypes.byref(ctype_id))
-                self._vtbl_fn(el, _VTBL_ELEM_IS_PASSWORD, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(el, ctypes.byref(is_pw))
-                self._vtbl_fn(el, _VTBL_ELEM_IS_ENABLED, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(el, ctypes.byref(is_en))
-                self._vtbl_fn(el, _VTBL_ELEM_BOUNDING_RECT, ctypes.c_long, ctypes.POINTER(wintypes.RECT))(el, ctypes.byref(rc))
-            except Exception:  # noqa: BLE001
-                return
-            label = self._read_bstr(name_bstr).strip()[:120]
-            aid = self._read_bstr(aid_bstr).strip()[:80]
-            role = _UIA_TYPES.get(ctype_id.value, "pane")
-            value = self._read_value(el) if role == "edit" and not is_pw.value else ""
+            windows.add(own.value or 0)
+            kind = number(el, 53)
+            role, label = _UIA_TYPES.get(kind, "pane"), words(el, 55)[:120]
             if depth > 0 and (label or role in ("edit", "button", "listitem")):
-                nodes.append(RawDesktopNode(
-                    control_type=role,
-                    label=label,
-                    automation_id=aid,
-                    rect=Rect(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
-                    is_password=bool(is_pw.value),
-                    is_enabled=bool(is_en.value),
-                    supports_background=True,
-                    source="uia",
-                    value=value,
-                ))
-                if role in ("text", "document", "listitem") and label:
-                    texts.append(label)
-            child = ctypes.c_void_p()
-            hr_c = self._vtbl_fn(
-                walker, _VTBL_WALKER_FIRST_CHILD, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
-            )(walker, el, ctypes.byref(child))
-            while hr_c == 0 and child.value and len(nodes) < _MAX_NODES:
-                _visit(child, depth + 1)
-                nxt = ctypes.c_void_p()
-                hr_c = self._vtbl_fn(
-                    walker, _VTBL_WALKER_NEXT_SIBLING, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
-                )(walker, child, ctypes.byref(nxt))
-                self._release(child)
-                child = nxt
+                rc, password = wintypes.RECT(), bool(number(el, 67))
+                self._vtbl_fn(el, 75, ctypes.c_long, ctypes.POINTER(wintypes.RECT))(el, ctypes.byref(rc))
+                node = RawDesktopNode(role, label, automation_id=words(el, 61)[:80], rect=Rect(rc.left, rc.top, rc.right, rc.bottom),
+                                      is_password=password, is_enabled=bool(number(el, 60)), supports_background=True, source="uia",
+                                      value=self._read_value(el) if role == "edit" and not password else "")
+                self._add_ref(el)
+                found.append((ctypes.c_void_p(el.value), node))
+            if depth >= _MAX_DEPTH:
+                return
+            holder, below = el, ctypes.c_void_p()
+            page = not known and role == "document" and words(el, 72) == "Chrome"
+            if not known and depth > 0:
+                holder = ctypes.c_void_p()
+                if self._vtbl_fn(el, 9, ctypes.c_long, ctypes.c_void_p, void_p)(el, self._batch(page), ctypes.byref(holder)) != 0:
+                    return
+            try:
+                if not holder.value or self._vtbl_fn(holder, 19, ctypes.c_long, void_p)(holder, ctypes.byref(below)) != 0 or not below.value:
+                    return
+                for i in range(number(below, 3)):
+                    if len(found) >= _MAX_NODES:
+                        return
+                    child = ctypes.c_void_p()
+                    if self._vtbl_fn(below, 4, ctypes.c_long, ctypes.c_int, void_p)(below, i, ctypes.byref(child)) == 0 and child.value:
+                        try:
+                            _visit(child, depth + 1, known or page)
+                        finally:
+                            self._release(child)
+            finally:
+                self._release(below)
+                if holder is not el:
+                    self._release(holder)
 
         try:
-            _visit(elem_ptr, 0)
+            _visit(root, 0, False)
+        except OSError:  # the window went away while it was read
+            pass
         finally:
-            self._release(walker)
-            self._release(elem_ptr)
+            self._release(root)
+        return found
+
+    def _forget(self, hwnd: int) -> None:
+        for el, _node in self._held.pop(hwnd, []):
+            self._release(el)
+
+    def _walk_uia_nodes(self, hwnd: int) -> tuple[list[RawDesktopNode], str]:
+        self._forget(hwnd)
+        self._held[hwnd] = self._entries(hwnd)
+        nodes = [n for _el, n in self._held[hwnd]]
+        texts = [n.label for n in nodes if n.control_type in ("text", "document", "listitem") and n.label]
         return nodes, "\n".join(dict.fromkeys(texts[:300]))
 
     def _walk_msaa_nodes(self, hwnd: int) -> tuple[list[RawDesktopNode], str]:
@@ -699,82 +725,32 @@ class Win32DesktopBackend:
     def _find_in(
         self, hwnd: int, node_index: int, automation_id: str, label: str, *, match_label_only: bool = False
     ) -> Any:
-        """Walk the UIA control view in the same order as `_walk_uia_nodes` and return a retained element pointer."""
-        if self._uia_obj is None:
-            return None
+        """The element of a control, for the caller to release: the one kept from the last look if it still has the same name."""
         ctypes = self._ctypes
-        from ctypes import wintypes  # noqa: PLC0415
+        want_aid, want = (automation_id or "").strip()[:80], (label or "").strip()[:120]
 
-        root = ctypes.c_void_p()
-        hr = self._vtbl_fn(
-            self._uia_obj, _VTBL_UIA_ELEM_FROM_HANDLE, ctypes.c_long, wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)
-        )(self._uia_obj, hwnd, ctypes.byref(root))
-        if hr != 0 or not root.value:
-            return None
+        def same(name: str, aid: str) -> bool:
+            return (not want_aid or aid == want_aid) and (not want or name == want)
 
-        walker = ctypes.c_void_p()
-        hr_w = self._vtbl_fn(
-            self._uia_obj, _VTBL_UIA_CONTROL_VIEW_WALKER, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p)
-        )(self._uia_obj, ctypes.byref(walker))
-        if hr_w != 0 or not walker.value:
-            self._release(root)
-            return None
-
-        want_aid = (automation_id or "").strip()[:80]
-        want_lbl = (label or "").strip()[:120]
-        seen = 0
-        matched = ctypes.c_void_p()
-
-        def _visit(el: Any, depth: int) -> None:
-            nonlocal seen, matched
-            if matched.value or seen >= _MAX_NODES or depth > _MAX_DEPTH or not el.value:
-                return
-            name_bstr = ctypes.c_void_p()
-            aid_bstr = ctypes.c_void_p()
-            ctype_id = ctypes.c_int(0)
-            try:
-                self._vtbl_fn(el, _VTBL_ELEM_NAME, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(name_bstr))
-                self._vtbl_fn(el, _VTBL_ELEM_AUTOMATION_ID, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(aid_bstr))
-                self._vtbl_fn(el, _VTBL_ELEM_CONTROL_TYPE, ctypes.c_long, ctypes.POINTER(ctypes.c_int))(el, ctypes.byref(ctype_id))
-            except Exception:  # noqa: BLE001
-                return
-            cur_lbl = self._read_bstr(name_bstr).strip()[:120]
-            cur_aid = self._read_bstr(aid_bstr).strip()[:80]
-            role = _UIA_TYPES.get(ctype_id.value, "pane")
-            if depth > 0 and (cur_lbl or role in ("edit", "button", "listitem")):
-                idx = seen
-                seen += 1
-                hit = False
-                if match_label_only and want_lbl and cur_lbl == want_lbl:
-                    hit = True
-                elif not match_label_only and idx == node_index:
-                    if (not want_aid or cur_aid == want_aid) and (not want_lbl or cur_lbl == want_lbl):
-                        hit = True
-                if hit:
-                    self._add_ref(el)
-                    matched = ctypes.c_void_p(el.value)
-                    return
-            child = ctypes.c_void_p()
-            hr_c = self._vtbl_fn(
-                walker, _VTBL_WALKER_FIRST_CHILD, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
-            )(walker, el, ctypes.byref(child))
-            while hr_c == 0 and child.value and not matched.value and seen < _MAX_NODES:
-                _visit(child, depth + 1)
-                nxt = ctypes.c_void_p()
-                hr_c = self._vtbl_fn(
-                    walker, _VTBL_WALKER_NEXT_SIBLING, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
-                )(walker, child, ctypes.byref(nxt))
-                self._release(child)
-                child = nxt
-            if child.value:
-                self._release(child)
-
-        try:
-            _visit(root, 0)
-        finally:
-            self._release(walker)
-            self._release(root)
-        return matched if matched.value else None
+        kept = self._held.get(hwnd, [])
+        if not match_label_only and 0 <= node_index < len(kept):
+            el, now = kept[node_index][0], []
+            for index in (_VTBL_ELEM_NAME, _VTBL_ELEM_AUTOMATION_ID):
+                out = ctypes.c_void_p()
+                if self._vtbl_fn(el, index, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(out)) != 0:
+                    break  # it is gone from the window
+                now.append(self._read_bstr(out).strip())
+            if len(now) == 2 and same(now[0][:120], now[1][:80]):
+                self._add_ref(el)
+                return ctypes.c_void_p(el.value)
+        entries, match = self._entries(hwnd), None
+        for i, (el, node) in enumerate(entries):
+            hit = bool(want) and node.label == want if match_label_only else i == node_index and same(node.label, node.automation_id)
+            if hit and match is None:
+                match = el
+            else:
+                self._release(el)
+        return match
 
     def _get_pattern(self, el: Any, pattern_id: int, iid_str: str) -> Any:
         ctypes = self._ctypes

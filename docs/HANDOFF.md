@@ -129,6 +129,12 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   before the right day or entry is opened, a stand-in ("Dad's item") typed instead of the fact, one part left out. More than three
   approvals: the task stops at the card limit. The chat still reads "put on something good for studying" as a study plan. The first set
   shares apps with `cu_unseen_apps.py`, so its shift task no longer counts as unseen. All three sets have now been looked at.
+- **Speed of a step in an app (28 Dec):** a window is now read in batches (`win_uia._entries`), 0.04 s instead of 0.3 to 0.6 s in Gemini and
+  Muse `[Real]`; Muse's page, which listed itself again below itself, is read once. After a press the agent waits until the page stops
+  changing (`SETTLE_S`). A T0 control that moved while the window went on loading is found again (`_where_it_is_now`); cards keep the exact
+  check. Known steps in the real apps, nothing sent: Gemini 14 of 14 (1.4 s for menu, new chat, paste), Muse 10 of 10 (1.0 s). With the
+  model: Gemini 6 s, Muse 12 s a task, most of it the model. Next: skip the quick "is it answered?" question when the owner gave a text to
+  paste (about 1 s), accept a finish whose paste code recorded (about 1 to 3 s), and find out why a Muse task finishes `not_checked`.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.
