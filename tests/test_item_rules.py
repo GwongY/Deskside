@@ -102,6 +102,20 @@ def test_a_wrong_year_and_a_missing_event_date_are_read_from_the_message():
         assert when(item) == "2027-01-15 10:30"
 
 
+def test_a_misread_date_is_read_again_from_its_own_sentence():
+    text = "Reminder: the deadline for the group proposal is next Monday, 8 Feb.\nThe quiz is on 2 Mar (Tue), 12 pm."
+    first, second = text.split("\n")
+    kept = read(text, {"title": "Group proposal", "due_at": "2027-02-07", "evidence_quote": first},
+                {"title": "Quiz", "due_at": "2027-02-02T12:00", "evidence_quote": second})
+    assert [when(i) for i in kept] == ["2027-02-08", "2027-03-02 12:00"]
+
+
+def test_a_date_from_another_line_of_the_message_stays():
+    text = "Lab report for the visit of 3 January 2027.\nDeadline: 10 January 2027."
+    (item,) = read(text, {"title": "Lab report", "due_at": "2027-01-10", "evidence_quote": text.split("\n")[0]})
+    assert when(item) == "2027-01-10"
+
+
 def test_a_task_without_a_date_does_not_borrow_one():
     text = "Send me the photos of 3 January 2027 whenever you like."
     (item,) = read(text, {"title": "Send photos", "due_at": None, "evidence_quote": text})

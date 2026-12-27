@@ -523,15 +523,17 @@ def _date_of_period(e: ExtractedItem, due: datetime | None, time_known: bool, *,
                     tz: ZoneInfo) -> tuple[ExtractedItem, datetime | None, bool]:
     """Read the item's day again from the sentence it rests on. The model said what the item is (`type`, `date_range`);
     code only reads dates: the last day of a period for something to do inside it, the first day of something that
-    lasts, the year that is written, and the one date of an event the model left without a date."""
+    lasts, and the one date of the sentence when the model misread it or left an event without a date."""
     line = _local_line_for_quote(e.evidence_quote, text)
     near = received.astimezone(tz).date()
     day = due.astimezone(tz).date() if due else None
     if day and day not in (written := written_dates(line, near=near)):
         same = [d for d in written if (d.month, d.day) == (day.month, day.day)]
-        if len(same) == 1:  # the right day of the wrong year
+        if not same and len(written) == 1 and not _date_explicitly_in_text(day, text):
+            same = list(written)  # the model misread the one date its own sentence gives ("next Monday, 8 Feb")
+        if len(same) == 1:  # also the right day of the wrong year
             day = same[0]
-            due = due.astimezone(tz).replace(year=day.year)
+            due = datetime.combine(day, due.astimezone(tz).time(), tzinfo=tz)
     found = period_end(line, first=day, near=near)
     if found is None:
         if day is None and e.type == "event" and len(only := written_dates(line, near=near)) == 1:

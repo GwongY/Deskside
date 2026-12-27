@@ -41,6 +41,8 @@ class _FakeLLM:
 
     def complete_json(self, *, system: str, user: str, schema, step: str = "", **kwargs):
         self.calls.append((step, system, user))
+        if step == "scam_check" and step not in self.responses:
+            return schema(pretends_to_be="none", wants="nothing", quote="", reason="Ordinary mail.", verdict="no_signs")
         resp = self.responses[step]
         return resp(system, user, schema) if callable(resp) else resp
 
