@@ -11,8 +11,18 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from secretary.pipeline.deadlines import _STOP, _identifiers, _tokens, same_task
-from secretary.pipeline.item_rules import _GRADED_RE, _WORK_RE
 from secretary.store import repo
+
+_GRADED_RE = re.compile(
+    r"\b(?:tests?|exam\w*|quiz(?:zes)?|mid-?terms?|assessments?|presentations?|viva|orals?)\b|測驗|考試|小測|默書|匯報|口試",
+    re.IGNORECASE,
+)
+_WORK_RE = re.compile(
+    r"\b(?:reports?|assignments?|homework|projects?|essays?|papers?|worksheets?|problem\s+sets?|journals?|proposals?|drafts?|exercises?|"
+    r"pre-?labs?|forms?|slides|posters?|portfolio|fees?|payments?|reflections?|logbooks?|dissertation|thesis)\b"
+    r"|報告|功課|作業|習作|論文|計劃書|日誌|專題|表格|費用",
+    re.IGNORECASE,
+)
 
 FOLLOW_DAYS = 120  # about one term
 SHOW_DAYS = 30  # after a month without a date it leaves the digest, but is still followed up

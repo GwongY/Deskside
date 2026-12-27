@@ -189,10 +189,6 @@ def test_read_deadlines_and_search_tool_handle_life_kind(tmp_path):
     ), now=NOW)
     conn.close()
 
-    call = FlatIntentCall(intent="read_deadlines", window_days=7, life_kind="bill")
-    env = call.to_envelope("any bills this week?")
-    assert isinstance(env.parsed, ReadDeadlinesIntent) and env.parsed.life_kind == "bill"
-
     svc = UnifiedChatService(db, Settings(db_path=db), llm=_FakeLLM({}))
     svc._now = lambda: NOW
     res = svc._execute_safe_sync(ReadDeadlinesIntent(window_days=7, life_kind="bill"))

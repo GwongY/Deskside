@@ -159,8 +159,8 @@ Total: **20 named `step=` patterns** (19 structured/planner steps + 1 `short_rep
 | 4 | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py:527` | Map student message to structured intent. |
 | 5 | `chat_smalltalk` | `complete_json` | `ChatReply` | `secretary/chat/smalltalk.py:111` | Short no-data conversational reply. |
 | 6 | `chat_grade_focus` | `complete_json` | `GradeFocus` | `secretary/chat/grade_focus.py:49` | Resolve follow-up grade question to view/row index. |
-| 7 | `triage` | `complete_json` | `TriageDecision` | `secretary/pipeline/triage.py:108` | Sort mail into `course_or_deadline` / `opportunity` / `promo_or_fyi`. |
-| 8 | `extract` | `complete_json` | `ExtractResult` | `secretary/pipeline/extract.py:444` | Extract structured campus items from mail/LMS chunk. |
+| Mail triage | `secretary/pipeline/triage.py` | `STUDENT_SYSTEM` for `owner_kind="student"`; generalized everyday-mail `SYSTEM` (bills, renewals, appointments, pickups, auto-charging trials vs paid receipts) for non-student owners |
+| Mail extraction | `secretary/pipeline/extract.py` | `STUDENT_SYSTEM_PROMPT` (`StudentExtractResult`) for `owner_kind="student"`; everyday-mail `SYSTEM_PROMPT` (`ExtractResult` with `life_kind`, `invited_only`, bill fields) for non-student owners |
 | 9 | `eligibility` | `complete_json` | `EligibilityResult` | `secretary/pipeline/eligibility.py:124` | Check opportunity rules against owner profile. |
 | 10 | `scout` | `complete_json` | scout result schema | `secretary/pipeline/live_scout.py:376` | Extract structured facts from a public opportunity page. |
 | 11 | `briefing` | `complete_json` | `Brief` | `secretary/pipeline/briefing.py:85` | 2–3 sentence morning digest opener (number-checked in code). |
@@ -183,7 +183,7 @@ Standalone non-`step=` helper:
 - **Health vault & lighter-day logic** (`secretary/pipeline/health.py`, `secretary/collectors/health_drop.py`): encrypted local summaries only; never sent to the model or logged.
 - **Course file lookup/download** (`secretary/pipeline/course_files.py`): GET-only LMS lookup parsed from owner's own words.
 - **Verification code detection & watcher** (`secretary/codes/detect.py`, `secretary/codes/watcher.py`): pure regex/IMAP IDLE watcher; never touches the model.
-- **Item post-rules** (`secretary/pipeline/item_rules.py`): deterministic period/event/invitation corrections run in code after `extract`.
+- `secretary/pipeline/item_rules.py` keeps `date_patterns()` date fact-checking and deduplication; the `period`, `event`, and `invitation` word-list rules were removed after dev ablation showed 0 lost correct answers.
 - **New weekly grades** (`secretary/pipeline/weekly_review.py`): formatted strictly by code, never placed in `facts` sent to the model.
 
 ---
@@ -202,8 +202,8 @@ Total: **22 system prompts** + **3 user-message untrusted context/helper blocks*
 | Intent router | `secretary/chat/intents.py:1768` `build_intent_router_system_prompt(today_iso)` | Yes (`service_routing.py:516`) | `chat:history` | Maps EN/Cantonese/mixed message to `FlatIntentCall` (owner-only intents excluded). |
 | Smalltalk | `secretary/chat/smalltalk.py:59` `SYSTEM` | Yes (`smalltalk.py:105` via `inject_canary`) | `chat:student`, `chat:history` | Friendly 1–3 sentence no-data reply (no digits, no actions claimed). |
 | Grade focus | `secretary/chat/grade_focus.py:19` `_PROMPT` | Yes | `chat:grades` | Resolves follow-up grade question to view + row index. |
-| Mail triage | `secretary/pipeline/triage.py:40` `SYSTEM` | No | `outlook:{sender}` (+ optional `owner-corrections`) | Sorts one email into `course_or_deadline`, `opportunity`, or `promo_or_fyi`. |
-| Item extraction | `secretary/pipeline/extract.py:121` `SYSTEM_PROMPT` | Yes (`extract.py:355`) | Chunk `part` (+ optional `owner-corrections`) | Extracts structured items with `due_at`/`due_date`/`due_time`, `item_type`, `evidence_quote`. |
+| Mail triage | `secretary/pipeline/triage.py` | `STUDENT_SYSTEM` for `owner_kind="student"`; generalized everyday-mail `SYSTEM` (bills, renewals, appointments, pickups, auto-charging trials vs paid receipts) for non-student owners |
+| Mail extraction | `secretary/pipeline/extract.py` | `STUDENT_SYSTEM_PROMPT` (`StudentExtractResult`) for `owner_kind="student"`; everyday-mail `SYSTEM_PROMPT` (`ExtractResult` with `life_kind`, `invited_only`, bill fields) for non-student owners |
 | Eligibility | `secretary/pipeline/eligibility.py:44` `SYSTEM` (`build_eligibility_messages`) | Yes | `{source}` | Checks opportunity eligibility rules against owner profile fields. |
 | Live scout | `secretary/pipeline/live_scout.py:66` `SCOUT_SYSTEM_PROMPT` | No | `web:{host}` | Extracts concise facts & stated deadline from a public opportunity page. |
 | Morning briefing | `secretary/pipeline/briefing.py:32` `SYSTEM` | No | `digest:facts` | 2–3 sentence (<60 words) digest opener from verified facts. |
@@ -236,7 +236,7 @@ Total: **22 system prompts** + **3 user-message untrusted context/helper blocks*
 - **`secretary/agent_loop/runner.py`**: added `OWNER_STOP` ContextVar, `_saved_data_hint` (routes repeat/why questions to saved `search` data before browsing), `seen_search_sigs`, soft time-budget wrap-up (`_WRAP_UP_AT = 0.65`, `wrap_up_warned`), `active_skill` persistence across approval pauses, and saved-only finish check.
 - **`secretary/agent_loop/assessor.py`**: `_second_look` now accepts `prior_context` (wrapped as `assess:prior`) and `today`; `_strip_list_markers` excludes markdown list markers from numeric grounding checks.
 - **`secretary/agent_loop/tools.py` & `repeats.py`**: `run_search` recognizes repeat/conflict queries (`_REPEAT_QUERY_RE`) and appends `compare_repeats` output alongside up to 20 upcoming saved items; `repeats.py` adds `_all_dated` check.
-- **`secretary/pipeline/extract.py`**: calls new deterministic `secretary/pipeline/item_rules.py:apply_item_rules` after extraction (period end-date, class/talk event conversion, `Invitation: ...` prefixing); moved `_MONTH_NAMES` and date regexes to `item_rules.py`.
+- `secretary/pipeline/item_rules.py` keeps `date_patterns()` date fact-checking and deduplication; the `period`, `event`, and `invitation` word-list rules were removed after dev ablation showed 0 lost correct answers.
 - **`secretary/pipeline/live_scout.py`**: raises `PageUnreadable` on empty extracted text; appends `"only the first part was read; check the rest of the page"` to `missing_info` when text exceeds `MAX_TEXT_CHARS`.
 - **`secretary/pipeline/weekly_review.py`**: adds `show_grades` / `New grades this week` strictly in code (never in `facts` sent to the model; gated on `weekly_grades`, off by default in Discord).
 - **`secretary/chat/intents.py` & `service_routing.py`**:
@@ -251,4 +251,4 @@ Total: **22 system prompts** + **3 user-message untrusted context/helper blocks*
 - `secretary/lectures/tips.py`: `TIPS_SYSTEM_PROMPT` (`lecture_tips`), `build_chunk_user_prompt`.
 
 ### New non-LLM modules
-- `secretary/pipeline/proactive.py`, `secretary/unsubscribe.py`, `secretary/pipeline/health.py`, `secretary/collectors/health_drop.py`, `secretary/pipeline/course_files.py`, `secretary/pipeline/item_rules.py`, and `secretary/codes/*` (verification code detection/watcher/UI).
+- `secretary/pipeline/item_rules.py` keeps `date_patterns()` date fact-checking and deduplication; the `period`, `event`, and `invitation` word-list rules were removed after dev ablation showed 0 lost correct answers.

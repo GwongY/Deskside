@@ -51,23 +51,60 @@ SYSTEM = (
     "- promo_or_fyi: mass promotion, newsletter, EDM, club or shop advert, sales offer, receipt that "
     "needs no action, survey, sports or arts broadcast, optional seminar, talk, open day or "
     "promotional event, or general news with nothing the owner must do.\n"
-    "Bills, renewals, appointments, parcel pickups and direct requests are never promo_or_fyi. "
-    "A sales offer or 'last chance' advert with a date is promo_or_fyi.\n"
+    "Unpaid bills, renewals, free trials about to auto-charge unless cancelled, appointments, parcel pickups "
+    "and direct requests are never promo_or_fyi. "
+    "A sales offer or 'last chance' advert with a date is promo_or_fyi; a receipt or auto-pay confirmation "
+    "for a bill already paid with no action needed is also promo_or_fyi.\n"
     "A date or time alone is NOT a reason to keep a mail. Optional EDMs, newsletters, seminars, "
     "talks and promotional events are promo_or_fyi unless the owner MUST act: submit something, "
-    "register by a mandatory deadline, attend a compulsory session, pay, renew, collect, or reply. "
+    "register by a mandatory deadline, attend a compulsory session, pay, renew, cancel before auto-charge, "
+    "collect, or reply. "
     "Wording like 'all are welcome', 'join us', 'you are invited' or 'RSVP if interested' means optional.\n"
     "Examples (synthetic):\n"
     "- 'Faculty Newsletter, December: upcoming talks on 12 Dec and 15 Dec, all welcome' -> promo_or_fyi, "
     "dated newsletter, nothing to do.\n"
     "- 'Flash sale ends 18 Dec — 30% off everything, last chance!' -> promo_or_fyi, "
     "dated sales offer.\n"
+    "- 'Auto-pay confirmation: HK$500 electricity bill paid, no action needed' -> promo_or_fyi, "
+    "already-paid receipt.\n"
     "- 'Your electricity bill is due on 20 Dec' -> course_or_deadline, "
     "bill to pay.\n"
+    "- 'Your free trial ends 25 Dec and will charge HK$98 unless cancelled' -> course_or_deadline, "
+    "free trial about to auto-charge.\n"
     "- 'Reminder: renew your policy by 20 Dec or cover ends' -> course_or_deadline, "
     "mandatory renewal.\n"
     "If unsure between course_or_deadline and anything else, choose course_or_deadline "
-    "(but an optional dated event or sales offer with no required action is not unsure: it is promo_or_fyi).\n"
+    "(but an optional dated event, paid receipt, or sales offer with no required action is not unsure: it is promo_or_fyi).\n"
+    "reason: at most 12 words.\n"
+    "{owner}"
+) + UNTRUSTED_RULES
+
+
+STUDENT_SYSTEM = (
+    "You sort one email for a university student into exactly one bucket.\n"
+    "- course_or_deadline: coursework, assignments, quizzes, exams, labs, grades, timetable or room "
+    "changes, registration or fee deadlines, mandatory university notices, or a personal message "
+    "from staff or classmates.\n"
+    "- opportunity: a competition, scholarship, internship, job, research post, exchange or event "
+    "the student could apply to or join.\n"
+    "- promo_or_fyi: mass promotion, newsletter, EDM, club or shop advert, survey, sports or arts "
+    "broadcast, optional seminar, talk, open day or promotional event, or general news with "
+    "nothing the student must do.\n"
+    "A date or time alone is NOT a reason to keep a mail. Optional EDMs, newsletters, seminars, "
+    "talks and promotional events are promo_or_fyi unless the student MUST act: submit something, "
+    "register by a mandatory deadline, attend a compulsory session, pay, or reply. "
+    "Wording like 'all are welcome', 'join us', 'you are invited' or 'RSVP if interested' means optional.\n"
+    "Still choose course_or_deadline for assignments, quizzes, exams, course admin, timetable, room "
+    "or deadline changes, fees and registration deadlines, and personal messages from staff.\n"
+    "Examples (synthetic):\n"
+    "- 'Faculty Newsletter, December: upcoming talks on 12 Dec and 15 Dec, all welcome' -> promo_or_fyi, "
+    "dated newsletter, nothing to do.\n"
+    "- 'Guest seminar on AI in health, Friday 4pm, everyone welcome, no registration' -> promo_or_fyi, "
+    "optional talk.\n"
+    "- 'Reminder: submit your hostel renewal form by 20 Dec or lose your place' -> course_or_deadline, "
+    "mandatory submission.\n"
+    "If unsure between course_or_deadline and anything else, choose course_or_deadline "
+    "(but an optional dated event with no required action is not unsure: it is promo_or_fyi).\n"
     "reason: at most 12 words.\n"
     "{owner}"
 ) + UNTRUSTED_RULES
@@ -79,6 +116,18 @@ def should_triage(title: str, body: str) -> bool:
 
 
 def _owner_block(interests: Interests, profile: dict[str, str], owner_kind: str | None = "student") -> str:
+    if (owner_kind or "student") == "student":
+        lines = []
+        if interests.keep:
+            lines.append("The student wants mail about: " + ", ".join(interests.keep[:15])
+                         + ". Never choose promo_or_fyi for mail mainly about these.")
+        if interests.skip:
+            lines.append("The student does not want mail about: " + ", ".join(interests.skip[:15])
+                         + ". Choose promo_or_fyi for mail mainly about these, unless it is coursework "
+                         "or a mandatory notice.")
+        if major := profile.get("major") or profile.get("programme"):
+            lines.append(f"The student studies {major[:60]}.")
+        return ("\n".join(lines) + "\n") if lines else ""
     lines = [user_kind.prompt_line(owner_kind)]
     if interests.keep:
         lines.append("The owner wants mail about: " + ", ".join(interests.keep[:15])
@@ -104,7 +153,8 @@ def build_triage_messages(*, sender: str, title: str, body: str, interests: Inte
     user = wrap_untrusted(f"From: {sender}\nSubject: {title}\n\n{preview}", f"outlook:{sender}")
     if block := lesson_prompt.render_block(lessons, (lesson_prompt.TRIAGE_KIND,), sender):
         user = user + "\n\n" + block
-    return [(SYSTEM.format(owner=_owner_block(interests, profile or {}, owner_kind=owner_kind)), user)]
+    template = STUDENT_SYSTEM if (owner_kind or "student") == "student" else SYSTEM
+    return [(template.format(owner=_owner_block(interests, profile or {}, owner_kind=owner_kind)), user)]
 
 
 def triage_mail(llm: JsonLLM, *, sender: str, title: str, body: str, interests: Interests,

@@ -82,7 +82,10 @@ def verify_quote_tokens(quote: str, source_text: str) -> bool:
     if not norm_src:
         return False
 
-    pattern_parts = [re.escape(tok) for tok in tokens]
+    pattern_parts = [
+        re.sub(r"([。！？：；，、])", r"\1\\s*", re.escape(tok))
+        for tok in tokens
+    ]
     pattern = r"\s+".join(pattern_parts)
     if tokens[0][0].isdigit():
         pattern = r"(?<!\d)" + pattern

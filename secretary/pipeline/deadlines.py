@@ -217,6 +217,9 @@ def resolve_relative_date(text: str, reference_date: date, *, skip_if_explicit: 
     for m in _RELATIVE_RE.finditer(text):
         kind = m.lastgroup
         if kind == "today":
+            before = text[max(0, m.start() - 24):m.start()]
+            if re.search(r"\b(?:no\s+(?:rush|hurry|need)|not\s+(?:urgent|due|needed))\s*$|不用|唔使|不急|毋須|無需", before, re.IGNORECASE):
+                continue
             found.add(reference_date)
         elif kind == "tomorrow":
             found.add(reference_date + timedelta(days=1))
