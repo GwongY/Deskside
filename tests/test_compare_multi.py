@@ -293,7 +293,7 @@ _CFG = {"model_id": "fake", "temperature": 0.0}
 
 def test_e2e_triage_sends_the_product_prompt_and_maps_promo_to_noise():
     from eval.compare_multi import call_triage_model
-    from secretary.pipeline.triage import SYSTEM
+    from secretary.pipeline.triage import STUDENT_SYSTEM as SYSTEM
 
     client, sent = _mock_client(bucket="promo_or_fyi", reason="optional talk, mass promotion")
     label, _, _, err = call_triage_model(client, _CFG, _E2E_MAIL, "outlook")
