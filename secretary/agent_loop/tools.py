@@ -1193,7 +1193,8 @@ def _judge_other_language(controls: Any, ctx: ToolContext) -> None:
     labels = list(dict.fromkeys(
         c.label for c in controls if c.label and c.control_type in ("button", "menuitem", "radiobutton", "tabitem", "tab", "checkbox")
         and len(c.label) <= 40 and c.label.casefold() not in CAPTION_BUTTONS and not c.label.startswith("More options")))
-    if bool(_CJK_RE.search(said)) == any(_CJK_RE.search(x) for x in labels):
+    # The language most of its buttons have: one button the owner named himself does not make it an app in another language.
+    if not labels or bool(_CJK_RE.search(said)) == (2 * sum(bool(_CJK_RE.search(x)) for x in labels) >= len(labels)):
         return
     new = [x for x in labels if x not in sess.judged_labels and not _SENDS_RE.search(x)][:30]
     if not new or ctx.llm is None or not hasattr(ctx.llm, "complete_json"):

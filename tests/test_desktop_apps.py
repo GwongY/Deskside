@@ -1,6 +1,7 @@
 """Windows apps the owner added: opening, picture-read windows, the real mouse rules, cards and pasting. All offline."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -808,3 +809,52 @@ def test_code_works_out_the_date_of_a_named_holiday(said, want):
 
     note = day_note(said, date(2026, 12, 28))
     assert (want in note) if want else note == ""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_an_app_is_started_quietly(monkeypatch):
+    import os
+
+    from secretary.collectors.desktop import start_apps, win_uia
+
+    started = []
+    monkeypatch.setattr(os, "startfile", lambda *a: started.append(a), raising=False)
+    monkeypatch.setattr(start_apps, "open_app", lambda name, start=None: (start(name), name)[1])
+    backend = object.__new__(win_uia.Win32DesktopBackend)
+    backend.quiet_start = True
+    assert backend.open_app("chatter") == "chatter" and started == [("chatter", "open", "", None, 4)]
+
+
+class _Says:
+    def __init__(self, word, sure=1.0):
+        self.word, self.sure = word, sure
+
+    def short_reply(self, **_k):
+        return self.word, self.sure
+
+
+def test_what_happens_to_the_owners_text_is_read_by_the_model():
+    from secretary.agent_loop.app_choice import sending
+
+    asked = 'ask gemini "What is CT?"'
+    assert sending(asked, "What is CT?", _Says("send**")) == "send" and sending(asked, "What is CT?", _Says("wait")) == "wait"
+    assert sending(asked, "What is CT?", _Says("send", 0.5)) == "" and sending(asked, "", _Says("send")) == "" and sending(asked, "What is CT?", None) == ""
+
+
+def test_a_button_that_moved_while_the_window_went_on_loading_is_found_again():
+    from dataclasses import replace
+
+    from secretary.collectors.desktop.surface import DesktopControl, DesktopObservation, SafeDesktopSurface
+
+    def control(n, label, tier="T0"):
+        return DesktopControl(n=n, control_type="button", label=label, automation_id="", rect=None, is_password=False, is_enabled=True,
+                              tier=tier, block_reason="", supports_background=True, options=(), source="uia")
+
+    s = SafeDesktopSurface(object(), allowed_apps=("chatter",))
+    fields = {f: "" for f in DesktopObservation.__dataclass_fields__}
+    seen = DesktopObservation(**{**fields, "window_id": "w", "snapshot_hash": "old", "controls": (control(1, "Chat"), control(2, "Send", "T2"))})
+    s.last_obs = seen
+    now = replace(seen, snapshot_hash="new", controls=(control(1, "Old message"), control(2, "Chat"), control(3, "Send", "T2")))
+    assert s._where_it_is_now(now, "old", 1) == 2
+    assert s._where_it_is_now(now, "old", 2) == 0  # a step with a card keeps the exact check
+    assert s._where_it_is_now(replace(now, controls=(*now.controls, control(4, "Chat"))), "old", 1) == 0  # two of them: not sure

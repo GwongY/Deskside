@@ -167,6 +167,31 @@ def wants_writing(request: str, llm: Any) -> bool:
     return reply.casefold().startswith("text")
 
 
+_SEND_SHOTS = (
+    ("start a new note in scribble and paste this: [text]", "wait"), ("ask pingo: [text]", "send"), ("tell Joe on pingo [text]", "send"),
+    ("put this in the box in pingo, I will check it first: [text]", "wait"), ("paste this in pingo and send it: [text]", "send"),
+    ("用 pingo 問：[text]", "send"), ("貼喺 pingo 個格度先，唔好送出：[text]", "wait"), ("open a new chat in pingo and paste [text] but don't send it", "wait"))
+
+
+def sending(request: str, given: str, llm: Any) -> str:
+    """What the owner wants done with his own text in an app: "send", "wait" (it stays in the box), or "" when that is not sure."""
+    ask = getattr(llm, "short_reply", None)
+    if not given or not callable(ask) or given not in request:
+        return ""
+    said = " ".join(request.replace(given, "[text]").split())[:400]
+    turns = [{"role": "system", "content": "An owner has a text put into an app. Say what happens to it then: send, when it is meant to reach a "
+              "person or an AI now, or wait, when it only has to stand there or he looks at it first."}]
+    for wish, answer in _SEND_SHOTS:
+        turns += [{"role": "user", "content": f"The owner: {wish}"}, {"role": "assistant", "content": f"Then: **{answer}**"}]
+    turns.append({"role": "user", "content": f"The owner: {said}"})
+    try:
+        reply, sure = ask(messages=turns, step="app_send", begin="Then: **", max_tokens=4)
+    except Exception:  # noqa: BLE001 - only a reminder
+        return ""
+    word = str(reply).casefold().strip("*. ")
+    return word if word in ("send", "wait") and sure >= 0.9 else ""
+
+
 _MISSING_SYSTEM = (
     "An owner told his assistant what he wants. You compare it with the list of everything the assistant really did. Nothing else was "
     "done. Name the part of his wish that is missing in the list, or say nothing.")

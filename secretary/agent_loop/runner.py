@@ -43,7 +43,7 @@ from secretary.agent_loop.browser_steps import (
     UncertainActionError,
 )
 from secretary.agent_loop import fast_filter, fast_pick
-from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, listed, missing_part, named_apps, wants_writing
+from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, listed, missing_part, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -345,7 +345,9 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
             page_before = page_now
             if same_page >= 2 and thinking and not last_try:
                 think, same_page = True, 0
-        quick = fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
+        # In an app there are no links to pick, and "is it answered already?" says nothing when something has to be done.
+        in_app = getattr(getattr(ctx, "session", None), "last_desktop_obs", None) is not None and not _is_question(ctx.owner_request)
+        quick = None if in_app else fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
                                  model_override=model_override, base_url_override=base_url_override)
         if quick is not None and quick.call is not None:
             picks_in_a_row += 1
@@ -769,7 +771,7 @@ def _named_but_not_pressed(state: AgentTaskState) -> list[str]:
 _SAYS_UNSENT_RE = re.compile(r"\b(?:not|n't|never|nothing|without)\b[^.]{0,30}\b(?:sent|sending|submitted)\b|未(?:有)?(?:傳送|發送)|沒有(?:傳送|發送)", re.I)
 
 
-def _still_in_the_box(state: AgentLoopState) -> str:
+def _still_in_the_box(state: AgentLoopState, *, wanted: bool = False) -> str:
     obs = state.session.last_desktop_obs
     shown = getattr(obs, "snapshot_hash", "")
     send = [c for c in getattr(obs, "controls", ()) or () if c.control_type == "button" and c.is_enabled and SENDS_RE.search(c.label)]
@@ -779,6 +781,9 @@ def _still_in_the_box(state: AgentLoopState) -> str:
     if given:  # its beginning only: with nothing there, "ask gemini ''" reads as if nothing was asked
         said = said.replace(given, first_words(given))
     said = " ".join(said.split())[:300]
+    if wanted:
+        return (f"The text is still in the box: nothing was sent. The owner wants it sent; his words were: {said}\n"
+                f"Call {how} and snapshot_hash {shown} now. He is asked first, so do not ask him yourself.")
     return (f"The text is still in the box: nothing was sent. The owner's words were: {said}\nIf that asks an AI or a person something, or "
             f"says to send, call {how} and snapshot_hash {shown} now (the owner is asked first). If the owner "
             "only wanted it pasted, call finish and say that it waits in the box, not sent.")
@@ -1749,6 +1754,10 @@ def _run_steps(
             if state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
                 # Small models stop here and say that it was sent. What is in the box is a fact; what to do is theirs to read.
                 state.session.asked_unsent = True
+                then = sending(state.owner_request, text_to_paste(state.owner_request), ctx.llm) if len(texts_given(state.owner_request)) == 1 else ""
+            else:
+                then = "wait"
+            if then != "wait":
                 state.last_call_sig = None
                 entry = LedgerEntry(step=step_num, tool="finish", args_summary={}, tier="T0", status="not_checked",
                                     observation="Finish not accepted yet: the text is still in the box and was not sent.", timing_ms=timing_ms)
@@ -1756,7 +1765,7 @@ def _run_steps(
                 _audit_step(ctx, state.task_id, entry)
                 _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "tier": "T0",
                                  "status": "not_checked", "observation": entry.observation, "steps": state.ledger.to_dicts()})
-                state.messages.append({"role": "user", "content": _still_in_the_box(state)})
+                state.messages.append({"role": "user", "content": _still_in_the_box(state, wanted=then == "send")})
                 continue
             if state.app and _waiting_texts(state.session) and not _SAYS_UNSENT_RE.search(valid_args.answer):
                 note = ("文字仍在輸入框內，未有傳送。" if re.search(r"[\u4e00-\u9fff]", valid_args.answer)

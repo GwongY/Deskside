@@ -133,9 +133,12 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   Muse `[Real]`; Muse's page, which listed itself again below itself, is read once. After a press the agent waits until the page stops
   changing (`SETTLE_S`). A T0 control that moved while the window went on loading is found again (`_where_it_is_now`); cards keep the exact
   check. Known steps in the real apps, nothing sent: Gemini 14 of 14 (1.4 s for menu, new chat, paste), Muse 10 of 10 (1.0 s). With the
-  model: Gemini 6 s, Muse 12 s a task, most of it the model. Next: skip the quick "is it answered?" question when the owner gave a text to
-  paste (about 1 s), accept a finish whose paste code recorded (about 1 to 3 s), and find out why a Muse task finishes `not_checked`.
-  `cu_apps.py` `ai_chat` sometimes stops with the text pasted but not sent: 6 of 8 with the old reading, 6 of 10 with the new one.
+  model, one Muse task went from 16 model calls and a finish marked `not_checked` to 8 to 10 calls and `done`; its time stayed at 10 to
+  12 s, because the graphics card was in its power-saving state in the later runs, so compare calls, not seconds. In an app the "is it answered?"
+  question is left out when something has to be done, and `app_choice.sending` reads once whether the owner's own text is to be sent
+  (16 of 17 sentences right; the wrong one only leads to a card): `ai_chat` 9 of 9 after 6 of 8. An app that puts its page aside while
+  nobody looks is still read (`_pages_in`); typing into such a page may be refused. Starting a closed app quietly failed with a NameError
+  before 28 Dec. Next: the planner's own replies, most of the time left.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.

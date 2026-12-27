@@ -14,6 +14,7 @@ Cua Driver as a library. Handles:
 """
 from __future__ import annotations
 
+import os
 import struct
 import sys
 import threading
@@ -500,7 +501,7 @@ class Win32DesktopBackend:
     def observe_window(self, window_id: str) -> RawDesktopTree:
         self._on_this_thread()
         hwnd = self._hwnd_from_id(window_id)
-        web = self._class_of(hwnd).startswith("Chrome_")
+        web = self._shows_a_page(hwnd)
         if web and not self.uses_the_mouse:
             self._awake.keep(hwnd)
         elif self._user32.IsIconic(hwnd):
@@ -561,7 +562,10 @@ class Win32DesktopBackend:
     def _walk_with_menus(self, hwnd: int) -> tuple[list[RawDesktopNode], str]:
         nodes, text = self._walk_uia_nodes(hwnd)
         self._roots = [(hwnd, 0, len(nodes))]
-        for menu in self._menus_of(hwnd):
+        # An app that put its page aside (the screen is off, nobody looked for a while) leaves the page out of its own list.
+        # The page still answers when it is asked itself.
+        aside = [] if any(n.control_type == "document" for n in nodes) else self._pages_in(hwnd)
+        for menu in [*aside, *self._menus_of(hwnd)]:
             more, words = self._walk_uia_nodes(menu)
             if more:
                 self._roots.append((menu, len(nodes), len(nodes) + len(more)))
@@ -885,7 +889,8 @@ class Win32DesktopBackend:
     def _shows(self, el: Any, text: str) -> bool:
         wanted = "".join(str(text or "").split())[:200]
         for _ in range(8):
-            if "".join(self._read_value(el, 2000).split()).startswith(wanted):
+            now = "".join(self._read_value(el, 2000).split())
+            if now.startswith(wanted) if wanted else not now:
                 return True
             time.sleep(0.06)
         return False
@@ -1129,6 +1134,25 @@ class Win32DesktopBackend:
             return self._capture(self._hwnd_from_id(window_id))
         except DesktopError:
             return None
+
+    def _shows_a_page(self, hwnd: int) -> bool:
+        """A web app, or a Windows app with a web page inside (Muse, new Outlook, Teams): both stop when nobody can see them."""
+        return self._class_of(hwnd).startswith("Chrome_") or bool(self._pages_in(hwnd))
+
+    def _pages_in(self, hwnd: int) -> list[int]:
+        """The first window of a web page inside this window."""
+        if self._class_of(hwnd).startswith("Chrome_"):
+            return []
+        found: list[int] = []
+
+        @self._ctypes.WINFUNCTYPE(self._ctypes.c_int, self._ctypes.c_void_p, self._ctypes.c_void_p)
+        def look(child: int, _more: int) -> int:
+            if self._class_of(child).startswith("Chrome_"):
+                found.append(int(child))
+            return 0 if found else 1
+
+        self._user32.EnumChildWindows(self._ctypes.c_void_p(hwnd), look, None)
+        return found
 
     def is_web(self, window_id: str) -> bool:
         """Built with Chromium (Gemini, Slack, Teams, Electron): there a sent click does what a hand does, and it is one click."""
