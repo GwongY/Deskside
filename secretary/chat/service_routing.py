@@ -13,7 +13,7 @@ from typing import Any, Literal
 from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
-from secretary.chat import ai_router, pc_chat, profile_edit
+from secretary.chat import ai_router, pc_chat, profile_edit, remind_chat
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
@@ -627,6 +627,15 @@ class RoutingMixin:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
         return None
 
+    def _remind_before(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
+        """A reminder some time before a thing he already has, not a new task."""
+        conn = connect(self.db_path)
+        try:
+            got = remind_chat.pick(conn, self.llm, user_text, zh=lang == "zh-HK", now=self._now().astimezone(self.settings.tz))
+        finally:
+            conn.close()
+        return None if got is None else IntentEnvelope(parsed=got, reply_language=lang, confidence=1.0)
+
     async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
         """AI-first routing: the safety and control guards, then the 3 groups still read by code, then the local AI."""
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
@@ -676,6 +685,10 @@ class RoutingMixin:
                 if envelope is None:
                     envelope = await self._route_friend(user_text, lang)
                 elif isinstance(envelope.parsed, (AddReminderIntent, CalendarIntent, ForgetDataIntent)):
+                    if not isinstance(envelope.parsed, CalendarIntent):
+                        ring = await asyncio.to_thread(self._remind_before, user_text, lang)
+                        if ring is not None:
+                            return ring
                     named = await asyncio.to_thread(self._reminder_named, user_text)
                     if named is not None or isinstance(envelope.parsed, AddReminderIntent):
                         envelope = await asyncio.to_thread(ai_router.checked_reminder, self.llm, user_text, envelope, named)

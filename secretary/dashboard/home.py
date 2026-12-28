@@ -14,7 +14,7 @@ from typing import Any
 from secretary.bot.messages import visible
 from secretary.config import Settings
 from secretary.dashboard.setup_status import connected
-from secretary.pipeline import briefing, calendar_book, deadlines, item_care, mail_warn, proactive, uncertainty
+from secretary.pipeline import briefing, calendar_book, deadlines, item_care, mail_warn, proactive, reminders, uncertainty
 from secretary.prefs import load_interests
 from secretary.store import repo
 
@@ -148,6 +148,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
             "quote": quote or None,
             "source": source["source_name"] if source else None,
             "note": item_care.extra(conn, int(deadline_row["id"]))["note"],
+            "remind": reminders.of_item(conn, int(deadline_row["id"])),
             **source_brief(conn, int(deadline_row["id"]), settings),
         }
     week = [{
@@ -155,6 +156,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "start": _local(r["due_at"], settings).isoformat(),
         "moved_from": _local(r["previous_due_at"], settings).isoformat() if r["previous_due_at"] else None,
         "also_in": also.get(int(r["id"]), []), "note": item_care.extra(conn, int(r["id"]))["note"],
+        "remind": reminders.of_item(conn, int(r["id"])),
         **source_brief(conn, int(r["id"]), settings),
     } for r in rows]
     local = now.astimezone(settings.tz)

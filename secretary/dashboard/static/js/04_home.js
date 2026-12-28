@@ -216,7 +216,7 @@ function renderHome(h) {
     $('nd-date').textContent = noTime(nd) ? fmtDay(nd.due_at) : fmtWhen(nd.due_at); $('nd-when').hidden = false;
     ND = {due: Date.parse(nd.due_at) + (noTime(nd) ? 24 * 3600e3 - 60e3 : 0)};  // no time given: the end of that day
     var ns = $('nd-src');
-    if (!ns.contains(openTools.node)) { clear(ns); sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).concat(itemTools({item_id: nd.item_id, title: nd.title, due_at: nd.due_at, time_known: noTime(nd) ? 0 : 1, note: nd.note})).forEach(function (n) { ns.appendChild(n); }); }
+    if (!ns.contains(openTools.node)) { clear(ns); sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).concat(itemTools({item_id: nd.item_id, title: nd.title, due_at: nd.due_at, time_known: noTime(nd) ? 0 : 1, note: nd.note, remind: nd.remind})).forEach(function (n) { ns.appendChild(n); }); }
   } else {
     clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? word('Connect your school to see deadlines', 'Connect your email to see what is due') : 'Nothing due soon';
@@ -225,7 +225,7 @@ function renderHome(h) {
   if (h && h.page_width) setPageWidth(h.page_width);
   $('home-setup').hidden = !(h && h.connected === false);
   tick();
-  if (toolsBusy()) return finish();  // an open "Edit or skip" form stays as it is
+  if (toolsBusy()) return finish();  // an open "Edit" form stays as it is
   /* Home is today and the next few things; the whole week is the calendar in Schedule. The big one above is not said twice. */
   var rows = $('wk-rows'), soon = $('nx-rows'); clear(rows); clear(soon);
   var key = hkParts(new Date(nowMs).toISOString()).day, first = nd && nd.item_id;

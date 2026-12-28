@@ -675,7 +675,8 @@ CREATE TABLE IF NOT EXISTS calendar_event (
   edited     INTEGER NOT NULL DEFAULT 0,  -- changed here: reading the calendar again leaves it alone
   hidden     INTEGER NOT NULL DEFAULT 0,  -- removed here
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  remind_min INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_calendar_event_source ON calendar_event(source_id, uid);
 
@@ -700,7 +701,8 @@ CREATE TABLE IF NOT EXISTS item_extra (
   skipped_at TEXT,
   for_you    TEXT NOT NULL DEFAULT '',
   why        TEXT NOT NULL DEFAULT '',
-  judged_key TEXT NOT NULL DEFAULT ''
+  judged_key TEXT NOT NULL DEFAULT '',
+  remind_min INTEGER
 );
 -- Two items due on the same day that the AI compared once: about one thing or not.
 CREATE TABLE IF NOT EXISTS item_pair (
@@ -737,4 +739,6 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("friend_group_message", "sender_label", "TEXT NOT NULL DEFAULT ''"),
     ("friend_group_message", "is_late", "INTEGER NOT NULL DEFAULT 0"),
     ("item", "life_kind", "TEXT NOT NULL DEFAULT 'none'"),
+    ("calendar_event", "remind_min", "INTEGER"),  # minutes before, -1 never, empty = the usual (pipeline/reminders.py)
+    ("item_extra", "remind_min", "INTEGER"),
 )

@@ -200,7 +200,7 @@ class Collector:
             conn.close()
 
     def panel_calendar(self) -> dict[str, Any]:
-        from secretary.pipeline import item_care
+        from secretary.pipeline import item_care, reminders
         today = datetime.now(self.settings.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         conn = self.conn()
         try:
@@ -212,7 +212,7 @@ class Collector:
             rows, also = item_care.one_each(conn, rows, tz=self.settings.tz)
             aside = item_care.not_for_you(conn, now=today)
             items = [{**{k: r[k] for k in r.keys() if k != "evidence_quote"}, "also_in": also.get(int(r["id"]), []),
-                      "note": item_care.extra(conn, int(r["id"]))["note"]} for r in rows[:30]]
+                      "note": item_care.extra(conn, int(r["id"]))["note"], "remind": reminders.of_item(conn, int(r["id"]))} for r in rows[:30]]
         finally:
             conn.close()
         conn = self.conn()

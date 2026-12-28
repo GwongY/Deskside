@@ -113,7 +113,7 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
             skipped[str(iid)] = [r["status"], r["skipped_at"]]
         return {"items": skipped}
     if kind == "item_edit":
-        r = conn.execute("SELECT i.title, i.course, COALESCE(x.note, '') AS note, COALESCE(x.for_you, '') AS for_you, COALESCE(x.why, '') AS why "
+        r = conn.execute("SELECT i.title, i.course, COALESCE(x.note, '') AS note, COALESCE(x.for_you, '') AS for_you, COALESCE(x.why, '') AS why, x.remind_min "
                          "FROM item i LEFT JOIN item_extra x ON x.item_id = i.id WHERE i.id = ?", (int(ref["item_id"]),)).fetchone()
         return None if r is None else {"item_id": ref["item_id"], **{k: r[k] for k in r.keys()}}
     if kind == "conflict_resolve":
@@ -235,8 +235,8 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
             conn.execute("UPDATE item_extra SET skipped_at = ? WHERE item_id = ?", (skipped_at, int(iid)))
     elif kind == "item_edit":
         conn.execute("UPDATE item SET title = ?, course = ? WHERE id = ?", (before["title"], before["course"], before["item_id"]))
-        conn.execute("UPDATE item_extra SET note = ?, for_you = ?, why = ? WHERE item_id = ?",
-                     (before["note"], before["for_you"], before["why"], before["item_id"]))
+        conn.execute("UPDATE item_extra SET note = ?, for_you = ?, why = ?, remind_min = ? WHERE item_id = ?",
+                     (before["note"], before["for_you"], before["why"], before.get("remind_min"), before["item_id"]))
     elif kind == "conflict_resolve":
         for iid, status in before["statuses"].items():
             conn.execute("UPDATE item SET status = ? WHERE id = ?", (status, int(iid)))

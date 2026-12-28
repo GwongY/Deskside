@@ -741,6 +741,20 @@ class SettingWordsIntent(_StrictBase):
     text: str = Field(max_length=600)
 
 
+class RemindBeforeIntent(_StrictBase):
+    """When to be reminded of one thing that is already in the calendar or on the list (chat/remind_chat.py). Code looked
+    the thing up in the numbered list; never built by the router's model."""
+
+    intent: Literal["remind_before"] = "remind_before"
+    event_id: int | None = None
+    item_id: int | None = None
+    minutes: int = Field(ge=-1, le=40320)
+    title: str = Field(max_length=200)
+    start: str = Field(max_length=40)
+    timed: bool = True
+    zh: bool = False
+
+
 class ApplySettingIntent(_StrictBase):
     """One everyday setting read by code from the owner's exact words: changed at once, with undo. Never model-built."""
 
@@ -837,6 +851,7 @@ IntentUnion = Annotated[
     | ChangeSettingIntent
     | SettingWordsIntent
     | ApplySettingIntent
+    | RemindBeforeIntent
     | AppHelpIntent
     | AddSiteIntent
     | AddTypedSiteIntent

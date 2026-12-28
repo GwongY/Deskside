@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -631,6 +632,8 @@ def create_dashboard_app(
 
     @app.exception_handler(Exception)
     async def _unhandled(_req: Any, exc: Exception) -> JSONResponse:  # never leak internals/paths
+        if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+            return JSONResponse({"detail": "The app is busy saving something else. Please try again in a moment.", "type": "busy"}, status_code=503)
         return JSONResponse({"detail": "internal error", "type": type(exc).__name__}, status_code=500)
 
     return app

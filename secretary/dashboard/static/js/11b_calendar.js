@@ -29,6 +29,9 @@ function calForm(ev, on, done) {
     var op = el('option', null, o[1]); op.value = o[0]; repeat.appendChild(op);
   });
   repeat.value = ev ? ev.repeat : ''; calField(f, 'Repeats', repeat);
+  var ring = calField(f, 'Remind me', remindSelect(ev ? ev.remind : -1)), picked = false;
+  ring.onchange = function () { picked = true; };
+  if (!ev) start.addEventListener('input', function () { if (!picked) ring.value = start.value ? '30' : '-1'; });
   var only = null;
   if (ev && ev.repeats) {
     only = el('select', 'field');
@@ -62,7 +65,7 @@ function calForm(ev, on, done) {
     if (!title.value.trim()) { calSay(msg, 'Give the event a name.'); title.focus(); return; }
     if (!day.value) { calSay(msg, 'Choose a day.'); day.focus(); return; }
     var body = {title: title.value, day: day.value, start: start.value || null, end: start.value ? (end.value || null) : null, place: place.value,
-                notes: ev ? ev.notes : '', repeat: onlyOn() ? '' : repeat.value, only_on: onlyOn(),
+                notes: ev ? ev.notes : '', repeat: onlyOn() ? '' : repeat.value, only_on: onlyOn(), remind: picked ? Number(ring.value) : null,
                 last_day: calLast(ev, day.value)};
     finish(sendJSON(ev ? 'PUT' : 'POST', '/api/calendar/events' + (ev ? '/' + ev.id : ''), body));
   };
@@ -146,7 +149,7 @@ function loadCalendar(host) {
     }
     r.appendChild(sourceTitle((e.kind === 'deadline' ? 'Due: ' : '') + e.title, e.item_id));
     sourceBlock(e).forEach(function (n) { r.appendChild(n); });
-    itemTools({item_id: e.item_id, title: e.title, start: e.start, time_known: e.all_day ? 0 : 1, note: e.note, also_in: e.also_in}).forEach(function (n) { r.appendChild(n); });
+    itemTools({item_id: e.item_id, title: e.title, start: e.start, time_known: e.all_day ? 0 : 1, note: e.note, also_in: e.also_in, remind: e.remind}).forEach(function (n) { r.appendChild(n); });
     return r;
   }
   /* Every day an event touches; it ends just before its end time. */

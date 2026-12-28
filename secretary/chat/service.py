@@ -24,11 +24,12 @@ from secretary import (
     corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, user_kind, watch as watch_mod,
 )
 from secretary.bot import commands, messages
-from secretary.chat import app_guide, calendar_chat, pc_chat, settings_chat
+from secretary.chat import app_guide, calendar_chat, pc_chat, remind_chat, settings_chat
 from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
-    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, PcCommandIntent, SettingWordsIntent,
+    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, PcCommandIntent, RemindBeforeIntent,
+    SettingWordsIntent,
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent, FriendMessageIntent,
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
@@ -58,7 +59,7 @@ from secretary.config import Settings
 from secretary.dashboard.finance_adapter import get_finance_panel
 from secretary.email_address import EMAIL_RE, is_plain_address
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import health_typed, health_words, study_flow
+from secretary.pipeline import health_typed, health_words, open_opportunities, study_flow
 from secretary.pipeline.send_mail import (
     AutoOutlookClient, EmailValidationError, MAX_RECIPIENTS, MailClient, OutgoingEmail, deliver,
 )
@@ -595,6 +596,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     self._calendar_draft = (self._now(), dict(out.offer["arguments"]["fields"]))
                 return out
 
+            if isinstance(intent_obj, RemindBeforeIntent):
+                return self._text_result(remind_chat.apply(conn, intent_obj, now=now.astimezone(self.settings.tz)), "remind_before")
+
             if isinstance(intent_obj, PcCommandIntent):
                 if self._last_via.startswith("discord"):  # file names stay on this PC
                     return self._text_result(pc_chat.ON_PC_ONLY[1 if self._says_chinese() else 0], "pc")
@@ -637,7 +641,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 )
 
             if isinstance(intent_obj, ListOpportunitiesIntent):
-                opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+                found = open_opportunities.open_list(conn, now=now.astimezone(self.settings.tz))
+                fresh = {s.opp.id for s in found if s.is_new}
+                opps = [s.opp for s in found]
                 if intent_obj.only_tracked:
                     opps = [o for o in opps if o.status in ("interested", "registered", "submitted")]
                 if intent_obj.topic_filter:
@@ -646,7 +652,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 cards = [
                     {"id": o.id, "name": o.name, "organiser": o.organiser,
                      "deadline": o.deadline.isoformat() if o.deadline else None,
-                     "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url}
+                     "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url, "is_new": o.id in fresh}
                     for o in opps[:15]
                 ]
                 return IntentExecutionResult(

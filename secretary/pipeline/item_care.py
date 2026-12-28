@@ -331,6 +331,8 @@ def after_reading(conn: sqlite3.Connection, llm: Any, *, now: datetime, tz: Any)
     """Runs at the end of every collection."""
     out = {"kept_away": keep_away(conn, now=now, tz=tz)}
     if llm is not None:
-        out["compared"] = compare_similar(conn, llm, now=now, tz=tz)
+        from secretary.pipeline import open_opportunities
+
+        out["compared"] = compare_similar(conn, llm, now=now, tz=tz) + open_opportunities.compare(conn, llm, now=now)
         out.update(judge(conn, llm, now=now))
     return out

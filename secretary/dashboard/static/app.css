@@ -717,6 +717,7 @@ button.cal-row:focus-visible { outline: 3px solid var(--action-text); outline-of
 .row > .row-act { grid-column: 2 / -1; justify-self: start; }
 .row > div.row-act { justify-self: stretch; }
 .row .item-tools, .row .item-note { grid-column: 2 / -1; }
+.item-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 6px; }
 .item-note { font-size: 16px; padding: 4px 0 4px 10px; border-left: 3px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
 .item-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; padding: 10px 0 12px; }
 .item-form label { display: grid; gap: 4px; font-size: 16px; color: var(--text2); }

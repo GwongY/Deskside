@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict
 
+from secretary.chat import remind_chat
 from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.chat.said_time import said_time
 from secretary.llm.client import every_field
@@ -32,7 +33,7 @@ class CalendarAsk(BaseModel):
     model_config = ConfigDict(json_schema_extra=every_field)
 
     is_question: bool = True
-    action: Literal["show", "find_free_time", "show_clashes", "add", "move", "remove"]
+    action: Literal["show", "find_free_time", "show_clashes", "add", "move", "remove", "remind"]
     event_number: int | None = None
     title: str | None = None
     from_date: str | None = None
@@ -51,7 +52,8 @@ _SYSTEM = (
     "or only name a thing with a day and a time ('barber sat 3pm').\n"
     "action: show = what is on, or when something is; find_free_time = when they are free, or a good time for something; "
     "show_clashes = overlaps; add = put a new event in; move = change the day, time, length, name or place of an event in the "
-    "list; remove = cancel or take out an event in the list.\n"
+    "list; remove = cancel or take out an event in the list; remind = when to remind, warn or ping them before something they already have, "
+    "or no longer.\n"
     "from_date and to_date are YYYY-MM-DD, taken from the list of days. For one day give both the same. "
     "For add and move, from_date is the NEW day (null when the day stays the same).\n"
     "start_time and end_time are HH:MM, 24 hours (3pm is 15:00). For move they are the NEW times. For find_free_time and show "
@@ -133,6 +135,11 @@ def answer(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: date
         ask.from_date = ask.to_date = said.isoformat()
     if not ask.is_question and ask.action == "show" and ask.title and said is not None and said_time(text):
         ask.action = "add"  # "barber sat 3pm": a name, a day and a time, and not a question
+    if ask.action == "remind":
+        want = remind_chat.pick(conn, llm, text, zh=zh, now=now)
+        if want is not None:
+            return _result(remind_chat.apply(conn, want, now=now))
+        ask.action = "show"
     if ask.action == "show_clashes" and (one := _named(text, listed, said)) is not None:
         ask.action, ask.title = "show", one.title  # about one event: its day, with any clash under it
     if not _SAID_LENGTH.search(text):

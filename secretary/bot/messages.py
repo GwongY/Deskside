@@ -421,7 +421,7 @@ def build_opps(opps: list[Opportunity], *, badges: dict[int, str] | None = None)
         fit = f"[fit {int(opp.fit_score * 100)}%] " if opp.fit_score is not None else ""
         badge = f" {badges[opp.id]}" if (badges and opp.id in badges) else ""
         dl = opp.deadline.strftime("%d %b %Y") if opp.deadline else "TBD"
-        lines.append(f"• #{opp.id} {fit}**{esc(opp.name)}**{badge} (status: {opp.status}, deadline: {dl})")
+        lines.append(f"• #{opp.id} {fit}**{esc(opp.name)}**{badge} ({'' if opp.status == 'new' else opp.status + ', '}deadline: {dl})")
     lines.append("\nUse `/opp <id>` for the card, `/interested <id>` to track one.")
     return fit_message("\n".join(lines))
 
@@ -629,11 +629,13 @@ def _count(n: int, one: str, many: str | None = None) -> str:
 
 
 def minimal_counts(conn: sqlite3.Connection, *, now: datetime, hours: int = 48) -> dict[str, int]:
+    from secretary.pipeline import open_opportunities
+
     rows = visible(repo.items_due_between(conn, now, now + timedelta(hours=hours)), load_interests(conn))
     return {
         "deadlines": sum(1 for r in rows if r["type"] == "deadline"),
         "events": sum(1 for r in rows if r["type"] != "deadline"),
-        "opportunities": len(repo.list_opportunities(conn, "new")),
+        "opportunities": sum(s.is_new for s in open_opportunities.open_list(conn, now=now)),
         "warnings": len(repo.unalerted_high_mail_warnings(conn, since=now - timedelta(days=3))),
         "moved": len(repo.unalerted_moves(conn)),
     }
