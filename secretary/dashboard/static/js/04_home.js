@@ -155,47 +155,15 @@ function weekRow(w) {
   if (typeof itemTools === 'function') { var tools = itemTools(w); (Array.isArray(tools) ? tools : [tools]).forEach(function (n) { if (n) row.appendChild(n); }); }
   return row;
 }
-/* Held messages (scam check or send-email attack): the owner says yes or no. Message text goes through textContent only. */
+/* Held messages: one quiet line, never the list itself. The messages and their buttons are under Vault, Message warnings. */
 function drawHeldQuestions(list) {
-  var host = $('h-questions'), key = JSON.stringify(list);
-  if (host.dataset.key === key) return; /* keep the buttons (and focus) while nothing changed */
-  host.dataset.key = key; clear(host); host.hidden = !list.length;
-  list.forEach(function (q) {
-    var isScam = q.code === 'ai_scam';
-    var card = el('div', isScam ? 'mw-card high' : 'mw-card'), row = el('div', 'pd-btns'), msg = el('div', 'muted small'); msg.setAttribute('role', 'status');
-    card.appendChild(el('h3', null, isScam ? 'This looks like a scam' : 'Is this message fine?'));
-    card.appendChild(el('div', null, (q.title || '(no subject)') + ' \u00b7 ' + (q.source || 'unknown sender')));
-    if (q.quote) card.appendChild(el('div', 'muted small mw-evidence', 'It says: \u201c' + q.quote + '\u201d'));
-    if (isScam) {
-      card.appendChild(el('div', 'mw-line', q.reason || 'Its items are held back until you check it.'));
-    } else {
-      card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. ' + word('Teachers often write this for enquiries', 'Real messages often say this') + ', but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
-    }
-    var yes = btn(isScam ? "It's fine" : 'It is fine, show it', 'primary'), no = btn('Keep it hidden');
-    function answer(path) {
-      yes.disabled = no.disabled = true; msg.textContent = '';
-      sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(q.raw_item_id) + '/' + path, {confirm: true}).then(function (r) {
-        if (r.httpOk === false) { msg.textContent = r.message || 'Not done.'; yes.disabled = no.disabled = false; return; }
-        loadHome();
-      }).catch(function (e) { msg.textContent = 'Could not do that: ' + e.message; yes.disabled = no.disabled = false; });
-    }
-    yes.onclick = function () { answer('dismiss'); }; no.onclick = function () { answer('keep'); };
-    row.appendChild(yes); row.appendChild(no); card.appendChild(row); card.appendChild(msg); host.appendChild(card);
-  });
-}
-/* One-line AI careful notices on Home (textContent only). */
-function drawCarefulLines(list) {
-  var host = $('h-careful');
-  if (!host) return;
-  clear(host); host.hidden = !list.length;
-  list.forEach(function (c) {
-    var line = el('div', 'careful-line');
-    var txt = 'Be careful: ' + (c.title || '(no subject)');
-    if (c.source) txt += ' (' + c.source + ')';
-    if (c.reason) txt += ' \u2014 ' + c.reason;
-    line.textContent = txt;
-    host.appendChild(line);
-  });
+  var host = $('h-questions'), n = list.length;
+  if (host.dataset.key === String(n)) return; /* keep the button (and focus) while nothing changed */
+  host.dataset.key = String(n); clear(host); host.hidden = !n;
+  if (!n) return;
+  var line = el('div', 'held-line muted small', plural(n, 'message is', 'messages are') + ' held back until you have a look. '), go = el('button', 'srcbtn', 'Look'); go.type = 'button';
+  go.onclick = function () { S.toWarnings = true; showView('vault'); };
+  line.appendChild(go); host.appendChild(line);
 }
 
 function renderWeekFacts(wf) {
@@ -230,7 +198,6 @@ function renderHome(h) {
   var brief = $('h-brief');
   if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
   drawHeldQuestions((h && h.questions) || []);
-  drawCarefulLines((h && h.careful_lines) || []);
   var pro = $('h-proactive');
   if (pro) {
     clear(pro);
@@ -256,12 +223,15 @@ function renderHome(h) {
   }
   $('home-setup').hidden = !(h && h.connected === false);
   tick();
+  if (toolsBusy()) return finish();  // an open "Edit or skip" form stays as it is
   var rows = $('wk-rows'); clear(rows);
   var week = (h && h.week) || [];
   S.weekIds = week.map(function (w) { return w.item_id; });
   $('wk-count').textContent = week.length ? plural(week.length, 'item', 'items') : '';
   if (!week.length) rows.appendChild(el('div', 'empty', 'Nothing planned this week.'));
   week.forEach(function (w) { rows.appendChild(weekRow(w)); });
+  finish();
+  function finish() {
   if (h) {
     if (h.data_label) setDataLabel(h.data_label);
     if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
@@ -269,6 +239,7 @@ function renderHome(h) {
     if (SEND_MODE[h.email_send_mode]) $('sendMode').textContent = SEND_MODE[h.email_send_mode];
     if (typeof renderHealthSuggestion === 'function') renderHealthSuggestion(h.health_suggestion);
   } else if (typeof renderHealthSuggestion === 'function') renderHealthSuggestion(null);
+  }
 }
 function tick() {
   var tag = $('countdown');

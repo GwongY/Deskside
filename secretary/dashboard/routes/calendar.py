@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from secretary.dashboard.parts import DashboardParts
-from secretary.pipeline import calendar_book, calendar_sync, form_fill, study_flow
+from secretary.pipeline import calendar_book, calendar_sync, form_fill, item_care, study_flow
 from secretary.pipeline.calendar_book import CalendarError
 from secretary.store import repo
 from secretary.store.db import connect
@@ -77,11 +77,12 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             rows += [{"id": None, "title": label, "start": s.isoformat(), "end": e.isoformat(), "all_day": False, "place": "",
                       "calendar": "Class timetable", "repeats": True, "kind": "class"}
                      for s, e, label in study_flow.class_slots(conn, start=lo, end=hi)]
-            for r in repo.items_due_between(conn, lo, hi):
+            due, also = item_care.one_each(conn, repo.items_due_between(conn, lo, hi), tz=settings.tz)
+            for r in due:
                 at = datetime.fromisoformat(r["due_at"]).astimezone(settings.tz)
                 rows.append({"id": None, "item_id": int(r["id"]), "title": r["title"], "start": at.isoformat(), "end": at.isoformat(),
                              "all_day": not r["time_known"], "place": "", "calendar": "Found in your mail and sites", "repeats": False,
-                             "kind": r["type"]})
+                             "kind": r["type"], "also_in": also.get(int(r["id"]), []), "note": item_care.extra(conn, int(r["id"]))["note"]})
             found = []
             for a, b in calendar_book.clashes(conn, now=now, tz=settings.tz):
                 move, times = calendar_book.way_out(conn, a, b, now=now, tz=settings.tz)

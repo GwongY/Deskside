@@ -244,6 +244,7 @@ def check_message(
     conn: sqlite3.Connection | None = None,
     exclude_raw_item_id: int | None = None,
     include_facts: bool = True,
+    known_domains: frozenset[str] = frozenset(),
 ) -> ScamCheckResult:
     """Judge one message with the local AI and check the quote + plain facts in code."""
     sender_s = str(sender or "")
@@ -251,7 +252,7 @@ def check_message(
     body_s = str(body or "")[:phishing.MAX_TEXT]
     facts = collect_facts(
         sender_s, subject_s, body_s, meta,
-        conn=conn, exclude_raw_item_id=exclude_raw_item_id,
+        conn=conn, exclude_raw_item_id=exclude_raw_item_id, known_domains=known_domains,
     )
 
     if llm is None:

@@ -139,7 +139,9 @@ function loadCalendar(host) {
     if (own) { r.type = 'button'; r.setAttribute('aria-label', 'Change ' + e.title); r.onclick = function () { edit(e); }; }
     var last = e.end.slice(0, 10) !== e.start.slice(0, 10) && !e.all_day ? ' (' + fmtDay(e.end) + ')' : '';
     r.appendChild(el('div', 'time', e.all_day ? 'All day' : e.kind === 'deadline' ? fmtTime(e.start) : fmtTime(e.start) + ' to ' + fmtTime(e.end) + last));
-    r.appendChild(el('div', 'title', (e.kind === 'deadline' ? 'Due: ' : '') + e.title + (e.place ? ', ' + e.place : '')));
+    var name = el('div', 'title', (e.kind === 'deadline' ? 'Due: ' : '') + e.title + (e.place ? ', ' + e.place : ''));
+    if (e.item_id) itemTools({item_id: e.item_id, title: e.title, start: e.start, time_known: e.all_day ? 0 : 1, note: e.note, also_in: e.also_in}).forEach(function (x) { name.appendChild(x); });
+    r.appendChild(name);
     r.appendChild(el('div', 'meta', e.calendar + (e.repeats && e.kind === 'event' ? ', repeats' : '')));
     return r;
   }

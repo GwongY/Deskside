@@ -121,7 +121,8 @@ def _sender_wrote_before(conn: sqlite3.Connection | None, sender_address: str,
         return None
 
 
-def _extract_links(body: str, subject: str, meta: dict[str, Any], sender_domain: str) -> list[LinkFact]:
+def _extract_links(body: str, subject: str, meta: dict[str, Any], sender_domain: str,
+                   known_domains: frozenset[str] = frozenset()) -> list[LinkFact]:
     raw_links: list[dict[str, str]] = []
     meta_links = phishing._links(meta)
     seen_pairs: set[tuple[str, str]] = set()
@@ -150,6 +151,8 @@ def _extract_links(body: str, subject: str, meta: dict[str, Any], sender_domain:
                 d == host or phishing.registrable(d) == phishing.registrable(host) or phishing._under(host, d)
                 for d in shown
             )
+            if not same and phishing.registrable(host) in known_domains:
+                same = True  # an organisation's own click counter: the link still goes to a website the owner uses
             if not same:
                 if is_tracker and sender_domain and any(
                     phishing.registrable(d) == phishing.registrable(sender_domain) for d in shown
@@ -199,6 +202,7 @@ def collect_facts(
     *,
     conn: sqlite3.Connection | None = None,
     exclude_raw_item_id: int | None = None,
+    known_domains: frozenset[str] = frozenset(),
 ) -> MessageFacts:
     """Collect neutral facts about a message. Never opens links or attachments."""
     if isinstance(meta, str):
@@ -233,7 +237,7 @@ def collect_facts(
         and phishing.registrable(reply_domain) != phishing.registrable(sender_domain)
     )
 
-    links = _extract_links(body_s, subject_s, meta_dict, sender_domain)
+    links = _extract_links(body_s, subject_s, meta_dict, sender_domain, known_domains)
     attachments = _extract_attachments(meta_dict)
 
     sig = phishing._injection_signal(f"{subject_s}\n{body_s}")

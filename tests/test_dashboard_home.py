@@ -100,7 +100,7 @@ def test_home_shape_and_ordering(seeded, bus):
     assert week, "the seeded week is not empty"
     starts = [w["start"] for w in week]
     assert starts == sorted(starts)
-    assert all(set(w) == {"item_id", "title", "kind", "start", "moved_from",
+    assert all(set(w) == {"item_id", "title", "kind", "start", "moved_from", "also_in", "note",
                           "source_label", "source_group", "received_at", "conflict_count", "uncertainty"} for w in week)
     assert all(w["kind"] in {"class", "deadline", "event"} for w in week)
     kinds = {w["title"]: w["kind"] for w in week}

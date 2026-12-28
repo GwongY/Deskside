@@ -161,6 +161,9 @@ Total: **20 named `step=` patterns** (19 structured/planner steps + 1 `short_rep
 | 4b | `chat_action` | `complete_json` | `ActionPick` | `secretary/chat/ai_router.py:1050` | Step 2 of AI-first chat router (multi-action groups only): pick action number, verbatim `words`, optional `detail`. |
 | 4c | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py:182` | Longer one-call form: reads a message or rule for a friend after group 12, and is the whole router when `settings.chat_ai_first=False`. |
 | 4d | `chat_reminder` | `complete_json` | `ReminderWish` | `secretary/chat/ai_router.py` `checked_reminder` | Only after "add a reminder" was picked in step 2: is it a new one, or removing, finishing, changing or seeing one he has. Not trained. |
+| - | `scam_second_look` | `complete_json` | `SecondLook` | `secretary/pipeline/scam_second_look.py` | Only for mail the scam check flagged. Not trained. |
+| - | `same_item` | `complete_json` | `SameThing` | `secretary/pipeline/item_care.py` | Are two similar items one thing. Not trained. |
+| - | `item_for_you` | `complete_json` | `ForYou` | `secretary/pipeline/item_care.py` | Is an item meant for this owner. Not trained. |
 | 5 | `chat_smalltalk` | `complete_json` | `ChatReply` | `secretary/chat/smalltalk.py:111` | Short no-data conversational reply. |
 | 6 | `chat_grade_focus` | `complete_json` | `GradeFocus` | `secretary/chat/grade_focus.py:49` | Resolve follow-up grade question to view/row index. |
 | 7 | `triage` | `complete_json` | `TriageDecision` | `secretary/pipeline/triage.py:108` | Sort mail into `course_or_deadline` / `opportunity` / `promo_or_fyi`. |
