@@ -128,7 +128,8 @@ def test_school_is_not_required_for_a_non_student(env):
 
 def test_the_page_asks_and_has_no_tier_names():
     html = page_html()
-    for text in ("Who are you?", "Parent or family", "Something else", "About you", "Your websites", "/api/about-you",
+    for text in ("Who are you?", "Parent or family", "Something else", "Your websites", "/api/about-you",
                  "What's on this week?", "Remind me to "):
         assert text in html, text
+    assert "'About you'" not in html and "loadAboutYou" not in html  # asked once in the guide, changed later by chat
     assert "(T3)" not in html and "AES-256" not in html

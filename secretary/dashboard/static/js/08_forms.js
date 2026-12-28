@@ -2,6 +2,7 @@
 var attachBtn = $('chat-attach'), fileInput = $('chat-file'), askPane = $('pane-ask');
 function uploadForm(file) {
   if (!file) return;
+  if (S.view !== 'ask') location.hash = '#ask';
   if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name || '')) { add(el('div', 'msg-err', 'Only PDF forms can be filled in.')); return; }
   add(el('div', 'msg-user seq', 'Fill in this form: ' + file.name));  // the file name is untrusted: textContent only
   var thinking = add(typingEl());

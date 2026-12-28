@@ -9,7 +9,7 @@ function settingsNav(host) {
                 [word('School', 'Websites'), ['Sites', 'Grades', 'Portal test pages']],
                 ['Mail', ['Newsletters and promo senders', 'Skipped mail \u2014 was this right?', 'What I\u2019ve learned', 'Mail sorting expert']],
                 ['Discord', ['Discord bot', 'Discord detail', 'Who can talk to your bot']],
-                ['Your data', ['Personal details', 'Memory', 'My data', 'Account vaults']]];
+                ['Your data', ['Privacy', 'Personal details', 'Memory', 'My data', 'Account vaults']]];
   var groups = {}, order = [];
   function group(name) {
     if (!groups[name]) { var g = el('div', 'grp'); g.appendChild(el('span', 'grp-label', name)); groups[name] = g; order.push(name); }

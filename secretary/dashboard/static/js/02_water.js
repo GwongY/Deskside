@@ -239,7 +239,8 @@ function placeLens(seg, btn, id) {
 // arrow keys move inside a segmented control
 function segKeys(seg, buttons, current, go) {
   seg.addEventListener('keydown', function (e) {
-    var k = e.key; if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
+    var k = e.key; if (k === 'ArrowDown') k = 'ArrowRight'; else if (k === 'ArrowUp') k = 'ArrowLeft';
+    if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
     var bs = buttons(), i = bs.indexOf(document.activeElement); if (i < 0) i = bs.indexOf(current());
     var n = k === 'Home' ? 0 : k === 'End' ? bs.length - 1 : (i + (k === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length;
     e.preventDefault(); go(bs[n]); bs[n].focus();

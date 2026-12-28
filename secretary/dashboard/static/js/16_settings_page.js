@@ -35,7 +35,6 @@ var settingsAdvancedOpen = false, openAdvancedSettings = function () {};
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   host.appendChild(el('p', 'muted set-intro', 'Just the basics. Most people never need anything else; the rest is under Advanced settings at the bottom.'));
-  loadAboutYou(host);
   loadTalk(host);
   loadBackground(host);
   if (typeof loadWinNotifySettings === 'function') loadWinNotifySettings(host);
@@ -78,6 +77,9 @@ function loadSettings() {
 }
 
 function loadAdvancedSettings(host) {
+  var pv = sec(host, 'Privacy'), go = btn('Open the privacy page');
+  pv.appendChild(el('p', 'muted small', 'What the AI did, what left this PC, and how your mail is checked.'));
+  go.onclick = function () { location.hash = '#privacy'; }; pv.appendChild(go);
   loadModelServer(host); loadAgentChrome(host); loadSendingAndNotes(host); loadSites(host); if (isStudent()) loadGrades(host); loadPromoSenders(host); loadSkippedReview(host); loadLessons(host); loadDiscordBot(host); loadDiscordDetail(host); loadPairing(host); loadPersonalDetails(host);
   loadMemory(host); loadSkills(host); loadMyData(host); loadHealthSettings(host); loadAccountVaults(host); loadExperts(host); loadPortalPages(host); loadTranscripts(host); loadTimeline(host);
   setTimeout(function () { settingsNav(host); }, 0);

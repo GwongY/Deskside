@@ -77,6 +77,14 @@ def _never_show_a_real_notification(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_open_a_real_browser(monkeypatch):
+    """No test may open a page in the owner's browser."""
+    from secretary.dashboard import source_link
+
+    monkeypatch.setattr(source_link.webbrowser, "open", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
 def _never_load_the_real_ai(monkeypatch):
     """No test may load the model on this PC: its program and files could come from the owner's .env.
     A test about on-demand loading sets its own (fake) files."""

@@ -128,35 +128,32 @@ function modelSaw(itemId) {
   box.appendChild(b); box.appendChild(out);
   return box;
 }
-/* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
+/* "from: Blackboard \u00B7 3 Dec" under an item: pressing it opens the message. A tag shows only what needs a look: "no time was
+   given" and "not from your school" are said in the message window, or nearly every row would carry one. */
+var QUIET_REASONS = ['no_time', 'low_authority'];
 function sourceBlock(rec) {
   if (!rec || !rec.source_label || !rec.item_id) return [];
-  var line = el('div', 'srcline'), panel = el('div', 'prov'), loaded = false;
-  panel.hidden = true; panel.setAttribute('aria-live', 'polite');
-  var b = el('button', 'srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
-  b.type = 'button'; b.setAttribute('aria-expanded', 'false');
-  var tags = [b];
-  if (rec.conflict_count > 0) {
-    var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
-    warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
-  }
-  if (rec.uncertainty && rec.uncertainty.level === 'check') {
-    var chk = el('button', 'tag notice', 'Check this');
-    chk.type = 'button'; chk.setAttribute('aria-expanded', 'false');
-    chk.title = (rec.uncertainty.reasons || []).join(' '); tags.push(chk);
-  }
-  function toggle() {
-    var open = panel.hidden;
-    panel.hidden = !open;
-    tags.forEach(function (t) { t.setAttribute('aria-expanded', open ? 'true' : 'false'); });
-    if (open && !loaded) {
-      panel.textContent = 'Loading...';
-      getJSON('/api/items/' + encodeURIComponent(rec.item_id) + '/provenance').then(function (d) { loaded = true; renderProvenance(panel, d, refreshDeadlineViews); })
-        .catch(function (e) { panel.textContent = 'Could not load where this date came from (' + e.message + ').'; });
-    }
-  }
-  tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
-  return [line, panel];
+  var line = el('div', 'srcline');
+  function opener(cls, text) { var b = el('button', cls, text); b.type = 'button'; b.onclick = function () { openSource(rec.item_id); }; line.appendChild(b); return b; }
+  opener('srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
+  if (rec.conflict_count > 0) opener('tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
+  var un = rec.uncertainty || {}, loud = (un.codes || []).some(function (c) { return QUIET_REASONS.indexOf(c) < 0 && c !== 'conflict'; });
+  if (un.level === 'check' && loud) opener('tag notice', 'Check this').title = (un.reasons || []).join(' ');
+  return [line];
+}
+function noTime(rec) { return !!(rec && rec.uncertainty && (rec.uncertainty.codes || []).indexOf('no_time') >= 0); }
+/* One line of "This week". */
+function weekRow(w) {
+  var row = el('div', 'row'), day = el('div', 'day num');
+  day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
+  day.appendChild(el('b', 'num', new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
+  row.appendChild(day);
+  row.appendChild(sourceTitle(w.title, w.item_id));
+  row.appendChild(el('div', 'time', w.all_day ? 'All day' : noTime(w) ? (w.kind === 'deadline' ? 'By the end of the day' : 'Time not given') : fmtTime(w.start)));
+  if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
+  if (w.item_id) sourceBlock(w).forEach(function (n) { row.appendChild(n); });
+  if (typeof itemTools === 'function') { var tools = itemTools(w); (Array.isArray(tools) ? tools : [tools]).forEach(function (n) { if (n) row.appendChild(n); }); }
+  return row;
 }
 /* Held messages (scam check or send-email attack): the owner says yes or no. Message text goes through textContent only. */
 function drawHeldQuestions(list) {
@@ -239,7 +236,7 @@ function renderHome(h) {
     clear(pro);
     var pitems = (h && h.proactive) || [];
     pitems.forEach(function (p) {
-      var card = el('p', 'brief proactive-item');
+      var card = el('p', 'proactive-item');
       card.textContent = String(p.text || '');
       pro.appendChild(card);
     });
@@ -247,40 +244,24 @@ function renderHome(h) {
   }
   var nd = h && h.next_deadline, title = $('nd-title');
   if (nd && nd.title) {
-    title.className = ''; title.textContent = withCourse(nd.course, nd.title);
-    $('nd-date').textContent = fmtWhen(nd.due_at); $('nd-when').hidden = false;
-    ND = {due: Date.parse(nd.due_at)};
-    var q = $('nd-quote'); clear(q);
-    if (nd.quote) {
-      q.appendChild(el('q', null, nd.quote));
-      if (nd.source) q.appendChild(document.createTextNode(' ' + nd.source));
-      q.hidden = false;
-    } else q.hidden = true;
+    title.className = ''; clear(title); title.appendChild(sourceTitle(withCourse(nd.course, nd.title), nd.item_id));
+    $('nd-date').textContent = noTime(nd) ? fmtDay(nd.due_at) : fmtWhen(nd.due_at); $('nd-when').hidden = false;
+    ND = {due: Date.parse(nd.due_at) + (noTime(nd) ? 24 * 3600e3 - 60e3 : 0)};  // no time given: the end of that day
     var ns = $('nd-src'); clear(ns);
     sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
   } else {
     clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? word('Connect your school to see deadlines', 'Connect your email to see what is due') : 'Nothing due soon';
-    $('nd-when').hidden = true; $('nd-quote').hidden = true;
+    $('nd-when').hidden = true;
   }
   $('home-setup').hidden = !(h && h.connected === false);
   tick();
   var rows = $('wk-rows'); clear(rows);
   var week = (h && h.week) || [];
+  S.weekIds = week.map(function (w) { return w.item_id; });
   $('wk-count').textContent = week.length ? plural(week.length, 'item', 'items') : '';
   if (!week.length) rows.appendChild(el('div', 'empty', 'Nothing planned this week.'));
-  week.forEach(function (w) {
-    var row = el('div', 'row');
-    var day = el('div', 'day num'); day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
-    day.appendChild(el('b', 'num', new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
-    row.appendChild(day);
-    row.appendChild(el('div', 'title', w.title));
-    row.appendChild(el('div', 'meta', cap(w.kind)));
-    row.appendChild(el('div', 'time', w.all_day ? 'All day' : fmtTime(w.start)));
-    if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
-    if (w.kind === 'deadline') sourceBlock(w).forEach(function (n) { row.appendChild(n); });
-    rows.appendChild(row);
-  });
+  week.forEach(function (w) { rows.appendChild(weekRow(w)); });
   if (h) {
     if (h.data_label) setDataLabel(h.data_label);
     if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
@@ -383,58 +364,9 @@ var homeTimer = 0;
 })();
 function loadHome() {
   clearTimeout(homeTimer);
-  getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); });
-  if (typeof loadHomeLife === 'function') loadHomeLife();
+  getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); })
+    .then(function () { if (typeof loadHomeLife === 'function') loadHomeLife(); });  // after the week, so a bill is not listed twice
 }
 setInterval(tick, 30000);
 setInterval(function () { if (S.view === 'home' && !document.hidden) loadHome(); }, 60000);
 function refreshHomeSoon() { clearTimeout(homeTimer); homeTimer = setTimeout(function () { if (S.view === 'home') loadHome(); }, 1500); }
-(function initHomeResizer() {
-  var home = document.getElementById('v-home');
-  if (!home || home.children.length !== 2 || home.querySelector('.f-resizer')) return;
-  var rightW = 480;
-  try {
-    var saved = parseInt(localStorage.getItem('cs.home.rightW') || '', 10);
-    if (saved >= 300 && saved <= 1100) rightW = saved;
-  } catch (_e) {}
-  var handle = document.createElement('div');
-  handle.className = 'f-resizer';
-  handle.setAttribute('role', 'separator');
-  handle.setAttribute('aria-orientation', 'vertical');
-  handle.title = 'Drag to resize Home panels';
-  home.insertBefore(handle, home.children[1]);
-  function apply() {
-    if (window.innerWidth <= 980) {
-      home.style.gridTemplateColumns = '';
-      handle.hidden = true;
-    } else {
-      handle.hidden = false;
-      var maxW = Math.max(360, Math.floor(home.clientWidth * 0.68));
-      rightW = Math.max(300, Math.min(maxW, rightW));
-      home.style.gridTemplateColumns = 'minmax(0, 1fr) 8px ' + rightW + 'px';
-      home.style.gap = '0px';
-    }
-  }
-  handle.addEventListener('pointerdown', function (ev) {
-    ev.preventDefault();
-    var startX = ev.clientX;
-    var startW = rightW;
-    handle.classList.add('dragging');
-    handle.setPointerCapture(ev.pointerId);
-    function onMove(mv) {
-      rightW = startW - (mv.clientX - startX);
-      apply();
-    }
-    function onUp() {
-      handle.classList.remove('dragging');
-      handle.removeEventListener('pointermove', onMove);
-      handle.removeEventListener('pointerup', onUp);
-      try { localStorage.setItem('cs.home.rightW', String(rightW)); } catch (_e) {}
-    }
-    handle.addEventListener('pointermove', onMove);
-    handle.addEventListener('pointerup', onUp);
-  });
-  window.addEventListener('resize', apply);
-  apply();
-})();
-
