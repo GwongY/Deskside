@@ -64,6 +64,7 @@ def clean(reply: str) -> str:
     """The model may begin with "language Cantonese<asr_text>"; only what was said is kept."""
     text = reply.split("<asr_text>")[-1]
     text = re.sub(r"^\s*language [A-Z][A-Za-z]+\s*$", "", text)  # silence
+    text = re.sub(r"(?<!\w)['\"\u2018\u201c]|['\"\u2019\u201d](?!\w)|[\u300c\u300d]", "", text)  # nobody speaks a quotation mark; it cut a message short
     return " ".join(re.sub(r"<[|/a-z_]+>", "", text).split())[:1000]
 
 

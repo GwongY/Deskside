@@ -18,7 +18,6 @@ BOX = {
     "unclear": ("I did not catch that. Please say it again.", "聽唔清楚，再講一次。"),
     "cancelled": ("Cancelled", "取消咗"),
     "again": ("Press {button} to cancel", "撳 {button} 取消"),
-    "yes": ("OK, doing it.", "好，做緊。"),
     "no": ("OK, I did not do it.", "好，冇做到。"),
     "say_yes": ("Say yes or no, or type it below.", "講「好」或者「唔好」，或者喺下面打字。"),
     "say_again": ("Was that a yes? Say yes or no, or type it below.", "即係好定唔好？講多次，或者喺下面打字。"),

@@ -364,6 +364,7 @@ def test_the_model_runs_on_the_processor_loads_once_and_unloads_when_idle(tmp_pa
 def test_only_what_was_said_is_kept():
     assert ear_mod.clean("language Cantonese<asr_text>開 Gemini") == "開 Gemini"
     assert ear_mod.clean("Open  Gemini.") == "Open Gemini."
+    assert ear_mod.clean("send 'see you' at 'seven' to Ben, don't wait") == "send see you at seven to Ben, don't wait"
     assert ear_mod.clean("language is hard") != ""  # an ordinary sentence is not swallowed
 
 
