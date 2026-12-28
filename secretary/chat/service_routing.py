@@ -20,7 +20,7 @@ from secretary.chat.admin_intents import (
 from secretary.chat.intents import (
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
-    IntentEnvelope, ProfileEdit, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
+    IntentEnvelope, OpenSitesIntent, ProfileEdit, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
     SetFriendRuleIntent, SetUserKindIntent, ShowAuditIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
     build_intent_router_system_prompt, detect_archive_request, detect_browser_step_request, detect_discord_detail,
     detect_explain_request, detect_explicit_t3_request, detect_mail_accuracy_request,
@@ -31,7 +31,7 @@ from secretary.chat.intents import (
 from secretary.chat.portal_answers import signin_text
 from secretary.chat.routing import (
     FlatIntentCall, _ID_LOOKS_LIKE, _INJECTION_REPLY, _LOCAL_DATA_RE, _LOOP_STOP_WORDS, _NAMELESS_RE, _NO_AI_YET, _NUM_ID_RE,
-    _SAVED_VIEWS, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _VCODE_REFUSAL, _ZH_RE,
+    _SAVED_VIEWS, _T3_DEFAULT_ALTERNATIVES, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _VCODE_REFUSAL, _ZH_RE,
     _heuristic_route, _names_site, _score, _send_hint,
 )
 from secretary.chat.smalltalk import greeting_reply, mood_reply
@@ -43,6 +43,12 @@ from secretary.safety import personal_detail, phishing
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
 from secretary.store import repo
 from secretary.store.db import connect
+
+# What a request on one of his sites ends with (lead_there.ends_with) -> the refused step it is.
+_HIS_STEPS = {"payment": "bank_payment_or_transfer", "submission": "portal_submission", "drop": "portal_submission",
+              "delete": "delete_external_data"}
+# Readings by code that such a request may replace; settings, calendar and reminder requests stay as they are.
+_MISREAD_FOR_HIS_STEP = (GeneralHelpIntent, RunPortalGoalIntent, OpenSitesIntent, ArchiveMailIntent, ShowGradesIntent)
 
 _VCODE_NOUN_RE = re.compile(
     r"\b(?:verification|security|login|sign[\s-]*in|confirmation|authentication|2fa|mfa)\s+codes?\b"
@@ -238,6 +244,19 @@ class RoutingMixin:
             if not await asyncio.to_thread(known):
                 return task
         return envelope
+
+    async def _ends_at_his_step(self, user_text: str, lang: Any, site_names: list[str]) -> IntentEnvelope | None:
+        """A request about one of his own sites that ends with paying, handing in, dropping or deleting there: the task leads
+        him to that step (agent_loop/lead_there.py). The AI says what it ends with; without a named site nothing changes."""
+        from secretary.agent_loop import lead_there
+
+        if not lead_there.named_site(user_text, site_names):
+            return None
+        action = _HIS_STEPS.get(await asyncio.to_thread(lead_there.ends_with, user_text, self.llm))
+        if action is None:
+            return None
+        return IntentEnvelope(parsed=ProhibitedT3Intent(attempted_action=action, safe_t2_alternative=_T3_DEFAULT_ALTERNATIVES[action]),
+                              reply_language=lang, confidence=1.0)
 
     async def _needs_another_look(self, parsed: Any, user_text: str) -> bool:
         """The chosen answer cannot say anything new, by the stored facts alone: no such message to explain, no such item to
@@ -558,6 +577,9 @@ class RoutingMixin:
 
         an_app = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
         kept = await self._non_passing_group_detectors(user_text, lang, site_names)
+        his_step = await self._ends_at_his_step(user_text, lang, site_names)
+        if his_step is not None and (kept is None or isinstance(kept.parsed, _MISREAD_FOR_HIS_STEP)):
+            return his_step
         if kept is not None:
             return an_app if await self._rather_an_app(kept.parsed, user_text) else kept
 

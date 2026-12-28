@@ -152,9 +152,37 @@ def ends_with(request: str, llm: Any) -> str:
     return _KIND_OF.get(str(reply).strip("* .").upper(), "") if float(sure) >= SURE_KIND else ""
 
 
+def named_site(text: str, names: list[str]) -> str:
+    """The owner's site his words name: the whole name, or two or more of its words in a row ("the student portal" for
+    "Hillside Student Portal"). Empty when none fits or two fit equally well."""
+    said = f" {' '.join(re.findall(r'[^\W_]+', (text or '').casefold()))} "
+    best: dict[str, int] = {}
+    for name in names:
+        words = re.findall(r"[^\W_]+", (name or "").casefold())
+        for size in range(len(words), 0, -1):
+            if size < min(2, len(words)):
+                break
+            if any(f" {' '.join(words[i:i + size])} " in said for i in range(len(words) - size + 1)):
+                best[name] = size
+                break
+    top = [n for n, size in best.items() if size == max(best.values())]
+    return top[0] if len(top) == 1 and len(top[0]) >= 3 else ""
+
+
 def _turn(request: str, title: str, text: str, names: str) -> str:
     page = wrap_untrusted(f"{title}\n{text}\nButtons:\n{names}", source="page:buttons")
     return f"The owner wants: {' '.join(request.split())[:300]}\nThe page:\n{page}"
+
+
+def _own_words(obs: Any) -> str:
+    """The page's own text without its menu: the names of links and buttons say nothing about what this page is for."""
+    text = " ".join(str(getattr(obs, "text", "") or "").split())
+    title = " ".join(str(getattr(obs, "title", "") or "").split())
+    for c in getattr(obs, "controls", ()) or ():
+        label = " ".join(str(getattr(c, "label", "") or "").split())
+        if len(label) > 2 and label != title:
+            text = text.replace(label, "", 1)
+    return " ".join(text.split())[:600]
 
 
 def _ask(llm: Any, obs: Any, request: str, names: list[str]) -> tuple[str, float]:
@@ -163,7 +191,7 @@ def _ask(llm: Any, obs: Any, request: str, names: list[str]) -> tuple[str, float
         messages += [{"role": "user", "content": _turn(want, title, text, listed)},
                      {"role": "assistant", "content": f"Button: **{answer}**"}]
     messages.append({"role": "user", "content": _turn(request, str(getattr(obs, "title", "") or ""),
-                                                      str(getattr(obs, "text", "") or "")[:600], "\n".join(names))})
+                                                      _own_words(obs), "\n".join(names))})
     reply, sure = llm.short_reply(messages=messages, step="agent_lead", begin="Button: **")
     return " ".join(str(reply).split()).strip("\"'`*.").casefold(), float(sure)
 

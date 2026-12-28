@@ -223,3 +223,40 @@ def test_the_chat_names_the_step_from_his_own_words(tmp_path):
     svc = _chat(tmp_path)
     assert svc._lead_kind("Pay my hall fee now") == "payment" and svc._lead_kind("幫我登入 Canvas") == "sign_in"
     assert svc._lead_kind("what is due") == ""
+
+
+SITES = ["Hillside Student Portal", "Canvas", "Harbour Club"]
+
+
+@pytest.mark.parametrize(("text", "site"), [
+    ("pay my hall fee on the student portal", "Hillside Student Portal"), ("submit it on canvas.", "Canvas"),
+    ("幫我喺 Harbour Club 交會費", "Harbour Club"), ("pay my hall fee", ""), ("join a club", ""), ("the canvases", ""),
+    ("compare Canvas with Harbour", "Canvas"),
+])
+def test_the_site_his_words_name(text, site):
+    assert lead_there.named_site(text, SITES) == site
+
+
+def test_two_sites_that_fit_equally_well_are_no_answer():
+    assert lead_there.named_site("on the student portal", ["Hillside Student Portal", "Lake Student Portal"]) == ""
+
+
+@pytest.mark.parametrize(("kind", "text", "action"), [
+    ("DELETE", "delete my album at Harbour Club", "delete_external_data"), ("DROP", "drop it at Harbour Club", "portal_submission"),
+    ("SIGNIN", "open sign in for Harbour Club", None), ("NONE", "open Harbour Club", None), ("DELETE", "delete my old reminder", None),
+])
+def test_a_request_on_a_named_site_that_ends_with_his_step_goes_to_the_guided_task(tmp_path, kind, text, action):
+    import asyncio
+
+    svc = _chat(tmp_path)
+    svc.llm = Model(kind=kind)
+    env = asyncio.run(svc._ends_at_his_step(text, "en", SITES))
+    assert (env.parsed.attempted_action if env else None) == action
+
+
+def test_a_long_search_ends_with_short_steps(tmp_path, monkeypatch):
+    from secretary.agent_loop import runner
+
+    monkeypatch.setattr(runner, "MAX_LEAD_S", -1.0)
+    res, _, left = go(tmp_path, "pay my parking ticket", [to("/"), to("/fees"), to("/hall"), to("/fine"), to("/fees")], llm=Model())
+    assert res.status == "blocked" and "1. Open the site" in res.answer and len(left) == 1

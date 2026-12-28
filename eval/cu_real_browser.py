@@ -118,7 +118,9 @@ def local_site(late_s: float = 0.0) -> Iterator[tuple[int, list[str]]]:
                 self._send(200, "%PDF-1.4\n" + path, "application/pdf")
                 return
             site = {"course": cu_course_site, "messy": cu_messy_site, "filter": cu_filter_site,
-                    "holdout": cu_holdout_site, "lead": cu_lead_site}.get(self.headers.get("X-Test-Site") or "")
+                    "holdout": cu_holdout_site}.get(self.headers.get("X-Test-Site") or "")
+            if (self.headers.get("Host") or "").split(":", 1)[0] in cu_lead_site.SITES:
+                site = cu_lead_site
             if site is not None:
                 page = site.render((f"//{self.headers.get('Host')}{path}" if site is cu_lead_site else path), unquote_plus(self.path.partition("?")[2]))
             else:

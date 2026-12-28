@@ -74,8 +74,7 @@ def main() -> None:
         for run in range(1, a.runs + 1):
             good, times = 0, []
             for task in tasks:
-                page = browser.new_context(proxy={"server": "http://127.0.0.1:9", "bypass": "*"}, ignore_https_errors=True,
-                                           extra_http_headers={"X-Test-Site": "lead"}).new_page()
+                page = browser.new_context(proxy={"server": "http://127.0.0.1:9", "bypass": "*"}, ignore_https_errors=True).new_page()
                 before = len(posts)
                 steps = BrowserStepController(RecordingSurface(page, posts, allowed_hosts=HOSTS), allowed_hosts=HOSTS)
                 ctx = ToolContext(db_path=settings.db_path, settings=settings, llm=llm, now_fn=lambda: datetime.now(timezone.utc),

@@ -223,6 +223,7 @@ class AgentTaskState:
     his_step: lead_there.HisStep | None = None  # that step, once it is on screen
     lead_opened: list[str] = field(default_factory=list)  # names of the pages opened on the way
     lead_sent_back: bool = False
+    lead_since: float = 0.0
     wrong_buttons: int = 0  # buttons it wanted on the way that belong to something else
 
 
@@ -247,8 +248,20 @@ class AgentRunResult:
 
 
 MAX_LEAD_PAGES = 10
+MAX_LEAD_S = 25.0
 # Why the task paused, was stopped by the owner or by an attack is told in its own words.
 _LEAD_KEEPS_WORDS = frozenset({"waiting_user", "waiting_approval", "paused_user_input", "cancelled", "stopped_injection"})
+
+
+def _site_names(ctx: ToolContext) -> list[str]:
+    try:
+        conn = connect(ctx.db_path)
+        try:
+            return [str(s.name) for s in repo.list_sites(conn, enabled_only=True)]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the task works without the hint
+        return []
 
 
 def _lead_words(state: AgentTaskState, status: str, answer: str) -> str:
@@ -2608,8 +2621,10 @@ def _run_steps(
             found = lead_there.step_here(obs_now, state.owner_request, state.lead, ctx.llm)
             if found is not None:
                 return _his_turn(step_num + 1, found)
-            if len(state.lead_opened) >= MAX_LEAD_PAGES:  # it is not on this site: short steps help more than a longer wait
-                return _make_result(state, "blocked", "")
+        # It is not on this site: short steps help more than a longer wait.
+        if state.lead and (len(state.lead_opened) >= MAX_LEAD_PAGES or (
+                len(state.lead_opened) >= 4 and time.monotonic() - state.lead_since > MAX_LEAD_S)):
+            return _make_result(state, "blocked", "")
 
         # Simple no-model command runs once and returns immediately
         if simple_call is not None:
@@ -2795,8 +2810,10 @@ def run_agent_loop(
     if (lead in lead_there.KINDS and active_mode == "live" and cu and not ctx.unattended
             and (owner_only is None or owner_only.kind != "password") and (ctx.browser_steps is not None or app)):
         state.lead = sess.lead = lead
+        state.lead_since = time.monotonic()
         owner_only = None
-        state.messages[-1]["content"] += f"\n\n{lead_there.NOTE}"
+        named = lead_there.named_site(about, _site_names(ctx))
+        state.messages[-1]["content"] += f"\n\n{lead_there.NOTE}" + (f" He named this site: {named}." if named else "")
     if owner_only is not None:
         entry = LedgerEntry(step=1, tool="owner_step", args_summary={"kind": owner_only.kind}, tier="T3",
                             status="blocked", observation=owner_only.message)
