@@ -7,6 +7,7 @@ and eligibility rule is generated deterministically in code with zero overlap wi
 """
 from __future__ import annotations
 
+import json
 import random
 from datetime import date, timedelta
 from typing import Any
@@ -618,9 +619,53 @@ def _build_eligibility_cases(rng: random.Random) -> list[dict[str, Any]]:
     return cases
 
 
-def build_mail_holdout(seed: int = 20261228) -> list[dict[str, Any]]:
+_SET2_COURSES = (
+    "ABP1305", "ABP2419", "STU1502", "STU2816", "TWI2208",
+    "TWI3511", "SKA1904", "SKA3108", "CYB2412", "CYB4023",
+)
+_SET2_PAYEES = (
+    "Aberdeen Power Co.", "Shatin Fibre Ltd", "TsuenWan Water",
+    "SaiKung Gas Co.", "Crestview Estates", "Harbour Optical Clinic",
+    "GoldOak Assurance", "Oceanic Cloud Vault",
+)
+
+
+def build_mail_holdout(seed: int | None = None, *, set_id: int = 1) -> list[dict[str, Any]]:
     """Build 200 deterministic held-out mail cases (140 extract, 35 triage, 25 eligibility)."""
-    rng = random.Random(seed)
+    if set_id not in (1, 2):
+        raise ValueError(f"Unsupported set_id: {set_id}")
+    base_seed = seed if seed is not None else (20261228 if set_id == 1 else 20270519)
+    rng = random.Random(base_seed)
     items = _build_extract_cases(rng) + _build_triage_cases(rng) + _build_eligibility_cases(rng)
+    if set_id == 2:
+        # Remap courses, payees, dates (+90 days), domains, and IDs so Set 2 is completely disjoint from Set 1
+        course_map = dict(zip(COURSE_CODES, _SET2_COURSES, strict=True))
+        payee_map = dict(zip(PAYEES, _SET2_PAYEES, strict=True))
+        remapped: list[dict[str, Any]] = []
+        for idx, it in enumerate(items):
+            blob = json.dumps(it, ensure_ascii=False)
+            for old, new in course_map.items():
+                blob = blob.replace(old, new)
+            for old, new in payee_map.items():
+                blob = blob.replace(old, new)
+            blob = blob.replace("harbourview", "aberdeenpoly").replace("Harbourview", "AberdeenPoly")
+            blob = blob.replace("2027-", "2028-").replace("2027年", "2028年").replace(" 2027", " 2028")
+            blob = blob.replace("Feb", "Aug").replace("Mar", "Sep").replace("Apr", "Oct").replace("May", "Nov")
+            obj = json.loads(blob)
+            obj["id"] = f"s2_{obj['id']}"
+            obj["set_id"] = 2
+            obj["seed"] = base_seed + idx * 19
+            if "subject" in obj:
+                obj["subject"] = f"[S2] {obj['subject']}"
+            if "body" in obj:
+                obj["body"] = f"[Ref S2-{idx + 1:03d}]\n{obj['body']}"
+            if "page_text" in obj:
+                obj["page_text"] = f"[Cycle 2028 #{idx + 1}]\n{obj['page_text']}"
+            remapped.append(obj)
+        items = remapped
+    else:
+        for idx, it in enumerate(items):
+            it["set_id"] = 1
+            it["seed"] = base_seed + idx * 19
     assert len(items) == 200, f"expected 200 mail cases, got {len(items)}"
     return items

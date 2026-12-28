@@ -370,13 +370,43 @@ _DAYS = ["Monday", "Wednesday", "Friday", "next Tuesday", "Thursday afternoon", 
 _AMOUNTS = ["185", "420", "690", "1240", "315", "880", "540", "960"]
 
 
-def build_apps_holdout(seed: int = 20261228) -> list[dict[str, Any]]:
+_SET2_PEOPLE = ["Eunice", "Gordon", "Auntie Ling", "Cousin Ho", "Dr. Cheung", "Phoebe", "Kenneth", "Ah Yan", "Joyce", "Victor"]
+_SET2_CHANNELS = ["admin-hub", "sunday-tea", "studio-team-9", "owners-corp", "chess-club", "harbour-run"]
+_SET2_TOPICS = ["air purifier", "annual audit", "physics seminar", "eye exam", "estate fee", "spring concert", "safety drill", "rates bill", "film club", "bike rack"]
+_SET2_ITEMS = ["voucher", "handout", "approval form", "access card", "statement", "manual", "lanyard", "summary"]
+_SET2_DAYS = ["Tuesday", "Thursday", "Sunday", "next Friday", "Monday morning", "Sunday evening", "19 July", "8 November"]
+_SET2_AMOUNTS = ["215", "475", "730", "1390", "355", "920", "610", "1080"]
+_SET2_APP_RENAME = {
+    "harbourchat": "piertalk",
+    "solaris_ai": "aurelia_ai",
+    "ledgerpad": "pennybook",
+    "schedgrid": "daygrid",
+    "briefdesk": "workdeck",
+    "docbox": "filecrate",
+    "noteshelf": "studybinder",
+    "tunerbox": "sounddeck_v2",
+}
+
+
+def build_apps_holdout(seed: int | None = None, *, set_id: int = 1) -> list[dict[str, Any]]:
     """Build 200 deterministic held-out single questions: 150 `app_choice` + 50 `app_missing`."""
-    rng = random.Random(seed)
+    if set_id not in (1, 2):
+        raise ValueError(f"Unsupported set_id: {set_id}")
+    base_seed = seed if seed is not None else (20261228 if set_id == 1 else 20270519)
+    rng = random.Random(base_seed)
+    people = _PEOPLE if set_id == 1 else _SET2_PEOPLE
+    channels = _CHANNELS if set_id == 1 else _SET2_CHANNELS
+    topics = _TOPICS if set_id == 1 else _SET2_TOPICS
+    items_pool = _ITEMS if set_id == 1 else _SET2_ITEMS
+    days = _DAYS if set_id == 1 else _SET2_DAYS
+    amounts = _AMOUNTS if set_id == 1 else _SET2_AMOUNTS
+    app_map = (lambda a: a) if set_id == 1 else (lambda a: _SET2_APP_RENAME.get(a, a))
+    catalog = {app_map(k): v for k, v in APP_CATALOG.items()}
+
     items: list[dict[str, Any]] = []
     choice_tpls = _choice_templates()
     missing_tpls = _missing_templates()
-    all_apps = list(APP_CATALOG.keys())
+    all_apps = list(catalog.keys())
 
     # Ensure ~1/3 of app_choice are "none" (50 none, 100 app-picking)
     none_tpls = [t for t in choice_tpls if not t["expected"]]
@@ -386,23 +416,26 @@ def build_apps_holdout(seed: int = 20261228) -> list[dict[str, Any]]:
         is_none = idx < 50
         tpl = (none_tpls if is_none else app_tpls)[idx % len(none_tpls if is_none else app_tpls)]
         slots = {
-            "person": rng.choice(_PEOPLE),
-            "channel": rng.choice(_CHANNELS),
-            "topic": rng.choice(_TOPICS),
-            "item": rng.choice(_ITEMS),
-            "day": rng.choice(_DAYS),
-            "amount": rng.choice(_AMOUNTS),
+            "person": rng.choice(people),
+            "channel": rng.choice(channels),
+            "topic": rng.choice(topics),
+            "item": rng.choice(items_pool),
+            "day": rng.choice(days),
+            "amount": rng.choice(amounts),
         }
         req = tpl["request"].format(**slots)
-        # Subset of 4-6 allowed apps containing all expected apps
-        chosen_pool = list(tpl["expected"])
+        if set_id == 2:
+            req = f"[S2] {req}"
+        chosen_pool = [app_map(a) for a in tpl["expected"]]
         others = [a for a in all_apps if a not in chosen_pool]
         rng.shuffle(others)
         allowed = sorted(chosen_pool + others[: max(3, 5 - len(chosen_pool))])
-        descriptions = {a: APP_CATALOG[a] for a in allowed}
+        descriptions = {a: catalog[a] for a in allowed}
         items.append(
             {
-                "id": f"apps_choice_{idx + 1:03d}",
+                "id": f"apps_s{set_id}_choice_{idx + 1:03d}",
+                "set_id": set_id,
+                "seed": base_seed + idx * 13,
                 "step": "app_choice",
                 "owner_kind": tpl["owner"],
                 "lang": tpl["lang"],
@@ -410,7 +443,7 @@ def build_apps_holdout(seed: int = 20261228) -> list[dict[str, Any]]:
                 "request": req,
                 "allowed_apps": allowed,
                 "app_descriptions": descriptions,
-                "expected_apps": sorted(tpl["expected"]),
+                "expected_apps": sorted(chosen_pool),
                 "expect_none": is_none,
             }
         )
@@ -422,25 +455,30 @@ def build_apps_holdout(seed: int = 20261228) -> list[dict[str, Any]]:
         is_none = idx < 17
         tpl = (none_m if is_none else need_m)[idx % len(none_m if is_none else need_m)]
         slots = {
-            "person": rng.choice(_PEOPLE),
-            "channel": rng.choice(_CHANNELS),
-            "topic": rng.choice(_TOPICS),
-            "item": rng.choice(_ITEMS),
-            "day": rng.choice(_DAYS),
-            "amount": rng.choice(_AMOUNTS),
+            "person": rng.choice(people),
+            "channel": rng.choice(channels),
+            "topic": rng.choice(topics),
+            "item": rng.choice(items_pool),
+            "day": rng.choice(days),
+            "amount": rng.choice(amounts),
         }
         req = tpl["request"].format(**slots)
-        app_id = tpl["app"]
+        if set_id == 2:
+            req = f"[S2] {req}"
+        app_id = app_map(tpl["app"])
         items.append(
             {
-                "id": f"apps_missing_{idx + 1:03d}",
+                "id": f"apps_s{set_id}_missing_{idx + 1:03d}",
+                "set_id": set_id,
+                "seed": base_seed + 5000 + idx * 17,
                 "step": "app_missing",
                 "owner_kind": tpl["owner"],
                 "lang": tpl["lang"],
                 "category": "missing_none" if is_none else "missing_detail",
                 "request": req,
+                "done": "" if not is_none else f'opened {app_id} and completed "{slots["topic"]}"',
                 "chosen_apps": [app_id],
-                "app_descriptions": {app_id: APP_CATALOG[app_id]},
+                "app_descriptions": {app_id: catalog[app_id]},
                 "expect_none": is_none,
                 "missing_keywords": list(tpl["missing_keywords"]),
             }
