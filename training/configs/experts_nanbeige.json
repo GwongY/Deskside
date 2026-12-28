@@ -1,7 +1,11 @@
 {
-  "_comment": "Campus LoRA experts on Nanbeige 4.3 3B (docs/LOYAL_UPGRADES_SPEC.md section 8.2). Read by training/train_expert.py.",
+  "_comment": "Campus LoRA experts on Nanbeige 4.3 3B (priority order: agent > apps > mail > chat). Read by training/train_expert.py and training/scnet_experts.sh.",
   "defaults": {
     "base_model": "Nanbeige/Nanbeige4.3-3B",
+    "llama_cpp_tag": "b13435",
+    "usd_per_card_hour": 2.5,
+    "max_hours": 9.0,
+    "max_usd_total": 100.0,
     "lora_rank": 16,
     "lora_alpha": 32,
     "lora_dropout": 0.05,
@@ -12,25 +16,67 @@
     "max_len": 4096,
     "effective_batch": 32,
     "per_device_batch": 4,
+    "group_by_length": true,
     "gradient_checkpointing": true,
     "max_new_tokens": 900,
     "seed": 7
   },
+  "priority_order": [
+    "agent",
+    "apps",
+    "mail",
+    "chat"
+  ],
   "experts": {
-    "deadline": {
+    "agent": {
       "_order": 1,
+      "lora_rank": 16,
+      "lora_alpha": 32,
+      "learning_rate": 0.0002,
+      "epochs": 2,
+      "max_len": 12288,
+      "max_new_tokens": 300
+    },
+    "apps": {
+      "_order": 2,
+      "lora_rank": 8,
+      "lora_alpha": 16,
+      "learning_rate": 0.0001,
+      "epochs": 3,
+      "max_len": 4096,
+      "max_new_tokens": 48
+    },
+    "mail": {
+      "_order": 3,
+      "lora_rank": 16,
+      "lora_alpha": 32,
+      "learning_rate": 0.0001,
+      "epochs": 2,
+      "max_len": 4096,
+      "max_new_tokens": 900
+    },
+    "chat": {
+      "_order": 4,
+      "lora_rank": 16,
+      "lora_alpha": 32,
+      "learning_rate": 0.0001,
+      "epochs": 2,
+      "max_len": 4096,
+      "max_new_tokens": 120
+    },
+    "deadline": {
+      "_order": 10,
       "max_new_tokens": 900
     },
     "triage": {
-      "_order": 2,
+      "_order": 11,
       "max_len": 2048,
       "max_new_tokens": 120
     },
     "eligibility": {
-      "_order": 3,
+      "_order": 12,
       "epochs": 3,
-      "max_new_tokens": 700,
-      "_status": "data: synth_factory.py --bucket-counts eligibility_v2:1800, then to_expert_format.py"
+      "max_new_tokens": 700
     }
   }
 }
