@@ -378,6 +378,8 @@ class Win32DesktopBackend:
             windows.add(own.value or 0)
             kind = number(el, 53)
             role, label = _UIA_TYPES.get(kind, "pane"), words(el, 55)[:120]
+            if role == "document" and depth > 0 and words(el, 72) != "Chrome" and self._written_on(el):
+                role = "edit"  # Notepad and other editors: the page itself is the text box
             if depth > 0 and (label or role in ("edit", "button", "listitem")):
                 rc, password = wintypes.RECT(), bool(number(el, 67))
                 self._vtbl_fn(el, 75, ctypes.c_long, ctypes.POINTER(wintypes.RECT))(el, ctypes.byref(rc))
@@ -885,6 +887,44 @@ class Win32DesktopBackend:
             time.sleep(0.12)
         finally:
             put(hwnd, -20, get(hwnd, -20) & ~0x08000000)
+
+    def _written_on(self, el: Any) -> bool:
+        """A document one can write in: its value may be set."""
+        pat = self._get_pattern(el, _UIA_VALUE_PATTERN, _IID_VALUE_PATTERN)
+        if pat is None:
+            return False
+        fixed = self._ctypes.c_int(1)
+        self._vtbl_fn(pat, 5, self._ctypes.c_long, self._ctypes.POINTER(self._ctypes.c_int))(pat, self._ctypes.byref(fixed))
+        self._release(pat)
+        return not fixed.value
+
+    def add_text_background(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool:
+        """Put a text below what stands in the box, which stays word for word. An ordinary Windows box gets it with undo."""
+        ctypes = self._ctypes
+        hwnd = self._hwnd_from_id(window_id)
+        el = self._find_uia_element(hwnd, node_index, automation_id, label)
+        if el is None:
+            return False
+        try:
+            before = self._read_value(el, exact=True)
+            joined = ("" if not before or before.endswith(("\n", "\r")) else "\r\n\r\n") + text.replace("\r\n", "\n").replace("\n", "\r\n")
+            own = ctypes.c_void_p()
+            self._vtbl_fn(el, 36, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(own))
+            cls = self._class_of(own.value).casefold() if own.value else ""
+            if cls == "edit" or "richedit" in cls or ".edit." in cls:
+                send, got, words = self._user32.SendMessageTimeoutW, ctypes.c_size_t(0), ctypes.create_unicode_buffer(joined)
+                args = (ctypes.c_uint(2), ctypes.c_uint(5000), ctypes.byref(got))
+                box = ctypes.c_void_p(own.value)
+                if (send(box, 0x00B1, ctypes.c_size_t(0x7FFFFFF0), ctypes.c_ssize_t(0x7FFFFFF0), *args)
+                        and send(box, 0x00C2, ctypes.c_size_t(1), words, *args)):
+                    now = self._read_value(el, exact=True)
+                    if "".join(text.split())[:200] in "".join(now.split()):
+                        return True
+                    if now != before:
+                        return False
+        finally:
+            self._release(el)
+        return bool(self.set_value_background(window_id, node_index, automation_id, label, before + joined))
 
     def _shows(self, el: Any, text: str) -> bool:
         wanted = "".join(str(text or "").split())[:200]

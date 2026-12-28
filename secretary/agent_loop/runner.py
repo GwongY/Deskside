@@ -42,7 +42,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there
+from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there, long_text
 from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, first_in_app, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
@@ -1071,6 +1071,25 @@ def _numbers_not_seen(text: str, state: AgentTaskState) -> list[str]:
     return [x for x in dict.fromkeys(_NUMBER_RE.findall(text)) if x.lstrip("0") not in known and x not in state.session.asked_unseen]
 
 
+def _whole_text(args: Any, state: AgentTaskState, ctx: ToolContext) -> tuple[Any, str]:
+    """A text the AI words itself is written in full by the long-text writer; an address nobody gave is asked about."""
+    if args.text.startswith(("owner:", "vault:")):
+        return args, ""
+    conn = connect(ctx.db_path)
+    try:
+        if "@" in args.text:
+            seen = state.owner_request + "\n" + "\n".join(str(m.get("content") or "") for m in state.messages if m.get("role") == "user")
+            contacts = [str(r["address"]) for r in repo.list_contacts(conn)]
+            made_up = long_text.unknown_addresses(args.text, seen, contacts)
+            if made_up:
+                return args, (f"Not typed: nobody gave the address {', '.join(made_up)}. Never guess an address. Type only the name if the box "
+                              "takes names, or ask the owner for the address.")
+        name = repo.get_profile(conn).get("name", "")
+    finally:
+        conn.close()
+    return long_text.hand_over(args, state.owner_request, state.session, ctx.llm, name=name)
+
+
 def _texts_forgotten(state: AgentTaskState) -> list[str]:
     """Of several texts the owner gave, the ones this task never typed. None before the first one was typed."""
     given, sess = texts_given(state.owner_request), state.session
@@ -1901,6 +1920,8 @@ def _run_steps(
 
                 try:
                     raw_call = _filled_in(raw_call, state)
+                    if raw_call.tool == "type":
+                        raw_call = raw_call.model_copy(update={"args": long_text.shortened(raw_call.args, state.owner_request, state.session, ctx.llm)})
                     tool_name, valid_args = validate_planner_call(raw_call)
                     if ctx.allowed_tools is not None and tool_name not in ctx.allowed_tools:
                         raise UnknownToolError(f"tool not offered for this task: {tool_name!r}")
@@ -1996,6 +2017,13 @@ def _run_steps(
                 f"Not typed: {', '.join(made_up)} was in no step so far and not in the owner's words. Look it up first where it is shown, "
                 "then type the text with the right fact. If it is right all the same, do the same step again.")})
             continue
+        if tool_name == "type":
+            valid_args, problem = _whole_text(valid_args, state, ctx)
+            if problem:
+                state.steps_taken = step_num
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": problem})
+                continue
         if state.app and _ends_the_work(tool_name, valid_args, state.session):
             missed = _named_but_not_pressed(state)
             if missed:
@@ -2463,7 +2491,7 @@ def _run_steps(
             browser_offline = False
             res = execute_tool(tool_name, valid_args, ctx, approved=verdict.standing_yes)
             if tool_name == "type" and getattr(valid_args, "target", "") == "browser":
-                state.session.web_typed.append(f"{verdict.target}: {valid_args.text}")
+                state.session.web_typed.append(f"{verdict.target}: {long_text.text_of(valid_args.text, state.session)}")
             state.session.note_page(state.session.last_browser_obs)
             raw_text = res.text
             sources = res.sources

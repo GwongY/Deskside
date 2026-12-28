@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from secretary.agent_loop import long_text
 from secretary.agent_loop.schemas import (
     MAX_OBSERVATION_CHARS,
     AskUserArgs,
@@ -698,7 +699,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                                           + " or ".join(f"[{c.n}] '{c.label}'" for c in boxes[-2:]) + ".")
             if obs.front_ok:
                 if args.text.startswith("vault:") or not is_owners_text(args.text, ctx.owner_request):
-                    shown = args.text if args.text.startswith("vault:") else f"'{args.text}'"  # all of it: what is approved is what is typed
+                    shown = args.text if args.text.startswith("vault:") else f"'{long_text.text_of(args.text, ctx.session)}'"  # all of it: what is approved is what is typed
                     summary, card_target = _app_card(obs, ctx.session, f"Type {shown} into '{ctrl.label}'")
                     return _apply_unattended(
                         GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
@@ -723,6 +724,8 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             elif tool == "type":
                 assert isinstance(args, TypeArgs)
                 shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
+                if args.text.startswith(long_text.DRAFT):  # words of the AI: the owner reads all of them
+                    shown = f"'{long_text.text_of(args.text, ctx.session)}'"
                 summary = f"Type {shown} into '{ctrl.label}' (no Enter)."
             else:
                 assert isinstance(args, ChooseArgs)
@@ -871,7 +874,7 @@ def _app_card(obs: Any, sess: Any, step: str) -> tuple[str, str]:
     typed = "\n".join(getattr(sess, "desktop_typed", ()) or ())
     text += f" Chosen before: {', '.join(steps[-8:]) or 'nothing'}." if steps or typed else ""
     if typed:
-        text += f" Text typed there ({len(typed)} characters): {typed[:1200]}{' ...' if len(typed) > 1200 else ''}"
+        text += f" Text typed there ({len(typed)} characters): {typed[:6000]}{' ...' if len(typed) > 6000 else ''}"
     return text, f"{app} app"
 
 

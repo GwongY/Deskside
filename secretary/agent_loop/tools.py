@@ -21,7 +21,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary import undo, watch as watch_mod
-from secretary.agent_loop import app_choice
+from secretary.agent_loop import app_choice, long_text
 from secretary.agent_loop.browser_steps import (
     ComputerUseSession,
     StaleSnapshotError,
@@ -1283,6 +1283,10 @@ def _resolve_single_value(raw: str, ctx: ToolContext) -> tuple[str, str]:
         if not given:
             raise ToolExecutionError("The owner's message does not have that text. Copy the exact words to type from the request.")
         return given, f"'{first_words(given)}'"
+    if raw.startswith(long_text.DRAFT):
+        if (whole := long_text.text_of(raw, ctx.session)) == raw:
+            raise ToolExecutionError("That text is not there any more. Write it again.")
+        return whole, f"the whole text ({len(whole)} characters)"
     if not raw.startswith("vault:"):
         return raw, f"({len(raw)} chars)"
     vkey = raw[len("vault:"):].strip()
@@ -1634,6 +1638,7 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
             res = ctx.desktop_surface.fill(
                 obs.window_id, ctrl.n, actual, expected_hash=args.snapshot_hash,
                 approved=approved, allow_foreground=args.allow_foreground,
+                **({"add": True} if args.text.startswith(long_text.DRAFT) and long_text.is_added(actual, str(getattr(ctrl, "value", "") or "")) else {}),
             )
         except StaleDesktopSnapshotError as exc:
             raise StaleSnapshotError(str(exc)) from exc
@@ -1644,6 +1649,8 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
         if after is not None:
             sess.record_hash(after.snapshot_hash)
         _sync_disturbances(ctx, sess)
+        if args.text.startswith(long_text.DRAFT):
+            sess.drafts_typed.append((actual, ("desktop", obs.window_id)))
         shown = ""
         if obs.front_ok:
             said = label_shown if args.text.startswith("vault:") else actual
@@ -1679,6 +1686,8 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
         raise ToolExecutionError("Browser step controller is not connected.")
     actual, label_shown = _resolve_single_value(args.text, ctx)
     after, change = ctx.browser_steps.type_text(ctrl, actual, args.snapshot_hash, approved=approved)
+    if args.text.startswith(long_text.DRAFT):
+        sess.drafts_typed.append((actual, ("browser", str(after.url))))
     sess.last_browser_obs = after
     sess.record_hash(after.snapshot_hash)
     site_name = (sess.current_site or {}).get("name") or "browser"

@@ -90,6 +90,7 @@ class DesktopBackend(Protocol):
     def element_at_point(self, window_id: str, x: int, y: int) -> RawDesktopNode | None: ...
     def invoke_background(self, window_id: str, node_index: int, automation_id: str, label: str) -> bool: ...
     def set_value_background(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool: ...
+    def add_text_background(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool: ...
     def select_background(self, window_id: str, node_index: int, automation_id: str, label: str, option: str) -> bool: ...
     def scroll_background(self, window_id: str, direction: str) -> bool: ...
     def send_key_background(self, window_id: str, key: str) -> bool: ...
@@ -674,8 +675,9 @@ class SafeDesktopSurface:
         expected_hash: str,
         approved: bool = False,
         allow_foreground: bool = False,
+        add: bool = False,
     ) -> DesktopActionResult:
-        """Set text in a desktop input box without ever pressing Enter."""
+        """Set text in a desktop input box without ever pressing Enter. `add`: below what stands there, which stays."""
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
         ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
@@ -684,14 +686,13 @@ class SafeDesktopSurface:
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
         idx = ctrl.index
-        val = (text or "")[:20_000 if obs.front_ok else 500]
+        val = (text or "")[:20_000]
         used_fg = False
         if approved:
             self.backend.owner_approved()
 
-        ok_bg = ctrl.supports_background and self.backend.set_value_background(
-            obs.window_id, idx, ctrl.automation_id, ctrl.label, val
-        )
+        put = self.backend.add_text_background if add else self.backend.set_value_background
+        ok_bg = ctrl.supports_background and put(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         if not ok_bg and obs.front_ok and not self.mouse_ok:
             ok_bg = self.backend.post_text(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         if not ok_bg:
