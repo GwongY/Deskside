@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from secretary.collectors import pointer
 from secretary.collectors.desktop.policy import (
     ALLOWED_APP_IDS,
     SENDS_RE,
@@ -609,6 +610,7 @@ class SafeDesktopSurface:
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
         ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
+        pointer.at_control(obs.window_id, ctrl)
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
@@ -677,6 +679,7 @@ class SafeDesktopSurface:
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
         ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
+        pointer.at_control(obs.window_id, ctrl)
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
@@ -716,6 +719,7 @@ class SafeDesktopSurface:
         self._assert_tier(ctrl, approved=approved)
         if ctrl.options and option not in ctrl.options:
             raise DesktopError(f"Option '{option}' is not in the list for '{ctrl.label}'.")
+        pointer.at_control(obs.window_id, ctrl)
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()

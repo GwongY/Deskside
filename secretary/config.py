@@ -61,9 +61,9 @@ class Settings(BaseSettings):
     ai_chat_apps: str = "gemini,muse"  # added apps where he only talks to an AI: his own words are sent there without a card
 
     # Hold a key and speak (docs/VOICE_SPEC.md); off until the owner turns it on
-    voice_enabled: bool = False
+    voice_enabled: bool = False  # "Talk to the AI": the talk key, the owner's apps, and basic steps without a card
     voice_button: str = "right ctrl"  # any key or up to three together: secretary/voice/buttons.py
-    voice_replies: bool = False  # also one short fixed sentence out loud when a job is finished
+    voice_replies: bool = True  # out loud too, only when it matters: a question, a problem, or an answer that was asked for
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

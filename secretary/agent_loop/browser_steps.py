@@ -76,6 +76,7 @@ class ComputerUseSession:
     changed_in_app: bool = False  # something else than sending was approved in the app (a file, a choice): it goes out too
     asked_send: bool = False  # whether the typed text is to be sent was asked once, right after typing
     desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card
+    web_typed: list[str] = field(default_factory=list)  # what was typed on web pages in this task: shown before a press that may send it
     texts_sent: list[str] = field(default_factory=list)  # texts that went out after the owner's yes
     mouse_ok: bool = False  # the owner said yes to his real mouse and keyboard in the app of this task
     judged_labels: dict[str, bool] = field(default_factory=dict)  # buttons in another language: named by the owner or not

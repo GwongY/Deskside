@@ -30,6 +30,16 @@ class EarError(RuntimeError):
     """The listening model could not be used."""
 
 
+class EarUnclear(EarError):
+    """Something was heard, but no sentence can be trusted."""
+
+
+def goes_round(text: str) -> bool:
+    """The same words again and again: what the model writes for noise, never what a person says."""
+    said = re.sub(r"[\W_]+", "", text)
+    return any(len(m[0]) >= 12 for m in re.finditer(r"(.{2,60}?)\1{3,}", said)) or re.search(r"(.{6,60}?)\1{2,}", said) is not None
+
+
 def files(settings: Any) -> tuple[str, str, str] | None:
     """(llama-server, model, sound part), or None when something is missing."""
     from secretary.llm import server
@@ -155,11 +165,15 @@ class Ear:
                 r = http.post(f"http://127.0.0.1:{self._port}/v1/chat/completions",
                               json={"messages": messages, "temperature": 0, "max_tokens": 300, "cache_prompt": False})
                 r.raise_for_status()
-                text = str(r.json()["choices"][0]["message"].get("content") or "")
+                choice = r.json()["choices"][0]
+                text = str(choice["message"].get("content") or "")
         except (httpx.HTTPError, KeyError, IndexError, ValueError):
             raise EarError("The listening part did not answer.") from None
         self._used = self._clock()
-        return clean(text)
+        text = clean(text)
+        if choice.get("finish_reason") == "length" or goes_round(text):
+            raise EarUnclear("No clear sentence.")
+        return text
 
     def rest(self, idle_s: float) -> None:
         """Unload after a while without use."""

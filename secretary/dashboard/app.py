@@ -457,7 +457,7 @@ def create_dashboard_app(
         locker = None if sandbox_public else asyncio.create_task(idle_lock_loop())
         codes_syncer = None if sandbox_public else asyncio.create_task(codes_sync_loop())
         if not sandbox_public and voice.SUPPORTED:
-            _app.state.voice.start()  # does nothing until the owner turns it on
+            _app.state.voice_start()  # does nothing until the owner turns it on
         try:
             yield
         finally:
@@ -515,11 +515,17 @@ def create_dashboard_app(
     guard_file = _guards["file"]
 
     def _wake_ai() -> None:
-        """A chat message loads the AI again if it was unloaded while idle (this answer uses keywords)."""
+        """A chat message loads the AI again if it was unloaded while idle, and waits for it."""
         if not sandbox_public:
             from secretary.llm import on_demand
 
-            on_demand.wake_for_chat(settings)
+            if on_demand.wake_and_wait(settings) and hasattr(chat_service.llm, "mark_online"):
+                chat_service.llm.mark_online()
+
+    def _runs_at_once(action_type: str, arguments: dict[str, Any]) -> bool:
+        from secretary.agent_loop import auto_yes
+
+        return not sandbox_public and auto_yes.is_on(settings, "chat") and auto_yes.basic_action(action_type, arguments)
 
     # Natural-language chat (AG-UI stream) + signed T2 approvals
     app.include_router(dependencies=[Depends(guard_mutation), Depends(_wake_ai)], router=create_agui_router(
@@ -535,6 +541,7 @@ def create_dashboard_app(
         clarify_t2_target=chat_service.clarify_t2_target,
         should_use_agent_loop=chat_service.should_use_agent_loop,
         run_agent_loop=chat_service.run_agent_loop_for_chat,
+        runs_at_once=_runs_at_once,
     ))
 
     @app.post("/api/agent-loop/stop", dependencies=[Depends(guard_action)])

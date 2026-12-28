@@ -190,10 +190,17 @@ def create_agui_router(
     clarify_t2_target: ClarifyT2TargetFn | None = None,
     should_use_agent_loop: ShouldUseLoopFn | None = None,
     run_agent_loop: RunAgentLoopFn | None = None,
+    runs_at_once: Callable[[str, dict[str, Any]], bool] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["ag-ui"])
     resolve_target = resolve_t2_target or _default_t2_target
     clarify_target = clarify_t2_target or getattr(getattr(resolve_t2_target, "__self__", None), "clarify_t2_target", None)
+
+    async def _without_card(action_type: str, target: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        """"Talk to the AI" is on and this is a basic change (agent_loop/auto_yes.py): done now, no card."""
+        if runs_at_once is None or not runs_at_once(action_type, arguments):
+            return None
+        return await execute_approved_t2(action_type, target, dict(arguments))
 
     @router.post("/ag-ui")
     async def run_agui_agent(input_data: RunAgentInput, request: Request) -> StreamingResponse:
@@ -268,37 +275,42 @@ def create_agui_router(
                         if bind_t2_arguments is not None:
                             # facts the owner approves (e.g. the exact link) go inside the signature
                             intent_dict.update(await bind_t2_arguments(envelope.parsed, target))
-                        diff_summary = (
-                            await describe_t2_target(envelope.parsed, target)
-                            if describe_t2_target is not None
-                            else f"Stage T2 action '{envelope.parsed.intent}' for '{target}'"
-                        )
-                        proposal = approval_broker.propose(
-                            action_type=envelope.parsed.intent,
-                            target=target,
-                            arguments=intent_dict,
-                            diff_summary=diff_summary,
-                        )
-                        preview = (await preview_t2(proposal.action_type, proposal.target, proposal.arguments)
-                                   if preview_t2 is not None else None)
-                        cards.append((
-                            "render_t2_approval_card",
-                            {
-                                "tier": "T2",
-                                "preview": preview,
-                                "token_id": proposal.token_id,
-                                "signature": proposal.signature,
-                                "action_type": proposal.action_type,
-                                "target": proposal.target,
-                                "arguments": proposal.arguments,
-                                "diff_summary": proposal.diff_summary,
-                                "expires_at": proposal.expires_at,
-                                "require_diff_ack": proposal.require_diff_ack,
-                            },
-                        ))
-                        reply_text = (
-                            "I staged this action for your approval. Review the card and click Approve to continue."
-                        )
+                        done = await _without_card(envelope.parsed.intent, target, intent_dict)
+                        if done is not None:
+                            cards.append(("render_done_card", done))
+                            reply_text = str(done.get("message") or "Done.")
+                        else:
+                            diff_summary = (
+                                await describe_t2_target(envelope.parsed, target)
+                                if describe_t2_target is not None
+                                else f"Stage T2 action '{envelope.parsed.intent}' for '{target}'"
+                            )
+                            proposal = approval_broker.propose(
+                                action_type=envelope.parsed.intent,
+                                target=target,
+                                arguments=intent_dict,
+                                diff_summary=diff_summary,
+                            )
+                            preview = (await preview_t2(proposal.action_type, proposal.target, proposal.arguments)
+                                       if preview_t2 is not None else None)
+                            cards.append((
+                                "render_t2_approval_card",
+                                {
+                                    "tier": "T2",
+                                    "preview": preview,
+                                    "token_id": proposal.token_id,
+                                    "signature": proposal.signature,
+                                    "action_type": proposal.action_type,
+                                    "target": proposal.target,
+                                    "arguments": proposal.arguments,
+                                    "diff_summary": proposal.diff_summary,
+                                    "expires_at": proposal.expires_at,
+                                    "require_diff_ack": proposal.require_diff_ack,
+                                },
+                            ))
+                            reply_text = (
+                                "I staged this action for your approval. Review the card and click Approve to continue."
+                            )
 
                 # Branch B2: T2S, one email through the owner's Outlook (signed approval card)
                 elif tier == IntentTier.T2S_SEND:
@@ -420,7 +432,12 @@ def create_agui_router(
                     cards.append((result.card_tool_name, result.card_payload))
                     state_snapshot = result.state_snapshot
                     reply_text = result.summary_text or "Done."
-                    if result.offer:
+                    done = await _without_card(str(result.offer.get("action_type") or "save_lesson"), str(result.offer.get("target") or ""),
+                                               dict(result.offer["arguments"])) if result.offer else None
+                    if done is not None:
+                        cards[-1] = ("render_done_card", done)
+                        reply_text = str(done.get("message") or "Done.")
+                    elif result.offer:
                         # a lesson after a correction, or a browser step that waits for the owner
                         lesson = approval_broker.propose(
                             action_type=str(result.offer.get("action_type") or "save_lesson"),

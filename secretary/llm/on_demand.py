@@ -27,6 +27,7 @@ STATE_NAME = "ai-on-demand.json"
 MIN_FREE_GPU_MIB = 6000  # less than this: a game or another model is using the card
 QUIET_GPU_PERCENT = 40  # background work also waits while something is working the card this hard
 READY_WAIT_S = 600.0  # a first load from a slow disk can take minutes
+CHAT_WAIT_S = 60.0  # a chat message waits this long for a resting model (about 20 s on the owner's PC)
 READ, CHAT = "read", "chat"  # why it was loaded: a background read unloads it at once, a chat when it is idle
 
 
@@ -127,7 +128,7 @@ def start(settings: Any, *, reason: str = CHAT, experts: bool | None = None,
 
 
 def wake_for_chat(settings: Any) -> bool:
-    """The owner wrote something: load the model for the next answers (this one falls back to keywords). Not after
+    """The owner wrote something, or holds the talk key: load the model. Not after
     they turned the AI off themselves, and not while a game or another model is using the card."""
     try:
         if not available(settings) or _off_path(settings).exists():
@@ -140,6 +141,17 @@ def wake_for_chat(settings: Any) -> bool:
         return start(settings, reason=CHAT)
     except Exception:  # noqa: BLE001 - loading the model must never break a chat message
         return False
+
+
+def wake_and_wait(settings: Any, *, timeout_s: float = CHAT_WAIT_S) -> bool:
+    """The same for a message that needs its answer now: it waits until the model answers, instead of being read by
+    keywords because the model was resting."""
+    return wake_for_chat(settings) and wait_ready(settings, timeout_s=timeout_s, sleep=lambda _s: time.sleep(0.5))
+
+
+def turned_off(settings: Any) -> bool:
+    """The owner turned it off (it is not only resting)."""
+    return _off_path(settings).exists()
 
 
 def _off_path(settings: Any) -> Path:

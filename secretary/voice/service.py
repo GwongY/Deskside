@@ -9,8 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from secretary.voice import buttons, words
-from secretary.llm.ear import EarError
+from secretary.llm.ear import EarError, EarUnclear
+from secretary.voice import buttons, consent, words
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +20,7 @@ MIN_S = 0.4
 STEP_S = 0.03
 QUIET_PEAK = 250  # of 32,767: below this nobody spoke
 CHOOSE_S = 12.0  # to press the key the owner wants
+YES_WAIT_S = 280.0  # a step that waits for a yes: no answer by then is a no (its signed approval ends at 300)
 TAP_S = 0.15  # a button that lets go sooner cannot be held
 
 
@@ -53,6 +54,24 @@ class Mouth(Protocol):
     def close(self) -> None: ...
 
 
+class Bubble(Protocol):
+    def ask(self, title: str, body: str, *, typing: bool, seconds: float = 0) -> None: ...
+    def hide(self) -> None: ...
+    def got(self) -> tuple[str, str] | None: ...
+    def close(self) -> None: ...
+
+
+@dataclass
+class Report:
+    """What the page says back about one job."""
+    outcome: str
+    reply: str = ""
+    zh: bool = False
+    step: str = ""  # the one step a yes is for
+    silent: bool = False  # it was done and nobody asked for an answer
+    private: bool = False  # money or health: shown, never read out loud
+
+
 @dataclass
 class Parts:
     keys: Keys
@@ -60,19 +79,25 @@ class Parts:
     ear: Any
     box: Box
     mouth: Mouth
+    bubble: Bubble
+    cursor: Any = None  # the AI's drawn cursor (voice/cursor.py)
 
 
 class VoiceService:
     def __init__(self, settings: Any, *, parts: Callable[[], Parts], deliver: Callable[[str, str], bool],
                  connected: Callable[[], bool], locked: Callable[[], bool], ready: Callable[[], bool],
-                 names: Callable[[], tuple[str, ...]] = tuple, clock: Callable[[], float] = time.monotonic,
+                 names: Callable[[], tuple[str, ...]] = tuple, wake: Callable[[], None] = lambda: None, pressed: Callable[[], None] = lambda: None,
+                 read_yes: Callable[[str], str] = consent.read, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.settings = settings
         self._make, self._deliver, self._connected = parts, deliver, connected
         self._locked, self._ready, self._names = locked, ready, names
+        self._wake, self._read_yes, self._pressed = wake, read_yes, pressed
         self._clock, self._sleep = clock, sleep
+        self._waiting: Report | None = None  # the step on the screen that waits for a yes
+        self._waiting_until, self._asked_again = 0.0, False
         self._parts: Parts | None = None
-        self._reports: queue.Queue[tuple[str, str, bool]] = queue.Queue(maxsize=20)
+        self._reports: queue.Queue[Report] = queue.Queue(maxsize=20)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._choosing, self._wanted = threading.Lock(), threading.Event()
@@ -171,7 +196,7 @@ class VoiceService:
         p, self._parts = self._parts, None
         self._claimed_for, self._claimed = (), False
         if p is not None:
-            for part in (p.keys, p.ear, p.box, p.mouth):
+            for part in (p.keys, p.ear, p.box, p.mouth, p.bubble, *([p.cursor] if p.cursor else [])):
                 try:
                     part.close()
                 except Exception:  # noqa: BLE001 - closing one part must not keep the others open
@@ -208,6 +233,7 @@ class VoiceService:
         if tapped or p.keys.down(keys):
             self._held(p, keys)
             return
+        self._typed(p)
         self._tell(p)
         p.ear.rest(60.0 * max(1, int(getattr(self.settings, "ai_idle_minutes", 15) or 15)))
 
@@ -236,6 +262,7 @@ class VoiceService:
                 self._released(p, keys)
                 return
             self._sleep(STEP_S)
+        self._pressed()  # before anything is drawn
         p.mouth.hush()
         problem = ("locked" if self._locked() else "not_ready" if not self._ready()
                    else "no_page" if not self._connected() else "")
@@ -244,6 +271,7 @@ class VoiceService:
             self._released(p, keys)
             return
         p.ear.warm()
+        self._wake()  # the AI may be resting: it loads while the owner speaks
         try:
             p.mic.start()
         except NoMicrophone:
@@ -279,6 +307,10 @@ class VoiceService:
         p.box.show(words.box("writing", self._zh))
         try:
             text = p.ear.hear(wav, self._names())
+        except EarUnclear:
+            p.box.show(words.box("unclear", self._zh), seconds=4)
+            self._released(p, keys)
+            return
         except EarError:
             p.box.show(words.box("failed", self._zh), seconds=4)
             self._released(p, keys)
@@ -293,6 +325,8 @@ class VoiceService:
 
     def _hand_over(self, p: Parts, keys: tuple[int, ...], text: str) -> None:
         if words.is_stop(text):
+            self._waiting = None
+            p.bubble.hide()
             self._deliver("stop", text)
             return
         # the words stay on the screen for a moment: a wrong word is seen before anything happens
@@ -306,30 +340,108 @@ class VoiceService:
                 self._let_go(p, keys)
                 return
             self._sleep(STEP_S)
-        if self._deliver("ask", text):
-            p.box.show(text, words.box("working", self._zh), seconds=2.5)
-        else:
-            p.box.show(words.box("no_page", self._zh), seconds=5)
+        self._take(p, text)
+
+    def _take(self, p: Parts, text: str) -> None:
+        """The owner's words, spoken or typed: the answer to the step that waits, or something new."""
+        step, zh = self._waiting, self._zh
+        if step is not None:
+            meant = self._read_yes(text)
+            if meant == "unclear" and not self._asked_again:
+                self._asked_again = True
+                p.box.hide()
+                self._ask_yes(p, step, words.box("say_again", step.zh))
+                return
+            self._waiting = None
+            p.bubble.hide()
+            self._send(p, "yes" if meant == "yes" else "no", step.step)  # only for the step that was on the screen
+            if meant != "other":
+                p.box.show(words.box("yes" if meant == "yes" else "no", zh), seconds=1.5)
+                return
+        p.bubble.hide()
+        if self._send(p, "ask", text):
+            p.box.hide()
+
+    def _send(self, p: Parts, kind: str, text: str) -> bool:
+        if self._deliver(kind, text):
+            return True
+        p.box.show(words.box("no_page", self._zh), seconds=5)
+        return False
+
+    def _typed(self, p: Parts) -> None:
+        got = p.bubble.got()
+        step = self._waiting
+        if got is not None and got[0] == "text":
+            if self._locked():
+                p.box.show(words.box("locked", self._zh), seconds=5)
+                return
+            self._zh = words.is_chinese(got[1])
+            p.mouth.hush()
+            if words.is_stop(got[1]):
+                self._waiting = None
+                self._deliver("stop", got[1])
+                return
+            self._take(p, got[1])
+        elif got is not None:
+            p.mouth.hush()
+            self._waiting = None
+            if step is not None:  # closing the question is a no
+                self._deliver("no", step.step)
+        elif step is not None and self._clock() > self._waiting_until:
+            self._waiting = None
+            self._deliver("no", step.step)
+            p.bubble.ask("", words.box("no_answer", step.zh), typing=False, seconds=20)
 
     # ---- what the chat page says back
 
-    def report(self, outcome: str, reply: str = "", *, zh: bool | None = None) -> None:
+    def report(self, outcome: str, reply: str = "", *, zh: bool | None = None, step: str = "", silent: bool = False,
+               private: bool = False) -> None:
         if outcome in words.OUTCOMES or outcome == "queued":
             try:
-                self._reports.put_nowait((outcome, reply[:2000], self._zh if zh is None else zh))
+                self._reports.put_nowait(Report(outcome, reply[:6000], self._zh if zh is None else zh, step, silent, private))
             except queue.Full:
                 pass
 
+    def _ask_yes(self, p: Parts, r: Report, how: str) -> None:
+        self._waiting, self._waiting_until = r, self._clock() + YES_WAIT_S if self._waiting is not r else self._waiting_until
+        title, spoken = (pair[1 if r.zh else 0] for pair in words.OUTCOMES["approval"])
+        p.bubble.ask(title, f"{r.reply}\n\n{how}", typing=True)
+        self._speak(p, spoken, r.zh)
+
+    def _speak(self, p: Parts, text: str, zh: bool) -> None:
+        if text and getattr(self.settings, "voice_replies", False):
+            p.mouth.say(text, zh)
+
     def _tell(self, p: Parts) -> None:
+        """Nothing appears and nothing is said when a job is simply done."""
+        if self._waiting is not None:
+            return
         try:
-            outcome, reply, zh = self._reports.get_nowait()
+            r = self._reports.get_nowait()
         except queue.Empty:
             return
-        if outcome == "queued":
-            p.box.show(words.box("queued", zh), seconds=3)
+        if r.outcome in ("queued", "stopped"):
+            p.box.show(words.box("queued", r.zh) if r.outcome == "queued" else words.OUTCOMES["stopped"][0][1 if r.zh else 0],
+                       words.plain(r.reply, 200), seconds=2)
             return
-        title, spoken = (pair[1 if zh else 0] for pair in words.OUTCOMES[outcome])
-        body = words.short(reply)
-        p.box.show(title, body, seconds=min(12.0, 3.0 + 0.05 * len(body)))
-        if getattr(self.settings, "voice_replies", False):
-            p.mouth.say(spoken, zh)
+        if r.silent and r.outcome == "finished":
+            return
+        if r.outcome == "approval":
+            self._asked_again = False
+            self._ask_yes(p, r, words.box("say_yes", r.zh))
+            return
+        title, spoken = (pair[1 if r.zh else 0] for pair in words.OUTCOMES[r.outcome])
+        body = words.plain(r.reply)
+        if r.outcome in ("finished", "question"):
+            if not body:
+                return
+            aloud = "" if r.private else words.aloud(r.reply)
+            zh = words.is_chinese(aloud) if aloud else r.zh
+            spoken = aloud or spoken or words.box("on_screen", zh)
+        else:
+            zh = r.zh
+        if r.outcome == "question":
+            p.bubble.ask(title, f"{body}\n\n{words.box('say_answer', r.zh)}", typing=True)
+        else:
+            p.bubble.ask(title, body, typing=False, seconds=min(60.0, 8.0 + 0.08 * len(body)))
+        self._speak(p, spoken, zh)

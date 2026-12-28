@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from typing import Iterable
 
+from secretary.collectors import pointer
 from secretary.collectors.portal.agent_actions import (
     SSO_REASON,
     allow_sso_resume,
@@ -847,8 +848,13 @@ class PlaywrightBrowserSurface:
 
         self._guarded(False, _do)
 
+    def point_at(self, ctrl: InteractiveControl) -> None:
+        """Only for the drawn cursor: where this control is on the screen."""
+        pointer.on_page(self._page, lambda: self._locate(ctrl))
+
     def click(self, ctrl: InteractiveControl, *, approved: bool = False) -> None:
         self._assert_allowed_tier(ctrl, approved=approved)
+        self.point_at(ctrl)
         if ctrl.block_reason == SSO_REASON and (approved or (ctrl.tier == "T0" and self._sso_auto)):
             from_autofill = bool(getattr(self._last_obs, "autofilled_signin", False))
             self._sso_ok = True
@@ -908,6 +914,7 @@ class PlaywrightBrowserSurface:
             raise LookupError("that control is not a text box")
         self._assert_allowed_tier(ctrl, approved=approved)
         loc = self._locate(ctrl)
+        self.point_at(ctrl)
         self._guarded(False, lambda: loc.fill(text[:500], timeout=self._timeout_ms))
 
     def choose(self, ctrl: InteractiveControl, value: str, *, approved: bool = False) -> None:

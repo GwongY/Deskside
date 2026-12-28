@@ -491,7 +491,11 @@ SPECS: tuple[Spec, ...] = (
          ("quiet end", "quiet hours end", "no messages before", "messages before", "靜音結束時間")),
     # --- hold-to-talk (secretary/voice/) ---
     Spec("voice_enabled", "talking to me by holding a key", "bool", "override",
-         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制")),
+         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制"),
+         safety=True, loosens=_bool_on,
+         warn="With this on, I may use your ordinary apps when you name them, and small steps such as saving, opening or typing run "
+              "without asking. I still ask before I send something to people, delete, share or upload files, book or sign up. "
+              "Paying and signing in stay yours."),
     Spec("voice_button", "talk button", "key", "override",
          ("talk button", "talk key", "voice button", "voice_button", "講嘢掣")),
     Spec("voice_replies", "spoken replies", "bool", "override",
@@ -946,6 +950,8 @@ def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, A
                                f"(it is now {spec.show(old)}). Nothing changed; ask again.")
     tr = undo.begin(conn, "setting_change", _undo_ref(spec))
     _write(conn, settings, spec, new)
+    if key == "voice_enabled":  # one switch: talking to the AI and letting it use the owner's apps belong together
+        _write(conn, settings, _BY_KEY["desktop_control_enabled"], new)
     detail: dict[str, Any] = {"key": spec.key, "safety": bool(arguments.get("safety"))}
     if not spec.private_value:
         detail.update({"old": spec.show(old), "new": spec.show(new)})
