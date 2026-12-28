@@ -452,13 +452,16 @@ def build_agent_examples(*, count: int = AGENT_MAX_EXAMPLES, seed: int = 2026122
 
     for group, share in AGENT_FAMILY_SHARES:
         target_n = max(1, int(round(n_total * share)))
-        for idx in range(target_n):
-            if len(examples) >= n_total:
-                break
+        kept_group = 0
+        idx = 0
+        max_attempts = max(target_n * 4, 20)
+        while kept_group < target_n and len(examples) < n_total and idx < max_attempts:
             ex = _build_scripted_agent_scenario(group, idx, rng)
-            sig = f"{group}::{ex['messages'][-1]['content'][:180]}::{ex['assistant']}"
+            idx += 1
+            sig = f"{group}::{ex['messages'][1]['content'][:180]}::{ex['messages'][-1]['content'][:180]}::{ex['assistant']}"
             if sig in seen_sigs:
                 continue
             seen_sigs.add(sig)
             examples.append(ex)
+            kept_group += 1
     return examples[:n_total]
