@@ -1,5 +1,7 @@
 # Campus Secretary Agent
 
+**Continuing this work? Start with [the handoff of 29 Dec 2026](docs/HANDOFF_2026-12-29.md).**
+
 A local-first agent that reads campus mail and course pages (your school Outlook, Canvas, Blackboard, Moodle or any school portal, for
 any Hong Kong university), extracts
 deadlines and events with a small local LLM (Nanbeige 4.3 3B), stores them in SQLite and sends you a Discord
