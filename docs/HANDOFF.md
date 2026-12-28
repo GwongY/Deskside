@@ -136,7 +136,7 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   `service_routing._ends_at_his_step` for requests that name one of his sites). The gate is unchanged. Short questions to the AI: what
   the request ends with (56 of 58 sentences, no false alarm on 58 ordinary tasks, 0.04 s) and whether this is the button (89 of 91 page
   and request pairs); else the planner's own press, which the gate stops. The planner gets one note in these tasks (`NOTE`, `LOOK_ON`).
-  `[Simulated]`, made-up sites: `eval/cu_lead.py` 8 of 8 (building set, last run; 7 or 8 before), set never tuned on 6 of 6 four times,
+  `[Simulated]`, made-up sites: `eval/cu_lead.py` 8 of 8 (building set, last run; 7 or 8 before), second set 6 of 6 four times (4 of 6 at first; its misses led to the "what does it end with" question, so it is no longer an unseen set),
   about 2 s each; when there is no such page it gives short steps, after about 25 s at most plus the step it is in. Through the chat stream all 14 requests
   ended right. Nothing was pressed in any run. Ordinary tasks: practice apps 12 of 12, unseen apps 6 of 6, websites 24 of 25,
   `cu_goals.py` first set 5, 4, 6 of 8 (main before it: 5, 5, 3).
