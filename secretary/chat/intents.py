@@ -727,6 +727,13 @@ class CalendarIntent(_StrictBase):
     text: str = Field(min_length=1, max_length=600)
 
 
+class PcCommandIntent(_StrictBase):
+    """A basic command on this PC (chat/pc_chat.py). It only looks or opens: a change is offered on a signed card."""
+
+    intent: Literal["pc_command"] = "pc_command"
+    text: str = Field(min_length=1, max_length=600)
+
+
 class SettingWordsIntent(_StrictBase):
     """A settings change in everyday words (chat/settings_chat.py): the model reads only the owner's own message."""
 
@@ -774,6 +781,7 @@ class ProhibitedT3Intent(_StrictBase):
 IntentUnion = Annotated[
     ReadDeadlinesIntent
     | CalendarIntent
+    | PcCommandIntent
     | ConnectCalendarIntent
     | SearchMemoryIntent
     | ListOpportunitiesIntent
@@ -864,6 +872,7 @@ class IntentEnvelope(_StrictBase):
 _INTENT_TIERS: dict[str, IntentTier] = {
     "read_deadlines": IntentTier.T0_READ,
     "calendar": IntentTier.T0_READ,
+    "pc_command": IntentTier.T0_READ,
     "connect_calendar": IntentTier.T1_STATE,
     "app_setting": IntentTier.T1_STATE,
     "apply_setting": IntentTier.T1_STATE,

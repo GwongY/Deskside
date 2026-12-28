@@ -118,6 +118,9 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         return _result("Stays on this PC.", False, [_field("Lesson", what), _field("Remembered as", args.get("value") or "")],
                        "Nothing leaves this device. It is used only by the local model and you can remove it any time.")
 
+    if kind == "pc_change":
+        return _result("Stays on this PC.", False, [], "Nothing is deleted or written over, and no file name leaves this device.")
+
     if kind == "calendar_change":
         return _result("Stays on this PC.", False, [], "Your Google, Apple or Outlook calendar is not changed.")
 

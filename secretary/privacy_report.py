@@ -296,6 +296,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("conflicts", "Deadline conflicts", "offline", "conflicts", ""),
     ("injection", "Catch a prompt-injection mail", "offline", "injection", ""),
     ("finance", "Finance vault (statements, personal details)", "offline", None, ""),
+    ("pc_commands", "Look around this PC (files, space, programs)", "local_model", None,
+     "File names stay on this PC and never go to Discord. Only ping, nslookup and tracert, when you type them, contact an address."),
     ("friends", "Friend-to-friend AI chat (A2A)", "internet", None,
      "Off by default; uses loopback or user-managed Tailscale only."),
     ("ai_room", "AI group chat (MCP)", "internet", None,

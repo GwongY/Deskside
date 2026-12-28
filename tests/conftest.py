@@ -157,3 +157,22 @@ def _student_sites(request, monkeypatch):
             Site(id=None, name="Blackboard", start_url="https://learn.polyu.edu.hk", kind="blackboard",
                  allowed_hosts=("learn.polyu.edu.hk",), signin_hosts=signin)))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _never_look_through_this_pc(monkeypatch, tmp_path):
+    """No test may list, open or change a real file of this PC, or run one of its programs, through secretary.pc."""
+    from secretary.pc import look, places
+
+    empty = tmp_path / "pc-home"
+    monkeypatch.setattr(places, "home", lambda: empty)
+    monkeypatch.setattr(places, "drives", lambda: [])
+    monkeypatch.setattr(places, "known", lambda name: empty if name == "home" else
+                        (empty / places.KNOWN[name][0] if name in places.KNOWN else None))
+
+    def refuse(*_a, **_k):
+        raise AssertionError("a test reached the real PC")
+
+    for name in ("run_tool", "_start", "show_in_folder"):
+        monkeypatch.setattr(look, name, refuse)
+    yield
