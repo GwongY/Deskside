@@ -45,6 +45,8 @@ class FakeRouterLLM:
 
     def complete_json(self, *, system: str, user: str, schema: Any, step: str = "", **kwargs: Any) -> Any:
         self.calls.append({"system": system, "user": user, "schema": schema, "step": step})
+        if step == "remind_before":  # asked first when something is already on the list; none of these tests is about it
+            return schema(wants="something else", number=0, how_many=0, unit="not said")
         if not self._responses:
             raise AssertionError(f"Unexpected LLM call for step={step}: {user[:120]}")
         resp = self._responses.pop(0)

@@ -242,7 +242,7 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="opps", description="List discovered opportunities")
         @deco
         async def opps(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_opps(c), mail="read")
+            await run(interaction, lambda c, now: commands.cmd_opps(c, now=now), mail="read")
 
         @self.tree.command(name="opp", description="View detailed opportunity card")
         @app_commands.describe(opp_id="The opportunity ID")

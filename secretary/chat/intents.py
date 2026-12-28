@@ -900,6 +900,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "write_here": IntentTier.T1_STATE,  # text at his own caret, with undo; it can press nothing
     "connect_calendar": IntentTier.T1_STATE,
     "app_setting": IntentTier.T1_STATE,
+    "remind_before": IntentTier.T1_STATE,  # his own reminder time, with undo
     "apply_setting": IntentTier.T1_STATE,
     "app_help": IntentTier.T0_READ,
     "search_memory": IntentTier.T0_READ,

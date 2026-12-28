@@ -156,7 +156,7 @@ def test_opportunity_mail_becomes_a_scored_card_once(conn, tmp_path):
     assert stats["opportunity_cards"] == 2
     assert ingest(conn, OppLLM(), s, [], now=NOW)["opportunity_cards"] == 0  # no duplicate cards
     commands.cmd_interests(conn, now=NOW, skip="golf")  # added later: card is rescored and hidden
-    text = commands.cmd_opps(conn)
+    text = commands.cmd_opps(conn, now=NOW)
     assert "AI Hackathon" in text and "Golf Day" not in text and "1 on topics you skip" in text
     (hack,) = [o for o in __import__("secretary.store.repo", fromlist=["x"]).list_opportunities(conn)
                if o.name == "AI Hackathon"]
