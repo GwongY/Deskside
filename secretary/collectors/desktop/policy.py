@@ -334,6 +334,11 @@ class DesktopControl:
     supports_background: bool = True
     options: tuple[str, ...] = ()
     source: str = "uia"
+    place: int = 0  # where it stands in the window's own list, when that is not n
+
+    @property
+    def index(self) -> int:
+        return (self.place or self.n) - 1
 
 
 @dataclass
@@ -348,12 +353,13 @@ class DesktopObservation:
     has_password: bool = False
     source_backend: str = "uia"
     snapshot_hash: str = ""
+    boxes: str = ""  # what stands in the text boxes, in full: part of the hash, so a card is only for the text it was made for
     front_ok: bool = False  # the owner named this added app: ordinary steps in it need no card; his mouse and keyboard still do
 
     def __post_init__(self) -> None:
         if not self.snapshot_hash:
             self.snapshot_hash = compute_desktop_hash(
-                self.window_id, self.app_id, self.title, self.folder_path, self.text, self.controls
+                self.window_id, self.app_id, self.title, self.folder_path, self.text, self.controls, self.boxes
             )
 
 
@@ -364,9 +370,10 @@ def compute_desktop_hash(
     folder_path: str,
     text: str,
     controls: Iterable[DesktopControl],
+    boxes: str = "",
 ) -> str:
     """Deterministic 16-hex hash binding desktop actions to the exact observed window state."""
-    parts = [window_id or "", app_id or "", title or "", folder_path or "", (text or "")[:500]]
+    parts = [window_id or "", app_id or "", title or "", folder_path or "", (text or "")[:500], *([boxes] if boxes else [])]
     for c in controls:
         parts.append(f"{c.n}|{c.control_type}|{c.label}|{c.automation_id}|{c.tier}|{int(c.is_password)}")
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]

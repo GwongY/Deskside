@@ -554,7 +554,9 @@ def count_sent_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -
     today = now.astimezone(tz).date()
     count = 0
     for r in repo.proactive_sent_rows(conn):
-        if r["kind"] == "event":  # a reminder the owner asked for by adding the event
+        if r["kind"] in ("event", "life"):  # reminders the owner expects are outside the daily limit
+            continue
+        if str(r["key"] or "").startswith("win:"):  # Windows copy never double-counts the daily limit
             continue
         try:
             if datetime.fromisoformat(r["sent_at"]).astimezone(tz).date() == today:
@@ -583,11 +585,19 @@ def _is_snoozed(row: sqlite3.Row, now: datetime) -> bool:
         return False
 
 
+def is_errand(row: sqlite3.Row) -> bool:
+    """A bill, renewal, appointment or parcel needs no hours of work beforehand, unless the owner gave it some."""
+    from secretary.pipeline.life import LIFE_KINDS
+
+    return row["life_kind"] in LIFE_KINDS and row["effort_hours"] is None
+
+
 def _load_deadline_tasks(conn: sqlite3.Connection, settings: Settings, *, now: datetime) -> list[Task]:
     interests = load_interests(conn)
     done_hours = repo.item_done_study_hours(conn)
     rows = repo.items_due_between(conn, now, now + timedelta(days=365))
-    rows = [r for r in rows if r["type"] == "deadline" and bool(r["time_known"]) and not _is_snoozed(r, now)]
+    rows = [r for r in rows if r["type"] == "deadline" and bool(r["time_known"]) and not _is_snoozed(r, now)
+            and not is_errand(r)]
     rows = messages.visible(rows, interests)
     tasks: list[Task] = []
     for r in rows:

@@ -69,6 +69,14 @@ def _light_export_kdf(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_show_a_real_notification(monkeypatch):
+    """No test may put a notification on this PC's screen; a test about sending uses its own notifier."""
+    from secretary import win_notify
+
+    monkeypatch.setattr(win_notify.WindowsReminderNotifier, "send", lambda self, **_k: (False, "test"))
+
+
+@pytest.fixture(autouse=True)
 def _never_load_the_real_ai(monkeypatch):
     """No test may load the model on this PC: its program and files could come from the owner's .env.
     A test about on-demand loading sets its own (fake) files."""

@@ -13,9 +13,10 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-**27 Dec 2026, overnight.** All offline tests pass (3,456 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
+**28 Dec 2026.** All offline tests pass (3,506 passed, 2 skipped). Everyday chat with the real model (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
 
 New since 25 Dec:
+- **Home and life (28 Dec 2026):** built and checked; how it works is in `CLAUDE.md`. Seen on this PC with made-up data: the boxes at 412 and 1280 px for a student and a retired owner, and one real Windows notification under the app's own name. Not checked yet: a person clicking the notification (it runs `scripts/open_app.py`, or the installed window program), the first real bill mail, and the background part running for a day without Discord. Known gap: a shop's or company's own "payment received" mail does not close a bill; only a payment in the Vault (statement or card alert) does.
 - **AI scam check, pasted check, Home "This week", and user trial (`feature/scam-check-and-trial`):** `safety/message_facts.py`, `pipeline/scam_check.py`, Home **Is this a scam?** (`POST /api/scam-check`) + chat paste (EN/Cantonese, never stored, fixed 18222 helpline), Home **This week** stored counts, `eval/everyday_scams.jsonl` (160 made-up HK messages, 50/30 `dev`/`holdout`), `eval/scam_eval.py`, `eval/scam_dev_train.jsonl` (100 `dev`-only training examples), `scripts/trial.py` (isolated temp-dir A/B trial for 5–10 people), `eval/trial_report.py`, and `docs/submission/TRIAL_GUIDE.md`. Offline `[Simulated]` baseline for old word lists on `everyday_scams.jsonl`: 17/50 `dev` scams caught, 9/30 `holdout` scams caught (0 honest flagged); `eval/redteam_300.py` holds at 100.0% detect / 0.0% ASR. Live model on `holdout` [Simulated], four runs: 29 or 30 of 30 scams caught; of 30 honest messages 3 or 4 marked "careful" and 0 or 1 marked scam (gate passed). Only mail of the last 14 days is judged after an update.
 - **Everyday mail (bills, renewals, appointments, parcels, invitations):** one extraction prompt for every owner; the model says what an item and a period mean, code reads the written dates. `eval/everyday_mail.py` `holdout` [Simulated]: 32/32 kept, 17/18 promotions skipped, 31/31 dates, 32/32 kinds. The 60 campus deadlines: every date right. A `[Real]` run on the owner's 40 labels is still to do.
 - **AI group:** Local AI, Claude and outside AIs in one chat, no turns, debate, daily limits, Muse wake email (built, never sent for real).
@@ -129,6 +130,14 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   before the right day or entry is opened, a stand-in ("Dad's item") typed instead of the fact, one part left out. More than three
   approvals: the task stops at the card limit. The chat still reads "put on something good for studying" as a study plan. The first set
   shares apps with `cu_unseen_apps.py`, so its shift task no longer counts as unseen. All three sets have now been looked at.
+- **"Send this to that app" (28 Dec):** `[Real]`, whole chat, from the typed request to "Sent", sent for real: Muse 10 of 10, median
+  1.4 s, slowest 1.8 s; Gemini 10 of 10, median 1.8 s, slowest 4.4 s (waits while Gemini still answers). An earlier Gemini run in
+  the same hour had 9 of 10: Send was pressed while its window still moved. The first request after the AI was unloaded needs
+  about 5 s more. What was wrong: numbers above 200 (`surface._numbers`), old messages far above the window read as orders
+  (`_out_of_view`), a chat link pushed off the list by repeated buttons, no Send button while the AI answers
+  (`_send_button_soon`), a press that came too early (`_send_once_more`, AI chats only). One short question
+  (`app_choice.first_in_app`) replaces the planner when his words go to the app itself; a person, a new chat or his own data
+  goes to the planner as before. Known weak spot: "ask Gemini to explain my last email" sends those words, not the email.
 - **Speed of a step in an app (28 Dec):** a window is now read in batches (`win_uia._entries`), 0.04 s instead of 0.3 to 0.6 s in Gemini and
   Muse `[Real]`; Muse's page, which listed itself again below itself, is read once. After a press the agent waits until the page stops
   changing (`SETTLE_S`). A T0 control that moved while the window went on loading is found again (`_where_it_is_now`); cards keep the exact

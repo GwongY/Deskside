@@ -26,7 +26,7 @@ from secretary.collectors.blackboard import collect_blackboard
 from secretary.collectors.canvas import collect_canvas
 from secretary.collectors.cdp import CDPConnectionError, SessionExpired, connect_cdp, connection_limit
 from secretary.collectors.fixture_pages import load_fixture_pages
-from secretary.collectors.gmail import collect_gmail_messages
+from secretary.collectors.gmail import _default_finance_sink, collect_gmail_messages
 from secretary.collectors.moodle import collect_moodle
 from secretary.collectors.portal.links import danger_words_from
 from secretary.collectors.portal.outlook_web import collect_outlook_web
@@ -477,6 +477,7 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
                         got = collect_gmail_messages(
                             address=address, app_password=app_password.replace(" ", ""),
                             query=settings.gmail_query, max_results=settings.gmail_max_messages, now=now,
+                            finance_sink=lambda page: _default_finance_sink(page, conn),
                         )
                         for page in got:  # which account it came from, so an approved archive uses that one
                             if isinstance(page.meta, dict):

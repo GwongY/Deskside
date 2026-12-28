@@ -49,7 +49,7 @@ def test_token_endpoint_needs_confirm_and_hides_the_value(tmp_path):
     connect(settings.db_path).close()
     client = TestClient(create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW))
     d = client.get("/api/discord-bot").json()
-    assert d["token"]["set"] is False and d["can_start"] is False and "bot token" in d["message"]
+    assert d["token"]["set"] is False and d["can_start"] is True and d["mode"] == "local"
     assert client.post("/api/discord-bot/token", json={"value": TOKEN, "confirm": True}).status_code == 403
     assert client.post("/api/discord-bot/token", json={"value": TOKEN}, headers=HDR).status_code == 400
     bad = client.post("/api/discord-bot/token", json={"value": "hello", "confirm": True}, headers=HDR)

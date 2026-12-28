@@ -413,16 +413,22 @@ SPECS: tuple[Spec, ...] = (
          ("apps from my phone", "control apps from phone", "phone control", "control my pc from my phone", "apps_from_phone"),
          safety=True, loosens=_bool_on,
          warn="With this on, a message you send the bot on Discord may open and use the Windows apps you added, also when you "
-              "are away from the PC. Sending or changing something still waits for your Approve on the phone. What I tell you "
+              "are away from the PC. Sending or changing something still waits for your Approve on the phone, except your own words to "
+              "an AI chat app. What I tell you "
               "about the app goes through Discord, which is a cloud service. Anyone who can use your Discord account could ask too."),
     Spec("desktop_allowed_apps", "allowed desktop apps", "desktop_apps", "override",
          ("allowed desktop apps", "desktop allowed apps", "desktop_allowed_apps"), safety=True,
          loosens=_desktop_apps_loosens,
          warn="Built in: explorer (notes folder), outlook (read-only), pdf and word. You can add other apps by name, such as "
               "gemini. In an app you add, and only when you name it in a request, I may open it and work in it in the "
-              "background; sending or changing something there still asks first. If it only reacts to your own mouse and "
+              "background; sending or changing something there still asks first, except your own words to an AI chat app. If it only reacts to your own mouse and "
               "keyboard, I ask before using them, once per task. Settings, terminals, browsers, "
               "code editors, installers, password and money apps stay blocked."),
+    Spec("ai_chat_apps", "AI chat apps", "desktop_apps", "override",
+         ("ai chat apps", "ai apps", "ai_chat_apps"), safety=True, loosens=_desktop_apps_loosens,
+         warn="In these apps you talk to an AI and not to a person. When you ask me to send your own words there, I send them "
+              "without asking again. Words I wrote, files, and anything I took from your mail or notes still wait for your yes. "
+              "Do not list an app where you write to people."),
     # --- study planner ---
     Spec("study_window_start", "study window start", "clock", "study", ("study start", "study window start")),
     Spec("study_window_end", "study window end", "clock", "study", ("study end", "study window end")),
@@ -456,6 +462,15 @@ SPECS: tuple[Spec, ...] = (
          ("clash alerts", "calendar clashes", "overlap alerts", "撞期提醒")),
     Spec("proactive_event", "reminders before your events", "bool", "proactive",
          ("event reminders", "calendar reminders", "reminders before events", "日曆提醒")),
+    Spec("proactive_life", "bill, renewal and appointment reminders", "bool", "proactive",
+         ("bill reminders", "stop bill reminders", "life reminders", "renewal reminders",
+          "pickup reminders", "home and life reminders", "交費提醒", "唔使提我交費", "繳費提醒")),
+    Spec("win_notify_enabled", "Windows notifications", "bool", "proactive",
+         ("windows notifications", "windows notification", "desktop notifications", "pc notifications",
+          "Windows 通知", "電腦通知")),
+    Spec("win_notify_show_titles", "show full titles in Windows notifications", "bool", "proactive",
+         ("windows notification titles", "show titles in notifications", "notification titles",
+          "通知顯示標題")),
     Spec("proactive_daily_limit", "daily proactive message limit", "int", "proactive",
          ("proactive limit", "proactive daily limit", "daily proactive limit", "max proactive messages",
           "主動訊息上限"), lo=0, hi=5),
@@ -473,6 +488,9 @@ _PROACTIVE_FIELD = {
     "proactive_updates": "updates_enabled",
     "proactive_clash": "clash_enabled",
     "proactive_event": "event_enabled",
+    "proactive_life": "life_enabled",
+    "win_notify_enabled": "win_notify_enabled",
+    "win_notify_show_titles": "win_notify_show_titles",
     "proactive_daily_limit": "daily_limit",
     "proactive_quiet_start": "quiet_start",
     "proactive_quiet_end": "quiet_end",
@@ -745,7 +763,7 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Protections", ("offline_mode", "egress_enforce", "account_vaults", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
                             "outlook_send_account")),
            ("Computer use", ("computer_use_enabled", "computer_use_mode", "desktop_control_enabled",
-                             "desktop_allowed_apps", "apps_from_phone")),
+                             "desktop_allowed_apps", "ai_chat_apps", "apps_from_phone")),
            ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
                               "study_skip_holidays")),

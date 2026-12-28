@@ -316,6 +316,9 @@ class PipelineCommitPort:
                 is_susp = bool(
                     cand.suspicious or verified.status == VerificationStatus.QUARANTINED_SUSPICIOUS
                 )
+                # Scam / high-warning mail never becomes a bill, renewal, or appointment.
+                has_scam_warn = bool(collect_mod.repo.has_high_mail_warning(self.conn, state.doc.raw_item_id))
+                eff_life_kind = "none" if (is_susp or has_scam_warn) else cand.life_kind
                 # the verified candidate's date wins (verify may have repaired or cleared it)
                 parsed_due = datetime.fromisoformat(cand.due_at) if cand.due_at else None
                 local_due = parsed_due.astimezone(self.settings.tz) if parsed_due else None
@@ -327,6 +330,7 @@ class PipelineCommitPort:
                         orig, type=db_type if orig.type == "suspicious" else orig.type,
                         due_at=parsed_due, time_known=time_known, due_date=due_date_str,
                         due_time=due_time_str, suspicious=is_susp,
+                        life_kind="none" if (is_susp or has_scam_warn) else orig.life_kind,
                     )
                 else:
                     item_row = ItemRow(
@@ -343,8 +347,31 @@ class PipelineCommitPort:
                         is_mandatory=cand.is_mandatory,
                         due_date=due_date_str,
                         due_time=due_time_str,
-                        life_kind=cand.life_kind,
+                        life_kind=eff_life_kind,
                     )
+                if (item_row.life_kind == "bill" and not item_row.suspicious and not has_scam_warn
+                        and item_row.due_date):
+                    from secretary.pipeline import bills as bills_mod
+
+                    if item_row.bill_payee:
+                        item_row = replace(item_row, title=bills_mod.format_bill_title(item_row.bill_payee))
+                    else:
+                        item_row = replace(
+                            item_row,
+                            title=bills_mod.clean_title(item_row.title),
+                        )
+                    dup_id = bills_mod.find_duplicate_bill(
+                        self.conn,
+                        payee=item_row.bill_payee or bills_mod.extract_payee_from_title(item_row.title),
+                        title=item_row.title,
+                        due_date=item_row.due_date,
+                        evidence_quote=item_row.evidence_quote,
+                        llm=getattr(self.extractor, "llm", None),
+                    )
+                    if dup_id is not None:
+                        if item_row.bill_amount is not None or item_row.bill_payee:
+                            vault_bills.append(item_row)
+                        continue
                 item_id = collect_mod.repo.insert_item(
                     self.conn, state.doc.raw_item_id, item_row, now=self.now, commit=False
                 )

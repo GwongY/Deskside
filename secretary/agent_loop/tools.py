@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import re
+from collections import Counter
 import secrets
 import sqlite3
 from dataclasses import dataclass, field
@@ -1127,6 +1128,8 @@ def _format_browser_obs(obs: Any, ctx: ToolContext, others: list[Any] | None = N
 def named_and_waiting(sess: ComputerUseSession, owner_request: str) -> list[str]:
     """Buttons and entries on the screen that the owner's own words name and that this task has not pressed yet, in the
     owner's order. "Chat" is not listed beside "New chat": the longer name is the one that was meant."""
+    if sess.only_his_words:
+        return []  # his words to the app itself: nothing else was asked for
     obs = sess.last_desktop_obs
     said = words_about_the_task(owner_request)
     done = [set(x.casefold().split()) for x in (*sess.desktop_steps, getattr(obs, "app_id", "") or "")]
@@ -1197,7 +1200,7 @@ def _judge_other_language(controls: Any, ctx: ToolContext) -> None:
     if not labels or bool(_CJK_RE.search(said)) == (2 * sum(bool(_CJK_RE.search(x)) for x in labels) >= len(labels)):
         return
     new = [x for x in labels if x not in sess.judged_labels and not _SENDS_RE.search(x)][:30]
-    if not new or ctx.llm is None or not hasattr(ctx.llm, "complete_json"):
+    if not new or sess.only_his_words or ctx.llm is None or not hasattr(ctx.llm, "complete_json"):
         return
     sess.judged_labels.update(dict.fromkeys(new, False))
     listed = "\n".join(f"{i}. {x}" for i, x in enumerate(new, 1))
@@ -1221,6 +1224,7 @@ def _worth_listing(controls: Any, title: str, request: str) -> list[Any]:
     said = words_about_the_task(request)
     asked = {w.lower() for w in _WORD_RE.findall(said)} - _COMMON_WORDS
     names = {c.label.strip().casefold() for c in controls if c.label}
+    same = Counter(c.label.strip().casefold() for c in controls if c.control_type == "button")
     ranked: list[tuple[int, int, Any]] = []
     for i, c in enumerate(controls):
         label = c.label.strip()
@@ -1232,6 +1236,8 @@ def _worth_listing(controls: Any, title: str, request: str) -> list[Any]:
         belongs = c.control_type == "button" and any(label.casefold().endswith(" " + n) for n in names if len(n) > 3 and n != label.casefold())
         if belongs and not named:
             rank = 6  # "More options for <something else in the list>"
+        elif c.control_type == "button" and same[label.casefold()] > 3 and not named:
+            rank = 5  # the same button beside every message: the way to another page comes first
         elif named:
             rank = 0
         else:
@@ -1503,6 +1509,7 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
         if _NEW_ONE_RE.match(ctrl.label):
             sess.desktop_steps.clear()  # a new chat starts empty: what was chosen before has to be chosen again
         sess.desktop_steps.append(ctrl.label[:60])
+        sess.changed_in_app = sess.changed_in_app or (approved and not _SENDS_RE.search(ctrl.label))
         if approved and _went_out(res, sess, ctx):
             _note_sent(sess, obs)
         after = ctx.desktop_surface.last_obs

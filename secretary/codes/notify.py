@@ -9,13 +9,10 @@ Privacy rules:
 """
 from __future__ import annotations
 
-import ctypes
-import os
-import sys
-import threading
 from typing import Any, Callable, Protocol
 
 from secretary.codes.store import CodeEntry
+from secretary.win_notify import WindowsToaster, is_app_window_foreground  # noqa: F401 - re-exported
 
 
 class CodeNotifier(Protocol):
@@ -24,28 +21,7 @@ class CodeNotifier(Protocol):
     def clear_all(self) -> None: ...
 
 
-def is_app_window_foreground() -> bool:
-    """Return True if the foreground window on Windows belongs to this process or its parent (Tauri)."""
-    if sys.platform != "win32":
-        return False
-    try:
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd:
-            return False
-        pid = ctypes.c_ulong(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        fg_pid = int(pid.value)
-        if not fg_pid:
-            return False
-        my_pid = os.getpid()
-        parent_pid = os.getppid() if hasattr(os, "getppid") else 0
-        return fg_pid in (my_pid, parent_pid)
-    except Exception:  # noqa: BLE001
-        return False
-
-
-class WindowsCodeNotifier:
+class WindowsCodeNotifier(WindowsToaster):
     """Shows interactive Windows toast notifications via `windows-toasts`."""
 
     GROUP = "campus_secretary_codes"
@@ -56,24 +32,9 @@ class WindowsCodeNotifier:
         on_copy: Callable[[str], bool],
         is_foreground_fn: Callable[[], bool] | None = None,
     ) -> None:
+        super().__init__(app_name="Campus Secretary", group=self.GROUP)
         self._on_copy = on_copy
         self._is_foreground = is_foreground_fn or is_app_window_foreground
-        self._lock = threading.Lock()
-        self._toaster: Any = None
-        self._active_toasts: dict[str, Any] = {}
-
-    def _get_toaster(self) -> Any:
-        if sys.platform != "win32":
-            return None
-        if self._toaster is not None:
-            return self._toaster
-        try:
-            from windows_toasts import InteractableWindowsToaster
-
-            self._toaster = InteractableWindowsToaster("Campus Secretary")
-            return self._toaster
-        except Exception:  # noqa: BLE001 - optional on non-Windows or headless environments
-            return None
 
     def show(self, entry: CodeEntry) -> None:
         if self._is_foreground():
@@ -116,29 +77,3 @@ class WindowsCodeNotifier:
             toaster.show_toast(toast)
         except Exception:  # noqa: BLE001 - toast failure must never break code delivery
             pass
-
-    def remove(self, entry_id: str) -> None:
-        with self._lock:
-            toast = self._active_toasts.pop(entry_id, None)
-        if toast is None:
-            return
-        toaster = self._get_toaster()
-        if toaster is None:
-            return
-        try:
-            toaster.remove_toast(toast)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def clear_all(self) -> None:
-        with self._lock:
-            toasts = list(self._active_toasts.values())
-            self._active_toasts.clear()
-        toaster = self._get_toaster()
-        if toaster is None:
-            return
-        for toast in toasts:
-            try:
-                toaster.remove_toast(toast)
-            except Exception:  # noqa: BLE001
-                pass

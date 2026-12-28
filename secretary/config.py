@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     desktop_control_enabled: bool = False  # off until owner opts in (Windows UI Automation / MSAA)
     apps_from_phone: bool = False  # a Discord message from the owner may use the apps added below; turned on at the PC only
     desktop_allowed_apps: str = "explorer,outlook,pdf,word"
+    ai_chat_apps: str = "gemini,muse"  # added apps where he only talks to an AI: his own words are sent there without a card
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

@@ -361,6 +361,10 @@ def urgent_alert_text(conn: sqlite3.Connection, *, now: datetime,
     """
     rows = messages.visible(repo.urgent_unalerted(conn, now=now, within=URGENT_WITHIN),
                             prefs.load_interests(conn))
+    if prefs.load_proactive_prefs(conn).kind_enabled("life"):  # these have their own reminders
+        from secretary.pipeline.life import LIFE_KINDS
+
+        rows = [r for r in rows if r["life_kind"] not in LIFE_KINDS]
     return messages.build_urgent(rows, now=now, tz=tz) if rows else []
 
 

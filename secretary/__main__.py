@@ -493,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
                                             "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing",
-                                            "portal-capture", "portal-check", "background"])
+                                            "portal-capture", "portal-check", "background", "background-worker"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
                         "restore; pairing: list | approve | revoke | clear; vaults: list, migrate, rollback or forget")
     parser.add_argument("value", nargs="?", help="pairing approve: the code; pairing revoke: the Discord user id")
@@ -553,11 +553,15 @@ def main(argv: list[str] | None = None) -> int:
         print(format_doctor_report(rep))
         ok = rep["model_server"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
         return 0 if ok else 1
-    if args.command in ("collect", "bot", "dashboard", "eval", "privacy-report"):
+    if args.command in ("collect", "bot", "background-worker", "dashboard", "eval", "privacy-report"):
         # Count every socket this process opens (and block unexpected destinations). Never installed on import.
         from secretary.safety import egress
 
-        egress.install(settings, process=args.command)
+        egress.install(settings, process="bot" if args.command == "background-worker" else args.command)
+    if args.command == "background-worker":  # the background part for an owner with no Discord bot
+        from secretary import background_worker
+
+        return background_worker.run_worker(settings)
     if args.command == "it-sheet":
         return run_it_sheet(settings, now=now, out=args.out)
     if args.command in ("portal-capture", "portal-check"):

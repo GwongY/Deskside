@@ -551,7 +551,7 @@ class RecordsMixin:
                 return {"ok": False, "message": str(exc)}
             from secretary.bot import process as bot_process
 
-            runner = ("The Discord bot checks it and messages you." if bot_process.status(self.settings)["running"]
+            runner = ("The Discord bot checks it and messages you." if bot_process.discord_running(self.settings)
                       else "The dashboard checks it while it is open; start the Discord bot (Settings -> Discord "
                            "bot) to get a message on your phone.")
             return {"ok": True, "watch_id": wid,

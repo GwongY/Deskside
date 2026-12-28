@@ -349,8 +349,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         on = body.get("on")
         if not isinstance(on, bool):
             raise HTTPException(status_code=400, detail="Send on: true or false.")
-        if on and (need := bot_process.missing(settings)):
-            raise HTTPException(status_code=409, detail="Add " + ", ".join(need) + " first.")
         code, msg = await asyncio.to_thread(bot_process.set_autostart, on)
         if code:
             raise HTTPException(status_code=409, detail=msg)

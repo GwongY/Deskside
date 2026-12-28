@@ -84,7 +84,8 @@ def build_briefing(rows: list[sqlite3.Row], next_deadline: sqlite3.Row | None, *
     if next_deadline is not None:
         when = _when(_local(next_deadline["due_at"], settings), now, with_part=bool(next_deadline["time_known"]))
         title = _title_for_sentence(next_deadline["title"])
-        deadline_sentence = f"{title} is due {when}." if title else f"Your next deadline is due {when}."
+        due = "is" if "life_kind" in next_deadline.keys() and next_deadline["life_kind"] == "appointment" else "is due"
+        deadline_sentence = f"{title} {due} {when}." if title else f"Your next deadline is due {when}."
         sentences.append(deadline_sentence)
         facts.append(title)
 

@@ -106,6 +106,7 @@ class DesktopBackend(Protocol):
 
 
 PICTURE = "picture"  # `source_backend` of a window whose words were read from its picture
+MAX_NUMBER = 200  # schemas.ClickArgs and the others take no higher one
 _MAX_CONTROLS = {PICTURE: 200, "uia": 600}  # a chat app lists every old chat with its own buttons
 
 
@@ -184,6 +185,25 @@ OWNER_WAIT_S = 25.0
 
 
 SETTLE_S = 0.8  # the longest wait for a page that keeps changing after a press
+
+
+def _numbers(nodes: Any) -> dict[int, int]:
+    """A step takes numbers up to 200. A long chat lists more than that before its text box, so there what can be used comes
+    first in the counting: boxes, then buttons and links, then the rest. A short window keeps its own order ({})."""
+    if len(nodes) <= MAX_NUMBER:
+        return {}
+    first = {"edit": 0, "combobox": 0, "text": 3, "pane": 3, "document": 3, "image": 3}
+    order = sorted(range(len(nodes)), key=lambda i: first.get(nodes[i].control_type, 1))
+    return {i + 1: n for n, i in enumerate(order, 1)}
+
+
+def _out_of_view(nodes: tuple[RawDesktopNode, ...], window: Rect | None) -> frozenset[int]:
+    """Which controls are not on the screen: scrolled away, or without a place."""
+    if window is None:
+        return frozenset()
+    return frozenset(i for i, n in enumerate(nodes) if n.rect is None or n.rect.width <= 0 or n.rect.height <= 0
+                     or n.rect.bottom <= window.top or n.rect.top >= window.bottom
+                     or n.rect.right <= window.left or n.rect.left >= window.right)
 
 
 class SafeDesktopSurface:
@@ -348,9 +368,21 @@ class SafeDesktopSurface:
         if tree.backend == PICTURE:
             clean_text = _by_columns(tree.nodes) or clean_text
 
+        out_of_view: frozenset[int] = frozenset()
+        if tree.backend != PICTURE and app_id not in ALLOWED_APP_IDS and detect_injection(clean_text):
+            # A chat app lists its whole old conversation, also what is scrolled far away. What reads like an instruction there
+            # must not end every task: then only what is on the screen is read. On the screen, it ends the task as before.
+            out_of_view = _out_of_view(tree.nodes, win.rect)
+            if out_of_view:
+                clean_text = "\n".join(dict.fromkeys(
+                    n.label for i, n in enumerate(tree.nodes)
+                    if i not in out_of_view and n.label and n.control_type in ("text", "document", "listitem")))
+        numbers = _numbers(tree.nodes[:_MAX_CONTROLS.get(tree.backend, 100)])
         controls: list[DesktopControl] = []
-        has_pw = False
+        has_pw, boxes = False, ""
         for idx, node in enumerate(tree.nodes[:_MAX_CONTROLS.get(tree.backend, 100)], 1):
+            if idx - 1 in out_of_view:
+                continue  # the others keep their numbers: a press finds its button by them
             kind = node.control_type
             if node.source == PICTURE and (looks_like_a_box(node.label) or self._is_typed_text(node.label)):
                 kind = "box"
@@ -366,9 +398,11 @@ class SafeDesktopSurface:
             if node.is_password:
                 has_pw = True
             elif node.value and tier == "T0" and app_id not in ALLOWED_APP_IDS:  # never from a box the owner fills in himself
+                boxes += f"\n{idx}: {node.value}"
                 clean_text += f"\nIn the box '{node.label or 'without a name'}': {node.value}"
             controls.append(DesktopControl(
-                n=idx,
+                n=numbers.get(idx, idx),
+                place=idx if numbers else 0,
                 control_type=kind,
                 label=(node.label or "")[:120],
                 automation_id=(node.automation_id or "")[:80],
@@ -392,6 +426,7 @@ class SafeDesktopSurface:
             has_password=has_pw,
             source_backend=tree.backend,
             front_ok=self.may_use_front(app_id),
+            boxes=boxes,
         )
 
     def observe(self, app_or_window_id: str) -> DesktopObservation:
@@ -577,7 +612,7 @@ class SafeDesktopSurface:
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
-        idx = ctrl.n - 1
+        idx = ctrl.index
         used_fg = False
         if approved:
             self.backend.owner_approved()
@@ -645,7 +680,7 @@ class SafeDesktopSurface:
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
-        idx = ctrl.n - 1
+        idx = ctrl.index
         val = (text or "")[:20_000 if obs.front_ok else 500]
         used_fg = False
         if approved:
@@ -685,7 +720,7 @@ class SafeDesktopSurface:
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
         ok_bg = ctrl.supports_background and self.backend.select_background(
-            obs.window_id, ctrl.n - 1, ctrl.automation_id, ctrl.label, option
+            obs.window_id, ctrl.index, ctrl.automation_id, ctrl.label, option
         )
         if not ok_bg:
             raise BackgroundInputRefusedError(
@@ -733,7 +768,7 @@ class SafeDesktopSurface:
         send = [c for c in obs.controls if c.control_type == "button" and c.is_enabled and SENDS_RE.search(c.label)]
         if obs.front_ok and approved and len(send) == 1 and key.strip().casefold() in ("enter", "return", "ctrl+enter"):
             # The same thing, and a button can be pressed without the keyboard.
-            ok_bg = self.backend.invoke_background(obs.window_id, send[0].n - 1, send[0].automation_id, send[0].label)
+            ok_bg = self.backend.invoke_background(obs.window_id, send[0].index, send[0].automation_id, send[0].label)
         ok_bg = ok_bg or self.backend.send_key_background(obs.window_id, key)
         if not ok_bg:
             self._not_blocked_on_purpose(obs)
