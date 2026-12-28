@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from dataclasses import replace
 
 import pytest
@@ -186,7 +187,19 @@ def test_in_the_chat_the_missing_address_is_asked_and_the_answer_goes_into_the_b
         env = asyncio.run(svc.route_write_here(text, thread_id="voice_1", run_id="r"))
         return env, asyncio.run(svc.execute_safe_intent(env.parsed)) if env else None
 
+    thinks, saved = svc.llm.complete_json, []
+
+    def while_it_thinks(**kw):  # the rest of the app can save meanwhile
+        other = sqlite3.connect(settings.db_path, timeout=0)
+        other.execute("INSERT INTO setting(key, value) VALUES ('probe', '1')")
+        other.commit()
+        other.close()
+        saved.append(1)
+        return thinks(**kw)
+
+    svc.llm.complete_json = while_it_thinks
     env, out = say("draft an email to Ben that Friday works")
+    assert saved == [1]
     assert env.parsed.mode == "email" and out.card_payload["action"] == "question" and "What is Ben's email address?" in out.summary_text
     env, out = say("ben at x dot org")
     assert env.parsed.mode == "address" and out.card_payload["action"] == "write_here"
