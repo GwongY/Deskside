@@ -233,7 +233,10 @@ def create_agui_router(
                 state_snapshot: dict[str, Any] | None = None
 
                 # Branch A: T3 Blocked (schema-impossible external action)
-                if tier == IntentTier.T3_BLOCKED:
+                # The owner is led to such a step instead of only being refused (agent_loop/lead_there.py): it stays his.
+                lead_him = (tier == IntentTier.T3_BLOCKED and should_use_agent_loop is not None and run_agent_loop is not None
+                            and should_use_agent_loop(user_text, envelope))
+                if tier == IntentTier.T3_BLOCKED and not lead_him:
                     parsed = envelope.parsed
                     if not isinstance(parsed, ProhibitedT3Intent):  # explicit, survives python -O
                         raise TypeError("T3 tier without a ProhibitedT3Intent")
@@ -339,7 +342,8 @@ def create_agui_router(
                             reply_text = (f"Here is the email. Nothing is sent until you check it and click {btn}.")
 
                 # Branch C: General agent loop (for open multi-step prompts that fast paths can't answer)
-                elif should_use_agent_loop is not None and run_agent_loop is not None and should_use_agent_loop(user_text, envelope):
+                elif lead_him or (should_use_agent_loop is not None and run_agent_loop is not None
+                                  and should_use_agent_loop(user_text, envelope)):
                     # A task gets more than the router: what an earlier reply found (two dates that disagree) comes late in it.
                     recent_ctx = _extract_recent_context(input_data, max_messages=10, max_chars=6000, per_message=1200)
                     accepts_ctx = "recent_context" in inspect.signature(run_agent_loop).parameters

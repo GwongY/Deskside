@@ -130,6 +130,12 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   before the right day or entry is opened, a stand-in ("Dad's item") typed instead of the fact, one part left out. More than three
   approvals: the task stops at the card limit. The chat still reads "put on something good for studying" as a study plan. The first set
   shares apps with `cu_unseen_apps.py`, so its shift task no longer counts as unseen. All three sets have now been looked at.
+- **Led to the last step (28 Dec):** "pay my hall fee", "submit my assignment", "drop ...", "delete ..." and "sign in ..." now open the
+  page and stop in front of the button (`agent_loop/lead_there.py`; chat: `service_loop._may_lead`). The gate is unchanged. Three
+  short questions, no planner wording changed except a note in these tasks: what the request ends with (56 of 58 sentences, 0.04 s),
+  is this the button (90 of 91 page and request pairs), else the planner's own press, which the gate stops. `[Simulated]`,
+  `eval/cu_lead.py`, made-up sites: the building set 8, 7 and 7 of 8 (the miss: a bill that does not exist ended at another bill, now called "not sure"), the set never tuned on 6 of 6 twice, about 2 s each, 10 to 25 s when there is no such page. Nothing was pressed in any run.
+  Known limits: a link that is itself named "Pay ..." or "Payment" is T3, so the way ends there. Not tried on a real site.
 - **"Send this to that app" (28 Dec):** `[Real]`, whole chat, from the typed request to "Sent", sent for real: Muse 10 of 10, median
   1.4 s, slowest 1.8 s; Gemini 10 of 10, median 1.8 s, slowest 4.4 s (waits while Gemini still answers). An earlier Gemini run in
   the same hour had 9 of 10: Send was pressed while its window still moved. The first request after the AI was unloaded needs

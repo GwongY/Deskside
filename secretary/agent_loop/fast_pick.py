@@ -83,7 +83,7 @@ def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_
         return " ".join(str(reply).split()).strip("\"'`*.").casefold(), float(sure)
 
     try:
-        reply, sure = put(answered_question(ctx.owner_request), "Reply: **")  # first: a menu link also fits a page it led to
+        reply, sure = ("", 0.0) if getattr(session, "lead", "") else put(answered_question(ctx.owner_request), "Reply: **")  # first: a menu link also fits a page it led to
         if reply == "yes" and sure >= SURE_ANSWERED:
             return FastChoice()
         obs = getattr(session, "last_browser_obs", None)

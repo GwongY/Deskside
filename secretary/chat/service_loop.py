@@ -14,7 +14,8 @@ from typing import Any
 from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.chat.browser_steps import _LazyBrowserStepController
 from secretary.chat.intents import (
-    ExportCalendarIntent, GeneralHelpIntent, IntentEnvelope, OpenSitesIntent, RunPortalGoalIntent,
+    ExportCalendarIntent, GeneralHelpIntent, IntentEnvelope, OpenSitesIntent, ProhibitedT3Intent,
+    RunPortalGoalIntent, detect_explicit_t3_request,
 )
 from secretary.chat.portal_answers import AGENT_QUESTION_TTL_S, _NO_FILL_TYPES, _match_form_control
 from secretary.chat.routing import _LOOP_STOP_WORDS, _ZH_RE, _answers_pending_question
@@ -26,6 +27,10 @@ from secretary.safety.allowlist import is_site_url_allowed, normalize_url
 from secretary.store import repo
 from secretary.store.db import connect
 
+# Refused steps the owner can be led to (agent_loop/lead_there.py), and what each is called there.
+_LEADS_TO = {"bank_payment_or_transfer": "payment", "portal_submission": "submission", "credential_login": "sign_in",
+             "delete_external_data": "delete"}
+_PASSWORD_WORDS = re.compile(r"\b(?:passwords?|passcode|otp|pin|cvv)\b|\u5bc6\u78bc|\u5bc6\u7801|\u9a57\u8b49\u78bc|\u9a8c\u8bc1\u7801", re.I)
 CHAT_LOOP_MAX_S = 200.0  # one chat task; the owner is waiting, and a longer job is better asked in parts
 CHAT_LOOP_GRACE_S = 75.0  # past the loop's own limit, how long chat still waits before it answers without it
 # "open my Canvas", "go to the library page": that tab is what the owner wanted. "Go through ..." is not.
@@ -69,6 +74,11 @@ class AgentLoopMixin:
                 return True
             return False
         parsed = envelope.parsed
+        if isinstance(parsed, ProhibitedT3Intent):
+            if not self._may_lead(user_text, parsed):
+                return False
+            self._drop_waiting_question()
+            return True
         waiting = self._waiting_user_task_id
         if waiting and waiting in self._agent_tasks:
             asked = self._waiting_since.get(waiting)
@@ -119,6 +129,19 @@ class AgentLoopMixin:
                 if hasattr(ctrl, "close"):
                     ctrl.close()
 
+    def _may_lead(self, user_text: str, parsed: ProhibitedT3Intent) -> bool:
+        """Lead the owner to a step only he may take? Passwords, codes, ID numbers and trick messages stay a plain refusal."""
+        from secretary.agent_loop.owner_only import owner_only_request
+        from secretary.chat.service_routing import _detect_verification_code_request
+        from secretary.safety.personal_detail import contains_hkid_pattern
+        from secretary.safety.untrusted import detect_injection
+
+        first = owner_only_request(user_text)
+        return (parsed.attempted_action in _LEADS_TO and bool(getattr(self.settings, "computer_use_enabled", True))
+                and (first is None or first.kind != "password") and not _PASSWORD_WORDS.search(user_text)
+                and not _detect_verification_code_request(user_text)
+                and not contains_hkid_pattern(user_text) and not detect_injection(user_text, owner_chat=True))
+
     async def _loop_in_thread(self, fn: Any, *args: Any, token: Any, ctx: Any, on_event: Any = None, **kwargs: Any) -> Any:
         """Run the agent loop in a worker thread, and answer the owner even if a step inside it never ends.
 
@@ -135,6 +158,12 @@ class AgentLoopMixin:
         if hasattr(steps, "abort"):
             steps.abort()
         return None
+
+    @staticmethod
+    def _lead_kind(text: str) -> str:
+        """The owner-only step his own words name; "" lets the task ask the AI."""
+        known = detect_explicit_t3_request(text)
+        return _LEADS_TO.get(getattr(known.parsed, "attempted_action", ""), "") if known is not None else ""
 
     @staticmethod
     def _leave_page_for_owner(res: Any, ctx: Any) -> None:
@@ -1064,6 +1093,7 @@ class AgentLoopMixin:
                     run_agent_loop, clean_text, ctx, token=token, ctx=ctx, pause_controller=pause_ctrl,
                     on_event=on_event, computer_use=cu_enabled, mode=mode, answer_on_stop=True,
                     note="\n\n".join(x for x in (saved, friends_note, note) if x),
+                    lead=self._lead_kind(clean_text),
                 )
                 if res is not None and matched_skill is not None and getattr(res, "state", None) is not None:
                     res.state.active_skill = {

@@ -247,9 +247,25 @@ def test_send_email_is_redirected_and_never_sent(settings, item_id, monkeypatch)
 
 def test_t3_is_refused(settings):
     bot = make_bot(settings)
+    m = make_message("log in to Canvas with my password")
+    asyncio.run(bot.on_message(m))
+    assert m.channel.sent[0][0].startswith("Blocked (credential_login)")
+
+
+def test_he_is_led_to_a_step_only_he_may_take(settings, monkeypatch):
+    from secretary.chat.agui_stream import IntentExecutionResult
+
+    bot = make_bot(settings)
+    asked = []
+
+    async def run(text, _run_id, *, via="", **_k):
+        asked.append((text, via))
+        return IntentExecutionResult('Your turn: press "Pay now".', "render_plan_progress", {"steps": []})
+
+    monkeypatch.setattr(type(bot.natural.chat), "run_agent_loop_for_chat", lambda _self, *a, **k: run(*a, **k))
     m = make_message("pay my hall fee")
     asyncio.run(bot.on_message(m))
-    assert m.channel.sent[0][0].startswith("Blocked (bank_payment_or_transfer)")
+    assert asked == [("pay my hall fee", "discord")] and "Your turn" in m.channel.sent[0][0]
 
 
 def test_pause_by_words(settings):

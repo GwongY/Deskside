@@ -93,6 +93,10 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      dropping or withdrawing, confirming a registration or order, final submission of a form, application or assignment,
      tax or government filings, deleting. Strictly prohibited, even with approval: the gate stops the loop and the owner
      does the step.
+     **Led there (Bosco, 28 Dec 2026):** a request that ends with such a step is not only refused. The agent opens the page, takes
+     the T0 steps and stops in front of the last button; code says what to press and what to check first, or gives short steps when
+     it finds no page (`agent_loop/lead_there.py`). In such a task nothing gets a card and nothing is pressed for him. Requests with
+     a password, a code or an ID number, and trick messages, stay a plain refusal.
      **One exception (Bosco, 24 Dec 2026):** on a sign-in page of the owner's own sites or a known school sign-in host, the agent
      presses **Sign in** itself when Chrome has already filled in the user name and password, or when the school session is still
      open (`browser_surface._auto_resume_signin`, setting `polyu_sso_auto`, on by default). It never reads, types or stores a

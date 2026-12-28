@@ -55,6 +55,7 @@ class ComputerUseSession:
     opened_urls: set[str] = field(default_factory=set)
     active_desktop_window: str | None = None
     apps_expected: tuple[str, ...] = ()  # the allowed apps this request seems to need, in the order of use (agent_loop/app_choice.py)
+    lead: str = ""  # the owner takes the last step himself (lead_there.py): which kind of step it is
     task_apps: tuple[str, ...] = ()  # the allowed apps this task may open, fixed before anything is read
     apps_seen: list[str] = field(default_factory=list)  # which of them were looked at
     typed_by_app: dict[str, list[str]] = field(default_factory=dict)  # texts that wait in the other apps of this task
