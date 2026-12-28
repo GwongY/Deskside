@@ -1,0 +1,10 @@
+{
+  "commit": "33e0734afb3f73e51223ca8386b4d983dc4d9681",
+  "tag": "training-snapshot",
+  "fingerprints": {
+    "agent": "3c21b7df823483ab6ff1296973a2edca12a6d4b159c59d1e4063bc9b79e52aa5",
+    "apps": "fb48bf715433ff64866c04d4bfa75f0d89a453b962f832dc90b6e1b280d01c31",
+    "mail": "d77ae94636ed2d6d65c601c970aac9b145a90a4f69800bd222ecc74f415f266f",
+    "chat": "3dc44e1d9ac9298011142cf6b0b0808c9b205389fd65f78bd05bc3fa749ee40f"
+  }
+}
