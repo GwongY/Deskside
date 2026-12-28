@@ -739,7 +739,7 @@ class WriteHereIntent(_StrictBase):
 
     intent: Literal["write_here"] = "write_here"
     text: str = Field(min_length=1, max_length=4000)
-    mode: Literal["write", "put"]
+    mode: Literal["write", "put", "page", "email", "address"]
 
 
 class SettingWordsIntent(_StrictBase):

@@ -59,6 +59,7 @@ class Spot:
     text: str = ""  # what stands in it now
     marked: str = ""  # the part of it he marked
     at: float = 0.0
+    large: bool = False  # a box for a whole text, not for one line (only known for the boxes of a page)
     behind: bool = False  # typed to us: the window he had in front before ours, not looked into yet
 
     @property
@@ -79,6 +80,8 @@ class Eyes(Protocol):
     def owner_still_for(self) -> float: ...  # 0.0 while a key such as Ctrl or Shift is held
     def put_in_native(self, native: int, text: str) -> bool | None: ...  # None: not a box that takes it this way
     def paste(self, window: int, text: str) -> bool: ...
+    def boxes(self, window: int) -> list[Spot]: ...  # the text boxes of the web page in this window, in reading order
+    def focus(self, box: Spot) -> bool: ...  # the caret goes into this box, as with the Tab key
 
 
 def is_ours(spot: Spot) -> bool:
@@ -251,6 +254,61 @@ class Clicked:
             if self._clock() >= until:
                 return Result("kept", "moved", app)
             self._sleep(0.15)
+
+    # ---- the boxes of a web page (chat/write_page.py)
+
+    def window(self, window: int) -> Spot:
+        return self._eyes().about(window)
+
+    def back_to(self, spot: Spot) -> bool:
+        """Typed to us: the window he had before ours comes to the front again, but only straight from ours."""
+        eyes = self._eyes()
+        if not spot.behind or eyes.front() == spot.window:
+            return eyes.front() == spot.window
+        return is_ours(eyes.about(eyes.front())) and eyes.bring_forward(spot.window)
+
+    def boxes(self, window: int) -> list[Spot]:
+        """The boxes of the page this window shows, only in a browser and never one for a password."""
+        eyes = self._eyes()
+        about = eyes.about(window)
+        if about.process.casefold() not in _BROWSERS:
+            return []
+        return [replace(b, window=window, process=about.process, title=about.title, window_class=about.window_class)
+                for b in eyes.boxes(window) if b.kind == "box"]
+
+    def put_in(self, text: str, box: Spot, *, stopped: Callable[[], bool] = lambda: False, wait_s: float = WAIT_S) -> Result:
+        """Put the text into this box of the page in front. The caret goes there first, and only when it really stands there the
+        text follows. Marked words would be replaced, so nothing is written then."""
+        eyes, until = self._eyes(), self._clock() + wait_s
+        while not stopped() and self._clock() < until:
+            if eyes.front() == box.window and eyes.owner_still_for() >= STILL_S:
+                if not eyes.focus(box):
+                    return Result("kept", "failed", box.app)
+                self._sleep(0.1)
+                caret = eyes.caret(words=True)
+                if caret is None or not same_box(box, replace(caret, window=eyes.front())) or caret.marked.strip():
+                    return Result("kept", "failed", box.app)
+                return self._put(text[:MAX_CHARS], replace(box, native=0, behind=False), stopped, 5.0)
+            self._sleep(0.15)
+        return Result("kept", "stopped" if stopped() else "moved", box.app)
+
+    def open_page(self, address: str, start: Callable[[str], None], *, ready: Callable[[list[Spot]], bool],
+                  stopped: Callable[[], bool] = lambda: False, wait_s: float = 20.0) -> tuple[int, str]:
+        """Open one fixed address in the owner's browser and wait until its boxes are there: (window, "") or (0, why). A page
+        that was there before does not count, so its title or boxes must have changed."""
+        eyes = self._eyes()
+        front = eyes.front()
+        before = (front, eyes.about(front).title)
+        start(address)
+        until = self._clock() + wait_s
+        while self._clock() < until:
+            if stopped():
+                return 0, "stopped"
+            self._sleep(0.3)
+            now = eyes.front()
+            if (now, eyes.about(now).title) != before and ready(self.boxes(now)):
+                return now, ""
+        return 0, "sign_in"
 
     def _stands_there(self, eyes: Eyes, spot: Spot, text: str) -> bool:
         """False only when the box can be read and the text is not in it. A long box is read in part, so it is believed."""

@@ -125,6 +125,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._pc_memory = pc_chat.Memory()  # the numbered files of the last answer about this PC
         self._calendar_draft: tuple[datetime, dict[str, Any]] | None = None  # the new event on the last card
         self._last_via = "chat"
+        self._page_waits: Any = None  # the empty address box of a page, while the owner is asked for the address
         self._write_spot: Any = None  # the box "write here" is about, and the run it belongs to
         self._last_reply = ""  # what "put that here" may mean
         self._health_pending: tuple[datetime, date, str] | None = None  # a typed number waiting for "yes, delete"
@@ -599,7 +600,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 return out
 
             if isinstance(intent_obj, WriteHereIntent):
-                return self._text_result(self._write_here(conn, intent_obj), "write_here")
+                said = self._write_here(conn, intent_obj)
+                return self._text_result(said, "question" if self._page_waits is not None else "write_here")
 
             if isinstance(intent_obj, PcCommandIntent):
                 if self._last_via.startswith("discord"):  # file names stay on this PC

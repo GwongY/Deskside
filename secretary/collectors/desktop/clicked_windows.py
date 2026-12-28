@@ -25,6 +25,7 @@ _ES_PASSWORD, _ES_READONLY = 0x20, 0x800
 _READ_ONLY_STATE = 0x40
 _HELD = (0x10, 0x11, 0x12, 0x5B, 0x5C, 0x01, 0x02)  # Shift, Ctrl, Alt, both Windows keys, both mouse buttons
 _NOT_BYTES = frozenset({2, 3, 9, 14, 0x80, 0x81, 0x82, 0x83, 0x8E})  # clipboard kinds that are handles, not memory
+_LARGE_PX = 70  # a box this high takes more than two lines
 _MAX_CLIPBOARD = 64 * 1024 * 1024
 _KEEP_OUT = (("ExcludeClipboardContentFromMonitorProcessing", 1), ("CanIncludeInClipboardHistory", 0),
              ("CanUploadToCloudClipboard", 0))
@@ -217,6 +218,7 @@ class WindowsEyes:
             text = marked = ""
             if words and kind == "box":
                 text, marked = self._text(el)
+                text = self._own_text(el, text)
             # a browser's address bar has no word of its own in every language, but always the same name inside
             inside = f"{self._words(el, 30)} {self._words(el, 29)}".casefold()
             if "omnibox" in inside or "urlbar" in inside:
@@ -224,6 +226,47 @@ class WindowsEyes:
             return Spot(window=window, kind=kind, label=label, box_id=box_id, native=native if kind == "box" else 0, text=text, marked=marked)
         finally:
             b._release(el)
+
+    # ---- the boxes of a web page
+
+    def _page_elements(self, window: int) -> list[Any]:
+        """What could be a box of the page; the caller releases each. The browser's own address and search bars lie outside the page."""
+        b = self._b
+        b._on_this_thread()
+        out, found = [], b._entries(window)
+        page = next((n.rect for _el, n in found if n.control_type == "document" and n.rect is not None and n.rect.width > 0), None)
+        for el, node in found:
+            if page is not None and node.is_enabled and not node.is_password and node.control_type in ("edit", "combobox", "document") and node.rect is not None \
+                    and node.rect.width > 0 and page.left <= node.rect.center[0] <= page.right and page.top <= node.rect.top:
+                out.append((el, node))
+            else:
+                b._release(el)
+        return out
+
+    def boxes(self, window: int) -> list[Spot]:
+        found, seen = [], set()
+        for el, node in self._page_elements(window):
+            try:
+                box_id = self._id(el)
+                if box_id and box_id not in seen and self._kind(el, self._number(el, 21), 0) == "box":
+                    seen.add(box_id)
+                    label = self._words(el, 23)[:120]
+                    found.append(Spot(window=window, kind="box", label=label, box_id=box_id, text=self._own_text(el, self._text(el)[0]),
+                                      large=node.rect.height >= _LARGE_PX))
+            finally:
+                self._b._release(el)
+        return found
+
+    def focus(self, box: Spot) -> bool:
+        """The browser moves its caret into the box itself: no click, and the page's buttons are not reached."""
+        done = False
+        for el, _node in self._page_elements(box.window):
+            try:
+                if not done and self._id(el) == box.box_id and self.front() == box.window:
+                    done = self._b._vtbl_fn(el, 3, ctypes.c_long)(el) == 0
+            finally:
+                self._b._release(el)
+        return done
 
     def _kind(self, el: Any, number: int, native: int) -> Kind:
         if native:
@@ -281,6 +324,12 @@ class WindowsEyes:
             return tuple(out)
         finally:
             ole.SafeArrayDestroy(arr)
+
+    def _own_text(self, el: Any, text: str) -> str:
+        """An empty box on a web page gives its name, its grey hint or a sign for "nothing" as its text: that is no text."""
+        text = text.replace("\ufffc", "")
+        hint = len(text) <= 200 and "\n" not in text.strip() and not self._b._read_value(el).strip()
+        return "" if hint else text
 
     def _text(self, el: Any) -> tuple[str, str]:
         """(what stands in the box, what is marked in it), never of a password box."""

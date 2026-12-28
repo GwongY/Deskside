@@ -5,6 +5,7 @@ A part of `UnifiedChatService` (chat/service.py), which holds the shared state t
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sqlite3
 from datetime import timedelta
@@ -84,6 +85,9 @@ _EDIT_DRAFT_BUTTON_RE = re.compile(
 _MISREAD_FOR_APPS = frozenset({"friend_message", "plan_study", "show_timeline", "show_plan", "read_deadlines", "calendar", "app_help"})
 
 
+_MAIL_TITLE_RE = re.compile(r"gmail|outlook|\bmail\b|郵", re.I)  # he stands in an email already
+
+
 class RoutingMixin:
     # -- routing --
 
@@ -132,10 +136,10 @@ class RoutingMixin:
     async def route_write_here(self, user_text: str, *, thread_id: str = "", run_id: str = "") -> IntentEnvelope | None:
         """"Write ... here": the owner's words are for the box he clicked. None: the message is read as always.
         Only the page's own chat calls this, never Discord."""
-        from secretary.chat import write_here
+        from secretary.chat import write_here, write_page
         from secretary.collectors.desktop import clicked
 
-        self._write_spot = None
+        self._write_spot, waits, self._page_waits = None, self._page_waits, None
         if not clicked.SUPPORTED or not self._model_ready() or not (user_text or "").strip() or len(user_text) > 4000:
             return None
         if (detect_personal_detail_statement(user_text) is not None or personal_detail.contains_hkid_pattern(user_text)
@@ -146,14 +150,21 @@ class RoutingMixin:
         spoken = thread_id.startswith("voice_")
 
         def look() -> Any:
+            if waits is not None and waits.fresh and write_page.address_in(user_text):
+                return waits.box, "address"  # what he was just asked for; any other message is an ordinary one
             spot = clicked.CLICKED.place(spoken=spoken)
-            return (spot, write_here.wanted(self.llm, user_text, spoken=spoken, kept=bool(clicked.CLICKED.kept))) if spot else (None, "")
+            place = write_page.wanted(self.llm, user_text, spoken=spoken)
+            if place == "email" and not (spot is not None and spot.kind == "box" and _MAIL_TITLE_RE.search(spot.title)):
+                return (spot, "email") if self.allow_network else (None, "")
+            if spot is None or place == "page":
+                return spot, place if spot else ""
+            return spot, write_here.wanted(self.llm, user_text, spoken=spoken, kept=bool(clicked.CLICKED.kept))
 
         try:
             spot, mode = await asyncio.to_thread(look)
         except Exception:  # noqa: BLE001 - no place: an ordinary message
             return None
-        if spot is None or not mode:
+        if not mode or spot is None and mode != "email":
             return None
         self._last_user_text, self._last_via = user_text, "chat"
         self._write_spot = (spot, run_id)
@@ -172,6 +183,8 @@ class RoutingMixin:
 
         (spot, run_id), self._write_spot = self._write_spot or (None, ""), None
         zh = self._says_chinese()
+        if intent.mode in ("page", "email", "address"):
+            return self._write_page(conn, intent, spot, run_id, zh)
         if spot is None:
             return "撳一下你想我寫嘅位，再同我講。" if zh else "Click where you want the text and tell me again."
         token = self._cancel_tokens[run_id] = CancellationToken()
@@ -186,6 +199,42 @@ class RoutingMixin:
         # how it went and where, never the words
         repo.audit(conn, "agent", "write_here", {"app": spot.process, "result": done.how, "why": done.why, "chars": len(text)}, now=self._now())
         return said
+
+    def _write_page(self, conn: sqlite3.Connection, intent: WriteHereIntent, spot: Any, run_id: str, zh: bool) -> str:
+        """The boxes of the page in front (chat/write_page.py); for an email its empty page is opened first."""
+        from secretary.agent_loop.runner import CancellationToken
+        from secretary.chat import write_page
+        from secretary.collectors.desktop.clicked import CLICKED
+
+        token = self._cancel_tokens[run_id] = CancellationToken()
+        done = write_page.Done()
+        try:
+            if intent.mode == "address":
+                address = write_page.address_in(intent.text)
+                got = CLICKED.put_in(address, spot, stopped=token.is_cancelled)
+                if got.how == "written":
+                    done.written.append(address)
+                else:
+                    done.why, done.left = got.why, {spot.label: address}
+            else:
+                if intent.mode == "email":
+                    window, done.why = write_page.open_email(CLICKED, os.startfile, stopped=token.is_cancelled)  # type: ignore[attr-defined]
+                else:
+                    window = spot.window if not spot.behind or CLICKED.back_to(spot) else 0
+                    done.why = "" if window else "moved"
+                if window:
+                    done = write_page.in_page(self.llm, CLICKED, intent.text, window, name=repo.get_profile(conn).get("name", ""),
+                                              contacts=[(str(c["address"]), str(c["name"])) for c in repo.list_contacts(conn)],
+                                              stopped=token.is_cancelled)
+        except Exception:  # noqa: BLE001 - the model stopped, or the browser went away
+            done.why = "failed"
+        finally:
+            self._cancel_tokens.pop(run_id, None)
+        self._page_waits = write_page.Waiting(done.asks) if done.asks is not None else None
+        # how many boxes and how it went, never the words, the names of the boxes or an address
+        repo.audit(conn, "agent", "write_page", {"mode": intent.mode, "written": len(done.written), "why": done.why,
+                                                 "asked_address": done.asks is not None}, now=self._now())
+        return write_page.reply(done, zh=zh)
 
     def _write_request(self, via: str, text: str, intent: str, redact: bool) -> int:
         conn = connect(self.db_path)

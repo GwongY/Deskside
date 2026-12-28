@@ -23,7 +23,7 @@ class Screen:
             NOTES: Spot(NOTES, "notepad.exe", "Untitled - Notepad", "Notepad"),
             SHELL: Spot(SHELL, "windowsterminal.exe", "PowerShell", "CASCADIA_HOSTING_WINDOW_CLASS"),
         }
-        self.boxes = {
+        self.box_of = {
             MAIL: Spot(MAIL, kind="box", label="Message Body", box_id=(42, 7)),
             NOTES: Spot(NOTES, kind="box", label="Text editor", box_id=(42, 9), native=90),
             OURS: Spot(OURS, kind="box", label="Ask", box_id=(42, 1)),
@@ -49,7 +49,7 @@ class Screen:
 
     def caret(self, *, words: bool = False) -> Spot | None:
         self.looked.append(self.front())
-        box = self.boxes.get(self.front())
+        box = self.box_of.get(self.front())
         return replace(box, text=self.text[self.front()]) if box and words and box.kind == "box" else box
 
     def bring_forward(self, window: int) -> bool:
@@ -61,7 +61,7 @@ class Screen:
         return self.still
 
     def put_in_native(self, native: int, text: str) -> bool | None:
-        window = next(w for w, b in self.boxes.items() if b.native == native)
+        window = next(w for w, b in self.box_of.items() if b.native == native)
         self.text[window] += text
         return True
 
@@ -113,9 +113,9 @@ def test_nothing_is_written_when_the_caret_is_elsewhere(screen, place, change):
     if change == "window":
         screen.order = [NOTES, MAIL]
     elif change == "box":
-        screen.boxes[MAIL] = replace(screen.boxes[MAIL], label="To", box_id=(42, 8))
+        screen.box_of[MAIL] = replace(screen.box_of[MAIL], label="To", box_id=(42, 8))
     else:
-        screen.boxes[MAIL] = replace(screen.boxes[MAIL], kind="secret")
+        screen.box_of[MAIL] = replace(screen.box_of[MAIL], kind="secret")
     done = place.put("hello", spot)
     assert (done.how, done.why) == ("kept", "moved")
     assert not any(screen.text.values()) and place.kept == "hello"
@@ -246,7 +246,7 @@ def test_what_stands_in_the_box_is_data(screen, place):
 
 
 def test_a_refused_place_never_reaches_the_model(screen, place):
-    screen.boxes[MAIL] = replace(screen.boxes[MAIL], kind="secret")
+    screen.box_of[MAIL] = replace(screen.box_of[MAIL], kind="secret")
     llm = Model()
     done, said, _ = write_here.do(llm, place, "write my password here", spoken(place), "write")
     assert done.how == "refused" and llm.wrote == [] and "password" in said
