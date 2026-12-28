@@ -541,7 +541,8 @@ def test_chat_routing_and_discord_reply(tmp_path):
     notes = tmp_path / "notes"
     settings = Settings(_env_file=None, db_path=tmp_path / "c.db", data_label="simulated", notes_dir=notes)
     connect(settings.db_path).close()
-    svc = UnifiedChatService(settings.db_path, settings, llm=None, allow_network=False)
+    from fake_router import SimRouterLLM
+    svc = UnifiedChatService(settings.db_path, settings, llm=SimRouterLLM(), allow_network=False)
     env = asyncio.run(svc._route_intent("get the week 3 slides for BIO101"))
     assert isinstance(env.parsed, GetCourseFileIntent)
     assert env.parsed.course == "BIO101"

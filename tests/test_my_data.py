@@ -17,14 +17,14 @@ from fastapi.testclient import TestClient
 
 from helpers import NOW, TZ
 from secretary import mydata, timeline
+from fake_router import SimRouterLLM, route_with_fake
 from secretary.bot import natural
+from secretary.chat.ai_router import ActionPick, GroupPick
 from secretary.chat.intents import (
     ForgetDataIntent,
     GeneralHelpIntent,
     IntentTier,
     ShowTimelineIntent,
-    detect_forget_request,
-    detect_timeline_request,
     tier_for_intent,
 )
 from secretary.chat.service import FlatIntentCall, UnifiedChatService, _heuristic_route
@@ -95,7 +95,7 @@ def env(tmp_path):
     conn = connect(settings.db_path)
     ids = seed(conn, tmp_path)
     conn.close()
-    app = create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW)
+    app = create_dashboard_app(settings.db_path, settings=settings, llm=SimRouterLLM(), now_fn=lambda: NOW)
     return SimpleNamespace(settings=settings, ids=ids, app=app, client=TestClient(app), tmp=tmp_path)
 
 
@@ -243,8 +243,6 @@ def test_export_cannot_be_asked_for_in_discord_or_the_bot(env):
     for mod in (natural, d):
         src = open(mod.__file__, encoding="utf-8").read()
         assert "mydata" not in src and "build_export" not in src
-    env2 = detect_forget_request("export all my data")
-    assert env2 is None and detect_timeline_request("download my data") is None
 
 
 # ---- 4. delete -----------------------------------------------------------------------------------------------
@@ -349,8 +347,8 @@ def test_wipe_needs_the_typed_word(env):
 
 def test_chat_never_deletes_everything(env):
     for text in ("delete everything", "wipe all my data", "Please erase all of my data", "刪除所有資料"):
-        got = detect_forget_request(text)
-        assert isinstance(got, GeneralHelpIntent) and "DELETE" in got.clarification_prompt
+        got = route_with_fake(text, [GroupPick(group_number=5), ActionPick(action_number=6, words=[])])
+        assert isinstance(got, GeneralHelpIntent)
         assert tier_for_intent(got) == IntentTier.T0_READ
     assert env.settings.db_path.exists() and count(env, "item") == 4
 
@@ -516,9 +514,9 @@ def test_timeline_intent_routes_in_english_and_cantonese():
     for text, days in (("what did you do today?", 1), ("你今日做咗咩?", 1), ("what did you do this week", 7),
                        ("what have you done in the last 3 days", 3), ("what did you do yesterday", 2),
                        ("show me the agent log", 1), ("你呢個星期做咗咩", 7)):
-        e = _heuristic_route(text)
-        assert isinstance(e.parsed, ShowTimelineIntent) and e.parsed.days == days, text
-        assert tier_for_intent(e.parsed) == IntentTier.T0_READ
+        p = route_with_fake(text, [GroupPick(group_number=4), ActionPick(action_number=8, words=[])])
+        assert isinstance(p, ShowTimelineIntent) and p.days == days, text
+        assert tier_for_intent(p) == IntentTier.T0_READ
     assert not isinstance(_heuristic_route("what's due today").parsed, ShowTimelineIntent)
 
 
@@ -531,7 +529,7 @@ def test_model_timeline_call_is_validated():
 
 @pytest.fixture
 def svc(env):
-    return UnifiedChatService(env.settings.db_path, env.settings, llm=None, allow_network=True)
+    return UnifiedChatService(env.settings.db_path, env.settings, llm=SimRouterLLM(), allow_network=True)
 
 
 def test_chat_timeline_answers_from_the_data(env, svc):
@@ -641,13 +639,12 @@ def test_chat_delete_everything_makes_no_card(env):
     assert count(env, "item") == 4
 
 
-def test_forget_intents_are_t2_and_never_in_the_model_schema():
-    e = detect_forget_request("forget everything from the Rotaract club")
+def test_forget_intents_are_t2_with_card():
+    e = route_with_fake(
+        "forget everything from the Rotaract club",
+        [GroupPick(group_number=5), ActionPick(action_number=6, words=["Rotaract"])],
+    )
     assert isinstance(e, ForgetDataIntent) and tier_for_intent(e) == IntentTier.T2_APPROVAL
-    assert detect_forget_request("remove hackathon from my skip list") is None
-    assert detect_forget_request("how do I delete a contact") is None
-    assert detect_forget_request("delete my account") is None
-    assert detect_forget_request("what did you delete") is None
 
 
 # ---- Discord: same card, escaped, never export ---------------------------------------------------------------

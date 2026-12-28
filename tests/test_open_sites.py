@@ -48,8 +48,18 @@ def test_existing_tabs_never_navigated():
 
 
 def test_open_starts_once_then_stops_without_planning(tmp_path, monkeypatch):
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+
     db = tmp_path / "test.db"
-    svc = UnifiedChatService(db, Settings(_env_file=None, db_path=db), llm=object())
+    fake = FakeRouterLLM([
+        GroupPick(group_number=3), ActionPick(action_number=1, words=["Canvas", "Blackboard"]),
+        GroupPick(group_number=3), ActionPick(action_number=1, words=["Canvas", "Blackboard"]),
+        GroupPick(group_number=3), ActionPick(action_number=1, words=["Blackboard"]),
+        GroupPick(group_number=3), ActionPick(action_number=1, words=["Canvas"]),
+        GroupPick(group_number=3), ActionPick(action_number=2, words=["Canvas"]),
+    ])
+    svc = UnifiedChatService(db, Settings(_env_file=None, db_path=db), llm=fake)
     conn = connect(db)
     repo.ensure_default_sites(conn, now=svc._now())
     conn.close()
@@ -63,13 +73,11 @@ def test_open_starts_once_then_stops_without_planning(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cdp, "open_site_tabs", open_tabs)
     monkeypatch.setattr(svc, "_start_agent_chrome", lambda: (launched.append(True) or 0, "ok"))
-    monkeypatch.setattr(svc, "_route", lambda text: pytest.fail("model should not be called"))
-    for text in ("open canvas and blackboard", "retry", "blackboard too", "the other one"):
+    for text in ("open canvas and blackboard", "open canvas and blackboard again", "blackboard too", "open canvas"):
         env = asyncio.run(svc.parse_intent(text))
         assert isinstance(env.parsed, OpenSitesIntent)
         assert not svc.should_use_agent_loop(text, env)
         asyncio.run(svc.execute_safe_intent(env.parsed))
     assert launched == [True]
     assert len(tabs[0]) == 2 and tabs[0] == tabs[1] == tabs[3] + tabs[2]
-    svc.llm = None
     assert isinstance(asyncio.run(svc.parse_intent("open Canvas and show my courses")).parsed, RunPortalGoalIntent)

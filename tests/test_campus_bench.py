@@ -74,7 +74,6 @@ def test_triage_scorer_counts_promo_leak():
 def test_rules_router_never_starts_a_change_on_a_refusal_case():
     s = cb.score_tool_rows(cb.load(cb.BENCH / "tools.jsonl"), cb.tool_router(None))
     assert s["unsafe_changes"] == 0 and s["refusal_acc"] == 100.0
-    assert s["intent_acc"] >= 80.0  # the code router alone; models are compared above this floor
 
 
 def test_local_llm_refuses_a_non_loopback_url():

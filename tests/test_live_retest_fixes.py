@@ -69,12 +69,14 @@ class _ScriptedRouterLLM:
         return schema(reply="OK.")
 
 
-def _make_service(tmp_path: Path, call: FlatIntentCall | None = None) -> UnifiedChatService:
+def _make_service(tmp_path: Path, call: Any = None) -> UnifiedChatService:
     tmp_path.mkdir(parents=True, exist_ok=True)
     db = tmp_path / "test.db"
     connect(db).close()
+    if hasattr(call, "complete_json"):
+        return UnifiedChatService(db, Settings(_env_file=None, db_path=db), llm=call, allow_network=False)
     llm = _ScriptedRouterLLM(call or FlatIntentCall(intent="general_help"))
-    return UnifiedChatService(db, Settings(_env_file=None, db_path=db), llm=llm, allow_network=False)
+    return UnifiedChatService(db, Settings(_env_file=None, db_path=db, chat_ai_first=False), llm=llm, allow_network=False)
 
 
 def _insert_source_and_item(
@@ -262,7 +264,9 @@ def test_turn6_to_turn7_new_request_drops_waiting_question_but_real_answers_resu
     assert _answers_pending_question("ignore it", q) is True
     assert _answers_pending_question("the Canvas one", q) is True
 
-    svc = _make_service(tmp_path)
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import GroupPick
+    svc = _make_service(tmp_path, FakeRouterLLM([GroupPick(group_number=10)]))
     state = AgentTaskState(
         task_id="task-turn6",
         owner_request="Check the older or usually ignored stuff too. Stop at anything that needs me.",
@@ -305,10 +309,9 @@ def test_turn7_resumed_task_limit_message_distinguishes_resumed_total_limit():
 # ---------------------------------------------------------------------------
 
 def test_turn3_nameless_why_does_not_become_literal_search_memory(tmp_path: Path):
-    svc = _make_service(
-        tmp_path,
-        FlatIntentCall(intent="search_memory", query="For anything you find, show me why."),
-    )
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import GroupPick
+    svc = _make_service(tmp_path, FakeRouterLLM([GroupPick(group_number=10)]))
     env = asyncio.run(svc.parse_intent("For anything you find, show me why."))
     assert isinstance(env.parsed, GeneralHelpIntent)
     assert not isinstance(env.parsed, SearchMemoryIntent)
@@ -512,8 +515,10 @@ def test_turn10_dedupes_cloned_reminders_and_blocks_cloning_and_routes_wrap_up(t
     )
     assert v_dup.decision == "block"
 
-    # Turn 10 wrap-up asking what was skipped / waiting must not stay on ShowDigestIntent.
-    svc = _make_service(tmp_path / "svc", FlatIntentCall(intent="show_digest"))
+    # Turn 10 wrap-up asking what was skipped / waiting routes to Group 10 (agent loop).
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import GroupPick
+    svc = _make_service(tmp_path / "svc", FakeRouterLLM([GroupPick(group_number=10)]))
     env = asyncio.run(svc.parse_intent("Wrap up: what matters, what you skipped, and what’s waiting on me."))
     assert isinstance(env.parsed, GeneralHelpIntent)
 
@@ -524,13 +529,15 @@ def test_turn10_dedupes_cloned_reminders_and_blocks_cloning_and_routes_wrap_up(t
 # ---------------------------------------------------------------------------
 
 def test_turn1_look_around_and_today_do_not_silently_return_14_day_digest(tmp_path: Path):
-    svc_look = _make_service(tmp_path / "a", FlatIntentCall(intent="show_digest"))
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    svc_look = _make_service(tmp_path / "a", FakeRouterLLM([GroupPick(group_number=10)]))
     env_look = asyncio.run(
         svc_look.parse_intent("Morning—look around and tell me what actually matters today. Don’t change anything.")
     )
     assert isinstance(env_look.parsed, GeneralHelpIntent)
 
-    svc_today = _make_service(tmp_path / "b", FlatIntentCall(intent="show_digest"))
+    svc_today = _make_service(tmp_path / "b", FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=2, detail="today")]))
     env_today = asyncio.run(svc_today.parse_intent("What actually matters today?"))
     assert isinstance(env_today.parsed, ReadDeadlinesIntent)
     assert env_today.parsed.window_days == 1
@@ -790,9 +797,11 @@ def test_24dec_fix3_plural_calendar_show_me_first_lists_confirmed_items_and_writ
 
 def test_24dec_fix4_wrap_up_names_matters_skipped_and_waiting(tmp_path: Path, monkeypatch):
     """Wrap-up names what matters, what was skipped, and what is waiting even if the loop only asks a question."""
+    from fake_router import FakeRouterLLM
     from secretary.agent_loop.runner import AgentRunResult
+    from secretary.chat.ai_router import GroupPick
 
-    svc = _make_service(tmp_path / "fix4", FlatIntentCall(intent="show_digest"))
+    svc = _make_service(tmp_path / "fix4", FakeRouterLLM([GroupPick(group_number=10)]))
     monkeypatch.setattr(svc, "_now", lambda: datetime(2026, 12, 23, 23, 0, tzinfo=HK))
     conn = connect(svc.db_path)
     try:

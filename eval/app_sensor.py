@@ -405,6 +405,14 @@ class MeteredOfflineLLM:
     def complete_json(self, system: str, user: str, schema: Any, *, step: str = "", **_kw: Any) -> Any:
         self._record(f"{system}\n{user}")
         name = getattr(schema, "__name__", "")
+        if name == "GroupPick":
+            if "what did you do today" in user.lower():
+                return schema(group_number=4)
+            return schema(group_number=10)
+        if name == "ActionPick":
+            if "what did you do today" in user.lower():
+                return schema(action_number=8, words=[])
+            return schema(action_number=1, words=[])
         if name == "FlatIntentCall":
             if "what did you do today" in user.lower():
                 return schema(intent="show_timeline", reply_language="en", timeline_days=1, confidence=0.95)

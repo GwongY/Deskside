@@ -11,8 +11,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.bot import messages
-from secretary.chat import profile_edit
-from secretary.chat.admin_intents import detect_admin_request
 from secretary.chat.intents import (
     AppHelpIntent, CalendarIntent, SettingWordsIntent,
     AgentStatusIntent, AskNotesIntent, CheckMessageIntent, ComplianceReportIntent, ExplainDecisionIntent,
@@ -22,12 +20,8 @@ from secretary.chat.intents import (
     ScoutOpportunityIntent, SearchMemoryIntent, SendEmailIntent, SetFriendRuleIntent, ShowAuditIntent, ShowDigestIntent,
     ShowGradesIntent, ShowLogsIntent, ShowOpportunityIntent, ShowProfileIntent, ShowSettingsIntent,
     ShowSkippedIntent, ShowTimelineIntent, SignInHandbackIntent, SnoozeItemIntent, StageDraftIntent,
-    UpdatePreferencesIntent, UpdateProfileIntent, detect_ask_notes, detect_check_message_request,
-    detect_forget_request, detect_send_request, detect_signin_handback, detect_timeline_request,
-    normalize_day_string, valid_window_days, zh_day_string,
+    UpdatePreferencesIntent, UpdateProfileIntent, normalize_day_string, valid_window_days,
 )
-from secretary.chat.smalltalk import greeting_reply
-from secretary.chat.suggest import did_you_mean, suggest_prompts
 from secretary.collectors.sites import SiteError
 from secretary.email_address import EMAIL_RE
 from secretary.pipeline import deadlines
@@ -354,10 +348,6 @@ def _send_hint(text: str) -> str:
     return re.sub(r"\s+", " ", EMAIL_RE.sub(" ", head)).strip()[:120]
 
 
-def _send_intent_from_text(text: str, explicit_id: str | None) -> SendEmailIntent:
-    return SendEmailIntent(item_id=explicit_id, title_hint=_send_hint(text) or None,
-                           question=text[:400])
-
 
 def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
@@ -383,227 +373,24 @@ def _one_line(text: str, limit: int) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", re.sub(r"\s+", " ", text or "")).strip()[:limit]
 
 
-# --- settings / read-only phrases for the keyword router (EN + 中文) ----------------------------------
-
-_EN_DAY = (r"(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|"
-           r"sat(?:urday)?|sun(?:day)?)")
-_EN_DAY_RANGE = re.compile(rf"\b({_EN_DAY})s?\s*(?:-|to|through|until)\s*({_EN_DAY})s?\b")
-_EN_DAY_WORD = re.compile(rf"\b({_EN_DAY})s?\b")
-_WINDOW_RES = (
-    re.compile(r"\blook(?:ing)?\s+ahead\s+(?:for\s+|by\s+|to\s+)?(\d{1,3})\s*days?\b"),
-    re.compile(r"\b(\d{1,3})\s*days?\s+(?:ahead|in\s+advance)\b"),
-    re.compile(r"\bwindow\s+(?:of\s+|to\s+)?(\d{1,3})\b"),
-    re.compile(r"(?:睇多|望多|提前|預覽|預先睇)\s*(\d{1,3})\s*[日天]"),
-)
-_TIME_RES = (
-    re.compile(r"(?<![\d:.])([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)"),
-    re.compile(r"\b(1[0-2]|0?[1-9])\s*(am|pm)\b"),
-)
-_CHANGE_EN = ("only", "every", "each", "change", "set", "switch", "make", "send", "move", "update",
-              "instead", "from now")
-_CHANGE_ZH = ("改", "轉", "換", "變", "只", "設", "做", "收", "發", "送")
-_AGENTISH = ("agent", "alerts", "alert", "notifications", "collector", "collectors", "secretary", "bot",
-             "提醒", "通知", "收集", "代理")
-_COMPLIANCE_WORDS = ("pcpd", "pdpo", "compliance", "privacy", "data protection", "data-protection",
-                     "合規", "私隱", "資料保障")
-
-
-def _en_days(low: str) -> str | None:
-    if re.search(r"\bweekdays?\b|\bwork\s*days?\b|\bworking\s+days?\b", low):
-        return "mon-fri"
-    if re.search(r"\bweekends?\b", low):
-        return "sat-sun"
-    if m := _EN_DAY_RANGE.search(low):
-        return f"{m.group(1)[:3]}-{m.group(2)[:3]}"
-    names = list(dict.fromkeys(m.group(1)[:3] for m in _EN_DAY_WORD.finditer(low)))
-    if names:
-        return ",".join(names)
-    if re.search(r"\b(?:daily|every\s*day|everyday|each\s+day)\b", low):
-        return "daily"
-    return None
-
-
-def _clock_from(low: str) -> str | None:
-    if m := _TIME_RES[0].search(low):
-        return f"{int(m.group(1)):02d}:{m.group(2)}"
-    if m := _TIME_RES[1].search(low):
-        hour = int(m.group(1)) % 12 + (12 if m.group(2) == "pm" else 0)
-        return f"{hour:02d}:00"
-    return None
-
-
-def _routine_change(text: str, low: str) -> UpdatePreferencesIntent | None:
-    """A /routine change spelled in words, or None. Values are checked like the model's: a bad
-    one is None (no change). Needs a change word, so "show my daily digest" stays a read."""
-    zh = bool(_ZH_RE.search(text))
-    window = next((int(m.group(1)) for r in _WINDOW_RES if (m := r.search(low))), None)
-    mentions_routine = _has(low, "digest", "routine", "摘要", "例行")
-    changing = _has(low, *_CHANGE_EN, *_CHANGE_ZH)
-    days = time_str = None
-    if mentions_routine and changing:
-        days = normalize_day_string(zh_day_string(text) if zh else None) or normalize_day_string(_en_days(low))
-        if days == "daily" and zh and not _has(low, *_CHANGE_ZH[:-3]):
-            days = None  # "每日摘要" is a name, not a request, unless a change word comes with it
-        time_str = _clock_from(low)
-    if window is None and days is None and time_str is None:
-        return None
-    opps = days if days and _has(low, "opportunities", "opportunity", "opps", "機會") else None
-    return UpdatePreferencesIntent(digest_time=time_str, digest_days=None if opps else days,
-                                   window_days=valid_window_days(window), opps_days=opps)
-
-
-_PROV_EN = (
-    re.compile(r"\bwhy\b.{0,80}\b(?:due|deadline|date|dated|on\s+(?:mon|tue|wed|thu|fri|sat|sun))", re.I),
-    re.compile(r"\bwhere\b.{0,30}\b(?:get|got|find|found|come|came|see|saw|read|from)\b.{0,50}\b(?:date|deadline|due|that|this|it)\b", re.I),
-    re.compile(r"\b(?:source|sources|provenance)\b.{0,40}\b(?:date|deadline|due)\b", re.I),
-    re.compile(r"\bhow\s+do\s+you\s+know\b.{0,60}\b(?:due|date|deadline)\b", re.I),
-    re.compile(r"\bwhich\s+(?:email|mail|source)\b.{0,40}\b(?:date|deadline|due|say|said)\b", re.I),
-)
-_PROV_ZH = re.compile(r"邊度(?:話|睇到|嚟|來|講|見到|搵到)|點解.{0,40}(?:交|死線|截止|限期|日期)|(?:日期|死線|限期).{0,6}(?:來源|出處)|(?:來源|出處)")
-_PROV_BARE = re.compile(r"^\s*(?:why|why\s+that|why\s+is\s+that|點解|點解呀?)\s*[?？]?\s*$", re.I)
-
-
-def _asks_provenance(text: str, low: str) -> bool:
-    """'why is the ABCT lab due Friday?', 'where did you get that date?', '邊度話星期五交?': a question
-    about where a deadline came from. Questions only; a statement never routes here."""
-    return bool(_PROV_BARE.match(text) or _PROV_ZH.search(text) or any(rx.search(low) for rx in _PROV_EN))
-
-
-def _settings_route(text: str, low: str, *, explicit_id: str | None, hint: str,
-                    course: str | None) -> IntentUnion | None:
-    """Keyword route for the settings and read-only phrases (pause, status, routine, digest, ...)."""
-    if edits := profile_edit.keyword_edits(text):
-        first, rest = edits[0], edits[1:]
-        return UpdateProfileIntent(
-            field=first.field, value=first.value, add=first.add,
-            more=[ProfileEdit(field=e.field, value=e.value, add=e.add) for e in rest])
-    words = len(low.split())
-    agentish = _has(low, *_AGENTISH)
-    if _has(low, "暫停", "暂停") or (_has(low, "pause") and (words <= 3 or agentish)):
-        if not _has(low, "resume", "unpause", "恢復", "恢复", "繼續", "继续"):
-            return PauseAgentIntent(paused=True)
-    if (_has(low, "resume", "unpause") and (words <= 3 or agentish)) or (
-            _has(low, "恢復", "恢复", "繼續", "继续") and (len(text) <= 10 or agentish)):
-        return PauseAgentIntent(paused=False)
-    if _has(low, "status", "狀態", "状态", "狀況") and (
-            words <= 3 or _has(low, "agent", "you", "your", "system", "bot", "secretary", "running",
-                               "你", "系統", "代理")):
-        return AgentStatusIntent()
-    if (change := _routine_change(text, low)) is not None:
-        return change
-    if _has(low, "routine", "例行"):
-        return UpdatePreferencesIntent()  # nothing to change: shows the current routine
-    if _has(low, "weekly", "每週", "每周", "週報", "周報", "周报") and (
-            _has(low, "review", "digest", "summary", "recap", "週報", "周報", "周报", "回顧", "回顾")):
-        return ShowDigestIntent(kind="weekly")
-    if _has(low, "digest", "摘要"):
-        return ShowDigestIntent(kind="daily")
-    if _has(low, "portfolio", "作品集"):
-        return ShowProfileIntent(kind="portfolio")
-    if _has(low, "profile", "個人檔案", "個人資料") and not _has(
-            low, "update", "change", "set", "edit", "改", "更新"):
-        return ShowProfileIntent(kind="profile")
-    if _has(low, "skipped", "what did you skip", "跳過", "被過濾", "過濾咗"):
-        return ShowSkippedIntent()
-    if _has(low, "audit", "查核", "審計") and not _has(low, *_COMPLIANCE_WORDS):
-        if explicit_id:
-            return ShowAuditIntent(item_id=explicit_id)
-        if course:
-            return ShowAuditIntent(title_hint=hint)
-    if _asks_provenance(text, low):
-        return ShowAuditIntent(item_id=explicit_id, title_hint=hint)  # "why is the lab due Friday?"
-    opp_word = _has(low, "opportunity", "opp", "機會")
-    if _has(low, "interested", "有興趣", "感興趣") and (
-            opp_word or explicit_id or _has(low, "mark", "track", "標記")):
-        return MarkInterestedIntent(opp_id=explicit_id, title_hint=hint)
-    if opp_word and not _has(low, "scout", "clash", "撞期", "calendar", "ics", "draft", "email") and (explicit_id or _has(low, "detail", "details", "card", "more about", "tell me about",
-                                         "詳情", "資料")):
-        return ShowOpportunityIntent(opp_id=explicit_id, title_hint=hint)
-    return None
-
-
 def _heuristic_route(text: str) -> IntentEnvelope:
-    """Deterministic bilingual fallback router (no model, or the model call failed)."""
+    """Minimal AI-off fallback (Step 5): only 'what is due' resolves here; timetable, add a reminder,
+    settings help, and stop are handled in `_route_when_ai_off` / `_pre_ai_guards`."""
     low = text.lower()
     lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(text) else "en"
     course_m = _COURSE_RE.search(text)
     course = re.sub(r"\s+", "", course_m.group(1)).upper() if course_m else None
-    id_m = _NUM_ID_RE.search(text)
-    explicit_id = id_m.group(1) if id_m else None
-    hint = text[:120]  # resolved strictly later; ambiguous hints are never signed
-
-    def env(parsed: IntentUnion, conf: float = 0.85) -> IntentEnvelope:
-        return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=conf)
-
-    if (check := detect_check_message_request(text)) is not None:
-        return env(check, 0.95)  # scanned by code only
-    if (admin := detect_admin_request(text)) is not None:
-        return env(admin, 0.95)  # settings, logs, grades, sites: the owner's own words
-    if (forget := detect_forget_request(text)) is not None:
-        return env(forget, 0.95)  # always ends in an Approve card (or a pointer to Settings), never a delete
-    if (timeline_req := detect_timeline_request(text)) is not None:
-        return env(timeline_req, 0.9)
-    if (signin_req := detect_signin_handback(text)) is not None and not signin_req.bare:
-        return env(signin_req, 0.95)
-    if (ask_notes := detect_ask_notes(text, loose=True)) is not None:
-        return env(ask_notes, 0.9)  # a question about the owner's own notes
-    if _has(low, "audit", "查核", "審計") and explicit_id and not _has(low, *_COMPLIANCE_WORDS):
-        return env(ShowAuditIntent(item_id=explicit_id), 0.9)  # "audit #12" is one item, not the report
-    if _has(low, "pcpd", "pdpo", "compliance", "audit", "privacy", "data protection", "data-protection",
-            "合規", "私隱", "審計", "資料保障"):
-        return env(ComplianceReportIntent(), 0.9)
-    if _has(low, "bank", "spend", "spending", "bill", "bills", "finance", "vault", "duplicate", "phishing",
-            "scam", "賬單", "帳單", "銀行", "開支", "使費"):
-        focus: Literal["overview", "bills_due", "duplicates", "phishing_quarantine"] = (
-            "bills_due" if _has(low, "bill", "bills", "賬單", "帳單") else
-            "phishing_quarantine" if _has(low, "phishing", "scam") else
-            "duplicates" if _has(low, "duplicate") else "overview")
-        return env(FinanceSummaryIntent(focus=focus), 0.9)
-    if detect_send_request(text):
-        return env(_send_intent_from_text(text, explicit_id))
-    if (settings_intent := _settings_route(text, low, explicit_id=explicit_id, hint=hint, course=course)) is not None:
-        return env(settings_intent, 0.9)
-    if _has(low, "draft", "寫信", "草稿", "擬"):
-        return env(StageDraftIntent(item_id=explicit_id, title_hint=hint, question=text[:400]))
-    if _has(low, "calendar", "日曆", "行事曆", "行程") and not _has(low, "export", "add", "ics", "匯出", "加", "put"):
-        return env(CalendarIntent(text=text[:600]))
-    if _has(low, "calendar", "ics", "日曆", "日历", "行事曆"):
-        return env(ExportCalendarIntent(item_id=explicit_id, title_hint=hint))
-    if _has(low, "scout", "clash", "撞期"):
-        return env(ScoutOpportunityIntent(opp_id=explicit_id, title_hint=hint))
-    if _has(low, "snooze", "remind me later", "延遲提醒", "遲啲提"):
-        hrs = 48 if (_has(low, "2 days", "two days", "兩日")) else 24
-        return env(SnoozeItemIntent(item_id=explicit_id, title_hint=hint, hours=hrs))
-    if _has(low, "mark done", "done with", "finished", "completed", "做完", "已完成"):
-        return env(MarkDoneIntent(item_id=explicit_id, title_hint=hint))
-    if _has(low, "plan", "study plan", "crunch", "schedule", "溫書", "時間表"):
-        two_weeks = _has(low, "fortnight", "two weeks", "2 weeks", "14 days", "兩個星期", "兩星期")
-        return env(PlanStudyIntent(horizon_days=14 if two_weeks else 7, focus_course=course))
-    if _has(low, "opportunity", "opportunities", "opps", "hackathon", "hackathons", "scholarship",
-            "scholarships", "exchange", "competition", "competitions", "internship", "internships",
-            "比賽", "獎學金", "機會", "實習"):
-        return env(ListOpportunitiesIntent())
-    if _has(low, "due", "deadline", "deadlines", "today", "this week", "moved", "交", "功課", "死線"):
-        # "next week" must reach the end of next week, so it gets the 14-day window
+    if _has(low, "due", "deadline", "deadlines", "交", "功課", "死線", "截止"):
         window = 1 if _has(low, "today", "今日") else 14 if _has(
             low, "fortnight", "two weeks", "2 weeks", "next week", "下星期", "下個星期", "下週", "下周") else 7
-        return env(ReadDeadlinesIntent(
-            window_days=window, course_code=course,
-            only_moved=_has(low, "moved", "改期"),
-            only_urgent_48h=_has(low, "48h", "48 hours", "urgent", "急")), 0.9)
-    if _has(low, "search", "find", "look up", "搵", "搜尋"):
-        sources: list[Literal["mail", "lms", "notes"]] = ["mail", "lms"]
-        if _has(low, "note", "notes", "筆記"):
-            sources.append("notes")
-        return env(SearchMemoryIntent(query=text[:200], sources=sources), 0.8)
-    if greet := greeting_reply(text, lang):
-        return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=greet), 0.9)
-    # Nothing matched: offer the nearest known phrasings (fixed list, never the student's own text)
-    near = suggest_prompts(text, lang)
-    if near:
-        return env(GeneralHelpIntent(reply_language=lang, clarification_prompt=did_you_mean(near, lang),
-                                     suggestions=near), 0.6)
-    return env(GeneralHelpIntent(reply_language=lang), 0.6)
+        return IntentEnvelope(
+            parsed=ReadDeadlinesIntent(
+                window_days=window, course_code=course,
+                only_moved=_has(low, "moved", "改期"),
+                only_urgent_48h=_has(low, "48h", "48 hours", "urgent", "急")),
+            reply_language=lang, confidence=0.9,
+        )
+    return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.6)
 
 
 # --- strict target resolution ---------------------------------------------------------------------
@@ -753,39 +540,7 @@ _RECOMMEND_RE = re.compile(r"\b(?:recommend|suggest|suitable|which\s+(?:course|s
                            re.IGNORECASE)
 
 
-_PROFILE_WORDS_RE = re.compile(r"\b(?:profile|portfolio|cv|résumé|resume)\b|作品集|個人資料|檔案", re.IGNORECASE)
-_OPP_WORDS_RE = re.compile(r"#\s?\d+|\b(?:opportunit\w*|competitions?|scholarships?|internships?|hackathons?|"
-                           r"challenges?|programmes?|programs?|events?|award|grant|exchange|volunteer\w*)\b|機會|比賽|獎學金|實習|活動",
-                           re.IGNORECASE)
 
-
-_PREFS_WORDS_RE = re.compile(
-    r"\b(?:digest|routine|keep|skip|interest|window|look\s+ahead|every\s*day|weekdays?|weekends?|"
-    r"mon|tue|wed|thu|fri|sat|sun|\d{1,2}[:.]\d{2}|\d{1,2}\s*(?:am|pm))\b|摘要|例行|平日|週末|睇多",
-    re.IGNORECASE,
-)
-
-
-# The activity log answers only "what did you do"; "are these the dates you saved?" is a different question.
-_ACTIVITY_WORDS_RE = re.compile(r"\b(?:did|do|done|doing|chang\w+|work\w*|handled?|happen\w*|activity|timeline|history|logs?|"
-                                r"recently|actions?|up\s+to|busy)\b|做|改|處理|紀錄|記錄|最近|時間線", re.IGNORECASE)
-
-
-def _off_topic_route(parsed: Any, text: str) -> bool:
-    """True when the model picked an unrelated card the owner's words do not name."""
-    if isinstance(parsed, ShowTimelineIntent):
-        return not _ACTIVITY_WORDS_RE.search(text or "")
-    if isinstance(parsed, ShowProfileIntent):
-        return not _PROFILE_WORDS_RE.search(text or "")
-    if isinstance(parsed, (MarkInterestedIntent, ShowOpportunityIntent, ListOpportunitiesIntent)):
-        return not _OPP_WORDS_RE.search(text or "")
-    if isinstance(parsed, UpdatePreferencesIntent):
-        has_change = bool(
-            parsed.add_keep or parsed.add_skip or parsed.remove_terms
-            or parsed.digest_time or parsed.digest_days or parsed.window_days or parsed.opps_days
-        )
-        return (not has_change) and (not _PREFS_WORDS_RE.search(text or ""))
-    return False
 _LOOP_STOP_WORDS = ("stop", "cancel", "停", "取消")
 
 

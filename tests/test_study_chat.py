@@ -24,7 +24,8 @@ def make(tmp_path: Path):
     conn.close()
 
     def _make():
-        return TestClient(create_dashboard_app(db, settings=_settings(db, tmp_path, email_send_mode="off"), llm=None))
+        from fake_router import SimRouterLLM
+        return TestClient(create_dashboard_app(db, settings=_settings(db, tmp_path, email_send_mode="off"), llm=SimRouterLLM()))
     return db, ids, _make
 
 

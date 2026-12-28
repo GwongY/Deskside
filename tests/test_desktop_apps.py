@@ -412,12 +412,20 @@ def test_the_card_says_that_it_leaves_the_pc():
 # ---- from the chat
 
 def _service(tmp_path, **settings):
+    from secretary.chat.ai_router import GroupPick
     from secretary.chat.service import UnifiedChatService
     from secretary.config import Settings
 
+    class _AppRouterLLM:
+        def offline(self):
+            return False
+
+        def complete_json(self, *, schema, **_kw):
+            return GroupPick(group_number=11)
+
     base = {"desktop_control_enabled": True, "desktop_allowed_apps": "word,gemini", "data_label": "simulated"}
     db = tmp_path / "t.db"
-    return UnifiedChatService(db, Settings(_env_file=None, db_path=db, **{**base, **settings}), llm=None)
+    return UnifiedChatService(db, Settings(_env_file=None, db_path=db, **{**base, **settings}), llm=_AppRouterLLM())
 
 
 def _routed(svc, text, via="chat"):

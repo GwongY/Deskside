@@ -374,17 +374,18 @@ class RouterShouldNotBeAsked:
 
 
 def test_provenance_question_still_routes_to_show_audit(settings):
-    svc = UnifiedChatService(settings.db_path, settings, llm=None)
+    from fake_router import SimRouterLLM
+    svc = UnifiedChatService(settings.db_path, settings, llm=SimRouterLLM())
     for q in ("why is the ABCT2326 lab due Friday?", "why is the lab due Friday?", "點解ABCT2326 Lab 2係星期五交"):
         assert isinstance(run(svc.parse_intent(q)).parsed, ShowAuditIntent), q
 
 
 def test_provenance_question_still_reaches_the_model_router(settings):
-    class Stub:
-        def complete_json(self, **kwargs):
-            return FlatIntentCall(intent="show_audit", title_hint="lab")
-
-    svc = UnifiedChatService(settings.db_path, settings, llm=Stub())
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    svc = UnifiedChatService(settings.db_path, settings, llm=FakeRouterLLM([
+        GroupPick(group_number=2), ActionPick(action_number=8, words=["lab"]),
+    ]))
     assert isinstance(run(svc.parse_intent("why is the lab due Friday?")).parsed, ShowAuditIntent)
 
 
@@ -396,11 +397,11 @@ def test_explain_question_is_routed_by_code_even_with_a_model(settings):
 
 
 def test_model_can_route_to_explain_but_it_is_read_only(settings):
-    class Stub:
-        def complete_json(self, **kwargs):
-            return FlatIntentCall(intent="explain_decision", title_hint="IAEE", explain_aspect="skipped")
-
-    svc = UnifiedChatService(settings.db_path, settings, llm=Stub())
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    svc = UnifiedChatService(settings.db_path, settings, llm=FakeRouterLLM([
+        GroupPick(group_number=2), ActionPick(action_number=6, words=["IAEE"], detail="skipped"),
+    ]))
     env = run(svc.parse_intent("tell me about the IAEE thing"))
     assert env.parsed.intent == "explain_decision" and tier_for_intent(env.parsed) == IntentTier.T0_READ
 

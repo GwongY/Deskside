@@ -59,8 +59,18 @@ def test_scout_preview_equals_signed_url_and_other_cards_have_one(tmp_path: Path
     conn = connect(db_)
     oid = repo.insert_opportunity(conn, Opportunity(name="Robotics Hackathon", official_url="HTTPS://Example.ORG:443/apply#top"))
     conn.close()
-    settings = Settings(_env_file=None, db_path=db_, finance_db_path=tmp_path / "f.db", data_label="simulated")
-    client = TestClient(create_dashboard_app(db_, settings=settings, llm=None))
+    from secretary.chat.service import FlatIntentCall
+
+    class _ScoutLLM:
+        def offline(self):
+            return False
+
+        def complete_json(self, **kw):
+            return FlatIntentCall(intent="scout_opportunity", opp_id=str(oid))
+
+    settings = Settings(_env_file=None, db_path=db_, finance_db_path=tmp_path / "f.db",
+                        data_label="simulated", chat_ai_first=False)
+    client = TestClient(create_dashboard_app(db_, settings=settings, llm=_ScoutLLM()))
     r = client.post("/api/ag-ui", json={"threadId": "t", "runId": "r", "tools": [], "context": [], "state": {},
                                         "forwardedProps": {},
                                         "messages": [{"id": "m", "role": "user", "content": f"scout opportunity #{oid}"}]})

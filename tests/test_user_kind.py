@@ -58,7 +58,9 @@ def test_questions_and_other_talk_are_not(text):
 
 
 def test_said_in_chat_applies_at_once_with_one_sentence_and_undo(env):
+    from fake_router import SimRouterLLM
     svc, _client, s = env
+    svc.llm = SimRouterLLM()
     assert kind(s) is None
     reply = say(svc, "I'm not a student")
     assert kind(s) == "other" and reply.startswith("Done, I have you down as not a student") and "\n" not in reply

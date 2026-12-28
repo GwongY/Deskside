@@ -400,9 +400,11 @@ def test_spent_tokens_are_pruned_after_expiry():
     ],
 )
 def test_keyword_router_covers_dashboard_chips(text: str, intent: str, window: int | None):
-    """The hosted sandbox has no model, so the dashboard's suggestion chips must route by keyword."""
+    """Dashboard suggestion chips route cleanly through AI-first routing (and deadlines even when AI is off)."""
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
     from secretary.chat.service import _heuristic_route
-    env = _heuristic_route(text)
+    env = _heuristic_route(text) if intent == "read_deadlines" else ai_router.route(SimRouterLLM(), text)
     assert env.parsed.intent == intent
     if window is not None:
         assert env.parsed.window_days == window

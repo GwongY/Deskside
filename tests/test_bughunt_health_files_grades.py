@@ -308,8 +308,10 @@ def test_llm_semantic_health_and_vcode_slang_bypass_agent_loop(tmp_path: Path, m
     from secretary.chat.service import UnifiedChatService
     from secretary.pipeline import health as health_pipe
 
+    from secretary.pipeline import health_typed
+
     chat_reply_calls: list[str] = []
-    monkeypatch.setattr(service_routing, "chat_reply", lambda *a, **k: chat_reply_calls.append("called") or "WRONG")
+    monkeypatch.setattr(health_typed, "chat_reply", lambda *a, **k: chat_reply_calls.append("called") or "WRONG")
 
     class _HealthLLM:
         def offline(self):
@@ -325,7 +327,7 @@ def test_llm_semantic_health_and_vcode_slang_bypass_agent_loop(tmp_path: Path, m
         def complete_json(self, *, system, user, schema, **kwargs):
             return schema(intent="verification_code", reply_language="zh-HK", confidence=0.94)
 
-    settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db")
+    settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db", chat_ai_first=False)
     connect(settings.db_path).close()
 
     slang_health = "呢排好攰，尋晚唔夠唞"

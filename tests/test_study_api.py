@@ -18,7 +18,8 @@ def client(tmp_path: Path):
     conn = connect(db)
     lab = _add_item(conn, "Lab report 3")
     conn.close()
-    c = TestClient(create_dashboard_app(db, settings=_settings(db, tmp_path, email_send_mode="off"), llm=None))
+    from fake_router import SimRouterLLM
+    c = TestClient(create_dashboard_app(db, settings=_settings(db, tmp_path, email_send_mode="off"), llm=SimRouterLLM()))
     c.lab = lab
     return c
 
