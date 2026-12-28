@@ -57,7 +57,7 @@ def app_for_the_task(text: str) -> str:
     for name in sorted({" ".join(n.split()) for n in known}, key=len, reverse=True):
         if not is_app_name_allowed(name)[0]:
             continue
-        end = r"(?:\s+app\b|\s*(?:程式|app))" if name.casefold() in _PLAIN_WORDS else r"(?![\w'’])"
+        end = r"(?:\s+app\b|\s*(?:程式|app))" if name.casefold() in _PLAIN_WORDS else r"(?![A-Za-z0-9_'’])"  # "喺Notepad寫"
         if re.search(rf"(?:{_FOR}|{_FOR_ZH}){re.escape(name)}{end}", said, re.I):
             return name
     m = _SOME_APP_RE.search(said)  # an app the owner built may only have a window

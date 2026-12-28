@@ -39,17 +39,6 @@ class PortalMixin:
         repo.ensure_default_sites(conn, now=now)
         return tuple(dict.fromkeys(h for s in repo.list_sites(conn) if s.enabled for h in s.allowed_hosts if h))
 
-    def _vision_ready(self) -> bool:
-        """Is the screen-reading helper answering on this PC? Asked once per browser run (about a second at most),
-        so a helper that is off is skipped with a plain reason instead of a network error."""
-        from secretary.llm.client import server_status
-
-        try:
-            return bool(server_status(getattr(self.settings, "vision_base_url", "http://127.0.0.1:8092/v1"),
-                                      timeout_s=0.25).get("up"))
-        except Exception:  # noqa: BLE001
-            return False
-
     def _drive_portal(self, page, surface, goal: str, allowed_hosts: tuple[str, ...], *, max_steps: int = 20,  # noqa: ANN001
                       approved: tuple[Any, ...] = (), allow_download: bool = False):
         """Run the agent loop on this open tab (`agent_loop/site_goal.py`), then add what code can read from the page."""
@@ -57,7 +46,6 @@ class PortalMixin:
         from secretary.agent_loop.gate import find_site, site_to_dict
         from secretary.agent_loop.site_goal import run_site_goal
 
-        vision_on = self._vision_ready()
         ctx = self._build_loop_context(goal, session=ComputerUseSession(), browser_steps=surface)
         if (allow_download and self.allow_network
                 and getattr(page, "context", None) is not None
@@ -79,8 +67,6 @@ class PortalMixin:
                 return name or args.file_hint or "download.pdf", data
 
             ctx.download_fetcher = _page_download_fetcher
-        if not vision_on:
-            ctx.point_fn = None
         conn = connect(self.db_path)
         try:
             ctx.session.current_site = find_site([site_to_dict(x) for x in repo.list_sites(conn)], "",
@@ -104,8 +90,6 @@ class PortalMixin:
                 pass
         if surface.signin_seen and res.status not in ("done", "needs_approval"):
             res.status = "signed_out"
-        if res.status in ("stuck", "max_steps", "error") and not vision_on:
-            res.reason = (res.reason + "; " if res.reason else "") + "vision_off"
         if res.status in ("done", "stuck", "max_steps", "error") and not res.extracted and not res.answer:
             # Nothing was read into a table: look once more at the page it ended on, so the answer can name that
             # page and the subjects listed there (read by code, never pressed).

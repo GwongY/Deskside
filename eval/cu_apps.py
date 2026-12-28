@@ -300,6 +300,7 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", default=[])
     ap.add_argument("--json-out", default="")
     a = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
     s = _settings(a)
     from secretary.llm import server
 

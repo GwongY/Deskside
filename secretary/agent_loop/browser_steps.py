@@ -68,18 +68,26 @@ class ComputerUseSession:
     asked_apps: bool = False  # told once that one of them was not looked at
     asked_unseen: set[str] = field(default_factory=set)  # numbers in a text it wrote itself that no step had shown, said once
     desktop_steps: list[str] = field(default_factory=list)  # what was pressed in the app so far, for the card
+    icons: dict[tuple[str, int], str] = field(default_factory=dict)  # (look, number) of a button without a name -> what the picture helper took it for
     wish: str = ""  # "send" or "wait": what the owner wants done with his words, read at the start when only the app's box is needed
     asked_first: bool = False
     only_his_words: bool = False  # the whole wish is his words in the box of this app: nothing else is left to do after them
     send_again: int = 0  # presses of Send in an AI chat that came too early (its window still moved) and were done once more
     his_words: str = ""  # those words, until they are typed
+    unread: bool = False  # text in the AI chat's window reads like an order: the planner never sees it, only code types and sends
     words_for_them: str = ""  # his words for a person or group in the app: never replaced by words the planner made up
     changed_in_app: bool = False  # something else than sending was approved in the app (a file, a choice): it goes out too
     asked_send: bool = False  # whether the typed text is to be sent was asked once, right after typing
     desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card
+    composes: bool | None = None  # the owner wants a text the AI words itself (long_text.py), asked once
+    draft_stays: bool | None = None  # that text only has to stand in its box: it is not sent, asked once
+    text_boxes: dict[tuple[str, ...], str] = field(default_factory=dict)  # boxes of a window -> the one for the text itself
+    drafts: dict[str, str] = field(default_factory=dict)  # "draft:<name made from the text>" -> the whole text
+    drafts_typed: list[tuple[str, tuple[str, str]]] = field(default_factory=list)  # such texts that are in a box, and in which window or page
     web_typed: list[str] = field(default_factory=list)  # what was typed on web pages in this task: shown before a press that may send it
     texts_sent: list[str] = field(default_factory=list)  # texts that went out after the owner's yes
     mouse_ok: bool = False  # the owner said yes to his real mouse and keyboard in the app of this task
+    pressed_in_vain: set[tuple[str, str, str, str]] = field(default_factory=set)  # an app took these presses and nothing happened
     judged_labels: dict[str, bool] = field(default_factory=dict)  # buttons in another language: named by the owner or not
     not_boxes: set[str] = field(default_factory=set)  # labels the planner was told once are not text boxes
     asked_named: set[str] = field(default_factory=set)  # named by the owner, on the screen, and pointed out to the planner once

@@ -190,6 +190,7 @@ def create_agui_router(
     clarify_t2_target: ClarifyT2TargetFn | None = None,
     should_use_agent_loop: ShouldUseLoopFn | None = None,
     run_agent_loop: RunAgentLoopFn | None = None,
+    write_here: Callable[..., Awaitable[IntentEnvelope | None]] | None = None,
     runs_at_once: Callable[[str, dict[str, Any]], bool] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api", tags=["ag-ui"])
@@ -223,7 +224,12 @@ def create_agui_router(
 
                 # Step 1: Deterministic pre-LLM T3 guard + Local Intent Router
                 yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="intent_route"))
-                envelope = None if asks_about_pasted(user_text) else detect_explicit_t3_request(user_text)
+                # First: is this a text for the box he clicked? It only ever becomes text there, so a letter about paying
+                # or submitting something is no such request.
+                envelope = (await write_here(user_text, thread_id=input_data.thread_id, run_id=input_data.run_id)
+                            if write_here is not None else None)
+                if envelope is None and not asks_about_pasted(user_text):
+                    envelope = detect_explicit_t3_request(user_text)
                 if envelope is None:
                     recent_ctx = _extract_recent_context(input_data)
                     if "recent_context" in inspect.signature(parse_intent).parameters:

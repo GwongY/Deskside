@@ -335,6 +335,7 @@ class DesktopControl:
     options: tuple[str, ...] = ()
     source: str = "uia"
     place: int = 0  # where it stands in the window's own list, when that is not n
+    value: str = ""  # what stands in a text box now (an added app; never a password box)
 
     @property
     def index(self) -> int:

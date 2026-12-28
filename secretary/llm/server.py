@@ -380,7 +380,7 @@ def vision_args(settings: Any) -> list[str]:
     _host, port = host_port(settings.vision_base_url)
     return [_effective_path(settings, "llama_server_bin"), "-m", _effective_path(settings, "vision_model_file"),
             "--mmproj", _effective_path(settings, "vision_mmproj_file"), "--alias", "fara1.5-4b",
-            "--host", "127.0.0.1", "--port", str(port), "--ctx-size", "8192", "-ngl", "99"]
+            "--host", "127.0.0.1", "--port", str(port), "--ctx-size", "8192", "--parallel", "1", "-ngl", "99"]
 
 
 def vision_missing(settings: Any) -> list[str]:
@@ -476,7 +476,7 @@ def stop_vision(settings: Any, *, alive: Callable[[int], bool] = _alive,
 def resume_after_restart(settings: Any, *, alive: Callable[[int], bool] = _alive,
                          probe: Callable[..., dict[str, Any]] = server_status,
                          popen: Callable[..., Any] = subprocess.Popen) -> list[str]:
-    """When the dashboard starts: a model server (or the screen-reading helper) that was started here and never
+    """When the dashboard starts: a model server that was started here and never
     stopped with Stop, but is gone now (a restart closed it, or Windows ended it with the dashboard), is started
     again the same way. Stop removes the note, so a server the owner stopped stays stopped. Returns what restarted."""
     done: list[str] = []
@@ -488,11 +488,5 @@ def resume_after_restart(settings: Any, *, alive: Callable[[int], bool] = _alive
         code, _msg = start(settings, experts=bool(state.get("experts")), popen=popen, probe=probe)
         if code == 0:
             done.append("model")
-    vstate = _read_state(settings, "vision")
-    vpid = int(vstate.get("pid") or 0)
-    if vstate and not (vpid and alive(vpid)) and not probe(settings.vision_base_url).get("up"):
-        code, _msg = start_vision(settings, popen=popen, probe=probe)
-        if code == 0:
-            done.append("vision")
     return done
 

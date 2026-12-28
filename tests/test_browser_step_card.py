@@ -138,7 +138,6 @@ def _service(tmp_path, monkeypatch, page):
         yield _Browser(page)
 
     patch_chat(monkeypatch, "connect_cdp", fake_cdp)
-    monkeypatch.setattr(svc, "_vision_ready", lambda: False)
     monkeypatch.setattr(svc, "_portal_hosts", lambda conn, now: (HOST,))
     return svc, now
 

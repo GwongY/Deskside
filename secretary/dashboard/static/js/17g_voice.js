@@ -52,6 +52,7 @@ function voiceCard(name, d, out, inApp) {
   if (d.token_id && d.signature) { voiceShow(d, out, inApp); return; }
   if (name === 'render_finance_card' || d.action === 'health' || d.private) out.private = true;
   if (name === 'render_status_pill' || name === 'render_preferences_diff') {  // the words are in the reply; a plain change needs none
+    if (d.action === 'question') out.outcome = 'question';
     out.did = name === 'render_preferences_diff' || VOICE_DID.indexOf(d.action) >= 0;
     return;
   }

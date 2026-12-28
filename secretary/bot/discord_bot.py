@@ -26,7 +26,7 @@ from secretary.bot.messages import detail_level, fit_message
 from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, is_stop_word, say
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
-from secretary.llm import on_demand
+from secretary.llm import on_demand, vision
 from secretary.llm.client import JsonLLM, server_status
 from secretary.llm.factory import make_llm
 from secretary.collectors.notes_cortex import sync_notes
@@ -765,6 +765,7 @@ class SecretaryBot(discord.Client):
     async def _read_tick(self) -> None:
         """Every minute: unload an idle AI; read waiting messages if it is loaded anyway; load it at a reading time."""
         s = self.settings
+        await asyncio.to_thread(vision.rest, s)
         if not await asyncio.to_thread(on_demand.available, s) or self._reading.locked():
             return
         now = self._now()

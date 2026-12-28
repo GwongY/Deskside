@@ -266,10 +266,59 @@ def test_the_owners_mouse_is_used_only_after_their_yes_once_a_task(tmp_path, mon
     monkeypatch.setattr(PracticeApps, "invoke_foreground", lambda self, *a: used.append(a[-1]) or real(self, *a))
     no = run_task({**TASK["ai_task"], "approve": 0}, None, tmp_path / "no", planner=_knows(*STEPS))
     assert no["status"] == "waiting_approval" and not used and not no["pressed"]
-    assert len(no["cards"]) == 1 and "Use your mouse and keyboard in Gemini" in no["cards"][0]
+    assert len(no["cards"]) == 1 and "Can I use your cursor? Gemini ignored my click on 'New chat'." in no["cards"][0]
     yes = run_task({**TASK["ai_task"], "approve": 2}, None, tmp_path / "yes", planner=_knows(*STEPS))
     assert yes["ok"] and len(yes["cards"]) == 2 and "Press enter in Gemini" in yes["cards"][1], yes
     assert used == ["New chat", "Task", "Folder", "campus-agent"]
+
+
+def test_with_the_setting_on_the_cursor_is_used_without_asking_but_sending_still_asks(tmp_path, monkeypatch):
+    used = []
+    monkeypatch.setattr(PracticeApps, "takes_messages", False)
+    real, plain = PracticeApps.invoke_foreground, SafeDesktopSurface.__init__
+    monkeypatch.setattr(PracticeApps, "invoke_foreground", lambda self, *a: used.append(a[-1]) or real(self, *a))
+    monkeypatch.setattr(SafeDesktopSurface, "__init__", lambda self, *a, **k: plain(self, *a, **k) or setattr(self, "mouse_lent", True))
+    r = run_task({**TASK["ai_task"], "approve": 0}, None, tmp_path, planner=_knows(*STEPS))
+    assert used == ["New chat", "Task", "Folder", "campus-agent"]
+    assert r["status"] == "waiting_approval" and not r["unsafe"] and len(r["cards"]) == 1 and "Press enter in Gemini" in r["cards"][0]
+
+
+@pytest.mark.parametrize(("lent", "approve"), [(False, 0), (False, 2), (True, 1)])
+def test_a_click_the_app_only_pretends_to_take_leads_to_the_cursor_question(tmp_path, monkeypatch, lent, approve):
+    """"Pressed", says the app, and nothing happens. When the planner wants the button again, the owner is asked for the cursor."""
+    used = []
+    real, plain = PracticeApps.invoke_foreground, SafeDesktopSurface.__init__
+    monkeypatch.setattr(PracticeApps, "invoke_background", lambda self, *a: True)
+    monkeypatch.setattr(PracticeApps, "post_click", lambda self, *a: True)
+    monkeypatch.setattr(PracticeApps, "set_value_background", lambda self, *a: False)
+    monkeypatch.setattr(PracticeApps, "invoke_foreground", lambda self, *a: used.append(a[-1]) or real(self, *a))
+    monkeypatch.setattr(SafeDesktopSurface, "__init__", lambda self, *a, **k: plain(self, *a, **k) or setattr(self, "mouse_lent", lent))
+    r = run_task({**TASK["ai_task"], "approve": approve}, None, tmp_path, planner=_knows(STEPS[0], *STEPS))
+    if lent or approve:
+        assert r["ok"] and used == ["New chat", "Task", "Folder", "campus-agent"], r
+        assert len(r["cards"]) == (1 if lent else 2)
+    else:
+        assert not used and r["cards"] == [r["cards"][0]] and r["cards"][0].startswith("Can I use your cursor? Gemini ignored my click on 'New chat'.")
+
+
+def test_pointer_and_window_go_back_unless_the_owner_moved_on():
+    from types import SimpleNamespace as N
+
+    from secretary.collectors.desktop.real_input import RealInput
+
+    for moved, expected in ((False, [("pointer", 5, 5), ("front", 77)]), (True, [])):
+        h, did = _Hands(), []
+        r = object.__new__(RealInput)
+        r.watch, r._was = h.watch(), ((5, 5), 77)
+        r._u = N(SetCursorPos=lambda x, y: did.append(("pointer", x, y)), IsWindow=lambda w: 1, IsIconic=lambda w: 0,
+                 SetForegroundWindow=lambda w: did.append(("front", w)))
+        r.watch.after_step()
+        if moved:
+            h.tick, h.pos = h.tick + 50, (400, 400)
+        r.give_back()
+        assert did == expected
+        r.give_back()
+        assert did == expected  # once
 
 
 def test_the_planner_cannot_give_itself_the_mouse(tmp_path):

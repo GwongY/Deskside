@@ -93,6 +93,7 @@ def _never_load_the_real_ai(monkeypatch):
     monkeypatch.setenv("LLAMA_SERVER_BIN", "")
     monkeypatch.setenv("LLM_MODEL_FILE", "")
     monkeypatch.setattr(on_demand, "gpu", lambda *a, **k: None)
+    monkeypatch.setenv("VISION_MODEL_FILE", "")
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +104,18 @@ def _never_list_or_open_real_apps(monkeypatch):
     monkeypatch.setattr(start_apps, "installed_apps", lambda: [])
     monkeypatch.setattr(start_apps, "open_windows", lambda: [])
     yield
+
+
+@pytest.fixture(autouse=True)
+def _never_write_in_a_real_window(monkeypatch):
+    """No test may look at the window this PC's owner works in, or put text there; a test brings its own pretend one."""
+    from secretary.collectors.desktop import clicked
+
+    def refuse():
+        raise AssertionError("a test reached the real screen")
+
+    monkeypatch.setattr(clicked, "SUPPORTED", False)
+    monkeypatch.setattr(clicked, "CLICKED", clicked.Clicked(refuse))
 
 
 @pytest.fixture(autouse=True)

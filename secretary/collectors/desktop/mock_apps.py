@@ -194,6 +194,9 @@ class MockDesktopBackend:
         self.mutations.append({"window_id": window_id, "action": "fill", "label": label, "value_len": len(text)})
         return True
 
+    def add_text_background(self, *a: Any) -> bool:
+        return self.set_value_background(*a)
+
     def select_background(self, window_id: str, node_index: int, automation_id: str, label: str, option: str) -> bool:
         w = self.windows[window_id]
         self.background_calls.append({"window_id": window_id, "action": "select", "label": label})

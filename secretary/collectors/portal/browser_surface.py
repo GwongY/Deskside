@@ -844,7 +844,7 @@ class PlaywrightBrowserSurface:
 
         def _do() -> None:
             self._page.mouse.click(px, py)
-            self._page.keyboard.type(text[:500])
+            self._page.keyboard.insert_text(text[:20_000])  # typed key by key, a new line would be Enter
 
         self._guarded(False, _do)
 
@@ -915,7 +915,7 @@ class PlaywrightBrowserSurface:
         self._assert_allowed_tier(ctrl, approved=approved)
         loc = self._locate(ctrl)
         self.point_at(ctrl)
-        self._guarded(False, lambda: loc.fill(text[:500], timeout=self._timeout_ms))
+        self._guarded(False, lambda: loc.fill(text[:20_000], timeout=self._timeout_ms))
 
     def choose(self, ctrl: InteractiveControl, value: str, *, approved: bool = False) -> None:
         """Pick one dropdown option for a form fill, with the guard shut like `fill`."""

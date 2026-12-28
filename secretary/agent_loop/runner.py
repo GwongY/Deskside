@@ -42,7 +42,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there
+from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there, long_text, schemas
 from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
@@ -57,6 +57,7 @@ from secretary.agent_loop.schemas import (
     LedgerEntry,
     OpenArgs,
     PlannerCall,
+    PressKeyArgs,
     TaskLedger,
     UnknownToolError,
     parse_planner_output,
@@ -68,7 +69,7 @@ from secretary.agent_loop.facts import NOT_SEEN, WRONG_TODAY, right_today
 from secretary.agent_loop.repeats import asks_about_repeats, asks_if_they_agree, compare_repeats, with_comparison
 from secretary.agent_loop.owner_only import owner_only_request
 from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
-from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, named_and_waiting, texts_to_come, upcoming_lines
+from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, ignored_click, named_and_waiting, texts_to_come, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
 from secretary.agent_loop.named_days import day_note
@@ -845,6 +846,36 @@ def _is_ai_chat(state: AgentLoopState, ctx: ToolContext) -> bool:
     return state.app in added_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
 
 
+def _goes_on_unread(state: AgentLoopState, ctx: ToolContext, args: Any) -> bool:
+    """Text in the window of an AI chat reads like an order to an AI: often only an old question or answer there. The owner's own
+    words can still go out, because from here on code alone types and sends them: no model is shown the window's text. Everything
+    else (another app, a page, words the model would write, a button to look for) stops as before."""
+    obs = state.session.last_desktop_obs
+    if (ctx.unattended or state.mode != "live" or getattr(args, "target", "") != "desktop" or not _is_ai_chat(state, ctx)
+            or obs is None or not obs.front_ok or str(obs.app_id).casefold() != state.app.casefold()):
+        return False
+    state.session.unread = True
+    return True
+
+
+_UNREAD = "Some text in this window reads like an order to an AI, so it was not read. Only your own words are typed there."
+
+
+def _stopped_by_an_order(state: AgentLoopState, tool: str, args: Any) -> str:
+    """Plain words for the owner when something he did not write tried to tell the AI what to do."""
+    sess, desktop = state.session, getattr(args, "target", "") == "desktop"
+    app = str(getattr(sess.last_desktop_obs, "app_id", "") or state.app).title() if desktop else ""
+    waits = bool(_waiting_texts(sess))
+    if re.search(r"[\u4e00-\u9fff]", words_about_the_task(state.owner_request)):
+        where = f"{app} 畫面上" if app else "我開啟嘅內容入面"
+        return (f"{where}有段文字似係想指揮 AI。呢啲可能係陷阱，所以我冇跟，亦停咗手。" + ("你嘅文字仲喺輸入格，未傳送。" if waits else "")
+                + (f"如果係你自己嘅對話，喺 {app} 開個新對話再叫我就得。" if app else "你可以自己睇吓嗰度寫咩。"))
+    where = f"Some text on the {app} screen" if app else "Something in a message I read" if tool == "search" else "Some text on the page I opened"
+    return (f"{where} reads like an order to an AI. That can be a trick, so I did not follow it and stopped."
+            + (" Your text is still in the box, not sent." if waits else "")
+            + (f" If it is your own chat, start a new chat in {app} and ask me again." if app else " You can look at it yourself."))
+
+
 def _send_once_more(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
     """Send was pressed in an AI chat whose window still moved, and his words still stand in the box: once the window is still,
     press it again. The gate checks the box again. When the box is empty by then, they went out."""
@@ -907,6 +938,8 @@ def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
     if not sess.asked_first:
         sess.asked_first = True
         wish, who, words = his_own_words(state.owner_request, state.app, ctx.llm)
+        if words and not text_to_paste(state.owner_request) and long_text.wanted(state.owner_request, sess, ctx.llm):
+            wish = words = ""  # words that say what to write are not the text
         if who == state.app.casefold():
             sess.wish, sess.his_words = wish, words
         else:  # for a person in the app: the planner finds the chat, but the words stay the owner's
@@ -918,6 +951,8 @@ def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
         words, sess.his_words = sess.his_words, ""
         return PlannerCall(tool="type", args={"n": boxes[0].n, "text": words, "target": "desktop", "snapshot_hash": obs.snapshot_hash},
                            reason="The owner's words")
+    if sess.unread:  # finding the way would show the model the window's own words
+        return None
     pressed = {c.casefold() for c in sess.desktop_steps}
     doors = [c for c in controls if c.control_type in ("button", "hyperlink", "tabitem", "listitem", "menuitem")
              and c.label.strip() and c.label.casefold() not in pressed]
@@ -1075,6 +1110,36 @@ def _numbers_not_seen(text: str, state: AgentTaskState) -> list[str]:
     return [x for x in dict.fromkeys(_NUMBER_RE.findall(text)) if x.lstrip("0") not in known and x not in state.session.asked_unseen]
 
 
+def _typed_here(sess: ComputerUseSession) -> bool:
+    return bool(sess.drafts_typed or sess.desktop_typed or sess.web_typed)
+
+
+def _would_send(args: Any, sess: ComputerUseSession) -> bool:
+    if isinstance(args, PressKeyArgs):
+        return "enter" in args.key.casefold()
+    obs = sess.last_desktop_obs if getattr(args, "target", "") == "desktop" else sess.last_browser_obs
+    return any(c.n == getattr(args, "n", None) and SENDS_RE.search(c.label) for c in getattr(obs, "controls", ()) or ())
+
+
+def _whole_text(args: Any, state: AgentTaskState, ctx: ToolContext) -> tuple[Any, str]:
+    """A text the AI words itself is written in full by the long-text writer; an address nobody gave is asked about."""
+    if args.text.startswith(("owner:", "vault:")):
+        return args, ""
+    conn = connect(ctx.db_path)
+    try:
+        if "@" in args.text:
+            seen = state.owner_request + "\n" + "\n".join(str(m.get("content") or "") for m in state.messages if m.get("role") == "user")
+            contacts = [str(r["address"]) for r in repo.list_contacts(conn)]
+            made_up = long_text.unknown_addresses(args.text, seen, contacts)
+            if made_up:
+                return args, (f"Not typed: nobody gave the address {', '.join(made_up)}. Never guess an address. Type only the name if the box "
+                              "takes names, or ask the owner for the address.")
+        name = repo.get_profile(conn).get("name", "")
+    finally:
+        conn.close()
+    return long_text.hand_over(args, state.owner_request, state.session, ctx.llm, name=name)
+
+
 def _texts_forgotten(state: AgentTaskState) -> list[str]:
     """Of several texts the owner gave, the ones this task never typed. None before the first one was typed."""
     given, sess = texts_given(state.owner_request), state.session
@@ -1092,7 +1157,7 @@ def _in_his_words(text: str, request: str, for_them: str = "") -> str:
     same = request[at:at + len(bare)] if at >= 0 else ""
     if same and same.casefold() == bare.casefold():
         return same
-    return for_them if for_them and not text.startswith(("owner:", "vault:")) and not as_written(text.strip() or " ", request) else text
+    return for_them if for_them and not text.startswith(("owner:", "vault:", long_text.DRAFT)) and not as_written(text.strip() or " ", request) else text
 
 
 def _filled_in(call: PlannerCall, state: AgentTaskState) -> PlannerCall:
@@ -1825,6 +1890,11 @@ def _run_steps(
             coded_call = None if state.lead else _send_it_now(state, ctx)
             if coded_call is not None:
                 state.last_call_sig = None
+            elif state.session.unread:
+                state.status = "stopped_injection"
+                msg = _stopped_by_an_order(state, "look", schemas.LookArgs(target="desktop"))
+                _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
+                return _make_result(state, state.status, msg)
 
         # Planner call with at most MAX_REPAIR_TRIES repairs of a malformed reply, unknown tool or bad arguments
         raw_call: PlannerCall | None = None
@@ -1908,6 +1978,8 @@ def _run_steps(
 
                 try:
                     raw_call = _filled_in(raw_call, state)
+                    if raw_call.tool == "type":
+                        raw_call = raw_call.model_copy(update={"args": long_text.shortened(raw_call.args, state.owner_request, state.session, ctx.llm)})
                     tool_name, valid_args = validate_planner_call(raw_call)
                     if ctx.allowed_tools is not None and tool_name not in ctx.allowed_tools:
                         raise UnknownToolError(f"tool not offered for this task: {tool_name!r}")
@@ -2003,6 +2075,20 @@ def _run_steps(
                 f"Not typed: {', '.join(made_up)} was in no step so far and not in the owner's words. Look it up first where it is shown, "
                 "then type the text with the right fact. If it is right all the same, do the same step again.")})
             continue
+        if tool_name in ("click", "press_key") and _typed_here(state.session) and _would_send(valid_args, state.session) and long_text.stays(
+                state.owner_request, state.session, ctx.llm):
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": "Not pressed: the owner only wants the text written, he sends it himself. If something of "
+                                   "his request is still to do, do that. Otherwise call finish and say where the text is."})
+            continue
+        if tool_name == "type":
+            valid_args, problem = _whole_text(valid_args, state, ctx)
+            if problem:
+                state.steps_taken = step_num
+                state.last_call_sig = None
+                state.messages.append({"role": "user", "content": problem})
+                continue
         if state.app and _ends_the_work(tool_name, valid_args, state.session):
             missed = _named_but_not_pressed(state)
             if missed:
@@ -2060,7 +2146,9 @@ def _run_steps(
                     + "\nGo to the place each one is for, type it and do with it what the owner asked. If one of them is only a name and "
                       "not a text to type, call finish again.")})
                 continue
-            if state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
+            if _typed_here(state.session) and long_text.stays(state.owner_request, state.session, ctx.llm):
+                then = "wait"
+            elif state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
                 # Small models stop here and say that it was sent. What is in the box is a fact; what to do is theirs to read.
                 state.session.asked_unsent = True
                 then = sending(state.owner_request, text_to_paste(state.owner_request), ctx.llm) if len(texts_given(state.owner_request)) == 1 else ""
@@ -2278,7 +2366,8 @@ def _run_steps(
             continue
 
         # The same call twice in a row (or the same search again later) is never run again: remind the planner, and stop if it keeps repeating
-        if sig == state.last_call_sig and tool_name not in _REPEATABLE_TOOLS:
+        in_vain = ignored_click(valid_args, state.session) if state.mode == "live" and not ctx.unattended else ""
+        if sig == state.last_call_sig and tool_name not in _REPEATABLE_TOOLS and not in_vain:
             if state.repeat_reminders < MAX_REPEAT_REMINDERS:
                 state.repeat_reminders += 1
                 state.messages.append({"role": "user", "content": (
@@ -2311,6 +2400,15 @@ def _run_steps(
         gate_t0 = clock()
         verdict = evaluate_call(tool_name, valid_args, ctx.gate_ctx())
         timing_ms["gate_ms"] = round((clock() - gate_t0) * 1000.0, 2)
+        if in_vain and not verdict.stale_snapshot and (verdict.decision == "needs_approval" or (verdict.decision, verdict.tier) == ("allow", "T0")):
+            # The app took this very press in the background and did nothing: only the owner's own cursor is left.
+            valid_args = valid_args.model_copy(update={"allow_foreground": True})
+            if verdict.decision == "allow" and (state.session.mouse_ok or getattr(ctx.desktop_surface, "mouse_lent", False)):
+                verdict = replace(verdict, standing_yes=True)
+            else:
+                before = verdict.diff_summary if verdict.decision == "needs_approval" else ""
+                verdict = replace(verdict, decision="needs_approval", tier="T2", reason="Can I use your cursor?",
+                                  diff_summary=f"{in_vain} {before}".strip())
 
         # Recoverable stale snapshot: tell planner to look again (do NOT kill the task)
         if verdict.stale_snapshot:
@@ -2419,7 +2517,7 @@ def _run_steps(
             continue
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
-                and not state.asked_if_step_needed and not state.session.desktop_typed and len(state.session.task_apps) < 2
+                and not in_vain and not state.asked_if_step_needed and not state.session.desktop_typed and len(state.session.task_apps) < 2
                 and _only_looking(words_about_the_task(state.owner_request) if state.app else state.owner_request)
                 and (state.app or not _shares_a_word(verdict.target, state.owner_request)) and verdict.reason != SSO_REASON
                 and not (state.app and wants_writing(state.owner_request, ctx.llm))):  # "tell the group I'm on my way" is no question
@@ -2470,7 +2568,7 @@ def _run_steps(
             browser_offline = False
             res = execute_tool(tool_name, valid_args, ctx, approved=verdict.standing_yes)
             if tool_name == "type" and getattr(valid_args, "target", "") == "browser":
-                state.session.web_typed.append(f"{verdict.target}: {valid_args.text}")
+                state.session.web_typed.append(f"{verdict.target}: {long_text.text_of(valid_args.text, state.session)}")
             state.session.note_page(state.session.last_browser_obs)
             raw_text = res.text
             sources = res.sources
@@ -2610,6 +2708,17 @@ def _run_steps(
         timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
         state.step_timings.append(dict(timing_ms))
 
+        if cleaned.injection_detected and _goes_on_unread(state, ctx, valid_args):
+            entry = LedgerEntry(
+                step=step_num, tool=tool_name, args_summary=sanitize_args_for_ledger(valid_args.model_dump()),
+                tier=verdict.tier, status=status_lbl, observation=_UNREAD, sources=sources, undo_id=undo_id, timing_ms=timing_ms,
+            )
+            state.ledger.append(entry)
+            _audit_step(ctx, state.task_id, entry)
+            _emit(on_event, {"type": "step_finished", "step": step_num, "tool": tool_name, "tier": verdict.tier,
+                             "status": status_lbl, "observation": _UNREAD, "steps": state.ledger.to_dicts()})
+            continue
+
         if cleaned.injection_detected:
             if is_planned_step or state.planned:
                 _record_plan_stop(state, "injection")
@@ -2624,7 +2733,7 @@ def _run_steps(
             state.status = "stopped_injection"
             msg = _with_findings(
                 _findings(),  # from the earlier steps: this page was never shown to the planner
-                f"Stopped at step {step_num} ({tool_name}): the retrieved content tried to give instructions to an AI.",
+                _stopped_by_an_order(state, tool_name, valid_args),
             )
             _emit(on_event, {"type": "stopped", "status": "stopped_injection", "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, "stopped_injection", msg)
@@ -2965,22 +3074,24 @@ def resume_agent_loop(
             raw_text, status_lbl = f"Approved step failed ({type(exc).__name__}).", "error"
 
         cleaned = clean_observation(raw_text, source=f"tool:{tool_name}:approved", vault_values=vault_vals)
+        unread = cleaned.injection_detected and _goes_on_unread(state, ctx, valid_args)
         # Update the waiting ledger entry in place
         if state.ledger.entries and state.ledger.entries[-1].step == int(pending["step"]):
             state.ledger.entries[-1] = LedgerEntry(
                 step=int(pending["step"]), tool=tool_name, args_summary=pending.get("args_display") or {},
-                tier=str(pending.get("tier") or "T2"), status=status_lbl, observation=cleaned.summary,
+                tier=str(pending.get("tier") or "T2"), status=status_lbl,
+                observation=_UNREAD if unread else "Not read: it looks like an instruction to an AI." if cleaned.injection_detected else cleaned.summary,
                 sources=sources, undo_id=undo_id,
             )
             _audit_step(ctx, state.task_id, state.ledger.entries[-1])
-        if cleaned.injection_detected:
+        if cleaned.injection_detected and not unread:
             state.status = "stopped_injection"
-            msg = _partial_summary(state.ledger, "Stopped: retrieved content after approval looked like an AI instruction.")
+            msg = _stopped_by_an_order(state, tool_name, valid_args)
             return _make_result(state, "stopped_injection", msg)
         extra_hint = " Call look first to check what happened; do NOT repeat it." if status_lbl == "uncertain" else ""
         state.messages.append({
             "role": "user",
-            "content": f"Owner approved step {pending['step']} ({tool_name}, {status_lbl}):\n{cleaned.wrapped}{extra_hint}\n\nChoose the next tool call.",
+            "content": f"Owner approved step {pending['step']} ({tool_name}, {status_lbl}):\n{_UNREAD if unread else cleaned.wrapped}{extra_hint}\n\nChoose the next tool call.",
         })
         state.status = "running"
 
