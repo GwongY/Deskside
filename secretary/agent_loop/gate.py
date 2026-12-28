@@ -718,7 +718,8 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
         if ctrl.tier == "T2" or allow_fg:
             if tool == "click":
                 if target_kind == "desktop":
-                    summary = f"Click '{ctrl.label}' in {obs.title[:40]}."
+                    name = ctrl.label or (getattr(ctx.session, "icons", None) or {}).get((obs.snapshot_hash, ctrl.n), "icon with no name")
+                    summary = f"Click '{name}' in {obs.title[:40]}."
                 else:
                     summary = f"Click '{ctrl.label}'."
             elif tool == "type":

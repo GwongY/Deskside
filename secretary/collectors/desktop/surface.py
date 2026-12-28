@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from secretary.collectors import pointer
 from secretary.collectors.desktop.policy import (
     ALLOWED_APP_IDS,
+    CAPTION_BUTTONS,
     SENDS_RE,
     BackgroundInputRefusedError,
     DesktopControl,
@@ -107,6 +108,7 @@ class DesktopBackend(Protocol):
     def cursor_position(self) -> tuple[int, int]: ...
 
 
+NOT_PRESSED = ("text", "pane", "document", "menubar", "scrollbar", "header")
 PICTURE = "picture"  # `source_backend` of a window whose words were read from its picture
 MAX_NUMBER = 200  # schemas.ClickArgs and the others take no higher one
 _MAX_CONTROLS = {PICTURE: 200, "uia": 600}  # a chat app lists every old chat with its own buttons
@@ -605,6 +607,22 @@ class SafeDesktopSurface:
             options=tuple(node.options[:40]),
             source=node.source or obs.source_backend,
         )
+
+    def control_at(self, obs: DesktopObservation, x: int, y: int) -> DesktopControl | None:
+        """The listed button at a place of the window's picture (0..1000 each way): the smallest one whose own place holds it. It
+        never asks Windows what lies on top there, because the owner may have another window in front."""
+        win = self.resolve_window(obs.window_id).rect
+        if win is None:
+            return None
+        px, py = win.left + win.width * x / 1000, win.top + win.height * y / 1000
+
+        def holding(slack: int) -> list[DesktopControl]:
+            return [c for c in obs.controls if c.rect is not None and c.rect.width > 0 and c.is_enabled and c.control_type not in NOT_PRESSED
+                    and c.label.strip().casefold() not in CAPTION_BUTTONS
+                    and c.rect.left - slack <= px < c.rect.right + slack and c.rect.top - slack <= py < c.rect.bottom + slack]
+
+        found = holding(0) or holding(6)
+        return min(found, key=lambda c: c.rect.width * c.rect.height) if found else None  # type: ignore[union-attr]
 
     def click(
         self,

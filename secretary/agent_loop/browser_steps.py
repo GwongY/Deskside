@@ -68,6 +68,7 @@ class ComputerUseSession:
     asked_apps: bool = False  # told once that one of them was not looked at
     asked_unseen: set[str] = field(default_factory=set)  # numbers in a text it wrote itself that no step had shown, said once
     desktop_steps: list[str] = field(default_factory=list)  # what was pressed in the app so far, for the card
+    icons: dict[tuple[str, int], str] = field(default_factory=dict)  # (look, number) of a button without a name -> what the picture helper took it for
     wish: str = ""  # "send" or "wait": what the owner wants done with his words, read at the start when only the app's box is needed
     asked_first: bool = False
     only_his_words: bool = False  # the whole wish is his words in the box of this app: nothing else is left to do after them

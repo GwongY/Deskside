@@ -136,7 +136,12 @@ def wake_for_chat(settings: Any) -> bool:
         if running_here(settings):
             keep(settings)
             return True
-        if server_status(settings.llm_base_url).get("up") or gpu_in_use(quiet=False):
+        if server_status(settings.llm_base_url).get("up"):
+            return False
+        from secretary.llm import vision
+
+        vision.let_go(settings)  # the AI itself comes first when both want the graphics memory
+        if gpu_in_use(quiet=False):
             return False
         return start(settings, reason=CHAT)
     except Exception:  # noqa: BLE001 - loading the model must never break a chat message
@@ -164,6 +169,9 @@ def set_owner_off(settings: Any, off: bool) -> None:
     if off:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.touch()
+        from secretary.llm import vision
+
+        vision.let_go(settings)  # one switch for everything the AI uses
     else:
         p.unlink(missing_ok=True)
 

@@ -93,6 +93,7 @@ def _never_load_the_real_ai(monkeypatch):
     monkeypatch.setenv("LLAMA_SERVER_BIN", "")
     monkeypatch.setenv("LLM_MODEL_FILE", "")
     monkeypatch.setattr(on_demand, "gpu", lambda *a, **k: None)
+    monkeypatch.setenv("VISION_MODEL_FILE", "")
 
 
 @pytest.fixture(autouse=True)

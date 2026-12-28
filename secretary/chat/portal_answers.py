@@ -380,11 +380,6 @@ def _finish_read(res: Any, goal: str) -> Any:
 def _portal_help_line(reason: str, *, zh: bool) -> str:
     """A plain line for why the browser agent could not go further (never an exception name alone)."""
     r = reason or ""
-    if "vision_off" in r:
-        return ("睇畫面嘅助手（vision model）未開，所以我只可以讀頁面文字。喺 Settings → Model → Screen-reading helper 開佢再試。"
-                if zh else
-                "The screen-reading helper (vision model) is off, so I could only use the page's text. Start it in "
-                "Settings → Model → Screen-reading helper, then ask again.")
     if "injection" in r:
         return ("嗰頁有啲字扮指令叫 AI 做嘢，所以我停咗，冇跟佢做。" if zh else
                 "A page there held text that tries to give orders to an AI, so I stopped and did not follow it.")

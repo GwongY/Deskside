@@ -147,8 +147,14 @@ class AgentLoopMixin:
 
         The loop keeps its own time limit between steps; this is the limit around it. None means it was given up:
         the task is told to stop and its browser connection is ended, so nothing goes on in the background."""
-        work = asyncio.ensure_future(asyncio.to_thread(fn, *args, cancel_token=token, on_event=on_event,
-                                                       max_seconds=CHAT_LOOP_MAX_S, **kwargs))
+        from secretary.agent_loop.runner import OWNER_STOP
+
+        before = OWNER_STOP.set(token)  # also for a step that waits for something, such as the screen-reading helper
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(fn, *args, cancel_token=token, on_event=on_event,
+                                                           max_seconds=CHAT_LOOP_MAX_S, **kwargs))
+        finally:
+            OWNER_STOP.reset(before)
         done, _ = await asyncio.wait({work}, timeout=CHAT_LOOP_MAX_S + CHAT_LOOP_GRACE_S)
         if done:
             return work.result()
@@ -304,15 +310,15 @@ class AgentLoopMixin:
         if browser_steps is None and self.allow_network and cu_enabled:
             browser_steps = _LazyBrowserStepController(self, leave_open=_WANTS_IT_OPEN_RE.search(user_text or "") is not None)
 
-        point_fn = None
-        if self.allow_network and cu_enabled and (getattr(self.settings, "vision_base_url", "") or "").strip():
-            def _point_fn(description: str, image_png: bytes, context_label: str) -> Any:
-                from secretary.collectors.portal.vision_cua import ask_fara_point
+        from secretary.agent_loop.runner import OWNER_STOP
+        from secretary.llm import vision
 
-                return ask_fara_point(
-                    description, image_png, context_label=context_label,
-                    base_url=str(self.settings.vision_base_url),
-                )
+        point_fn = None
+        if self.allow_network and cu_enabled and vision.installed(self.settings):
+            def _point_fn(description: str, image_png: bytes, context_label: str) -> Any:
+                token = OWNER_STOP.get()
+                return vision.point(self.settings, description, image_png, context_label,
+                                    stopped=token.is_cancelled if token is not None else lambda: False)
             point_fn = _point_fn
 
         desktop_surface = None

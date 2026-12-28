@@ -23,7 +23,7 @@ os.chdir(ROOT)  # .env and data/ are found from here
 
 from secretary import settings_edit  # noqa: E402
 from secretary.config import Settings  # noqa: E402
-from secretary.llm import on_demand  # noqa: E402
+from secretary.llm import on_demand, vision  # noqa: E402
 from secretary.llm.client import server_status  # noqa: E402
 from secretary.procutil import NO_WINDOW  # noqa: E402
 
@@ -130,6 +130,7 @@ def main() -> int:
     finally:
         if on_demand.read_state(settings).get("reason") != on_demand.READ:  # else a background read still needs it
             on_demand.stop(settings)
+        vision.let_go(settings)
     if code and time.monotonic() - started < 15:  # after unloading: this message waits for a click
         say("The app closed right after it started. Try again, or run: secretary doctor")
     return code

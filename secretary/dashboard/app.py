@@ -346,11 +346,12 @@ def create_dashboard_app(
 
         async def ai_idle_loop() -> None:
             """Unload an AI this app loaded once nobody uses it (the bot does the same while it runs)."""
-            from secretary.llm import on_demand
+            from secretary.llm import on_demand, vision
 
             while True:
                 await asyncio.sleep(60)
                 try:
+                    await asyncio.to_thread(vision.rest, settings)
                     if not collect_state["running"]:
                         await asyncio.to_thread(on_demand.tick, settings)
                 except Exception:  # noqa: BLE001 - never stops the dashboard

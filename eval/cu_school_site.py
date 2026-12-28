@@ -52,7 +52,6 @@ def main() -> None:
             for text, want, cards_ok in checks:
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
                     svc = make_service(Path(td), cdp, llm)
-                    svc._vision_ready = lambda: False
                     t0, before, cards, pressed = time.time(), posts.count("/do"), 0, []
                     conn = connect(svc.db_path)
                     try:

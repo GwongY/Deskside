@@ -1270,6 +1270,8 @@ def _format_desktop_obs(obs: Any, ctx: ToolContext) -> str:
     view = "\n".join([head, *_page_view(getattr(obs, "text", ""), controls, render_desktop_controls(controls),
                                         _request_words(ctx), drop_labels=False)])
     sess = _session(ctx)
+    if getattr(obs, "front_ok", False) and ctx.point_fn is not None and (icons := _nameless(obs)):
+        view += f" |\nNot listed: {icons} buttons that show only a picture. If the one you need is not in the list, call point and say what it is for."
     return view + _where_we_are(sess, ctx) if getattr(obs, "front_ok", False) and obs is sess.last_desktop_obs else view
 
 
@@ -1527,7 +1529,8 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
             _raise_foreground_card("click", args.model_dump(), obs, ctrl, str(exc), ctx.owner_request)
         if _NEW_ONE_RE.match(ctrl.label):
             sess.desktop_steps.clear()  # a new chat starts empty: what was chosen before has to be chosen again
-        sess.desktop_steps.append(ctrl.label[:60])
+        pressed = ctrl.label or sess.icons.get((args.snapshot_hash, ctrl.n), "icon with no name")
+        sess.desktop_steps.append(pressed[:60])
         sess.changed_in_app = sess.changed_in_app or (approved and not _SENDS_RE.search(ctrl.label))
         if approved and _went_out(res, sess, ctx):
             _note_sent(sess, obs)
@@ -1538,7 +1541,7 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
         _sync_disturbances(ctx, sess)
         obs_tail = f"\n{_format_desktop_obs(after, ctx)}" if after is not None else ""
         return ToolResult(
-            text=f"Clicked [{ctrl.n}] '{ctrl.label}' in {obs.app_id}. {res.change_summary} "
+            text=f"Clicked [{ctrl.n}] '{pressed}' in {obs.app_id}. {res.change_summary} "
                  f"(new hash={res.new_snapshot_hash}){obs_tail}",
             sources=[f"desktop:{obs.app_id}"],
             data={"changed": res.changed, "snapshot_hash": res.new_snapshot_hash, "used_foreground": res.used_foreground},
@@ -1918,15 +1921,10 @@ def run_switch_tab(args: SwitchTabArgs, ctx: ToolContext) -> ToolResult:
 
 
 def _call_point_helper(ctx: ToolContext, description: str, png: bytes, context_label: str) -> Any:
-    base = (getattr(ctx.settings, "vision_base_url", "") or "").strip()
-    if ctx.point_fn is None and not base:
+    if ctx.point_fn is None:
         raise ToolExecutionError("Pointing at a picture is not set up on this PC. Use click with a number from the controls list.")
-    from secretary.collectors.portal.vision_cua import ask_fara_point
-
     try:
-        if ctx.point_fn is not None:
-            return ctx.point_fn(description, png, context_label)
-        return ask_fara_point(description, png, context_label=context_label, base_url=base)
+        return ctx.point_fn(description, png, context_label)
     except OSError as exc:  # the helper is optional and usually not running
         raise ToolExecutionError(
             "Pointing at a picture is not available right now. Use click with a number from the controls list.") from exc
@@ -1946,6 +1944,52 @@ def _listed_control(description: str, controls: Any) -> Any | None:
         elif len(label) == size:
             best.append(c)
     return best[0] if len(best) == 1 else None
+
+
+def icon_name(description: str) -> str:
+    """A button without a name, as the owner reads it in the question: only what it was taken for, never a promise."""
+    words = " ".join(re.sub(r"[^\w\s-]+", " ", description).split())
+    return f"icon with no name, maybe {words}"[:60].rstrip() if words else "icon with no name"
+
+
+def _nameless(obs: Any) -> int:
+    return sum(c.control_type == "button" and c.is_enabled and not c.label.strip() and c.rect is not None and c.rect.width > 0
+               for c in getattr(obs, "controls", ()) or ())
+
+
+def _point_in_app(args: PointArgs, ctx: ToolContext, sess: ComputerUseSession, obs: Any, x: int, y: int, src: str) -> ToolResult:
+    """The place in a Windows app belongs to one listed button. One with a name is pressed by its number, with the checks of every
+    press; one without a name always asks the owner, because nobody can tell whether it sends or deletes."""
+    ctrl = ctx.desktop_surface.control_at(obs, x, y)  # type: ignore[union-attr]
+    sess.point_attempts.append({"target": "desktop", "description": args.description, "found": ctrl is not None, "x": x, "y": y,
+                                "real_label": ctrl.label if ctrl else "", "real_tier": ctrl.tier if ctrl else "T2"})
+    if ctrl is None:
+        return ToolResult(text=f"There is no button at the place that looks like '{args.description}'. Use another way.", sources=[src])
+    data = {"x": x, "y": y, "n": ctrl.n, "tier": ctrl.tier, "label": ctrl.label, "snapshot_hash": obs.snapshot_hash}
+    if ctrl.label.strip() or ctrl.control_type == "edit" or args.action == "type":
+        use = "type" if ctrl.control_type == "edit" else "click"
+        return ToolResult(text=f"That is control [{ctrl.n}] '{ctrl.label}'. Use {use} with n={ctrl.n} and snapshot_hash={obs.snapshot_hash}.",
+                          sources=[src], data=data)
+    name = sess.icons[(obs.snapshot_hash, ctrl.n)] = icon_name(args.description)
+    if args.action == "locate":
+        return ToolResult(text=f"That is control [{ctrl.n}], a button without a name. Use click with n={ctrl.n} and "
+                               f"snapshot_hash={obs.snapshot_hash}.", sources=[src], data=data)
+    if ctrl.tier == "T3":
+        raise PermissionError(f"{ctrl.block_reason or 'T3 action is blocked.'} This step is yours: please use the {name} yourself.")
+    mode = _active_mode(ctx)
+    if mode in ("dry_run", "guide"):
+        return _record_non_live(sess, mode, tool="point", summary=f"Click the {name} in {obs.app_id}.", detail={**data, "target": "desktop"})
+    from secretary.agent_loop.gate import _app_card
+
+    summary, _target = _app_card(obs, sess, f"Click '{name}'")
+    # What is approved is this one button: the helper is not asked again after the yes.
+    raise StepNeedsApprovalError(
+        "a button without a name needs your approval",
+        pending_approval={
+            "tool": "click",
+            "args": {"target": "desktop", "n": ctrl.n, "snapshot_hash": obs.snapshot_hash},
+            "diff_summary": summary, "question": f"Press the {name} in {str(obs.app_id).title()}?",
+        }, tier="T2")
 
 
 def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> ToolResult:
@@ -1987,11 +2031,9 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
         return ToolResult(text=f"Could not locate '{args.description}' on screen.", sources=[src_label])
 
     ix, iy = int(x), int(y)
-    real = (
-        ctx.desktop_surface.element_at_point(obs.window_id, ix, iy)
-        if is_desktop
-        else ctx.browser_steps.element_at(ix, iy)
-    )
+    if is_desktop:
+        return _point_in_app(args, ctx, sess, obs, ix, iy, src_label)
+    real = ctx.browser_steps.element_at(ix, iy)
     real_tier = getattr(real, "tier", "T2") if real is not None else "T2"
     real_label = str(getattr(real, "label", "") or "") if real is not None else ""
     real_reason = str(getattr(real, "block_reason", "") or "") if real is not None else "nothing interactive under that point"
@@ -2043,44 +2085,6 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
             },
             tier="T2",
         )
-
-    if is_desktop:
-        # element_at_point returns n=0; map back to the matching numbered control in obs.controls.
-        ctrl_n = int(getattr(real, "n", 0) or 0)
-        matched = None
-        if ctrl_n <= 0:
-            for c in obs.controls:
-                if (real.automation_id and c.automation_id == real.automation_id) or (
-                    c.label == real_label and c.control_type == getattr(real, "control_type", "")
-                ):
-                    ctrl_n = c.n
-                    matched = c
-                    break
-        else:
-            matched = next((c for c in obs.controls if c.n == ctrl_n), real)
-        if ctrl_n <= 0 or matched is None:
-            raise ToolExecutionError("Could not map the pointed desktop element to a numbered control.")
-        try:
-            if args.action == "type":
-                actual, label_shown = _resolve_single_value(args.text, ctx)
-                res = ctx.desktop_surface.fill(
-                    obs.window_id, ctrl_n, actual, expected_hash=obs.snapshot_hash,
-                    approved=approved, allow_foreground=args.allow_foreground,
-                )
-                msg = f"Typed {label_shown} at ({ix}, {iy}) '{real_label}' (no Enter). {res.change_summary}"
-            else:
-                res = ctx.desktop_surface.click(
-                    obs.window_id, ctrl_n, expected_hash=obs.snapshot_hash,
-                    approved=approved, allow_foreground=args.allow_foreground,
-                )
-                msg = f"Clicked at ({ix}, {iy}) '{real_label}'. {res.change_summary}"
-        except StaleDesktopSnapshotError as exc:
-            raise StaleSnapshotError(str(exc)) from exc
-        except BackgroundInputRefusedError as exc:
-            _raise_foreground_card("point", args.model_dump(), obs, matched, str(exc), ctx.owner_request)
-        sess.last_desktop_obs = ctx.desktop_surface.last_obs
-        _sync_disturbances(ctx, sess)
-        return ToolResult(text=msg, sources=[src_label], data={"x": ix, "y": iy, "snapshot_hash": res.new_snapshot_hash})
 
     if args.action == "type":
         actual, label_shown = _resolve_single_value(args.text, ctx)
