@@ -99,14 +99,17 @@ def is_link(entry: os.DirEntry[str] | Path) -> bool:
     return bool(junction and junction())
 
 
-def walk(root: Path, stop: "Stop", *, names_only_private: bool = False) -> Iterator[tuple[os.DirEntry[str], os.stat_result, bool, bool]]:
+def walk(root: Path, stop: "Stop", *, names_only_private: bool = False,
+         deep: int = 0) -> Iterator[tuple[os.DirEntry[str], os.stat_result, bool, bool]]:
     """(entry, stat, is folder, is private) below `root`, nearest first, never through a link. Places in `is_private` are
     left out; with `names_only_private` they still come, for a total of sizes in which none of them is named.
 
-    A PC has hundreds of thousands of files, so each one costs only a look at its own name: what its folder is, is known."""
+    `deep`: how many folders down to go, 0 for all. A PC has hundreds of thousands of files, so each one costs only a look at its own name: what its folder is, is known."""
     own = {os.path.normcase(p) for p in app_places()}
     todo: list[tuple[str, bool]] = [(str(root), is_private(root))]
-    while todo and not stop.now():
+    level = 0
+    while todo and not stop.now() and (not deep or level < deep):
+        level += 1
         following: list[tuple[str, bool]] = []
         for folder, folder_private in todo:
             if stop.now():

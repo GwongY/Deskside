@@ -111,6 +111,14 @@ def test_big_files_counts_private_folders_but_names_none_of_their_files(conn, pc
     assert "AppData" in out and "cv.txt" not in out
 
 
+def test_sizes_are_added_up_at_every_depth(pc):
+    (pc / "Documents/a/b/c").mkdir(parents=True)
+    (pc / "Documents/a/b/c/deep.bin").write_bytes(b"x" * 100_000)
+    (pc / "Documents/a/two.bin").write_bytes(b"x" * 1000)
+    folders, _files, early = look.biggest(pc)
+    assert folders[0] == (pc / "Documents", 100_000 + 1000 + 2000 + 900) and not early
+
+
 def test_listing_and_space(conn, pc):
     out = say(conn, "what's in downloads", ask("list", place="downloads")).summary_text
     assert out.startswith("Downloads has 2 things") and out.index("budget.xlsx") < out.index("setup.exe")

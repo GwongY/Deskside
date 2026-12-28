@@ -14,6 +14,7 @@ import subprocess
 import sys
 import unicodedata
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -35,6 +36,7 @@ KINDS: dict[str, frozenset[str]] = {k: frozenset(v.split()) for k, v in {
 # Opened in their usual app. Anything else (a program, a script, a shortcut, an Office file with macros) is only shown in its folder.
 OPENABLE = frozenset().union(*KINDS.values(), {".log", ".json", ".xml", ".ics", ".epub"})
 FIND_SECONDS, SIZE_SECONDS = 10.0, 25.0
+_BIG = 50_000_000
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,8 @@ def find(names: list[str], *, kind: str = "any", folder: Path | None = None, new
     stop, hits, seen = places.Stop(seconds), [], set()
     names, after = [n for n in names if _fold(n)], newer.timestamp() if newer else 0.0
     for root in _roots(folder):
+        if hits and not root.is_relative_to(places.home()) and root.anchor != places.home().anchor:
+            break  # found on the main drive: the other drives can take minutes
         for e, st, is_dir, _private in places.walk(root, stop):
             if (after and st.st_mtime < after) or (is_dir and not names) or not _kind_fits(e.name, is_dir, kind):
                 continue
@@ -140,16 +144,34 @@ def biggest(folder: Path | None = None, *, limit: int = 6, seconds: float = SIZE
     root = folder or places.home()
     stop, sizes, files = places.Stop(seconds), defaultdict(int), []
     cut = len(str(root).rstrip(os.sep)) + 1
-    for e, st, is_dir, private in places.walk(root, stop, names_only_private=True):
-        if is_dir or places.in_cloud(st):
-            continue
-        top, sep, _rest = e.path[cut:].partition(os.sep)
-        if sep:
-            sizes[root / top] += st.st_size
-        if st.st_size > 50_000_000 and not private:
-            files.append(_found(e, st, False))
+
+    def add(top: Path) -> tuple[int, list[Found]]:
+        total, big = 0, []
+        for e, st, is_dir, private in places.walk(top, stop, names_only_private=True):
+            if is_dir or places.in_cloud(st):
+                continue
+            total += st.st_size
+            if st.st_size > _BIG and not private:
+                big.append(_found(e, st, False))
+        return total, big
+
+    parts: list[Path] = []  # two folders deep, so that several can be read at the same time
+    for e, st, is_dir, private in places.walk(root, stop, names_only_private=True, deep=2):
+        top, below, rest = e.path[cut:].partition(os.sep)
+        if is_dir:
+            if below:
+                parts.append(Path(e.path))
+        elif not places.in_cloud(st):
+            if below:
+                sizes[root / top] += st.st_size
+            if st.st_size > _BIG and not private:
+                files.append(_found(e, st, False))
+    with ThreadPoolExecutor(8) as pool:
+        for part, (total, big) in zip(parts, pool.map(add, parts), strict=True):
+            sizes[root / str(part)[cut:].partition(os.sep)[0]] += total
+            files += big
     files.sort(key=lambda f: -f.size)
-    return sorted(sizes.items(), key=lambda s: -s[1])[:limit], files[:limit], stop.early
+    return [r for r in sorted(sizes.items(), key=lambda r: -r[1])[:limit] if r[1]], files[:limit], stop.early
 
 
 def system_tool(name: str) -> str:
