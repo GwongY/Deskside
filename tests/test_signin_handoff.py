@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from fake_router import SimRouterLLM
 from secretary.dashboard.page import page_html
 from chat_patch import patch_chat
 from secretary.chat import service as service_mod, service_portal
@@ -60,7 +61,7 @@ def _svc(tmp_path, monkeypatch, outcomes):
     conn = connect(db)
     repo.ensure_default_sites(conn, now=datetime(2026, 12, 20, 18, 0, tzinfo=HKT))
     conn.close()
-    svc = UnifiedChatService(db, Settings(_env_file=None, db_path=str(db)), llm=None, allow_network=True)
+    svc = UnifiedChatService(db, Settings(_env_file=None, db_path=str(db)), llm=SimRouterLLM(), allow_network=True)
     ctx = _Ctx()
 
     @contextlib.contextmanager

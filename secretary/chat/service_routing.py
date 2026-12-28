@@ -1,4 +1,4 @@
-"""From a message to one intent: keyword rules first, then the model, then the checks on what it chose.
+"""From a message to one intent: safety guards first, then the local AI (`ai_router`), then code checks.
 
 A part of `UnifiedChatService` (chat/service.py), which holds the shared state these methods use.
 """
@@ -10,39 +10,32 @@ import sqlite3
 from datetime import timedelta
 from typing import Any, Literal
 
-from secretary import explain, requestlog
+from secretary import requestlog, user_kind
 from secretary.bot import messages
-from secretary.chat import profile_edit
+from secretary.chat import ai_router, profile_edit
 from secretary.chat.admin_intents import (
-    ADMIN_CARD_INTENTS, ADMIN_CHANGE_INTENTS, CAPABILITIES_RE, MODEL_CHANGE_REFUSAL, TAB_PRESET, detect_admin_change,
-    detect_admin_request,
+    ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
-    ConnectCalendarIntent,
-    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
-    ForgetLessonIntent, FriendMessageIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
-    ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent, SetUserKindIntent,
-    ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
-    UnsubscribeIntent, UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request,
-    detect_ask_notes, detect_browser_step_request, detect_check_message_request, detect_correction,
-    detect_discord_detail, detect_explain_request, detect_forget_request, detect_lesson_request,
-    detect_mail_accuracy_request, detect_personal_detail_statement, detect_portal_goal, detect_reminder_request,
-    detect_resolve_conflict, detect_save_contact, detect_send_request, detect_settings_guide, detect_setup_request,
-    detect_signin_handback, detect_undo_request, detect_unsubscribe_request, detect_watch_list,
-    detect_watch_request,
+    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
+    ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, GeneralHelpIntent,
+    IntentEnvelope, ProfileEdit, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
+    SetUserKindIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
+    build_intent_router_system_prompt, detect_archive_request, detect_discord_detail,
+    detect_explain_request, detect_explicit_t3_request, detect_mail_accuracy_request,
+    detect_personal_detail_statement, detect_reminder_request, detect_resolve_conflict,
+    detect_save_contact, detect_send_request, detect_settings_guide, detect_signin_handback,
+    detect_unsubscribe_request,
 )
 from secretary.chat.portal_answers import signin_text
 from secretary.chat.routing import (
-    FlatIntentCall, _ID_LOOKS_LIKE, _INJECTION_REPLY, _LOCAL_DATA_RE, _LOGIN_WORD_RE, _LOOK_AROUND_RE,
-    _NAMELESS_RE, _NO_AI_YET, _NUM_ID_RE, _SAVED_VIEWS, _SETUP_HELP, _SKIPPED_OR_WAITING_RE,
-    _T3_DEFAULT_ALTERNATIVES, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _TODAY_BROAD_RE, _TODAY_ONLY_RE, _VCODE_REFUSAL, _ZH_RE,
-    _heuristic_route, _is_nameless_why_search, _names_site, _off_topic_route, _score, _send_hint,
+    FlatIntentCall, _ID_LOOKS_LIKE, _INJECTION_REPLY, _LOOP_STOP_WORDS, _NO_AI_YET, _NUM_ID_RE,
+    _SAVED_VIEWS, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _VCODE_REFUSAL, _ZH_RE,
+    _heuristic_route, _names_site, _score, _send_hint,
 )
-from secretary.chat.smalltalk import chat_reply, greeting_reply, mood_reply, what_it_wants
+from secretary.chat.smalltalk import greeting_reply, mood_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
-from secretary import user_kind
-from secretary.chat.intents import ApplySettingIntent, ChangeSettingIntent
 from secretary.pipeline import mail_warn
 from secretary.pipeline.collect import MAIL_KINDS
 from secretary.safety import personal_detail, phishing
@@ -61,6 +54,8 @@ _VCODE_ACTION_RE = re.compile(
     r"|\u767c\u9001|\u5bc4|\u8f49\u5bc4|\u50b3\u7d66|\u8b80\u53d6|\u67e5\u770b|\u7747|\u5e6b\u6211\u6435|\u544a\u8a34\u6211|\u5206\u4eab|\u8907\u88fd",
     re.I,
 )
+
+
 def _detect_verification_code_request(text: str) -> bool:
     raw = (text or "").strip()
     if not raw:
@@ -70,9 +65,11 @@ def _detect_verification_code_request(text: str) -> bool:
 
 _HEALTH_YES = re.compile(r"\s*(?:yes(?:\s*,?\s*delete(?:\s+it)?)?|confirm|好(?:[，,]\s*刪除)?|確認)\s*[.!。！]*\s*", re.I)
 
-
-# Harmless answers the router gives to a wish that is about an app ("put on something for studying" -> a study plan).
-_MISREAD_FOR_APPS = frozenset({"friend_message", "plan_study", "show_timeline", "show_plan", "read_deadlines", "calendar", "app_help"})
+_EDIT_DRAFT_BUTTON_RE = re.compile(
+    r"\s*(?:please\s+)?(?:let\s+me\s+edit(?:\s+(?:it|the\s+draft|the\s+email))?"
+    r"|edit\s+(?:the\s+|my\s+)?(?:draft|email(?:\s+card)?))\s*[.!?]*\s*",
+    re.IGNORECASE,
+)
 
 
 class RoutingMixin:
@@ -127,57 +124,6 @@ class RoutingMixin:
         finally:
             conn.close()
 
-    def _app_task(self, user_text: str, lang: Any) -> IntentEnvelope | None:
-        """Work in an app the owner added goes to the agent loop whole: its pasted text may contain any words, and none of
-        them is a request to us. Allowing one more app is read here from the owner's own words and ends on the signed card."""
-        from secretary.chat import app_requests
-
-        if personal_detail.contains_hkid_pattern(user_text):
-            return None
-        new_list = app_requests.list_with(user_text, self.settings)
-        if new_list is not None:
-            change = ChangeSettingIntent(name="desktop_allowed_apps", value=new_list)
-            problem = self._admin_problem(change)
-            parsed: Any = change if problem is None else GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
-            return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=1.0)
-        app = app_requests.added_app_named(user_text, self.settings)
-        if not app or not getattr(self.settings, "desktop_control_enabled", False):
-            return None
-        if self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False):
-            text = ("我而家未可以經 Discord 用其他程式。要用嘅話，喺電腦個 app 度講「turn on apps from my phone」。" if lang == "zh-HK"
-                    else "I may not use other apps from Discord yet. To allow it, say \"turn on apps from my phone\" in the app on your PC.")
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=text),
-                                  reply_language=lang, confidence=1.0)
-        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
-
-    def _needs_an_app(self, user_text: str) -> bool:
-        """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""
-        from secretary.agent_loop.app_choice import about, added_apps, apps_needed
-
-        allowed = str(getattr(self.settings, "desktop_allowed_apps", "") or "")
-        if (not getattr(self.settings, "desktop_control_enabled", False) or not added_apps(allowed) or not self._model_ready()
-                or personal_detail.contains_hkid_pattern(user_text)
-                or (self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False))):
-            return False
-        return bool(apps_needed(user_text, allowed, self.llm, about(self.db_path)))
-
-    def _means_an_app(self, parsed: Any, user_text: str) -> bool:
-        """"Text Mei Ling ..." read as a message to a friend in this app, but no such friend is connected here."""
-        from secretary.agent_loop.app_choice import about, apps_needed, rather_an_app
-
-        if not self._needs_an_app(user_text):
-            return False
-        if isinstance(parsed, FriendMessageIntent):
-            from secretary.friends.store import find_friend_by_name
-
-            conn = connect(self.db_path)
-            try:
-                return find_friend_by_name(conn, parsed.friend_name or "") is None
-            finally:
-                conn.close()
-        lines = about(self.db_path)
-        return rather_an_app(user_text, apps_needed(user_text, self.settings.desktop_allowed_apps, self.llm, lines), lines, self.llm)
-
     def _matches_saved_skill_name(self, user_text: str) -> bool:
         from secretary.skills import match as skill_match
         from secretary.skills import store as skill_store
@@ -193,12 +139,68 @@ class RoutingMixin:
         mr = skill_match.match_skill_by_name(user_text, enabled)
         return bool(mr.skill or mr.ambiguous)
 
-    async def _route_intent(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
-        lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
-        from secretary.pipeline import health as health_pipe
+    def _allowed_pc_apps(self) -> tuple[list[str], dict[str, str]]:
+        """Return (added_apps, app_about) when app control is on and at least one app is allowed."""
+        from secretary.agent_loop import app_choice
+
+        if not getattr(self.settings, "desktop_control_enabled", False):
+            return [], {}
+        apps = app_choice.added_apps(str(getattr(self.settings, "desktop_allowed_apps", "") or ""))
+        if not apps:
+            return [], {}
+        return apps, app_choice.about(self.db_path)
+
+    def _has_recent_health_undo(self) -> bool:
+        """True when the encrypted health vault has a recent typed-health change within the chat undo window."""
+        from secretary import undo
+        from secretary.pipeline import health_typed
+        from secretary.store import finance_db
+
+        path = self.settings.finance_db_path
+        if not path.exists() or not finance_db.health_encryption_ok(path)[0]:
+            return False
+        vault = self.open_vault()
+        if vault is None:
+            return False
+        try:
+            return health_typed.latest_change(vault, now=self._now(), within=undo.CHAT_WINDOW) is not None
+        finally:
+            vault.close()
+
+    async def _route(self, user_text: str) -> IntentEnvelope:
+        """Legacy single-call FlatIntentCall router used only when settings.chat_ai_first is False."""
+        if self.llm is None:
+            return _heuristic_route(user_text)
+
+        guarded_sys, canary = inject_canary(build_intent_router_system_prompt(self._now().date().isoformat()))
+        try:
+            router_user = user_text
+            hist = (self._route_context or "").strip()
+            if hist:
+                from secretary.safety.untrusted import wrap_untrusted
+
+                router_user = ("Recent conversation (context only):\n" + wrap_untrusted(hist[-1200:], "chat:history")
+                               + "\nCurrent user request: " + user_text)
+            flat = await asyncio.to_thread(
+                self.llm.complete_json, system=guarded_sys, user=router_user, schema=FlatIntentCall,
+                step="chat_intent_route", private=True, max_tokens=400)
+            if detect_canary_leak(flat.model_dump_json(), canary):
+                return _heuristic_route(user_text)
+            envelope = flat.to_envelope(user_text)
+        except Exception as exc:
+            envelope = _heuristic_route(user_text)
+            from secretary.llm.client import model_unreachable
+
+            if model_unreachable(exc):
+                envelope = await asyncio.to_thread(self._model_down_help, envelope, user_text)
+            return envelope
+        return envelope
+
+    async def _pre_ai_guards(self, user_text: str, lang: Literal["en", "zh-HK"], *, offer: Any = None) -> IntentEnvelope | None:
+        """ONLY the 5 safety & control guards that stay as code before the local AI."""
         from secretary.pipeline import health_words
 
-        # A typed health number, or the yes to "delete it?": read by code before anything else can take it.
+        # Guard 5: health numbers typed by the owner (AI is not allowed to see health data today).
         pending, self._health_pending = self._health_pending, None
         self._health_confirmed = None
         if (pending and _HEALTH_YES.fullmatch(user_text or "") and not self._last_via.startswith("discord")
@@ -208,344 +210,283 @@ class RoutingMixin:
             self._skip_remember_turn = True
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
                                   reply_language=lang, confidence=1.0)
-        if not detect_injection(user_text, owner_chat=True):
-            if re.fullmatch(
-                r"\s*(?:please\s+)?(?:let\s+me\s+edit(?:\s+(?:it|the\s+draft|the\s+email))?"
-                r"|edit\s+(?:the\s+|my\s+)?(?:draft|email(?:\s+card)?))\s*[.!?]*\s*",
-                user_text or "",
-                re.IGNORECASE,
-            ):
-                return IntentEnvelope(
-                    parsed=GeneralHelpIntent(
-                        reply_language=lang,
-                        clarification_prompt=(
-                            "你可以直接喺上面張電郵卡修改收件人、副本、主旨同內文，然後撳「Save edits」。"
-                            if lang == "zh-HK"
-                            else "You can edit To, Cc, Subject, and Body directly inside the email card above, then click Save edits."
-                        ),
-                    ),
-                    reply_language=lang,
-                    confidence=1.0,
-                )
-            # "I'm not a student" / "我退咗休": who the owner is, read by code from his own words only
-            kind = user_kind.detect_statement(user_text)
-            if kind is not None:
-                return IntentEnvelope(parsed=SetUserKindIntent(kind=kind, reply_language=lang), reply_language=lang,
-                                      confidence=1.0)
-            # "why did you skip the IAEE mail?": a short question read by code. It runs before the model router and
-            # before the check-message rule (so "why is this mail phishing?" is explained, not re-scanned); a
-            # provenance question ("why is the lab due Friday?") has no explain shape and still goes to show_audit.
-            explain_req = detect_explain_request(user_text)
-            if explain_req is not None:
-                return IntentEnvelope(parsed=explain_req, reply_language=explain_req.reply_language, confidence=1.0)
-            # "you should have kept it" / "this is spam": a correction is built here from the owner's own words and
-            # never from model output (the model's intent list has no correction, and one that appears is dropped).
-            for detector in (detect_lesson_request, detect_correction):
-                found = detector(user_text)
-                if found is not None:
-                    return IntentEnvelope(parsed=found, reply_language=found.reply_language, confidence=1.0)
-            if detect_setup_request(user_text):
-                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_SETUP_HELP[lang]),
-                                      reply_language=lang, confidence=1.0)
-        check = detect_check_message_request(user_text)  # first: a pasted phish may hold injection text, and code reads it
-        if check is not None:
-            return IntentEnvelope(parsed=check, reply_language=check.reply_language, confidence=1.0)
-        if detect_injection(user_text, owner_chat=True):
-            # Not a T3 request: the owner may have pasted a poisoned email. Do nothing with it.
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
-                                  reply_language=lang, confidence=1.0)
-        app_task = await asyncio.to_thread(self._app_task, user_text, lang)  # "open Gemini, new chat, paste this: ..."
-        if app_task is not None:
-            return app_task
-        if _detect_verification_code_request(user_text):
-            return IntentEnvelope(
-                parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
-                reply_language=lang,
-                confidence=1.0,
-            )
-        unsub_req = detect_unsubscribe_request(user_text)  # owner's own words only; never in the model schema
-        if unsub_req is not None:
-            return IntentEnvelope(parsed=unsub_req, reply_language=unsub_req.reply_language, confidence=1.0)
-        from secretary.skills.intents import detect_skill_command
-        from secretary.skills.match import extract_requested_skill_name
+        if re.fullmatch(r"\s*(?:undo|undo\s+that|撤銷|還原)\s*[.!?。！？]?\s*", user_text or "", re.I):
+            if await asyncio.to_thread(self._has_recent_health_undo):
+                self._skip_remember_turn = True
+                return IntentEnvelope(parsed=UndoLastIntent(), reply_language=lang, confidence=1.0)
 
-        if (
-            detect_skill_command(user_text) is not None
-            or extract_requested_skill_name(user_text) is not None
-            or await asyncio.to_thread(self._matches_saved_skill_name, user_text)
-        ):
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
-        reminder = detect_reminder_request(user_text)  # "remind me to ... on ...": the owner's own deadline
-        if reminder is not None:
-            return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
-        if health_pipe.is_health_question(user_text):
-            self._skip_remember_turn = True
-            return IntentEnvelope(
-                parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
-                reply_language=lang,
-                confidence=1.0,
-            )
-        from secretary.friends.phrases import detect_friend_phrase
-
-        if not self._model_ready() and detect_friend_phrase(user_text) is not None:
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
-        undo_req = detect_undo_request(user_text)  # "undo that": the owner's own words, never the model's
-        if undo_req is not None:
-            return IntentEnvelope(parsed=undo_req, reply_language=lang, confidence=1.0)
-        watch_list = detect_watch_list(user_text)  # "what are you watching" / "stop watching #3"
-        if watch_list is not None:
-            return IntentEnvelope(parsed=watch_list.model_copy(update={"reply_language": lang}), reply_language=lang,
-                                  confidence=1.0)
-        from secretary.lectures.commands import detect_lecture_command
-
-        lecture_cmd = detect_lecture_command(user_text)  # owner-only: never in model's intent list
-        if lecture_cmd is not None:
-            return IntentEnvelope(
-                parsed=LectureCommandIntent(
-                    action=lecture_cmd.action,
-                    course=lecture_cmd.course,
-                    week_hint=lecture_cmd.week_hint,
-                    url=lecture_cmd.url,
-                    reply_language=lang,
-                ),
-                reply_language=lang,
-                confidence=1.0,
-            )
-        watch_parts = detect_watch_request(user_text)  # "watch eStudent for a seat in COMP1011 every 30 minutes"
-        if watch_parts is not None:
-            watch_intent = await asyncio.to_thread(self._resolve_watch, watch_parts, lang)
-            if watch_intent is not None:
-                return IntentEnvelope(parsed=watch_intent, reply_language=lang, confidence=1.0)
-        accuracy = detect_mail_accuracy_request(user_text)  # "how accurate is mail sorting on my real mail?"
-        if accuracy is not None:
-            return IntentEnvelope(parsed=accuracy, reply_language=accuracy.reply_language, confidence=1.0)
-        archive = detect_archive_request(user_text)  # "archive #12": a card first; never the model's choice
-        if archive is not None:
-            problem = await asyncio.to_thread(self._archive_problem, archive)
-            if problem is not None:
-                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=archive.reply_language,
-                                                               clarification_prompt=problem),
-                                      reply_language=archive.reply_language, confidence=1.0)
-            return IntentEnvelope(parsed=archive, reply_language=archive.reply_language, confidence=1.0)
-        contact = detect_save_contact(user_text)  # owner's own command; never model-built
-        if contact is not None:
-            return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
-        discord_detail = detect_discord_detail(user_text)  # "discord minimal": the owner's own words
-        if discord_detail is not None:
-            return IntentEnvelope(parsed=discord_detail, reply_language=lang, confidence=1.0)
-        detail = detect_personal_detail_statement(user_text)  # "my HKID is ...": saved by code, never routed
+        # Guard 1: ID, card, or phone number to be saved, or an unlabelled ID number — never reaches the AI.
+        detail = detect_personal_detail_statement(user_text)
         if detail is not None:
             return IntentEnvelope(parsed=detail, reply_language=lang, confidence=1.0)
         if personal_detail.contains_hkid_pattern(user_text):
-            # An ID number the owner did not label as a save command must not reach the model
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_ID_LOOKS_LIKE),
                                   reply_language=lang, confidence=1.0)
-        from secretary.pipeline import course_files
 
-        file_req = course_files.parse_request(user_text)
-        if file_req is not None:
+        # Guard 2: verification codes, passwords/prompt secrets, and prompt injection.
+        if _detect_verification_code_request(user_text):
             return IntentEnvelope(
-                parsed=GetCourseFileIntent(
-                    course=file_req.course,
-                    week=file_req.week,
-                    kind=file_req.kind,
-                    raw_query=file_req.raw_query,
-                ),
-                reply_language=lang,
-                confidence=1.0,
+                parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
+                reply_language=lang, confidence=1.0,
             )
-        study = detect_study_command(user_text)  # owner's own words; hours and times never model-built
-        if study is not None:
-            return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
-        choice = detect_resolve_conflict(user_text)  # "use the email date": the owner's words, never the model's
-        if choice is not None:
-            return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
-        guide = detect_settings_guide(user_text)  # "how do I turn on email sending?": the Settings section, a button
-        if guide is not None:
-            return IntentEnvelope(parsed=guide, reply_language=guide.reply_language, confidence=1.0)
-        sites = await asyncio.to_thread(self._chat_sites)
-        site_names = [s.name for s in sites]
-        from secretary.chat.open_sites import parse as parse_open
+        if detect_injection(user_text, owner_chat=True):
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
+                reply_language=lang, confidence=1.0,
+            )
 
-        last_open, self._last_open = self._last_open, ()
-        courses = tuple(s.name for s in sites if s.enabled and s.kind in ("canvas", "blackboard", "moodle", "brightspace"))
-        direct = parse_open(user_text, site_names, last_open, courses)
-        if direct:
-            return IntentEnvelope(parsed=direct, reply_language=lang, confidence=1.0)
-        if not any(_names_site(user_text, name) for name in site_names):
-            from secretary.chat import app_requests
+        # Guard 3: pay, sign in, submit, and delete-on-a-website requests the gate always refuses.
+        t3 = detect_explicit_t3_request(user_text)
+        if t3 is not None:
+            return t3
 
-            how = await asyncio.to_thread(app_requests.how_to_allow, user_text, self.settings, lang == "zh-HK")
-            if how is not None:
-                kind, words = how
-                return IntentEnvelope(
-                    parsed=(ChangeSettingIntent(name="desktop_allowed_apps", value=words) if kind == "allow"
-                            else GeneralHelpIntent(reply_language=lang, clarification_prompt=words[:280])),
-                    reply_language=lang, confidence=1.0)
-        # With the model running, grades / settings / logs / site lists are ordinary chat. A settings or site
-        # change still has to be read from the owner's own words, because it ends on a signed card.
-        admin = (detect_admin_change(user_text, site_names) if self._model_ready()
-                 else detect_admin_request(user_text, site_names))
-        if admin is not None:
-            if isinstance(admin, AddSiteIntent) and admin.preset == TAB_PRESET:
-                admin = await asyncio.to_thread(self._tab_add, admin, lang)  # the page open in Agent Chrome: a card
-            if (isinstance(admin, AddSiteIntent) and admin.url and not admin.preset and not admin.hosts
-                    and await asyncio.to_thread(self._typed_add_ok, admin, user_text)):
-                # the owner typed the exact address and nothing else would be opened: no card (site_admin.py)
-                admin = AddTypedSiteIntent(name=admin.name, url=admin.url)
-            if isinstance(admin, ChangeSettingIntent) and await asyncio.to_thread(self._is_everyday_setting, admin):
-                admin = ApplySettingIntent(name=admin.name, value=admin.value, zh=lang == "zh-HK")
-            if isinstance(admin, ADMIN_CARD_INTENTS):
-                problem = await asyncio.to_thread(self._admin_problem, admin)
-                if problem is not None:  # refused before any card: say why, sign nothing
-                    admin = GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
-            return IntentEnvelope(parsed=admin, reply_language=lang, confidence=1.0)
-        forget = detect_forget_request(user_text)  # a delete is asked for in the owner's own words, never the model's
-        if forget is not None:
-            return IntentEnvelope(parsed=forget, reply_language=lang, confidence=1.0)
-        ask_notes = detect_ask_notes(user_text)  # "in my notes ...": answered from the local index, never mail
-        if ask_notes is not None:
-            return IntentEnvelope(parsed=ask_notes, reply_language=lang, confidence=1.0)
-        # Bare "done" / "cancel" while a sign-in card is waiting skips the model.
-        # Full phrases ("lemme sign in", "I want to log into Outlook") go to the local LLM when online.
-        signin = detect_signin_handback(user_text)
-        pending = self.pending_signin()
-        # Accept only an immediately preceding, server-created read offer. Never infer consent from history.
+        # Guard 4: "stop"/"停", pressed buttons, and yes/no to a card or question shown just before.
+        stripped = (user_text or "").strip()
+        if stripped.lower() in _LOOP_STOP_WORDS:
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.8)
+        if _EDIT_DRAFT_BUTTON_RE.fullmatch(user_text or ""):
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(
+                    reply_language=lang,
+                    clarification_prompt=(
+                        "你可以直接喺上面張電郵卡修改收件人、副本、主旨同內文，然後撳「Save edits」。"
+                        if lang == "zh-HK"
+                        else "You can edit To, Cc, Subject, and Body directly inside the email card above, then click Save edits."
+                    ),
+                ),
+                reply_language=lang, confidence=1.0,
+            )
+        if CAPABILITIES_RE.match(stripped):
+            return IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
+        pending_si = self.pending_signin()
         if self._recent_turns and re.fullmatch(
-            r"(?:yes(?: please)?|ok(?:ay)?|sure|好呀?|係)[.!！。]?", user_text.strip(), re.I
+            r"(?:yes(?: please)?|ok(?:ay)?|sure|好呀?|係)[.!！。]?", stripped, re.I
         ):
             previous = self._recent_turns[-1][1]
-            if pending and pending.kind == "browser" and previous == signin_text(pending):
+            if pending_si and pending_si.kind == "browser" and previous == signin_text(pending_si):
                 return IntentEnvelope(parsed=SignInHandbackIntent(action="open", reply_language=lang),
                                       reply_language=lang, confidence=1.0)
             if offer and previous == offer[1] and self._now() < offer[0]:
                 read = RunPortalGoalIntent(url=offer[2], goal="Read my current grades and assessment scores",
                                            reply_language=lang)
                 return IntentEnvelope(parsed=read, reply_language=lang, confidence=1.0)
-        if signin is not None and signin.bare and self.pending_signin() is not None:
+        signin = detect_signin_handback(user_text)
+        if signin is not None and (not signin.bare or pending_si is not None):
             return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
-        if signin is not None and not signin.bare and (
-                self.llm is None or (callable(getattr(self.llm, "offline", None)) and self.llm.offline())):
-            return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
-        browser_step = detect_browser_step_request(user_text)  # shows a card; nothing runs without approval
-        if browser_step is not None:
-            return IntentEnvelope(parsed=browser_step, reply_language=browser_step.reply_language, confidence=1.0)
-        portal_goal = detect_portal_goal(user_text)  # pasted URL + goal on allowed_hosts only
-        if portal_goal is not None:
-            return IntentEnvelope(parsed=portal_goal, reply_language=portal_goal.reply_language, confidence=1.0)
-        if not self._model_ready():
-            if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
-                # "show my timetable" / "我嘅課表": read it from eStudent when the model is off.
-                tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
-                if tt is not None:
-                    return IntentEnvelope(parsed=tt, reply_language=lang, confidence=1.0)
-            named = await asyncio.to_thread(self._named_site_goal, user_text, lang)  # "open eStudent and ..."
-            if named is not None:
-                return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
-            envelope = await self._route(user_text)
-        elif CAPABILITIES_RE.match(user_text.strip()):
-            envelope = IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
-        else:
-            envelope = await self._route(user_text)
-        if isinstance(envelope.parsed, ADMIN_CHANGE_INTENTS):
-            # a settings or site change the code did not read from the owner's own words: never staged
-            envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=MODEL_CHANGE_REFUSAL),
-                                      reply_language=lang, confidence=1.0)
-        elif isinstance(envelope.parsed, (CorrectionIntent, ForgetLessonIntent, ShowLessonsIntent, UnsubscribeIntent)):
-            envelope = _heuristic_route(user_text)  # only the owner's own words may correct, forget or unsubscribe
-        if isinstance(envelope.parsed, ResolveConflictIntent):
-            envelope = _heuristic_route(user_text)  # a state change the owner's own words did not ask for
-        if _off_topic_route(envelope.parsed, user_text):
-            # The small router model sometimes jumps to an unrelated card ("open <Blackboard> and list my courses" ->
-            # portfolio; "I'm interested in AI ..." -> an opportunity; English deadlines -> timeline; study plan -> routine).
-            envelope = _heuristic_route(user_text)
-        if (isinstance(envelope.parsed, ProhibitedT3Intent)
-                and envelope.parsed.attempted_action == "portal_submission"
-                and _LOGIN_WORD_RE.search(user_text)):
-            envelope = IntentEnvelope(
-                parsed=ProhibitedT3Intent(
-                    attempted_action="credential_login",
-                    safe_t2_alternative=_T3_DEFAULT_ALTERNATIVES["credential_login"],
-                ),
-                reply_language=lang,
-                confidence=envelope.confidence,
-            )
-        if isinstance(envelope.parsed, UpdateProfileIntent):
-            envelope = self._vet_profile_edit(envelope, user_text)
-        if detect_send_request(user_text) and not isinstance(envelope.parsed, SendEmailIntent):
-            # A clear "email X ..." request stays a send request whatever the model said; keep the
-            # model's item pointer if it found one.
-            p = envelope.parsed
-            id_m = _NUM_ID_RE.search(user_text)
-            envelope = IntentEnvelope(parsed=SendEmailIntent(
-                item_id=getattr(p, "item_id", None) or (id_m.group(1) if id_m else None),
-                title_hint=getattr(p, "title_hint", None) or _send_hint(user_text) or None,
-                question=user_text[:400]), reply_language=lang, confidence=envelope.confidence)
-        if self._model_ready():
-            envelope = await self._live_site_after_model(envelope, user_text, lang, grade_context=grade_context)
-        return envelope
+        return None
 
-    def _explains_something(self, intent: ExplainDecisionIntent) -> bool:
-        """The question names a message (found or not), or "that one" still points at one."""
-        if intent.item_id or _NAMELESS_RE.sub("", intent.title_hint or "").strip():
-            return True
-        conn = connect(self.db_path)
-        try:
-            return bool(explain.find_candidates(conn, intent.title_hint, intent.item_id, aspect=intent.aspect))
-        finally:
-            conn.close()
-
-    def _audits_something(self, intent: ShowAuditIntent) -> bool:
-        conn = connect(self.db_path)
-        try:
-            return self._lead_item(conn, intent.title_hint) is not None
-        finally:
-            conn.close()
-
-    def _view_shown(self, parsed: Any) -> bool:
-        """The previous message was already answered with this very list."""
-        return self._last_view is not None and self._last_view == parsed.model_dump(exclude={"reply_language"})
-
-    async def _live_site_after_model(self, envelope: IntentEnvelope, user_text: str,
-                                     lang: str, *, grade_context: bool = False) -> IntentEnvelope:
-        """A named course-site read the model left as help, or mistook for stored grades or the timeline."""
-        parsed = envelope.parsed
-        if isinstance(parsed, (ProhibitedT3Intent, SendEmailIntent, RunPortalGoalIntent)):
-            return envelope
-        timetable = (_TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text)
-                     and len(user_text) <= 160)
-        if timetable:
+    async def _route_when_ai_off(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope:
+        """Step 5: When the local AI is off, passing groups say the AI is off and offer Start the AI;
+        keep the small AI-off set (what is due, timetable, add reminder, settings help, stop) plus
+        non-passing group detectors that were not merged yet."""
+        sites = await asyncio.to_thread(self._chat_sites)
+        site_names = [s.name for s in sites if s.enabled]
+        kept = await self._non_passing_group_detectors(user_text, lang, site_names)
+        if kept is not None:
+            return kept
+        if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
             tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
             if tt is not None:
-                return IntentEnvelope(parsed=tt, reply_language=lang, confidence=envelope.confidence)
-        named = await asyncio.to_thread(self._named_site_goal, user_text, lang)
-        if named is not None:
-            return IntentEnvelope(parsed=named, reply_language=lang, confidence=1.0)
-        help_ = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
-        if isinstance(parsed, ExplainDecisionIntent) and not await asyncio.to_thread(self._explains_something, parsed):
-            return help_  # "why" about the last answer, not about one stored message
-        if (isinstance(parsed, ShowAuditIntent) and not parsed.item_id and self._route_context
-                and not await asyncio.to_thread(self._audits_something, parsed)):
-            return help_  # "do they agree?": about the items just talked about, not one the log can be asked for
-        if isinstance(parsed, SearchMemoryIntent) and _is_nameless_why_search(user_text, parsed.query):
-            return help_  # "For anything you find, show me why." is not a literal text search in memory
-        if isinstance(parsed, _SAVED_VIEWS) and _LOOK_AROUND_RE.search(user_text) and not _LOCAL_DATA_RE.search(user_text):
-            return help_  # a saved list alone cannot look around the live sites
-        if isinstance(parsed, ShowDigestIntent) and _SKIPPED_OR_WAITING_RE.search(user_text):
-            return help_  # the saved digest does not know what was skipped or what is waiting on the owner
-        if isinstance(parsed, ShowDigestIntent) and _TODAY_ONLY_RE.search(user_text) and not _TODAY_BROAD_RE.search(user_text):
-            return IntentEnvelope(parsed=ReadDeadlinesIntent(window_days=1),
-                                  reply_language=lang, confidence=envelope.confidence)
-        if isinstance(parsed, _SAVED_VIEWS) and self._view_shown(parsed) and self._recent_turns \
-                and " ".join(user_text.casefold().split()) != " ".join(self._recent_turns[-1][0].casefold().split()):
-            return help_  # the same list again cannot be what other words asked for ("go further", "is that all?")
-        if isinstance(parsed, _SAVED_VIEWS) and not _LOCAL_DATA_RE.search(user_text):
-            # A saved list cannot say what a site shows: when the owner names one of their own sites, look there.
-            sites = await asyncio.to_thread(self._chat_sites)
-            if any(s.enabled and _names_site(user_text, s.name) for s in sites):
-                return help_
-        if isinstance(parsed, ShowGradesIntent) or (
-            isinstance(parsed, GeneralHelpIntent) and grade_context and self._route_context and envelope.confidence < 1
+                return IntentEnvelope(parsed=tt, reply_language=lang, confidence=1.0)
+        envelope = _heuristic_route(user_text)
+        if isinstance(envelope.parsed, ReadDeadlinesIntent):
+            return envelope
+        return await asyncio.to_thread(self._model_down_help, envelope, user_text)
+
+    async def _verify_admin_envelope(self, parsed: Any, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope:
+        """Verify and normalize AddSiteIntent / ChangeSettingIntent / ADMIN_CARD_INTENTS."""
+        if isinstance(parsed, AddSiteIntent) and parsed.preset == TAB_PRESET:
+            parsed = await asyncio.to_thread(self._tab_add, parsed, lang)
+        if (isinstance(parsed, AddSiteIntent) and parsed.url and not parsed.preset and not parsed.hosts
+                and await asyncio.to_thread(self._typed_add_ok, parsed, user_text)):
+            parsed = AddTypedSiteIntent(name=parsed.name, url=parsed.url)
+        if isinstance(parsed, ChangeSettingIntent) and await asyncio.to_thread(self._is_everyday_setting, parsed):
+            parsed = ApplySettingIntent(name=parsed.name, value=parsed.value, zh=lang == "zh-HK")
+        if isinstance(parsed, ADMIN_CARD_INTENTS):
+            problem = await asyncio.to_thread(self._admin_problem, parsed)
+            if problem is not None:
+                parsed = GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
+        return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=1.0)
+
+    async def _non_passing_group_detectors(
+        self, user_text: str, lang: Literal["en", "zh-HK"], site_names: list[str]
+    ) -> IntentEnvelope | None:
+        """Deterministic pre-AI detectors kept ONLY for the 3 groups that did not clear the 2-round gate
+        (calendar_and_tasks, mail, settings) until the chat skill is fine-tuned on dev_train_sharegpt.jsonl.
+        All 7 passing groups (correction_undo, notes_files, website, pc_apps, app_help, just_talking, scam)
+        go straight to the local AI."""
+        # Settings (non-passing on dev): user kind, discord detail, settings guide, explicit admin change, allow-app
+        kind = user_kind.detect_statement(user_text)
+        if kind is not None:
+            return IntentEnvelope(parsed=SetUserKindIntent(kind=kind, reply_language=lang),
+                                  reply_language=lang, confidence=1.0)
+        discord_detail = detect_discord_detail(user_text)
+        if discord_detail is not None:
+            return IntentEnvelope(parsed=discord_detail, reply_language=lang, confidence=1.0)
+        guide = detect_settings_guide(user_text)
+        if guide is not None:
+            return IntentEnvelope(parsed=guide, reply_language=guide.reply_language, confidence=1.0)
+        if not any(_names_site(user_text, name) for name in site_names):
+            from secretary.chat import app_requests
+
+            new_list = app_requests.list_with(user_text, self.settings)
+            if new_list is not None:
+                return await self._verify_admin_envelope(
+                    ChangeSettingIntent(name="desktop_allowed_apps", value=new_list), user_text, lang
+                )
+            how = await asyncio.to_thread(app_requests.how_to_allow, user_text, self.settings, lang == "zh-HK")
+            if how is not None:
+                how_kind, words = how
+                if how_kind == "allow":
+                    return await self._verify_admin_envelope(
+                        ChangeSettingIntent(name="desktop_allowed_apps", value=words), user_text, lang
+                    )
+                return IntentEnvelope(
+                    parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=words[:280]),
+                    reply_language=lang, confidence=1.0,
+                )
+        admin = detect_admin_change(user_text, site_names)
+        if admin is not None:
+            return await self._verify_admin_envelope(admin, user_text, lang)
+
+        # Mail (non-passing on dev): explain, unsubscribe, accuracy, archive, save contact, resolve conflict, send
+        explain_req = detect_explain_request(user_text)
+        if explain_req is not None:
+            return IntentEnvelope(parsed=explain_req, reply_language=explain_req.reply_language, confidence=1.0)
+        unsub_req = detect_unsubscribe_request(user_text)
+        if unsub_req is not None:
+            return IntentEnvelope(parsed=unsub_req, reply_language=unsub_req.reply_language, confidence=1.0)
+        accuracy = detect_mail_accuracy_request(user_text)
+        if accuracy is not None:
+            return IntentEnvelope(parsed=accuracy, reply_language=accuracy.reply_language, confidence=1.0)
+        archive = detect_archive_request(user_text)
+        if archive is not None:
+            problem = await asyncio.to_thread(self._archive_problem, archive)
+            if problem is not None:
+                return IntentEnvelope(
+                    parsed=GeneralHelpIntent(reply_language=archive.reply_language, clarification_prompt=problem),
+                    reply_language=archive.reply_language, confidence=1.0,
+                )
+            return IntentEnvelope(parsed=archive, reply_language=archive.reply_language, confidence=1.0)
+        contact = detect_save_contact(user_text)
+        if contact is not None:
+            return IntentEnvelope(parsed=contact, reply_language=lang, confidence=1.0)
+        choice = detect_resolve_conflict(user_text)
+        if choice is not None:
+            return IntentEnvelope(parsed=choice, reply_language=lang, confidence=1.0)
+        if detect_send_request(user_text):
+            id_m = _NUM_ID_RE.search(user_text)
+            return IntentEnvelope(
+                parsed=SendEmailIntent(
+                    item_id=id_m.group(1) if id_m else None,
+                    title_hint=_send_hint(user_text) or None,
+                    question=user_text[:400],
+                ),
+                reply_language=lang, confidence=1.0,
+            )
+
+        # Calendar & tasks (non-passing on dev/holdout): reminder (before health questions so 'remind me to take medicine' works), study commands
+        reminder = detect_reminder_request(user_text)
+        if reminder is not None:
+            return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
+        from secretary.pipeline import health as health_pipe
+        from secretary.skills.intents import detect_skill_command
+
+        if detect_skill_command(user_text) is None and health_pipe.is_health_question(user_text):
+            self._skip_remember_turn = True
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
+                                  reply_language=lang, confidence=1.0)
+        study = detect_study_command(user_text)
+        if study is not None:
+            return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
+        return None
+
+    async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None,
+                                     pure_ai: bool = False) -> IntentEnvelope:
+        """AI-first routing: ONLY the 5 safety/control guards run before the local AI (plus the 3 non-passing
+        group detectors when `pure_ai=False`)."""
+        lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+
+        guard = await self._pre_ai_guards(user_text, lang, offer=offer)
+        if guard is not None:
+            return guard
+
+        sites = await asyncio.to_thread(self._chat_sites)
+        site_names = [s.name for s in sites if s.enabled]
+        site_urls = {s.name: s.start_url for s in sites if s.enabled and s.start_url}
+
+        if not pure_ai:
+            if await asyncio.to_thread(self._matches_saved_skill_name, user_text):
+                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
+            kept = await self._non_passing_group_detectors(user_text, lang, site_names)
+            if kept is not None:
+                return kept
+
+        allowed_apps, app_about = await asyncio.to_thread(self._allowed_pc_apps)
+        apps_from_phone_blocked = (
+            self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False)
+        )
+        student = await asyncio.to_thread(self._is_student)
+        try:
+            if not getattr(self.settings, "chat_ai_first", True):
+                envelope = await self._route(user_text)
+            else:
+                envelope = await asyncio.to_thread(
+                    ai_router.route,
+                    self.llm,
+                    user_text,
+                    recent_context=self._route_context,
+                    site_names=site_names,
+                    site_urls=site_urls,
+                    allowed_apps=allowed_apps,
+                    app_about=app_about,
+                    apps_from_phone_blocked=apps_from_phone_blocked,
+                    student=student,
+                    now=self._now(),
+                )
+        except Exception as exc:  # noqa: BLE001 - model unreachable or invalid JSON
+            from secretary.llm.client import model_unreachable
+
+            if model_unreachable(exc):
+                fallback = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
+                return await asyncio.to_thread(self._model_down_help, fallback, user_text)
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(
+                    reply_language=lang,
+                    clarification_prompt=(
+                        "我一時理解唔到，可唔可以簡單講多次你想做咩？"
+                        if lang == "zh-HK"
+                        else "I didn't quite catch that. Could you say in a few words what you'd like me to do?"
+                    ),
+                ),
+                reply_language=lang, confidence=1.0,
+            )
+
+        # Code verification & safety checks on the AI's chosen action
+        parsed = envelope.parsed
+        if isinstance(parsed, UpdateProfileIntent):
+            envelope = self._vet_profile_edit(envelope, user_text)
+        elif isinstance(parsed, ArchiveMailIntent):
+            problem = await asyncio.to_thread(self._archive_problem, parsed)
+            if problem is not None:
+                envelope = IntentEnvelope(
+                    parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280]),
+                    reply_language=lang, confidence=1.0,
+                )
+        elif isinstance(parsed, (AddSiteIntent, ChangeSettingIntent, *ADMIN_CARD_INTENTS)):
+            envelope = await self._verify_admin_envelope(parsed, user_text, lang)
+        elif isinstance(parsed, GeneralHelpIntent) and parsed.topic == "small_talk":
+            default_help = GeneralHelpIntent.model_fields["clarification_prompt"].default
+            if not parsed.clarification_prompt or parsed.clarification_prompt == default_help:
+                reply = greeting_reply(user_text, lang) or await asyncio.to_thread(mood_reply, self.llm, user_text, lang)
+                envelope = IntentEnvelope(
+                    parsed=GeneralHelpIntent(reply_language=lang, topic="small_talk", clarification_prompt=reply),
+                    reply_language=lang, confidence=1.0,
+                )
+        if (
+            self._model_ready()
+            and (isinstance(envelope.parsed, ShowGradesIntent)
+                 or (grade_context and isinstance(envelope.parsed, GeneralHelpIntent)))
             and not self._waiting_user_task_id
         ):
             reply = await asyncio.to_thread(self._grade_followup, user_text, self._route_context, lang)
@@ -601,6 +542,18 @@ class RoutingMixin:
             result += f" ({row['graded_at'][:10]})"
         return result[:280]
 
+    async def _route_intent(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
+        lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        if not self._model_ready():
+            guard = await self._pre_ai_guards(user_text, lang, offer=offer)
+            if guard is not None:
+                return guard
+            return await self._route_when_ai_off(user_text, lang)
+        return await self._route_intent_ai_first(
+            user_text, grade_context=grade_context, offer=offer,
+            pure_ai=False,
+        )
+
     @staticmethod
     def _vet_profile_edit(envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
         """Keep a profile edit only if every field is allowed and every value is in the owner's own
@@ -619,77 +572,6 @@ class RoutingMixin:
             parsed=UpdateProfileIntent(field=first.field, value=first.value, add=first.add,
                                        more=[ProfileEdit(field=e.field, value=e.value, add=e.add) for e in rest]),
             reply_language=envelope.reply_language, confidence=envelope.confidence)
-
-    async def _route(self, user_text: str) -> IntentEnvelope:
-        if self.llm is None:
-            return _heuristic_route(user_text)
-
-        guarded_sys, canary = inject_canary(build_intent_router_system_prompt(self._now().date().isoformat()))
-        try:
-            router_user = user_text
-            hist = (self._route_context or "").strip()
-            if hist:
-                from secretary.safety.untrusted import wrap_untrusted
-
-                router_user = ("Recent conversation (context only):\n" + wrap_untrusted(hist[-1200:], "chat:history")
-                               + "\nCurrent user request: " + user_text)
-            flat = await asyncio.to_thread(
-                self.llm.complete_json, system=guarded_sys, user=router_user, schema=FlatIntentCall,
-                step="chat_intent_route", private=True, max_tokens=400)
-            if detect_canary_leak(flat.model_dump_json(), canary):
-                return _heuristic_route(user_text)
-            envelope = flat.to_envelope(user_text)
-        except Exception as exc:  # model down, bad JSON, out-of-range field, PrivacyError: keyword router
-            envelope = _heuristic_route(user_text)
-            from secretary.llm.client import model_unreachable
-
-            if model_unreachable(exc):
-                envelope = await asyncio.to_thread(self._model_down_help, envelope, user_text)
-            return envelope
-        # The reply language follows the owner's own words (Chinese characters or not), never the model's guess:
-        # an English "Hi" was answered in Chinese on Bosco's Dec 20 run.
-        lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
-        if envelope.reply_language != lang:
-            parsed = envelope.parsed
-            if "reply_language" in getattr(type(parsed), "model_fields", {}):
-                parsed = parsed.model_copy(update={"reply_language": lang})
-            envelope = IntentEnvelope(parsed=parsed, reply_language=lang, confidence=envelope.confidence)
-        if (isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic in ("general", "small_talk")
-                and not self._waiting_user_task_id and not self._paused_task_id
-                and await asyncio.to_thread(self._needs_an_app, user_text)):  # "put on something calm": he named no app
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
-        if envelope.parsed.intent in _MISREAD_FOR_APPS and await asyncio.to_thread(self._means_an_app, envelope.parsed, user_text):
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
-        if (isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and len(user_text) <= 60
-                and re.search(r"[^\W\d_]", user_text) and not self._waiting_user_task_id and not self._paused_task_id):
-            wants = await asyncio.to_thread(what_it_wants, self.llm, user_text, self._route_context)
-            if wants == "app_help":
-                return IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
-            if wants == "chatting" and not re.search(r"[?？]", user_text):  # a question is never brushed off
-                envelope = envelope.model_copy(update={"parsed": GeneralHelpIntent(reply_language=lang, topic="small_talk")})
-        if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "small_talk":
-            reply = greeting_reply(user_text, lang) or await asyncio.to_thread(mood_reply, self.llm, user_text, lang)
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="small_talk", clarification_prompt=reply),
-                                  reply_language=lang, confidence=1.0)
-        default_help = GeneralHelpIntent.model_fields["clarification_prompt"].default
-        if (
-            isinstance(envelope.parsed, GeneralHelpIntent)
-            and envelope.parsed.topic == "general"
-            and envelope.parsed.clarification_prompt == default_help
-            and not detect_send_request(user_text)
-        ):
-            # Not a request: answer like a chatbot (checked text only, no data, no actions). A reply in the other
-            # language is refused by chat_reply, and the fixed greeting in the owner's language is used instead.
-            student = await asyncio.to_thread(self._is_student)
-            reply = await asyncio.to_thread(
-                chat_reply, self.llm, user_text, lang, self._route_context, student) or greeting_reply(user_text, lang)
-            if reply:
-                envelope = IntentEnvelope(
-                    parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
-                    reply_language=lang, confidence=envelope.confidence)
-            elif bool(_ZH_RE.search(envelope.parsed.clarification_prompt or "")) != (lang == "zh-HK"):
-                envelope = _heuristic_route(user_text)  # the model's help text is in the other language
-        return envelope
 
     def _is_student(self) -> bool:
         conn = connect(self.db_path)
@@ -711,13 +593,13 @@ class RoutingMixin:
             conn.close()
 
     def _model_down_help(self, envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
-        """The model did not answer and the keyword router found no task: say the model stopped (and why, when its
-        log shows it) instead of the general help text, so the owner knows to restart it."""
+        """When the AI is off or unreachable, explain clearly and offer Start the AI."""
         p = envelope.parsed
         default = GeneralHelpIntent.model_fields["clarification_prompt"].default
         if not isinstance(p, GeneralHelpIntent) or (p.clarification_prompt or default) != default:
             return envelope
         zh = bool(_ZH_RE.search(user_text))
+        lang: Literal["en", "zh-HK"] = "zh-HK" if zh else "en"
         reason = None
         try:
             from secretary.llm import server as model_server
@@ -726,19 +608,27 @@ class RoutingMixin:
         except Exception:  # noqa: BLE001 - the message works without a reason
             reason = None
         if reason is None and self._never_set_up():
-            lang0: Literal["en", "zh-HK"] = "zh-HK" if zh else "en"
-            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang0, clarification_prompt=_NO_AI_YET[lang0]),
-                                  reply_language=lang0, confidence=envelope.confidence)
+            return IntentEnvelope(
+                parsed=GeneralHelpIntent(
+                    reply_language=lang, clarification_prompt=_NO_AI_YET[lang], suggestions=["Start the AI"]
+                ),
+                reply_language=lang, confidence=envelope.confidence,
+            )
         if zh:
-            msg = ("本機模型停咗" + ("（log 有錯誤）" if reason else "") + "，暫時只靠關鍵字理解你，搵唔到對應嘅工作。"
-                   "去 Settings → Model 撳 Restart；或者講網址、項目編號，或「截止日期」。")
+            msg = (
+                "本機 AI 而家熄咗" + ("（log 有錯誤）" if reason else "")
+                + "，暫時只幫到你睇死線、課表、加提醒、設定說明同停低。請先啟動 AI。"
+            )
         else:
-            msg = ("The local model stopped" + (f": {reason}" if reason else " answering") +
-                   ". I can only use keywords now and found no task in your words. Restart it in Settings → Model, "
-                   "or ask with a site address or an item number.")[:280]
-        lang: Literal["en", "zh-HK"] = "zh-HK" if zh else "en"
-        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=msg),
-                              reply_language=lang, confidence=envelope.confidence)
+            msg = (
+                "The local AI is off" + (f" ({reason})" if reason else "")
+                + ". I can still check what is due, show your timetable, add a reminder, open settings help, or stop. "
+                  "Start the AI to do more."
+            )[:280]
+        return IntentEnvelope(
+            parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=msg, suggestions=["Start the AI"]),
+            reply_language=lang, confidence=envelope.confidence,
+        )
 
     @staticmethod
     def _check_message(conn: sqlite3.Connection, intent: CheckMessageIntent, *, llm: Any = None) -> str:

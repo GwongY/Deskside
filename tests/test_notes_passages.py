@@ -15,7 +15,9 @@ from fastapi.testclient import TestClient
 
 from helpers import NOW
 from secretary.bot import natural
-from secretary.chat.intents import AskNotesIntent, IntentTier, detect_ask_notes, tier_for_intent
+from fake_router import route_with_fake
+from secretary.chat.ai_router import ActionPick, GroupPick
+from secretary.chat.intents import AskNotesIntent, IntentTier, tier_for_intent
 from secretary.chat.service import FlatIntentCall, UnifiedChatService, _heuristic_route
 from secretary.collectors import notes_cortex as nc
 from secretary.config import Settings
@@ -79,7 +81,16 @@ class FakeLLM:
         self.answer, self.citations, self.boom = answer, list(citations), boom
         self.calls: list[dict] = []
 
+    def offline(self) -> bool:
+        return False
+
     def complete_json(self, **kw):
+        from secretary.chat.ai_router import ActionPick, GroupPick
+        schema = kw.get("schema")
+        if schema is GroupPick:
+            return GroupPick(group_number=6)
+        if schema is ActionPick:
+            return ActionPick(action_number=1, words=[])
         self.calls.append(kw)
         if self.boom:
             raise RuntimeError("model down")
@@ -268,11 +279,8 @@ def test_ask_notes_intent_detection_and_tier():
     assert tier_for_intent(AskNotesIntent(question="abc")) == IntentTier.T0_READ
     for q in ("What did Dr Lee say about the midterm scope in my notes?", "我筆記入面講咩關於期中考試範圍?",
               "search my notes for quokka"):
-        assert isinstance(detect_ask_notes(q), AskNotesIntent), q
-    for q in ("delete my notes", "send my notes to Amy", "update my notes", "what is due today",
-              "what did Dr Lee say about the midterm?"):
-        assert detect_ask_notes(q) is None, q
-    assert isinstance(_heuristic_route("what did Dr Lee say about the midterm scope?").parsed, AskNotesIntent)
+        got = route_with_fake(q, [GroupPick(group_number=6), ActionPick(action_number=1, words=[])])
+        assert isinstance(got, AskNotesIntent), q
     flat = FlatIntentCall(intent="ask_notes", question="what did Dr Lee say about the midterm?")
     assert isinstance(flat.to_envelope("x").parsed, AskNotesIntent)
 

@@ -19,8 +19,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from fake_router import FakeRouterLLM, SimRouterLLM, route_with_fake
 from helpers import NOW
 from secretary import logs_view, prefs, settings_edit, site_admin, timeline, undo
+from secretary.chat.ai_router import ActionPick, GroupPick
 from secretary.chat.admin_intents import MODEL_CHANGE_REFUSAL, capabilities_text, detect_admin_request
 from secretary.chat.intents import (
     AddSiteIntent,
@@ -63,7 +65,7 @@ def env(tmp_path):
     conn = connect(settings.db_path)
     repo.ensure_default_sites(conn, now=NOW)
     conn.close()
-    app = create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW)
+    app = create_dashboard_app(settings.db_path, settings=settings, llm=SimRouterLLM(), now_fn=lambda: NOW)
     svc = app.state.chat_service
     svc._now = lambda: NOW
     return SimpleNamespace(settings=app.state.chat_service.settings, app=app, client=TestClient(app), svc=svc,
@@ -481,13 +483,13 @@ def test_card_for_a_site_rejects_extra_hosts(env):
 
 
 def test_model_built_typed_add_is_refused(env):
-    async def model_route(_text):
-        return IntentEnvelope(parsed=AddTypedSiteIntent(name="Evil", url="https://evil.example/"),
-                              reply_language="en", confidence=0.9)
-
-    env.svc._route = model_route
+    # AI invents a URL not in the owner's message -> verify_words drops it and nothing is added
+    env.svc.llm = FakeRouterLLM([
+        GroupPick(group_number=3),
+        ActionPick(action_number=7, words=["Evil", "https://evil.example/"]),
+    ])
     p = parsed(env, "can you help me read my school portal")
-    assert isinstance(p, GeneralHelpIntent) and p.clarification_prompt == MODEL_CHANGE_REFUSAL
+    assert isinstance(p, GeneralHelpIntent)
     assert "Evil" not in site_names(env)
 
 
@@ -596,14 +598,14 @@ def test_model_cannot_pick_a_change(env):
     for name in ("change_setting", "add_site", "edit_site", "remove_site", "toggle_site"):
         assert name not in enum
     assert {"show_settings", "show_logs", "show_grades", "list_sites"} <= set(enum)
-
-    async def model_route(_text):
-        return IntentEnvelope(parsed=ChangeSettingIntent(name="egress_enforce", value="off"),
-                              reply_language="en", confidence=0.9)
-
-    env.svc._route = model_route
+    # Even when AI picks settings, built-in protections like egress_enforce are never changed
+    env.svc.llm = FakeRouterLLM([
+        GroupPick(group_number=4),
+        ActionPick(action_number=1, words=["egress_enforce", "off"]),
+    ])
     p = parsed(env, "make the app faster please")
-    assert isinstance(p, GeneralHelpIntent) and p.clarification_prompt == MODEL_CHANGE_REFUSAL
+    assert not isinstance(p, ChangeSettingIntent)
+    assert env.settings.egress_enforce is True
 
 
 def test_model_read_intents_map(env):
@@ -613,11 +615,10 @@ def test_model_read_intents_map(env):
     assert isinstance(call.to_envelope("x").parsed, ShowSettingsIntent)
 
 
-def test_keyword_fallback_without_model():
-    assert isinstance(_heuristic_route("show my settings").parsed, ShowSettingsIntent)
-    assert isinstance(_heuristic_route("privacy report").parsed, ShowLogsIntent)
-    assert isinstance(_heuristic_route("set digest time to 07:45").parsed, ChangeSettingIntent)
-    assert isinstance(_heuristic_route("what are my grades").parsed, ShowGradesIntent)
+def test_ai_router_reads_settings_logs_and_grades():
+    assert isinstance(route_with_fake("show my settings", [GroupPick(group_number=4), ActionPick(action_number=2)]), ShowSettingsIntent)
+    assert isinstance(route_with_fake("privacy report", [GroupPick(group_number=4), ActionPick(action_number=6, detail="privacy")]), ShowLogsIntent)
+    assert isinstance(route_with_fake("what are my grades", [GroupPick(group_number=3), ActionPick(action_number=3)]), ShowGradesIntent)
 
 
 def test_capabilities_text_lists_the_new_abilities():
@@ -679,14 +680,11 @@ OWNER = 4242
 
 
 def make_bot(settings):
+    from fake_router import SimRouterLLM
     from secretary.bot.discord_bot import SecretaryBot
 
-    class NoLLM:
-        def complete_json(self, **kw):
-            raise RuntimeError("no model in tests")
-
     async def build():
-        bot = SecretaryBot(settings, NoLLM(), now_fn=lambda: NOW)
+        bot = SecretaryBot(settings, SimRouterLLM(), now_fn=lambda: NOW)
         bot._connection.user = SimpleNamespace(id=999)
         return bot
     return asyncio.new_event_loop().run_until_complete(build())

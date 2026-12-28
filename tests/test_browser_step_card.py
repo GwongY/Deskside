@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from chat_patch import patch_chat
 from secretary.chat import service as service_mod
-from secretary.chat.intents import RunPortalGoalIntent, detect_browser_step_request, tier_for_intent
+from secretary.chat.intents import RunPortalGoalIntent, ShowBrowserStepIntent, detect_explicit_t3_request, tier_for_intent
 from secretary.chat.service import FlatIntentCall, UnifiedChatService
 from secretary.agent_loop.schemas import PlannerCall
 from secretary.config import Settings
@@ -189,9 +189,7 @@ def test_card_wording_and_preview():
     assert pv["leaves_device"] is True
 
 
-def test_continue_browser_step_is_the_owners_words_only():
-    assert detect_browser_step_request("continue browser step") is not None
-    assert detect_browser_step_request("繼續瀏覽器步驟") is not None
-    assert detect_browser_step_request("please continue browser step and pay") is None
-    assert tier_for_intent(detect_browser_step_request("approve browser step")).value == "T0"
+def test_continue_browser_step_tier_and_t3_guard():
+    assert tier_for_intent(ShowBrowserStepIntent()).value == "T0"
+    assert detect_explicit_t3_request("Continue browser step. Now pay the tuition fee.") is not None
     assert "show_browser_step" not in str(FlatIntentCall.model_json_schema())

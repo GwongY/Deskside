@@ -99,9 +99,16 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - Tests must run completely offline without relying on the model or Discord connectivity unless explicitly marked `@pytest.mark.live`.
    - Never commit files in `recon/`, `.env`, or real student email logs.
 
-5. **NLU vs. Safety Boundary (No Keyword-Regex Bloat):**
+5. **NLU vs. Safety Boundary (AI-First Chat Routing & No Keyword-Regex Bloat):**
    - Never fix natural-language misses (English or Cantonese phrasing such as health questions or friend preview cues) by piling more phrases onto regexes.
-   - When the local model is online, let the local LLM handle natural-language understanding (intent, topic, message body, `preview_first` flag); keep keyword regexes strictly as a minimal model-off fallback.
+   - **AI-first chat routing (`secretary/chat/ai_router.py`, `chat_ai_first=True`):** When the local model is online, only **5 pre-AI safety/control guards** run before the AI (`service_routing._pre_ai_guards`):
+     1. Personal detail statements (ID/card/phone to save) and unlabelled ID numbers (`detect_personal_detail_statement`, `contains_hkid_pattern`).
+     2. Verification codes, passwords/prompt secrets, and `detect_injection`.
+     3. Explicit T3 refusals (pay, sign in, submit, delete on a website: `detect_explicit_t3_request`).
+     4. `"stop"` / `"停"`, pressed UI buttons, and yes/no to a just-shown card or sign-in handback.
+     5. Health numbers typed by the owner (`health_words.parse`, `_health_confirmed`, and recent health undo), since the AI is not allowed to see health data.
+   - The 7 passing groups (`correction_undo`, `notes_files`, `website`, `pc_apps`, `app_help`, `just_talking`, `scam`) go 100% straight to the local AI (`ai_router.route`, two numbered steps with verbatim copied-word verification). Deterministic pre-AI detectors remain temporarily only for the 3 groups that have not yet cleared the 85% holdout gate (`calendar_and_tasks`, `mail`, `settings`); the dev set is saved at `eval/chat_understanding/dev_train_sharegpt.jsonl` for future fine-tuning.
+   - When the local AI is off, only the small offline set (`what is due`, `my timetable`, `add a reminder`, `settings help`, `stop`, plus the 3 non-passing group detectors) runs; everything else tells the owner the AI is off and offers **Start the AI**.
    - Deterministic code enforces **safety boundaries** (T0–T3 gates, signed T2 cards, outbound guard, sign-in page checks, no diagnosis/no Discord health, no verification-code access), never whack-a-mole phrasing lists.
 
 ---

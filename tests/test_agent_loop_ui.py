@@ -24,8 +24,11 @@ class _FakePlannerLLM:
 
     def complete_json(self, *, system: str, user: str, schema, step: str, private: bool = True, max_tokens: int = 2000):
         # Fallback for intent router: keep general_help so open prompt enters agent loop; ignore smalltalk
+        from secretary.chat.ai_router import GroupPick
         from secretary.chat.service import FlatIntentCall
 
+        if schema is GroupPick:
+            return GroupPick(group_number=10)
         if schema is FlatIntentCall:
             return FlatIntentCall(intent="general_help", reply_language="en")
         if schema is PlannerCall:

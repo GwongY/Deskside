@@ -156,7 +156,9 @@ Total: **20 named `step=` patterns** (19 structured/planner steps + 1 `short_rep
 | 1 | `agent_plan_{step_num}` | `complete_planner_turn` (fallback `complete_json`) | `PlannerCall` | `secretary/agent_loop/runner.py:286, 307` | One agent-loop planning turn. |
 | 2 | `agent_pick_{step_num}` | `short_reply` | choice text | `secretary/agent_loop/runner.py:274` -> `fast_pick.py:81` | Fast single-link pick when confident. |
 | 3 | `agent_assess` | `complete_planner_turn` / `complete_json` | `EvidenceVerdict` / `AnswerVerdict` | `secretary/agent_loop/assessor.py:132, 147, 222` | Per-requirement evidence check and whole-answer second look. |
-| 4 | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py:527` | Map student message to structured intent. |
+| 4a | `chat_group` | `complete_json` | `GroupPick` | `secretary/chat/ai_router.py:997` | Step 1 of AI-first chat router: pick numbered group (1..10, +11 `pc_apps` when allowed apps exist). |
+| 4b | `chat_action` | `complete_json` | `ActionPick` | `secretary/chat/ai_router.py:1050` | Step 2 of AI-first chat router (multi-action groups only): pick action number, verbatim `words`, optional `detail`. |
+| 4c | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py:182` | Legacy single-call router fallback (only when `settings.chat_ai_first=False`). |
 | 5 | `chat_smalltalk` | `complete_json` | `ChatReply` | `secretary/chat/smalltalk.py:111` | Short no-data conversational reply. |
 | 6 | `chat_grade_focus` | `complete_json` | `GradeFocus` | `secretary/chat/grade_focus.py:49` | Resolve follow-up grade question to view/row index. |
 | 7 | `triage` | `complete_json` | `TriageDecision` | `secretary/pipeline/triage.py:108` | Sort mail into `course_or_deadline` / `opportunity` / `promo_or_fyi`. |
@@ -199,7 +201,8 @@ Total: **22 system prompts** + **3 user-message untrusted context/helper blocks*
 | Agent fast pick | `secretary/agent_loop/fast_pick.py:53` (inline prompt block) | No | `page:links` | Numbered link list appended to planner messages for `short_reply`. |
 | Evidence judge | `secretary/agent_loop/assessor.py:22` `ASSESS_SYSTEM` | No | `assess:step_{n}` | Checks if one observation proves one requirement (`EvidenceVerdict`). |
 | Answer second look | `secretary/agent_loop/assessor.py:31` `SECOND_LOOK_SYSTEM` | No | `assess:prior`, `assess:steps`, `assess:answer` | Checks if final answer as a whole is backed by recorded steps (`AnswerVerdict`). |
-| Intent router | `secretary/chat/intents.py:1768` `build_intent_router_system_prompt(today_iso)` | Yes (`service_routing.py:516`) | `chat:history` | Maps EN/Cantonese/mixed message to `FlatIntentCall` (owner-only intents excluded). |
+| AI-first chat router (Step 1 & 2) | `secretary/chat/ai_router.py` `_STEP1_SYSTEM`, `_STEP2_SYSTEM` | Yes (`ai_router.py:996, 1049`) | `chat:history`, `app_about` | Two-step numbered group + action router (`GroupPick`, `ActionPick`); code verifies every copied word appears verbatim in the owner's message. Dev training export: `eval/chat_understanding/dev_train_sharegpt.jsonl` (210 dev examples). |
+| Legacy intent router | `secretary/chat/intents.py` `build_intent_router_system_prompt(today_iso)` | Yes (`service_routing.py:171`) | `chat:history` | Fallback single-call router when `chat_ai_first=False`. |
 | Smalltalk | `secretary/chat/smalltalk.py:59` `SYSTEM` | Yes (`smalltalk.py:105` via `inject_canary`) | `chat:student`, `chat:history` | Friendly 1–3 sentence no-data reply (no digits, no actions claimed). |
 | Grade focus | `secretary/chat/grade_focus.py:19` `_PROMPT` | Yes | `chat:grades` | Resolves follow-up grade question to view + row index. |
 | Mail triage | `secretary/pipeline/triage.py` `STUDENT_SYSTEM` (students) / `SYSTEM` (everyone else) | No | `outlook:{sender}` (+ optional `owner-corrections`) | Sorts one email into `course_or_deadline`, `opportunity`, or `promo_or_fyi`. |
@@ -239,10 +242,11 @@ Total: **22 system prompts** + **3 user-message untrusted context/helper blocks*
 - **`secretary/pipeline/extract.py`** (27 Dec): one prompt for students and everyone else; the model answers `life_kind`, `invited_only` and `date_range`; code (`item_rules.py`) reads the written dates and removes doubles. The period, class and invitation word lists are gone.
 - **`secretary/pipeline/live_scout.py`**: raises `PageUnreadable` on empty extracted text; appends `"only the first part was read; check the rest of the page"` to `missing_info` when text exceeds `MAX_TEXT_CHARS`.
 - **`secretary/pipeline/weekly_review.py`**: adds `show_grades` / `New grades this week` strictly in code (never in `facts` sent to the model; gated on `weekly_grades`, off by default in Discord).
-- **`secretary/chat/intents.py` & `service_routing.py`**:
-  - Added 3 **owner-only** intents (excluded from `FlatIntentCall` / model routing): `LectureCommandIntent`, `UnsubscribeIntent`, `GetCourseFileIntent`.
-  - Added `topic="health"` to `GeneralHelpIntent` (answered locally from encrypted vault, turn skipped from chat memory).
-  - `service_routing.py` intercepts health questions, friend phrases, lecture commands, and course-file requests before calling the router model; refuses `UnsubscribeIntent` if ever returned by the model.
+- **`secretary/chat/ai_router.py`, `intents.py`, `routing.py`, & `service_routing.py` (28 Dec — AI-first chat routing)**:
+  - Replaced pre-AI keyword detectors for the 7 passing groups (`correction_undo`, `notes_files`, `website`, `pc_apps`, `app_help`, `just_talking`, `scam`) with two-step AI-first routing (`ai_router.route`: `chat_group` -> `chat_action`), verifying every copied word verbatim and enforcing all safety/approval checks in code.
+  - Kept ONLY the 5 pre-AI safety/control guards (`_pre_ai_guards`: personal details/IDs, verification codes & injection, explicit T3 refusals, stop/buttons/yes-no to a shown card, and typed health numbers/health undo) plus temporary deterministic detectors for the 3 non-passing groups (`calendar_and_tasks`, `mail`, `settings`) until fine-tuned on `eval/chat_understanding/dev_train_sharegpt.jsonl`.
+  - Removed `_off_topic_route`, `_live_site_after_model`, `_MISREAD_FOR_APPS`, `_needs_an_app`, `_means_an_app`, and 11 pre-AI keyword detectors from `intents.py` (`1,731 -> 1,355` lines) and `routing.py` (`798 -> 576` lines).
+  - Added Step 5 AI-off behavior (`_route_when_ai_off`): only the small offline set + 3 non-passing group detectors run when the AI is off; everything else says the AI is off and offers **Start the AI**.
 - **`secretary/chat/service_loop.py`**: adds read-only untrusted context notes for `friends:messages`, `friends:groups`, and `pending:approvals`; attaches matched approved skills via `skills/format.render_prompt_block` inside the user-side task note.
 
 ### New LLM-calling modules

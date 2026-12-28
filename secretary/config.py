@@ -61,6 +61,7 @@ class Settings(BaseSettings):
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts
+    chat_ai_first: bool = True  # local AI routes chat first (chat/ai_router.py) for passing groups
 
     @property
     def chunk_tokens(self) -> int:

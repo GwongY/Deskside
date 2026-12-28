@@ -81,7 +81,7 @@ from secretary.chat.portal_answers import (  # noqa: F401
     _page_end_summary, _portal_findings, _portal_model_note, _portal_reply, _table_preview, browser_step_offer,
 )
 from secretary.chat.routing import (  # noqa: F401
-    FlatIntentCall, _COURSE_RE, _answers_pending_question, _heuristic_route, _hint_tokens, _off_topic_route,
+    FlatIntentCall, _COURSE_RE, _answers_pending_question, _heuristic_route, _hint_tokens,
 )
 from secretary.collectors.cdp import CDPConnectionError  # noqa: F401
 

@@ -217,12 +217,16 @@ def test_digest_line_is_escaped(conn):
     "why?",
 ])
 def test_provenance_questions_route_to_show_audit(text):
-    assert isinstance(_heuristic_route(text).parsed, ShowAuditIntent), text
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
+    assert isinstance(ai_router.route(SimRouterLLM(), text).parsed, ShowAuditIntent), text
 
 
 def test_other_questions_do_not_route_to_audit():
-    assert not isinstance(_heuristic_route("what is due this week?").parsed, ShowAuditIntent)
-    assert not isinstance(_heuristic_route("why is my digest empty").parsed, ShowAuditIntent)
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
+    assert not isinstance(ai_router.route(SimRouterLLM(), "what is due this week?").parsed, ShowAuditIntent)
+    assert not isinstance(ai_router.route(SimRouterLLM(), "why is my digest empty").parsed, ShowAuditIntent)
 
 
 @pytest.mark.parametrize("text, source", [
@@ -272,7 +276,8 @@ def statuses(settings):
 
 
 def test_chat_why_leads_with_provenance_for_an_ambiguous_title(settings, seeded):
-    svc = UnifiedChatService(settings.db_path, settings, llm=None)
+    from fake_router import SimRouterLLM
+    svc = UnifiedChatService(settings.db_path, settings, llm=SimRouterLLM())
     env = run(svc.parse_intent("why is the ABCT2326 Lab 2 due Friday?"))
     assert isinstance(env.parsed, ShowAuditIntent)
     out = run(svc.execute_safe_intent(env.parsed)).summary_text

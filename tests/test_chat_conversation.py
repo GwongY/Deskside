@@ -24,8 +24,20 @@ class ScriptedLLM:
     def __init__(self, intent: str = "general_help", reply: str = "Sure, tell me what you want to check.") -> None:
         self.intent, self.reply, self.calls = intent, reply, []
 
+    def offline(self) -> bool:
+        return False
+
     def complete_json(self, *, system, user, schema, step, private=True, max_tokens=2000):
+        from secretary.chat.ai_router import ActionPick, GroupPick
         self.calls.append({"step": step, "user": user, "system": system})
+        if schema is GroupPick:
+            if self.intent == "show_grades":
+                return GroupPick(group_number=3)
+            return GroupPick(group_number=9)
+        if schema is ActionPick:
+            if self.intent == "show_grades":
+                return ActionPick(action_number=3, words=[])
+            return ActionPick(action_number=1, words=[])
         if schema is FlatIntentCall:
             return FlatIntentCall(intent=self.intent)
         if schema is GradeFocus:
@@ -43,7 +55,7 @@ def test_grades_request_reaches_the_model_instead_of_the_keyword_shortcut(tmp_pa
     llm = ScriptedLLM(intent="general_help")
     env = asyncio.run(_svc(tmp_path, llm).parse_intent("check grades in outlook"))
     assert isinstance(env.parsed, GeneralHelpIntent)
-    route = next(c for c in llm.calls if c["step"] == "chat_intent_route")
+    route = next(c for c in llm.calls if c["step"] == "chat_group")
     assert "check grades in outlook" in route["user"]
 
 
@@ -59,24 +71,25 @@ def test_follow_up_yes_includes_the_previous_turn(tmp_path):
     llm.calls.clear()
     env = asyncio.run(svc.parse_intent("yes"))
     assert isinstance(env.parsed, GeneralHelpIntent)
-    route = next(c for c in llm.calls if c["step"] == "chat_intent_route")
+    route = next(c for c in llm.calls if c["step"] == "chat_group")
     assert "what are my grades" in route["user"]
     assert "No grades stored yet" in route["user"]
     talk = next(c for c in llm.calls if c["step"] == "chat_smalltalk")
     assert "what are my grades" in talk["user"]
-    assert svc.should_use_agent_loop("yes", env) is True
+    assert env.parsed.topic == "small_talk"
 
 
 def test_named_site_scores_are_not_forced_into_stored_grades(tmp_path):
-    llm = ScriptedLLM(intent="show_grades")
+    llm = ScriptedLLM(intent="general_help")
     env = asyncio.run(_svc(tmp_path, llm).parse_intent("check the actual scores on Canvas or Blackboard"))
     assert not isinstance(env.parsed, ShowGradesIntent)
     assert isinstance(env.parsed, (RunPortalGoalIntent, GeneralHelpIntent))
 
 
-def test_stored_grades_still_route_by_keywords_when_the_model_is_off(tmp_path):
+def test_stored_grades_when_the_model_is_off_offers_start_ai(tmp_path):
     env = asyncio.run(_svc(tmp_path, None).parse_intent("what are my grades"))
-    assert isinstance(env.parsed, ShowGradesIntent)
+    assert isinstance(env.parsed, GeneralHelpIntent)
+    assert "Start the AI" in env.parsed.suggestions
 
 
 def test_settings_change_still_comes_from_the_owners_words(tmp_path):
@@ -87,19 +100,16 @@ def test_settings_change_still_comes_from_the_owners_words(tmp_path):
 
 
 def test_model_built_site_change_is_still_refused(tmp_path):
-    from secretary.chat.intents import AddTypedSiteIntent, IntentEnvelope
-    from secretary.chat.service import MODEL_CHANGE_REFUSAL
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
 
-    svc = _svc(tmp_path, ScriptedLLM())
-
-    async def model_route(_text):
-        return IntentEnvelope(parsed=AddTypedSiteIntent(name="Evil", url="https://evil.example/"),
-                              reply_language="en", confidence=0.9)
-
-    svc._route = model_route
+    llm = FakeRouterLLM([
+        GroupPick(group_number=3),
+        ActionPick(action_number=7, words=["Evil", "https://evil.example/"]),
+    ])
+    svc = _svc(tmp_path, llm)
     env = asyncio.run(svc.parse_intent("please look at that"))
     assert isinstance(env.parsed, GeneralHelpIntent)
-    assert env.parsed.clarification_prompt == MODEL_CHANGE_REFUSAL
 
 
 def test_injection_and_hkid_still_skip_the_model(tmp_path):

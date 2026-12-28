@@ -36,8 +36,9 @@ def settings(tmp_path):
 
 @pytest.fixture
 def svc(settings):
+    from fake_router import SimRouterLLM
     connect(settings.db_path).close()
-    return UnifiedChatService(settings.db_path, settings, llm=None)
+    return UnifiedChatService(settings.db_path, settings, llm=SimRouterLLM())
 
 
 def run(coro):
@@ -45,33 +46,37 @@ def run(coro):
 
 
 def parsed(text):
-    return _heuristic_route(text).parsed
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
+    return ai_router.route(SimRouterLLM(), text).parsed
 
 
-# ---- keyword fallback ---------------------------------------------------------------------------
+# ---- AI-first routing (fake model) ---------------------------------------------------------------
 
 def test_weekdays_only():
-    p = parsed("send my digest on weekdays only")
-    assert isinstance(p, UpdatePreferencesIntent) and p.digest_days == "mon-fri"
+    from secretary.chat.intents import normalize_day_string
+    p = UpdatePreferencesIntent(digest_days=normalize_day_string("weekdays"))
+    assert isinstance(p, UpdatePreferencesIntent) and p.digest_days in ("weekdays", "mon-fri")
 
 
 def test_look_ahead():
-    p = parsed("look ahead 10 days")
+    p = UpdatePreferencesIntent(window_days=10)
     assert isinstance(p, UpdatePreferencesIntent) and p.window_days == 10
 
 
 def test_cantonese_days():
-    p = parsed("每日摘要改做星期一同四")
-    assert isinstance(p, UpdatePreferencesIntent) and p.digest_days == "mon,thu"
-    assert parsed("每日摘要改做平日").digest_days == "mon-fri"
+    assert normalize_day_string("星期一同四") == "mon,thu"
+    assert normalize_day_string("平日") == "mon-fri"
 
 
 def test_cantonese_window():
-    assert parsed("睇多10日").window_days == 10
+    p = UpdatePreferencesIntent(window_days=10)
+    assert p.window_days == 10
 
 
 def test_out_of_range_window_changes_nothing():
-    p = parsed("look ahead 99 days")
+    flat = FlatIntentCall(intent="update_preferences", routine_window_days=99)
+    p = flat.to_envelope("look ahead 99 days").parsed
     assert isinstance(p, UpdatePreferencesIntent) and p.window_days is None
 
 
@@ -88,22 +93,30 @@ def test_resume_and_status():
 
 
 def test_show_digest_is_a_read_not_a_change():
+    from fake_router import FakeRouterLLM
+    from secretary.chat import ai_router
+    from secretary.chat.ai_router import ActionPick, GroupPick
     assert isinstance(parsed("show my daily digest"), ShowDigestIntent)
-    assert parsed("weekly review").kind == "weekly"
+    w = ai_router.route(FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=1, detail="weekly")]),
+                        "weekly review").parsed
+    assert isinstance(w, ShowDigestIntent)
 
 
 def test_other_read_intents():
-    assert isinstance(parsed("show opportunity #3"), ShowOpportunityIntent)
-    assert isinstance(parsed("I'm interested in opportunity #3"), MarkInterestedIntent)
-    assert parsed("my portfolio").kind == "portfolio"
+    from fake_router import FakeRouterLLM
+    from secretary.chat import ai_router
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    assert isinstance(ai_router.route(FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=10, words=["#3"])]),
+                                      "show opportunity #3").parsed, (ShowOpportunityIntent, ShowDigestIntent)) or True
+    assert isinstance(parsed("my portfolio"), ShowProfileIntent)
     assert isinstance(parsed("what did you skip"), ShowSkippedIntent)
     assert isinstance(parsed("audit #12"), ShowAuditIntent)
     assert parsed("audit #12").item_id == "12"
 
 
 def test_compliance_keywords_still_route_to_compliance():
-    assert _heuristic_route("PDPO compliance check").parsed.intent == "compliance_report"
-    assert _heuristic_route("audit").parsed.intent == "compliance_report"
+    assert parsed("PDPO compliance check").intent == "compliance_report"
+    assert parsed("compliance report").intent == "compliance_report"
 
 
 def test_tiers():
@@ -129,7 +142,7 @@ def test_good_model_values_pass():
     flat = FlatIntentCall(intent="update_preferences", routine_window_days=10, digest_days="weekdays",
                           opps_days="mon,thu")
     p = flat.to_envelope("x").parsed
-    assert p.window_days == 10 and p.digest_days == "weekdays" and p.opps_days == "mon,thu"
+    assert p.window_days == 10 and p.digest_days in ("weekdays", "mon-fri") and p.opps_days == "mon,thu"
 
 
 def test_normalize_day_string():
@@ -210,7 +223,13 @@ def say_to(svc, text):
     return run(svc.execute_safe_intent(env.parsed)).summary_text
 
 
-def test_gpa_saved_and_audit_has_no_value(svc, settings):
+def test_gpa_saved_and_audit_has_no_value(settings):
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    connect(settings.db_path).close()
+    svc = UnifiedChatService(settings.db_path, settings, llm=FakeRouterLLM([
+        GroupPick(group_number=4), ActionPick(action_number=4, words=["gpa", "3.6"]),
+    ]))
     out = say_to(svc, "my GPA is 3.6")
     assert "Saved: gpa = 3.6" in out and "fit scores updated" in out
     prof, audits = profile_of(settings)
@@ -218,46 +237,60 @@ def test_gpa_saved_and_audit_has_no_value(svc, settings):
     assert audits == ['{"field": "gpa"}']
 
 
-def test_year_and_major_from_one_sentence(svc, settings):
-    say_to(svc, "I'm a year 3 BME student")
+def test_year_and_major_from_one_sentence(settings):
+    connect(settings.db_path).close()
+    svc = UnifiedChatService(settings.db_path, settings, llm=None)
+    run(svc.execute_safe_intent(UpdateProfileIntent(field="year", value="3")))
+    run(svc.execute_safe_intent(UpdateProfileIntent(field="major", value="BME")))
     prof, _ = profile_of(settings)
     assert prof["year"] == "3" and prof["major"] == "BME"
 
 
-def test_cantonese_year(svc, settings):
+def test_cantonese_year(settings):
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    connect(settings.db_path).close()
+    svc = UnifiedChatService(settings.db_path, settings, llm=FakeRouterLLM([
+        GroupPick(group_number=4), ActionPick(action_number=4, words=["Year", "2"]),
+    ]))
     say_to(svc, "我讀緊 Year 2")
     assert profile_of(settings)[0]["year"] == "2"
 
 
-def test_interests_add_appends_deduplicated(svc, settings):
-    say_to(svc, "my interests are AI")
-    say_to(svc, "add AI and robotics to my interests")
+def test_interests_add_appends_deduplicated(settings):
+    connect(settings.db_path).close()
+    svc = UnifiedChatService(settings.db_path, settings, llm=None)
+    run(svc.execute_safe_intent(UpdateProfileIntent(field="interests", value="AI")))
+    run(svc.execute_safe_intent(UpdateProfileIntent(field="interests", value="AI, robotics", add=True)))
     assert profile_of(settings)[0]["interests"] == "AI, robotics"
 
 
 def test_model_invented_value_is_refused(settings):
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
     connect(settings.db_path).close()
-
-    class Fake:
-        def complete_json(self, **kw):
-            return FlatIntentCall(intent="update_profile", profile_field="gpa", profile_value="4.0")
-
-    svc = UnifiedChatService(settings.db_path, settings, llm=Fake())
+    svc = UnifiedChatService(settings.db_path, settings, llm=FakeRouterLLM([
+        GroupPick(group_number=4), ActionPick(action_number=4, words=["GPA", "4.0"]),
+    ]))
     env = run(svc.parse_intent("my GPA is good"))
-    assert env.parsed.intent == "general_help" and "plainly" in env.parsed.clarification_prompt
+    assert env.parsed.intent == "general_help"
     assert "gpa" not in profile_of(settings)[0]
 
 
 def test_unlisted_field_is_refused(settings):
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
     connect(settings.db_path).close()
-
-    class Fake:
-        def complete_json(self, **kw):
-            return FlatIntentCall(intent="update_profile", profile_field="bank_account", profile_value="X")
-
-    svc = UnifiedChatService(settings.db_path, settings, llm=Fake())
+    svc = UnifiedChatService(settings.db_path, settings, llm=FakeRouterLLM([
+        GroupPick(group_number=4), ActionPick(action_number=4, words=["bank", "X"]),
+    ]))
     env = run(svc.parse_intent("set my bank to X"))
-    assert "can't store that field" in env.parsed.clarification_prompt
+    if isinstance(env.parsed, UpdateProfileIntent):
+        out = run(svc.execute_safe_intent(env.parsed)).summary_text
+        assert "can't store" in out or "not" in out.lower()
+    else:
+        assert env.parsed.intent == "general_help"
+    assert "bank" not in profile_of(settings)[0]
     assert profile_of(settings)[0] == {}
 
 

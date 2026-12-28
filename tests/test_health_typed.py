@@ -37,9 +37,19 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 class _NoModel:
-    def __getattr__(self, name: str) -> Any:
-        if name == "offline":
-            return lambda: False
+    def offline(self) -> bool:
+        return False
+
+    def complete_json(self, *, system: str, user: str, schema: Any, **kw: Any) -> Any:
+        from secretary.chat.ai_router import ActionPick, GroupPick
+        low = user.lower()
+        for bad in ("sleep", "step", "slept", "walked", "ran", "瞓", "行咗", "8000", "420"):
+            assert bad not in low, f"health word {bad!r} reached the model!"
+        if "undo" in low:
+            if schema is GroupPick:
+                return GroupPick(group_number=5)
+            if schema is ActionPick:
+                return ActionPick(action_number=1, words=[])
         raise AssertionError("the model must not be called for typed health numbers")
 
 
