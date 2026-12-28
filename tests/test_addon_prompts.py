@@ -128,7 +128,10 @@ def test_watch_request_is_a_card_for_a_site_in_his_sites(tmp_path):
     from secretary.chat.intents import IntentTier, WatchSiteIntent, tier_for_intent
 
     svc = _svc(tmp_path)
-    p = _ask(svc, "watch eStudent for a seat in COMP1011 every 30 minutes and tell me on Discord")
+    p = svc._resolve_watch(
+        {"site": "eStudent", "goal": "a seat in COMP1011", "every": 30, "days": 7},
+        "en",
+    )
     assert isinstance(p, WatchSiteIntent) and tier_for_intent(p) == IntentTier.T2_APPROVAL
     assert p.url == ESTUDENT and p.site_name == "eStudent" and p.every_min == 30 and p.days == 7
     target = asyncio.run(svc.resolve_t2_target(p))
@@ -137,18 +140,25 @@ def test_watch_request_is_a_card_for_a_site_in_his_sites(tmp_path):
     assert "never presses Add, Confirm, Submit, Pay" in text and "every 30 minutes for 7 days" in text
     out = asyncio.run(svc.execute_approved_t2("watch_site", target, args))
     assert out["ok"] and "Watching #1" in out["message"]
-    assert "#1 eStudent, every 30 min" in asyncio.run(svc.execute_safe_intent(_ask(svc, "what are you watching"))).summary_text
-    assert "Stopped watch #1" in asyncio.run(svc.execute_safe_intent(_ask(svc, "stop watching #1"))).summary_text
+    from secretary.chat.intents import WatchListIntent
+    assert "#1 eStudent, every 30 min" in asyncio.run(svc.execute_safe_intent(WatchListIntent())).summary_text
+    assert "Stopped watch #1" in asyncio.run(svc.execute_safe_intent(WatchListIntent(stop_id=1))).summary_text
 
 
 def test_watch_limits(tmp_path):
     from secretary.chat.intents import GeneralHelpIntent, WatchSiteIntent
 
     svc = _svc(tmp_path, estudent=False)
-    p = _ask(svc, "watch eStudent for a seat in COMP1011 every 5 minutes")
+    p = svc._resolve_watch(
+        {"site": "eStudent", "goal": "a seat in COMP1011", "every": 5},
+        "en",
+    )
     assert isinstance(p, GeneralHelpIntent) and "add my PolyU eStudent" in p.clarification_prompt
     svc = _svc(tmp_path / "b") if (tmp_path / "b").mkdir() is None else None
-    p = _ask(svc, "monitor eStudent for a seat in ABCT2326 every 5 minutes for the next 60 days")
+    p = svc._resolve_watch(
+        {"site": "eStudent", "goal": "a seat in ABCT2326", "every": 5, "days": 60},
+        "en",
+    )
     assert isinstance(p, WatchSiteIntent) and p.every_min == 15 and p.days == 30  # floor and cap
     assert not isinstance(_ask(svc, "check eStudent for my timetable"), WatchSiteIntent)  # one-off read
     assert not isinstance(_ask(svc, "watch out for scams"), WatchSiteIntent)

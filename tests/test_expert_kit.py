@@ -94,7 +94,8 @@ def test_convert_renders_product_prompts_and_product_schemas(data_dir: Path, tmp
     assert len(deadline) == 2  # the same mail three times: the record with a made-up quote is dropped
     ex = deadline[0]
     system, user, answer = (m["content"] for m in ex["messages"])
-    assert "You extract a university student's action items" in system  # the product prompt, not SYS_EXTRACT
+    assert "You extract one person's action items from one message." in system  # the product prompt, not SYS_EXTRACT
+    assert "The owner is a university student." in system
     assert "INTEGRITY_CANARY" in system and "<<<UNTRUSTED-" in user
     parsed = ExtractResult.model_validate_json(answer)
     assert parsed.items[0].course_code == "ABCT2326" and parsed.items[0].due_time == "23:59"
