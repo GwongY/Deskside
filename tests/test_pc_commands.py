@@ -274,3 +274,68 @@ def test_nothing_is_said_on_discord(tmp_path):
     svc = UnifiedChatService(settings.db_path, settings, llm=Llm(AssertionError()), allow_network=False)
     svc._last_via = "discord_dm"
     assert svc._execute_safe_sync(PcCommandIntent(text="find my cv")).summary_text == pc_chat.ON_PC_ONLY[0]
+
+
+def _service(tmp_path, llm):
+    from secretary.chat.service import UnifiedChatService
+    from secretary.config import Settings
+
+    settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db",
+                        chrome_cdp_url="http://127.0.0.1:9", data_label="simulated")
+    return UnifiedChatService(settings.db_path, settings, llm=llm, allow_network=False)
+
+
+def _route(svc, text):
+    import asyncio
+
+    return asyncio.run(svc._route_intent(text)).parsed
+
+
+@pytest.mark.parametrize("apps", [[], ["Spotify"]])
+def test_this_pc_is_always_number_14_and_the_other_numbers_stay(apps):
+    from secretary.chat import ai_router
+    from tests.fake_router import FakeRouterLLM
+
+    llm = FakeRouterLLM([ai_router.GroupPick(group_number=14)])
+    out = ai_router.route(llm, "find my cv", allowed_apps=apps).parsed
+    assert out.intent == "pc_command" and out.text == "find my cv"
+    listing = llm.calls[0]["user"]
+    assert "\n14. This PC itself" in listing and listing.index("\n14. ") < listing.index("\n13. ") and ("\n11. " in listing) is bool(apps)
+    assert all(f"{n}. {what}" in listing for n, (_key, what) in enumerate(ai_router.GROUPS, 1))
+
+
+def test_an_unsure_pick_is_asked_again_with_this_pc_still_listed():
+    from pydantic import ValidationError
+
+    from secretary.chat import ai_router
+    from tests.fake_router import FakeRouterLLM
+
+    for first in (11, 13):  # not listed without apps, and the last one listed
+        llm = FakeRouterLLM([ai_router.GroupPick(group_number=first), ai_router.PlainGroupPick(group_number=14)])
+        assert ai_router.route(llm, "why is it so slow").parsed.intent == "pc_command"
+        assert "\n14. " in llm.calls[1]["user"] and "\n13. " not in llm.calls[1]["user"]
+        assert llm.calls[1]["schema"] is ai_router.PlainGroupPick
+    with pytest.raises(ValidationError):
+        ai_router.PlainGroupPick(group_number=11)
+
+
+def test_a_bare_number_picks_only_right_after_the_list(tmp_path, pc):
+    from secretary.chat.ai_router import GroupPick
+    from tests.fake_router import FakeRouterLLM
+
+    svc = _service(tmp_path, FakeRouterLLM([GroupPick(group_number=10)]))
+    svc._pc_memory = Memory(at=svc._now(), shown=[pc / "Downloads/budget.xlsx", pc / "Pictures/beach.jpg"])
+    svc.note_chat_turn("find files", "Here:\n1. budget.xlsx (Downloads)\n2. beach.jpg (Pictures)")
+    assert _route(svc, "2").intent == "pc_command" and not svc.llm.calls
+    svc.note_chat_turn("search mail", "1. Lab report\n2. Hall fee")
+    assert _route(svc, "2").intent != "pc_command"
+
+
+def test_from_a_message_to_the_answer(tmp_path, pc, monkeypatch):
+    from secretary.chat.ai_router import GroupPick
+    from tests.fake_router import FakeRouterLLM
+
+    svc = _service(tmp_path, FakeRouterLLM([GroupPick(group_number=14), ask("find", name="cv", other_names=["resume"])]))
+    out = svc._execute_safe_sync(_route(svc, "find my cv"))
+    assert "Bosco CV 2026.docx" in out.summary_text
+    assert [c["step"] for c in svc.llm.calls] == ["chat_group", "pc_command"]

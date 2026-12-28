@@ -13,14 +13,14 @@ from typing import Any, Literal
 from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
-from secretary.chat import ai_router, profile_edit
+from secretary.chat import ai_router, pc_chat, profile_edit
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
-    IntentEnvelope, ProfileEdit, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
+    IntentEnvelope, PcCommandIntent, ProfileEdit, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
     SetFriendRuleIntent, SetUserKindIntent, ShowAuditIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
     build_intent_router_system_prompt, detect_archive_request, detect_browser_step_request, detect_discord_detail,
     detect_explain_request, detect_explicit_t3_request, detect_mail_accuracy_request,
@@ -414,6 +414,12 @@ class RoutingMixin:
             return IntentEnvelope(parsed=browser_step, reply_language=lang, confidence=1.0)
         if await asyncio.to_thread(self._asks_for_a_skill, user_text):
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
+        # A bare "2" picks a file only when the numbered list of files was the very last reply.
+        shown = self._pc_memory.shown
+        if (shown and self._recent_turns
+                and f"1. {' '.join(shown[0].name.split())[:60]}" in self._recent_turns[-1][1]
+                and pc_chat.picks_number(user_text or "", self._pc_memory, self._now().astimezone(self.settings.tz))):
+            return IntentEnvelope(parsed=PcCommandIntent(text=user_text), reply_language=lang, confidence=1.0)
         signin = detect_signin_handback(user_text)
         if signin is not None and (not signin.bare or pending_si is not None):
             return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
