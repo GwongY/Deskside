@@ -358,7 +358,7 @@ class VoiceService:
             if meant == "yes":  # the bubble is gone and the work goes on: nothing more to say
                 p.box.hide()
                 return
-            if meant == "no":
+            if meant != "other":
                 p.box.show(words.box("no", zh), seconds=1.5)
                 return
         p.bubble.hide()
