@@ -264,21 +264,22 @@ def test_words_said_before_the_question_was_shown_are_not_its_answer():
 
 def test_what_counts_as_a_yes():
     class Llm:
-        def __init__(self, choice, sure=0.99, more="only agrees"):
-            self.choice, self.sure, self.more, self.seen = choice, sure, more, []
+        def __init__(self, choice, sure=0.99):
+            self.choice, self.sure = choice, sure
 
         def short_reply(self, *, step, messages):
-            self.seen.append(messages)
-            return (self.more if "another task" in messages[0]["content"] else self.choice), self.sure
+            return self.choice, self.sure
 
-    yes = Llm("permission given")
-    assert consent.read("yeah please do that", yes) == "yes" and consent.read("得啦冇問題", Llm("permission given")) != "no"
-    for said in ("yes but not to Ben", "ok wait", "yes if he is free", "唔係咁", "好但改一改", "y" * 90):
-        assert consent.read(said, yes) != "yes", said
-    assert consent.read("open Spotify", yes) != "yes"  # the model alone may not give one
-    assert consent.read("ok, now open Spotify for me", Llm("permission given", more="asks for another task")) != "yes"  # a longer one is looked at twice
-    assert consent.read("yeah please do that", Llm("permission given", 0.7)) == "unclear"
-    assert consent.read("yeah please do that") == "unclear" and consent.read("") == "unclear"
+    for said in ("yes", "Yes.", "ok, go on", "go ahead please", "sure, do it", "looks good, send it", "approve", "可以呀", "好,幫我send",
+                 "okay send that", "得啦", "冇問題", "that's fine", "好呀你send啦可以喇", "yeah go for it thanks", "係呀做啦唔該"):
+        assert consent.read(said) == "yes", said
+    given = Llm("permission given")  # whatever the model says, only code gives a yes
+    for said in ("yes but not to Ben", "ok wait", "yes if he is free", "唔係咁", "好但改一改", "得唔得", "可以嗎", "ok?", "open Spotify",
+                 "ok, open Spotify", "好,開個計數機", "yes and then delete the old one", "send it to Amy", "please", "I'm good", "唔好做住",
+                 "not ok", "no go ahead without me", "唔可以", "唔得啦", "y" * 90):
+        assert consent.read(said, given) != "yes", said
+    assert consent.read("don't") == "no" and consent.read("") == "unclear" and consent.read("nah") == "unclear"
+    assert consent.read("nah", Llm("permission refused")) == "no" and consent.read("nah", Llm("permission refused", 0.4)) == "unclear"
     assert consent.read("what time is it", Llm("a different request")) == "other"
 
 
