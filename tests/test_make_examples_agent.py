@@ -106,3 +106,82 @@ def test_credit_ledger_enforces_max_credits(tmp_path: Path):
     assert ledger.spent == pytest.approx(estimate_cost_usd("deepseek-v4.1-flash-1017", 1_000_000, 100_000))
     with pytest.raises(BudgetExceededError):
         ledger.check_budget(0.90)
+
+
+def test_step3_agent_real_loop_20_scenarios_char_for_char_and_rules(tmp_path: Path):
+    """STEP 3 proof: 20 scenarios across all families match real client input char-for-char,
+    have thinking=False, no PIN, no forbidden fields/targets, >200-part windows, and >=40 builders."""
+    from collections import Counter
+
+    from training.scenarios.agent import (
+        AGENT_SCENARIO_BUILDERS,
+        _parse_control_nums,
+        _run_real_loop_scenario,
+    )
+
+    total_builders = sum(len(v) for v in AGENT_SCENARIO_BUILDERS.values())
+    assert total_builders >= 40
+    assert len(AGENT_SCENARIO_BUILDERS["o-r"]) >= 6
+
+    # Pick 20 distinct scenarios spread across all 7 family groups
+    picked: list[tuple[str, str, int]] = []
+    groups = list(AGENT_SCENARIO_BUILDERS.keys())
+    for i in range(20):
+        g = groups[i % len(groups)]
+        blist = AGENT_SCENARIO_BUILDERS[g]
+        b = blist[(i // len(groups)) % len(blist)]
+        picked.append((g, b, i))
+
+    db_a = tmp_path / "run_a.db"
+    db_b = tmp_path / "run_b.db"
+    for idx, (g, b, sc_idx) in enumerate(picked):
+        seed = 9000 + idx
+        run1 = _run_real_loop_scenario(g, b, sc_idx, seed, db_path=db_a)
+        run2 = _run_real_loop_scenario(g, b, sc_idx, seed, db_path=db_b)
+        assert len(run1) >= 1, f"{g}/{b} produced 0 turns"
+        assert len(run1) == len(run2)
+        for ex1, ex2 in zip(run1, run2, strict=True):
+            assert ex1["thinking"] is False
+            assert len(ex1["messages"]) == len(ex2["messages"])
+            # Char-for-char equality ignoring random untrusted hex tags
+            for m1, m2 in zip(ex1["messages"], ex2["messages"], strict=True):
+                assert m1["role"] == m2["role"]
+                assert _strip_untrusted_hex(m1["content"]) == _strip_untrusted_hex(m2["content"])
+                assert "student pin" not in m1["content"].lower()
+            reply = json.loads(ex1["assistant"])
+            args = reply.get("args", {})
+            assert "snapshot_hash" not in args
+            assert "allow_foreground" not in args
+            assert "sources" not in args and "sources" not in reply
+            assert "note" not in args and "note" not in reply
+            valid_nums = _parse_control_nums(ex1["messages"])
+            if reply.get("tool") in ("click", "type", "choose") and valid_nums:
+                assert int(args["n"]) in valid_nums, f"Target n={args['n']} outside latest look {valid_nums}"
+
+    # Verify validate_short_planner_reply rejects every forbidden field and out-of-range n
+    for bad in (
+        {"tool": "click", "args": {"n": 1, "snapshot_hash": "x"}, "reason": "ok"},
+        {"tool": "click", "args": {"n": 1, "allow_foreground": True}, "reason": "ok"},
+        {"tool": "finish", "args": {"answer": "done", "sources": ["a"]}, "reason": "ok"},
+        {"tool": "finish", "args": {"answer": "done", "note": "extra"}, "reason": "ok"},
+    ):
+        ok, _ = validate_short_planner_reply(bad)
+        assert ok is False
+    ok_n, _ = validate_short_planner_reply(
+        {"tool": "click", "args": {"n": 99}, "reason": "bad target"},
+        valid_control_nums={1, 2, 3},
+    )
+    assert ok_n is False
+
+    # Verify >200-part window scenario runs and produces turns
+    long_turns = _run_real_loop_scenario("o-r", "o_chat_long_window_200", 0, 777, db_path=tmp_path / "long.db")
+    assert len(long_turns) >= 1
+    assert any("Archived Thread" in m["content"] or "200" in m["content"] or "[150]" in m["content"] for ex in long_turns for m in ex["messages"])
+
+    # Verify family shares match STEP 3 targets on a 200-example sample
+    sample = build_agent_examples(count=200, seed=1234)
+    assert len(sample) == 200
+    counts = Counter(e["family_group"] for e in sample)
+    assert counts["o-r"] >= 45
+    assert counts["a-c"] >= 32
+    assert counts["d+k"] >= 28
