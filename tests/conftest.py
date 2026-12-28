@@ -170,6 +170,8 @@ def _never_look_through_this_pc(monkeypatch, tmp_path):
     monkeypatch.setattr(places, "known", lambda name: empty if name == "home" else
                         (empty / places.KNOWN[name][0] if name in places.KNOWN else None))
 
+    from pathlib import Path
+
     # On Windows the temp folder itself is in AppData, a private place: only what is below the made-up home counts.
     real = places.is_private
 
