@@ -228,6 +228,10 @@ class RoutingMixin:
         if not auto_yes.is_on(self.settings, self._last_via):
             return
         how = app_requests.how_to_allow(user_text, self.settings, False)
+        if how is None and (more := app_requests.place_to_write(user_text, self.settings)):
+            from secretary.agent_loop.long_text import asks_for_a_text
+
+            how = ("allow", more) if self._model_ready() and asks_for_a_text(user_text, self.llm) else None
         if how is None or how[0] != "allow":
             return
         conn = connect(self.db_path)

@@ -34,21 +34,25 @@ _SHOTS = (
 )
 
 
+def asks_for_a_text(request: str, llm: Any) -> bool:
+    """The owner wants a text that the AI words itself."""
+    said = " ".join(words_about_the_task(request).split())[:600]
+    if not said or not callable(getattr(llm, "short_reply", None)) or text_to_paste(request) or len(texts_given(request)) > 1:
+        return False
+    turns = [{"role": "system", "content": _ASK}]
+    for wish, word in _SHOTS:
+        turns += [{"role": "user", "content": f"The owner: {wish}"}, {"role": "assistant", "content": f"Word: **{word}**"}]
+    try:
+        reply, sure = llm.short_reply(messages=[*turns, {"role": "user", "content": f"The owner: {said}"}], step="agent_writes", begin="Word: **")
+        return str(reply).strip("* .").upper() == "WRITE" and float(sure) >= SURE
+    except Exception:  # noqa: BLE001 - the planner's own words are typed, as before
+        return False
+
+
 def wanted(request: str, session: Any, llm: Any) -> bool:
     """Asked once for a task."""
     if session.composes is None:
-        session.composes = False
-        said = " ".join(words_about_the_task(request).split())[:600]
-        if said and callable(getattr(llm, "short_reply", None)) and not text_to_paste(request) and len(texts_given(request)) < 2:
-            turns = [{"role": "system", "content": _ASK}]
-            for wish, word in _SHOTS:
-                turns += [{"role": "user", "content": f"The owner: {wish}"}, {"role": "assistant", "content": f"Word: **{word}**"}]
-            try:
-                reply, sure = llm.short_reply(messages=[*turns, {"role": "user", "content": f"The owner: {said}"}], step="agent_writes",
-                                              begin="Word: **")
-                session.composes = str(reply).strip("* .").upper() == "WRITE" and float(sure) >= SURE
-            except Exception:  # noqa: BLE001 - the planner's own words are typed, as before
-                pass
+        session.composes = asks_for_a_text(request, llm)
     return session.composes
 
 

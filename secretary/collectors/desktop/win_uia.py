@@ -906,11 +906,15 @@ class Win32DesktopBackend:
         if el is None:
             return False
         try:
+            if not self._written_on(el):
+                return False
             before = self._read_value(el, exact=True)
-            joined = ("" if not before or before.endswith(("\n", "\r")) else "\r\n\r\n") + text.replace("\r\n", "\n").replace("\n", "\r\n")
+            new = text.replace("\r\n", "\n").replace("\n", "\r\n")
             own = ctypes.c_void_p()
             self._vtbl_fn(el, 36, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(el, ctypes.byref(own))
             cls = self._class_of(own.value).casefold() if own.value else ""
+            above = before[:-1] if "rich" in cls and before.endswith("\r") else before  # such a box always reports one more line end
+            joined = ("" if not above.strip() or above.endswith(("\n", "\r")) else "\r\n\r\n") + new
             if cls == "edit" or "richedit" in cls or ".edit." in cls:
                 send, got, words = self._user32.SendMessageTimeoutW, ctypes.c_size_t(0), ctypes.create_unicode_buffer(joined)
                 args = (ctypes.c_uint(2), ctypes.c_uint(5000), ctypes.byref(got))

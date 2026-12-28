@@ -45,6 +45,7 @@ _SHOTS: tuple[tuple[str, str, str], ...] = (
     ("typing", "is there a class here tomorrow?", "NO"),
     ("speaking", "send Ann a message that I am late", "NO"),
     ("speaking", "make this sound more polite", "HERE"),
+    ("speaking", "喺 Scribble 寫封信", "NO"),
 )
 
 

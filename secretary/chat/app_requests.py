@@ -39,6 +39,20 @@ def list_with(text: str, settings: Any) -> str | None:
     return ",".join(dict.fromkeys([*_current(settings), app])) if app else None
 
 
+def place_to_write(text: str, settings: Any) -> str:
+    """"write a list in Notepad": the list of allowed apps with that one added, when it is an ordinary app on this PC. The caller
+    knows that a text is to be written: "in Photos" alone is no wish to open Photos."""
+    said, found = words_about_the_task(text or ""), []
+    for name, _id in start_apps.installed_apps() if os.name == "nt" else ():
+        if len(name) > 2 and is_app_name_allowed(name)[0] and name.casefold() not in ALLOWED_APP_IDS and re.search(
+                r"(?:\b(?:in|into|on|using|with)\s+(?:the\s+|my\s+)?|喺|用|入)\s*" + re.escape(name) + r"(?![A-Za-z0-9])", said, re.I):
+            found.append(name)
+    if not found:
+        return ""
+    app = " ".join(max(found, key=len).casefold().split())
+    return "" if app in _current(settings) else ",".join([*_current(settings), app])
+
+
 def how_to_allow(text: str, settings: Any, zh: bool) -> tuple[str, str] | None:
     """"open Gemini", "use my Flash Deck to ..." while that app is on this PC but may not be used yet: what to tell the owner,
     or, when only the app itself is missing from the list, the new list for the signed settings card."""
