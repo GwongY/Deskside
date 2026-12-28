@@ -64,6 +64,7 @@ from secretary.chat.intents import (
     ShowGradesIntent,
     ShowLessonsIntent,
     ShowLogsIntent,
+    ShowOpportunityIntent,
     ShowProfileIntent,
     ShowRecipeIntent,
     ShowSettingsIntent,
@@ -97,6 +98,9 @@ _MINUTES_RE = re.compile(r"(\d{1,4})\s*(?:m|min|mins|minute|minutes|分鐘)", re
 
 
 # ---- Step 1: Group definitions -----------------------------------------------------------------------------
+
+# The numbers are fixed: 11 to 13 are not always offered, and the prompt names groups by number.
+PC_APPS, FRIENDS, HEALTH = 11, 12, 13
 
 GROUPS: tuple[tuple[str, str], ...] = (
     ("calendar_tasks",
@@ -182,6 +186,14 @@ GROUP_ACTIONS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
          "Save a contact", "儲存聯絡人"),
         ("resolve_conflict", "Choose which source/date to keep when email vs LMS disagree on a deadline",
          "Resolve deadline conflict", "解決死線衝突"),
+        ("show_opportunity", "Show the details of ONE opportunity by #number or name",
+         "Show that opportunity", "睇嗰個機會嘅詳情"),
+        ("mark_interested", "Say I am interested in, or want to track, one opportunity by #number or name",
+         "Track that opportunity", "跟進嗰個機會"),
+        ("scout_opportunity", "Check the web page of one opportunity for its real deadline and details",
+         "Check its web page", "睇嗰個機會嘅網頁"),
+        ("verification_code", "Get a login or verification code that was sent to me",
+         "Where to see codes", "喺邊度睇驗證碼"),
     ),
     "websites": (
         ("open_sites", "Simply open one or more saved websites in the browser without reading a specific page",
@@ -264,8 +276,14 @@ GROUP_ACTIONS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
 class GroupPick(BaseModel):
     model_config = ConfigDict(json_schema_extra=every_field)
 
-    group_number: int = Field(ge=1, le=len(GROUPS) + 1)
+    group_number: int = Field(ge=1, le=HEALTH)
     alt_group_number: int | None = None
+
+
+class PlainGroupPick(GroupPick):
+    """The second look, when only the ten groups that are always there are listed."""
+
+    group_number: int = Field(ge=1, le=len(GROUPS))
 
 
 class ActionPick(BaseModel):
@@ -287,23 +305,35 @@ _STEP1_SYSTEM = (
     "2. Calendar events (tmr got anything, haircut, dentist, dinner, movie, tea, yoga, free time, clashes, cancelling/moving an appointment, or correcting which calendar event to change) are ALWAYS group 1 (calendar_tasks), never group 2 or 10.\n"
     "3. Turning off popups/proactive messages, changing digest time, daily study hours limit, quiet hours, sending grades to Discord, pausing/resuming, status ('are you running?'), profile, or who I am ('I retired', 'not a student') are ALWAYS group 4 (settings), never group 3 or 9.\n"
     "4. Asking where a feature is (e.g. bank/vault stuff), how to use the app, how privacy/deletion works, or saying they don't know where to start / aren't good with computers is group 8 (app_help).\n"
-    "5. If group 11 (PC apps) is listed and what the owner wants matches one of the allowed PC apps (playing music/audio, starting a countdown timer, messaging someone in a chat app, or checking a PC calendar app), pick group 11 — NOT study plan or activity log. If they ask for music or a timer and NO matching PC app is listed, pick group 9 (small_talk), never study plan.\n"
+    "5. {apps}\n"
     "6. Asking what the owner themselves did on a past day (Christmas, last Sunday) is group 1 (calendar_tasks) or group 11 (if a calendar app fits), NOT group 4. Asking what THIS ASSISTANT did ('What did you do today?', '你今日做過啲咩') is group 4 (settings).\n"
-    "7. Combining TWO tasks in one message, cross-checking two sources (e.g. portal vs deadlines/inbox), or open multi-step investigation is group 10 (something_bigger).\n"
-    "8. Set alt_group_number ONLY if genuinely split between two groups; otherwise null.\n"
+    "7. Combining TWO tasks in one message, cross-checking two sources (e.g. portal vs deadlines/inbox), or open multi-step investigation is group 10 (something_bigger). ONE plain request is never group 10, however short or unusual its words are.\n"
+    "8. {friends}Group 13 (health) is ONLY for the owner's own sleep, steps, heart rate, pain or illness; losing or forgetting things, jokes, moods and '???' are group 9.\n"
+    "9. TELLING you what a message or item really is (it is spam, it is not a scam, it is safe, it is an event and not a deadline, you should have kept it, keep it next time) "
+    "is a correction: group 5. Group 7 is only for ASKING whether something is real or safe.\n"
+    "10. A question about HOW, WHERE or WHETHER something can be done in this app ('how do I ...', 'where do I type ...', 'can I ...', '點樣 ...') is group 8, whatever the feature.\n"
+    "11. Set alt_group_number ONLY if genuinely split between two groups; otherwise null.\n"
     "Examples:\n"
     "- 'tmr got anything?' / 'dentist when' / 'movie w jason sat 8pm' / 'no not that one, the team thing' / '唔去yoga喇 取消今晚' -> 1\n"
     "- '今朝摘要睇下' / 'what mail did you skip?' / '封存 #12' / '有冇實習比賽機會' -> 2\n"
     "- 'open Moodle' / 'add this tab' / '停止監察 #2' / '教你點開 eStudent' -> 3\n"
     "- '搞咩呀成日彈嘢出嚟 熄咗佢啦' / 'send my grades to discord every week' / '每日溫少啲書啦 一個鐘夠' / '恢復運作' / 'are you running?' / '我退咗休' / '你今日做過啲咩' -> 4\n"
-    "- 'undo that' / '撤銷頭先嗰步' / 'you missed that email' / '呢封唔係騙案' / 'delete saved contact' -> 5\n"
+    "- 'undo that' / '撤銷頭先嗰步' / 'you missed that email' / '呢封唔係騙案' / 'that mail is junk' / '#7 is just a talk, not homework' / 'delete saved contact' -> 5\n"
     "- 'in my notes ...' / 'week 3 slides for COMP1011' / 'follow COMP1011 lectures' -> 6\n"
     "- 'is this email a scam?' -> 7\n"
-    "- 'where my bank stuff' / '我唔識用電腦㗎 由邊度開始好' / '點解我啲資料唔會傳上雲端' -> 8\n"
-    "- 'thanks' / '算啦 唔使搞' / 'just venting' -> 9\n"
+    "- 'where my bank stuff' / '我唔識用電腦㗎 由邊度開始好' / '點解我啲資料唔會傳上雲端' / 'how do I add my calendar' / '點樣開夜間模式' -> 8\n"
+    "- 'thanks' / '算啦 唔使搞' / 'just venting' / 'i lost my umbrella again' / '??' -> 9\n"
     "- 'check Moodle and my inbox and compare them' / 'find the form and check my calendar' -> 10\n"
+    "- 'why am I so tired lately' / '我成日頭痛點算' -> 13\n"
     "Return JSON only."
 ) + "\n" + UNTRUSTED_RULES
+
+# Rules about groups that are not always listed: a small model picks a group it was told about even when it is not in the list.
+_APPS_RULE = (
+    "If what the owner wants matches one of the allowed PC apps (playing music/audio, starting a countdown timer, messaging someone in a chat app, or checking a PC calendar app), pick group 11 — NOT study plan or activity log."
+)
+_NO_APPS_RULE = "Playing music or starting a countdown timer is group 9 (small_talk), never study plan."
+_FRIENDS_RULE = "Telling, asking or texting a person, or changing what a friend may see, is group 12 (friends). "
 
 _STEP2_EXAMPLES: dict[str, str] = {
     "calendar_tasks": (
@@ -317,7 +347,8 @@ _STEP2_EXAMPLES: dict[str, str] = {
         "'unsubscribe from ShopCo (words=[ShopCo]); unsubscribe from promos (words=[])'->4, 'archive #12 / 封存 #12'->5, 'why did you skip/flag X / 點解當係騙案或廣告'->6, "
         "'what mail did you skip today / 今日過濾咗咩垃圾郵件'->7, 'where did you get Friday date / 邊度話星期五交'->8, "
         "'how accurate is mail sorting / 分類準唔準'->9, 'internships/hackathons/實習比賽'->10, "
-        "'draft a polite question / 幫我擬封信'->11, 'save contact X@Y'->12, 'use email date / 跟電郵死線'->13."
+        "'draft a polite question / 幫我擬封信'->11, 'save contact X@Y'->12, 'use email date / 跟電郵死線'->13, "
+        "'show opportunity #3'->14, 'interested in #3 / 我想參加 #3'->15, 'check the page of #3'->16, 'what code did the bank send me'->17."
     ),
     "websites": (
         "Examples: 'open Moodle / 幫我開 Canvas'->1, 'check Canvas for assignments'->2, 'my grades'->3, "
@@ -414,6 +445,37 @@ def _format_user_payload(listing: str, user_text: str, recent_context: str) -> s
     return f"Choices:\n{listing}\n\nOwner's current message: {user_text[:600]}"
 
 
+_ZH_NUMBER = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_ZH_HOURS_RE = re.compile(r"(?<![一二兩三四五六七八九十])([一二兩三四五六七八九十])個?(?:鐘|小時|鐘頭)")  # a longer number is asked for
+_QUOTED_RE = re.compile(r"[\"“”「『](.{12,}?)[\"“”」』]", re.S)
+_AFTER_COLON_RE = re.compile(r"(?<!\d)[:：]\s*(\S.{24,})", re.S)
+
+
+def pasted_message(text: str) -> str | None:
+    """The message the owner pasted into his question ("is this a scam? ..."), found by its shape only: more lines, quotation
+    marks, a colon, a link, or simply long. None when he only asks about a message ("is that mail real?")."""
+    raw = (text or "").strip()
+    if (m := _QUOTED_RE.search(raw)) is not None:
+        return m.group(1).strip()
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if len(lines) > 1:
+        if lines[0].endswith(("?", "？")):  # blank lines stay: they part the header lines from the text
+            return raw.split("\n", 1)[1].strip()
+        return raw.rsplit("\n", 1)[0].strip() if lines[-1].endswith(("?", "？")) else raw
+    if _URL_RE.search(raw) or len(raw) > 180:
+        return raw
+    m = _AFTER_COLON_RE.search(raw)
+    return m.group(1).strip() if m else None
+
+
+def asks_about_pasted(text: str) -> bool:
+    """A question with a message pasted into it. What the pasted message says ("pay now") is not the owner's request."""
+    body = pasted_message(text)
+    if not body or body == (text or "").strip():
+        return False
+    return bool(re.search(r"[?？]", (text or "").replace(body, " ", 1)))
+
+
 def _find_site_matches(user_text: str, words: list[str], site_names: list[str]) -> list[str]:
     """Match configured site names that actually appear in the owner's message."""
     low = (user_text or "").casefold()
@@ -499,6 +561,8 @@ def _build_action(
     lang: Literal["en", "zh-HK"],
     site_names: list[str],
     site_urls: dict[str, str],
+    last_open: tuple[str, ...] = (),
+    course_sites: tuple[str, ...] = (),
 ) -> IntentEnvelope:
     det = (detail or "").strip().lower()
     item_id = _first_item_id(user_text, words)
@@ -565,7 +629,9 @@ def _build_action(
 
     if action == "study_block_status":
         bid = int(item_id) if item_id and item_id.isdigit() else None
-        status: Literal["done", "skipped"] = "skipped" if det == "skipped" else "done"
+        if det not in ("done", "skipped"):
+            return _ask(lang, "Did you finish that study block, or skip it?", "嗰節溫書你做完咗，定係跳過咗？")
+        status: Literal["done", "skipped"] = det  # type: ignore[assignment]
         return IntentEnvelope(
             parsed=StudyBlockStatusIntent(block_id=bid, course_code=course, status=status),
             reply_language=lang, confidence=0.95,
@@ -573,6 +639,10 @@ def _build_action(
 
     if action == "set_effort":
         hm = _HOURS_RE.search(user_text)
+        zh_hours = _ZH_HOURS_RE.search(user_text) if not hm else None
+        if zh_hours:
+            return IntentEnvelope(parsed=SetEffortIntent(item_id=item_id, title_hint=hint, hours=float(_ZH_NUMBER[zh_hours.group(1)])),
+                                  reply_language=lang, confidence=0.95)
         if not hm:
             return _ask(lang, "How many hours do you expect that to take?", "你預計呢樣要做幾多個鐘？")
         hrs = max(0.5, min(60.0, float(hm.group(1))))
@@ -678,6 +748,23 @@ def _build_action(
             reply_language=lang, confidence=0.95,
         )
 
+    if action == "show_opportunity":
+        if item_id is None and hint is None:
+            return IntentEnvelope(parsed=ListOpportunitiesIntent(), reply_language=lang, confidence=0.95)
+        return IntentEnvelope(parsed=ShowOpportunityIntent(opp_id=item_id, title_hint=hint), reply_language=lang, confidence=0.95)
+
+    if action in ("mark_interested", "scout_opportunity"):
+        if item_id is None and hint is None:
+            return _ask(lang, "Which opportunity do you mean? Give me its #number.", "你指邊個機會？話我知佢個 #編號。")
+        made = MarkInterestedIntent if action == "mark_interested" else ScoutOpportunityIntent
+        return IntentEnvelope(parsed=made(opp_id=item_id, title_hint=hint), reply_language=lang, confidence=0.95)
+
+    if action == "verification_code":
+        from secretary.chat.routing import _VCODE_REFUSAL
+
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
+                              reply_language=lang, confidence=1.0)
+
     if action == "stage_draft":
         return IntentEnvelope(
             parsed=StageDraftIntent(item_id=item_id, title_hint=hint, question=user_text[:400]),
@@ -691,6 +778,11 @@ def _build_action(
                 parsed=OpenSitesIntent(names=matched_sites[:8], reply_language=lang),
                 reply_language=lang, confidence=0.95,
             )
+        from secretary.chat.open_sites import parse as parse_open
+
+        direct = parse_open(user_text, site_names, last_open, course_sites)  # "open them again", "both course sites"
+        if direct is not None:
+            return IntentEnvelope(parsed=direct, reply_language=lang, confidence=0.95)
         return _ask(lang, "Which saved website do you want me to open?", "你想我打開邊個網站？")
 
     if action == "run_portal_goal":
@@ -755,7 +847,9 @@ def _build_action(
         target = matched_sites[0] if matched_sites else hint
         if not target:
             return _ask(lang, "Which website do you want to turn on or off?", "你想開定關邊個網站？")
-        enabled = det != "off"
+        if det not in ("on", "off"):
+            return _ask(lang, f"Turn {target[:60]} on, or off?", f"你想開定係關 {target[:60]}？")
+        enabled = det == "on"
         return IntentEnvelope(parsed=ToggleSiteIntent(name=target[:60], enabled=enabled),
                               reply_language=lang, confidence=0.95)
 
@@ -792,7 +886,10 @@ def _build_action(
 
     if action == "set_user_kind":
         valid_kinds = ("student", "working", "family", "retired", "other", "not_student")
-        uk = det if det in valid_kinds else "not_student"
+        if det not in valid_kinds:
+            return _ask(lang, "Which are you: student, working, family, retired or something else?",
+                        "你係邊樣：學生、返工、屋企照顧者、退休，定係其他？")
+        uk = det
         return IntentEnvelope(
             parsed=SetUserKindIntent(kind=uk, reply_language=lang),  # type: ignore[arg-type]
             reply_language=lang, confidence=0.95,
@@ -813,7 +910,9 @@ def _build_action(
                     "你想更新邊項個人資料，改成咩？")
 
     if action == "pause_agent":
-        paused = det != "resume"
+        if det not in ("pause", "resume"):
+            return _ask(lang, "Pause me, or start me again?", "你想我暫停，定係恢復？")
+        paused = det == "pause"
         return IntentEnvelope(parsed=PauseAgentIntent(paused=paused), reply_language=lang, confidence=0.95)
 
     if action == "show_logs":
@@ -872,7 +971,10 @@ def _build_action(
             if cand in ("deadline", "event", "announcement", "noise"):
                 val = cand
         else:
-            ck = det if det in valid_ck else "wrong_skip"
+            det = {"should_keep": "wrong_skip", "keep": "wrong_skip", "spam": "should_skip", "skip": "should_skip"}.get(det, det)
+            if det not in valid_ck:  # keeping and skipping are opposites: never guess one
+                return _ask(lang, "Should I have kept that message, or skipped it?", "嗰封信我應該留低，定係應該略過？")
+            ck = det
         return IntentEnvelope(
             parsed=CorrectionIntent(
                 kind=ck, item_id=item_id, title_hint=hint, value=val, reply_language=lang,  # type: ignore[arg-type]
@@ -983,8 +1085,12 @@ def route(
     apps_from_phone_blocked: bool = False,
     student: bool = True,
     now: datetime | None = None,
-) -> IntentEnvelope:
-    """Two-step AI-first routing with strict canary, untrusted history, and copied-word verification."""
+    friends: bool = False,
+    last_open: tuple[str, ...] = (),
+    course_sites: tuple[str, ...] = (),
+) -> IntentEnvelope | None:
+    """Two-step AI-first routing with strict canary, untrusted history, and copied-word verification.
+    None = something for or about a connected friend, which the caller reads with its own form."""
     lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text or "") else "en"
     names = list(site_names or [])
     urls = dict(site_urls or {})
@@ -992,14 +1098,19 @@ def route(
     about_lines = dict(app_about or {})
 
     # Step 1: pick the group by number (group 11 pc_apps is offered ONLY when allowed PC apps exist)
-    active_groups: list[tuple[str, str]] = list(GROUPS)
+    active_groups: dict[int, tuple[str, str]] = dict(enumerate(GROUPS, 1))
     if apps:
         from secretary.agent_loop.app_choice import listed as list_apps
 
         apps_desc = "Something in one of my PC apps:\n" + wrap_untrusted(list_apps(apps, about_lines), "app_about")
-        active_groups.append(("pc_apps", apps_desc))
-    group_listing = "\n".join(f"{i}. {desc}" for i, (_k, desc) in enumerate(active_groups, 1))
-    sys1, canary1 = inject_canary(_STEP1_SYSTEM)
+        active_groups[PC_APPS] = ("pc_apps", apps_desc)
+    if friends:
+        active_groups[FRIENDS] = ("friends", "A friend connected in this app: tell, text or ask them or their AI something, "
+                                             "or change what they may see")
+    active_groups[HEALTH] = ("health", "My own body: how I slept, my steps or heart rate, pain, or feeling ill")
+    group_listing = "\n".join(f"{i}. {desc}" for i, (_k, desc) in active_groups.items())
+    sys1, canary1 = inject_canary(_STEP1_SYSTEM.replace("{apps}", _APPS_RULE if apps else _NO_APPS_RULE)
+                                  .replace("{friends}", _FRIENDS_RULE if friends else ""))
     pick1: GroupPick = llm.complete_json(
         system=sys1,
         user=_format_user_payload(group_listing, user_text, recent_context),
@@ -1012,13 +1123,34 @@ def route(
         return _ask(lang, "Sorry, I couldn't process that safely. Could you rephrase in one short sentence?",
                     "唔好意思，我唔可以安全處理呢句。可唔可以簡單講多次你想做咩？")
 
-    g_idx = max(1, min(len(active_groups), int(pick1.group_number)))
-    group_key = active_groups[g_idx - 1][0]
+    number = int(pick1.group_number)
+    if number == HEALTH or number not in active_groups:
+        # A small model also falls back to the last number when it is unsure, or names one that is not listed. It looks again
+        # without that choice: any other wish wins, and only what is left as mere chat is about his health.
+        del active_groups[HEALTH]
+        listing = "\n".join(f"{i}. {desc}" for i, (_k, desc) in active_groups.items())
+        again: GroupPick = llm.complete_json(
+            system=sys1, user=_format_user_payload(listing, user_text, recent_context),
+            schema=PlainGroupPick if len(active_groups) == len(GROUPS) else GroupPick,
+            step="chat_group", private=True, max_tokens=40)
+        if detect_canary_leak(again.model_dump_json(), canary1):
+            return _ask(lang, "Sorry, I couldn't process that safely. Could you rephrase in one short sentence?",
+                        "唔好意思，我唔可以安全處理呢句。可唔可以簡單講多次你想做咩？")
+        second = int(again.group_number)
+        if number == HEALTH and active_groups.get(second, ("", ""))[0] == "small_talk":
+            active_groups[HEALTH] = ("health", "")
+        else:
+            number = second
+    group_key = active_groups.get(number, ("something_bigger", ""))[0]
+    if group_key == "friends":
+        return None
+    if group_key == "health":  # answered by code from the vault, never a diagnosis
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="health"), reply_language=lang, confidence=1.0)
 
     # Single-action groups finish in Step 1 (1 fast LLM call)
     if group_key == "scam_check":
         item_id = _first_item_id(user_text, [])
-        pasted = user_text if ("\n" in user_text or len(user_text) > 180) and not item_id else None
+        pasted = pasted_message(user_text) if not item_id else None
         return IntentEnvelope(
             parsed=CheckMessageIntent(item_id=item_id, text=pasted, reply_language=lang),
             reply_language=lang, confidence=0.95,
@@ -1094,4 +1226,6 @@ def route(
         lang=lang,
         site_names=names,
         site_urls=urls,
+        last_open=last_open,
+        course_sites=course_sites,
     )

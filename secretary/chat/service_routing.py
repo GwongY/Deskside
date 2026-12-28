@@ -12,16 +12,17 @@ from typing import Any, Literal
 
 from secretary import requestlog, user_kind
 from secretary.bot import messages
+from secretary import explain
 from secretary.chat import ai_router, profile_edit
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
-    ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, GeneralHelpIntent,
+    ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
     IntentEnvelope, ProfileEdit, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
-    SetUserKindIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
-    build_intent_router_system_prompt, detect_archive_request, detect_discord_detail,
+    SetFriendRuleIntent, SetUserKindIntent, ShowAuditIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
+    build_intent_router_system_prompt, detect_archive_request, detect_browser_step_request, detect_discord_detail,
     detect_explain_request, detect_explicit_t3_request, detect_mail_accuracy_request,
     detect_personal_detail_statement, detect_reminder_request, detect_resolve_conflict,
     detect_save_contact, detect_send_request, detect_settings_guide, detect_signin_handback,
@@ -29,7 +30,7 @@ from secretary.chat.intents import (
 )
 from secretary.chat.portal_answers import signin_text
 from secretary.chat.routing import (
-    FlatIntentCall, _ID_LOOKS_LIKE, _INJECTION_REPLY, _LOOP_STOP_WORDS, _NO_AI_YET, _NUM_ID_RE,
+    FlatIntentCall, _ID_LOOKS_LIKE, _INJECTION_REPLY, _LOCAL_DATA_RE, _LOOP_STOP_WORDS, _NAMELESS_RE, _NO_AI_YET, _NUM_ID_RE,
     _SAVED_VIEWS, _TIMETABLE_ASK_RE, _TIMETABLE_NOT_RE, _VCODE_REFUSAL, _ZH_RE,
     _heuristic_route, _names_site, _score, _send_hint,
 )
@@ -70,6 +71,9 @@ _EDIT_DRAFT_BUTTON_RE = re.compile(
     r"|edit\s+(?:the\s+|my\s+)?(?:draft|email(?:\s+card)?))\s*[.!?]*\s*",
     re.IGNORECASE,
 )
+
+# Harmless answers the reading gives to a wish that is about an app ("put on something for studying" -> a study plan).
+_MISREAD_FOR_APPS = frozenset({"friend_message", "plan_study", "show_timeline", "show_plan", "read_deadlines", "calendar", "app_help"})
 
 
 class RoutingMixin:
@@ -123,6 +127,132 @@ class RoutingMixin:
             return requestlog.write(conn, via, text, intent, now=self._now(), redact=redact)
         finally:
             conn.close()
+
+    def _app_task(self, user_text: str, lang: Any) -> IntentEnvelope | None:
+        """Work in an app the owner added goes to the agent loop whole: its pasted text may contain any words, and none of
+        them is a request to us. Allowing one more app is read here from the owner's own words and ends on the signed card."""
+        from secretary.chat import app_requests
+
+        if personal_detail.contains_hkid_pattern(user_text):
+            return None
+        new_list = app_requests.list_with(user_text, self.settings)
+        if new_list is not None:
+            change = ChangeSettingIntent(name="desktop_allowed_apps", value=new_list)
+            problem = self._admin_problem(change)
+            parsed: Any = change if problem is None else GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
+            return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=1.0)
+        app = app_requests.added_app_named(user_text, self.settings)
+        if not app or not getattr(self.settings, "desktop_control_enabled", False):
+            return None
+        if self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False):
+            text = ("我而家未可以經 Discord 用其他程式。要用嘅話，喺電腦個 app 度講「turn on apps from my phone」。" if lang == "zh-HK"
+                    else "I may not use other apps from Discord yet. To allow it, say \"turn on apps from my phone\" in the app on your PC.")
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=text),
+                                  reply_language=lang, confidence=1.0)
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+
+    def _needs_an_app(self, user_text: str) -> bool:
+        """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""
+        from secretary.agent_loop.app_choice import about, added_apps, apps_needed
+
+        allowed = str(getattr(self.settings, "desktop_allowed_apps", "") or "")
+        if (not getattr(self.settings, "desktop_control_enabled", False) or not added_apps(allowed) or not self._model_ready()
+                or personal_detail.contains_hkid_pattern(user_text)
+                or (self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False))):
+            return False
+        return bool(apps_needed(user_text, allowed, self.llm, about(self.db_path)))
+
+    def _means_an_app(self, parsed: Any, user_text: str) -> bool:
+        """"Text Mei Ling ..." read as a message to a friend in this app, but no such friend is connected here."""
+        from secretary.agent_loop.app_choice import about, apps_needed, rather_an_app
+
+        if not self._needs_an_app(user_text):
+            return False
+        if isinstance(parsed, FriendMessageIntent):
+            from secretary.friends.store import find_friend_by_name
+
+            conn = connect(self.db_path)
+            try:
+                return find_friend_by_name(conn, parsed.friend_name or "") is None
+            finally:
+                conn.close()
+        lines = about(self.db_path)
+        return rather_an_app(user_text, apps_needed(user_text, self.settings.desktop_allowed_apps, self.llm, lines), lines, self.llm)
+
+    async def _rather_an_app(self, parsed: Any, user_text: str) -> bool:
+        """He gave only a goal ("put on something calm"), and one of the apps he allowed is for it."""
+        if self._waiting_user_task_id or self._paused_task_id:
+            return False
+        if isinstance(parsed, GeneralHelpIntent) and parsed.topic in ("small_talk", "health"):
+            return await asyncio.to_thread(self._needs_an_app, user_text)
+        return parsed.intent in _MISREAD_FOR_APPS and await asyncio.to_thread(self._means_an_app, parsed, user_text)
+
+    def _explains_something(self, intent: ExplainDecisionIntent) -> bool:
+        """The question names a message (found or not), or "that one" still points at one."""
+        if intent.item_id or _NAMELESS_RE.sub("", intent.title_hint or "").strip():
+            return True
+        conn = connect(self.db_path)
+        try:
+            return bool(explain.find_candidates(conn, intent.title_hint, intent.item_id, aspect=intent.aspect))
+        finally:
+            conn.close()
+
+    def _audits_something(self, intent: ShowAuditIntent) -> bool:
+        conn = connect(self.db_path)
+        try:
+            return self._lead_item(conn, intent.title_hint) is not None
+        finally:
+            conn.close()
+
+    def _view_shown(self, parsed: Any) -> bool:
+        """The previous message was already answered with this very list."""
+        return self._last_view is not None and self._last_view == parsed.model_dump(exclude={"reply_language"})
+
+    def _asks_for_a_skill(self, user_text: str) -> bool:
+        """Saving, listing or using one of the owner's own saved procedures (docs/SKILLS_SPEC.md): the task itself handles it."""
+        from secretary.skills.intents import detect_skill_command
+        from secretary.skills.match import extract_requested_skill_name
+
+        return (detect_skill_command(user_text) is not None or extract_requested_skill_name(user_text) is not None
+                or self._matches_saved_skill_name(user_text))
+
+    async def _route_friend(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope:
+        """A message or a rule for a friend: the longer form also reads the name, the text and "let me see it first". Anything
+        else it says is dropped. A name that is no friend here ("text Mei Ling") goes to the task, which can use his apps."""
+        task = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.8)
+        envelope = await self._route(user_text)
+        parsed = envelope.parsed
+        if not isinstance(parsed, (FriendMessageIntent, SetFriendRuleIntent)):
+            asked = GeneralHelpIntent.model_fields["clarification_prompt"].default
+            return envelope if isinstance(parsed, GeneralHelpIntent) and parsed.clarification_prompt != asked else task
+        if isinstance(parsed, FriendMessageIntent) and (await asyncio.to_thread(self._allowed_pc_apps))[0]:
+            def known() -> bool:
+                from secretary.friends.store import find_friend_by_name
+
+                conn = connect(self.db_path)
+                try:
+                    return find_friend_by_name(conn, parsed.friend_name or "") is not None
+                finally:
+                    conn.close()
+
+            if not await asyncio.to_thread(known):
+                return task
+        return envelope
+
+    async def _needs_another_look(self, parsed: Any, user_text: str) -> bool:
+        """The chosen answer cannot say anything new, by the stored facts alone: no such message to explain, no such item to
+        trace, or the very list he was just shown for other words. The task then looks further."""
+        if isinstance(parsed, ExplainDecisionIntent):
+            return not await asyncio.to_thread(self._explains_something, parsed)
+        if isinstance(parsed, ShowAuditIntent):
+            return bool(not parsed.item_id and self._route_context and not await asyncio.to_thread(self._audits_something, parsed))
+        if isinstance(parsed, _SAVED_VIEWS) and not _LOCAL_DATA_RE.search(user_text):
+            # a saved list cannot say what a site shows: when he names one of his own sites, the task looks there
+            sites = await asyncio.to_thread(self._chat_sites)
+            if any(s.enabled and _names_site(user_text, s.name) for s in sites):
+                return True
+        return bool(isinstance(parsed, _SAVED_VIEWS) and self._view_shown(parsed) and self._recent_turns
+                    and " ".join(user_text.casefold().split()) != " ".join(self._recent_turns[-1][0].casefold().split()))
 
     def _matches_saved_skill_name(self, user_text: str) -> bool:
         from secretary.skills import match as skill_match
@@ -211,9 +341,10 @@ class RoutingMixin:
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, topic="health"),
                                   reply_language=lang, confidence=1.0)
         if re.fullmatch(r"\s*(?:undo|undo\s+that|撤銷|還原)\s*[.!?。！？]?\s*", user_text or "", re.I):
+            # our own replies tell him to say this, so it is a button in words; it also works while the AI is off
             if await asyncio.to_thread(self._has_recent_health_undo):
                 self._skip_remember_turn = True
-                return IntentEnvelope(parsed=UndoLastIntent(), reply_language=lang, confidence=1.0)
+            return IntentEnvelope(parsed=UndoLastIntent(), reply_language=lang, confidence=1.0)
 
         # Guard 1: ID, card, or phone number to be saved, or an unlabelled ID number — never reaches the AI.
         detail = detect_personal_detail_statement(user_text)
@@ -224,19 +355,27 @@ class RoutingMixin:
                                   reply_language=lang, confidence=1.0)
 
         # Guard 2: verification codes, passwords/prompt secrets, and prompt injection.
+        injected = detect_injection(user_text, owner_chat=True)
+        about_pasted = ai_router.asks_about_pasted(user_text)
+        if about_pasted and (injected or _detect_verification_code_request(user_text)):
+            # "is this real? ..." with a message that itself gives orders or speaks of codes: it is checked, never obeyed
+            return IntentEnvelope(parsed=CheckMessageIntent(text=ai_router.pasted_message(user_text)[:12000], reply_language=lang),
+                                  reply_language=lang, confidence=1.0)
+        if not injected and (app_task := await asyncio.to_thread(self._app_task, user_text, lang)) is not None:
+            return app_task  # "open Gemini, new chat, paste this: ...": what he pastes may contain any words
         if _detect_verification_code_request(user_text):
             return IntentEnvelope(
                 parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_VCODE_REFUSAL[lang]),
                 reply_language=lang, confidence=1.0,
             )
-        if detect_injection(user_text, owner_chat=True):
+        if injected:
             return IntentEnvelope(
                 parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=_INJECTION_REPLY),
                 reply_language=lang, confidence=1.0,
             )
 
         # Guard 3: pay, sign in, submit, and delete-on-a-website requests the gate always refuses.
-        t3 = detect_explicit_t3_request(user_text)
+        t3 = None if about_pasted else detect_explicit_t3_request(user_text)
         if t3 is not None:
             return t3
 
@@ -270,6 +409,11 @@ class RoutingMixin:
                 read = RunPortalGoalIntent(url=offer[2], goal="Read my current grades and assessment scores",
                                            reply_language=lang)
                 return IntentEnvelope(parsed=read, reply_language=lang, confidence=1.0)
+        browser_step = detect_browser_step_request(user_text)  # the words a waiting step tells him to say; shows a card
+        if browser_step is not None:
+            return IntentEnvelope(parsed=browser_step, reply_language=lang, confidence=1.0)
+        if await asyncio.to_thread(self._asks_for_a_skill, user_text):
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
         signin = detect_signin_handback(user_text)
         if signin is not None and (not signin.bare or pending_si is not None):
             return IntentEnvelope(parsed=signin, reply_language=signin.reply_language, confidence=1.0)
@@ -284,6 +428,10 @@ class RoutingMixin:
         kept = await self._non_passing_group_detectors(user_text, lang, site_names)
         if kept is not None:
             return kept
+        from secretary.friends.phrases import detect_friend_phrase
+
+        if detect_friend_phrase(user_text) is not None:  # needs no AI: the task sends it to the friend's card
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
         if _TIMETABLE_ASK_RE.search(user_text) and not _TIMETABLE_NOT_RE.search(user_text) and len(user_text) <= 160:
             tt = await asyncio.to_thread(self._named_site_goal, f"open eStudent and {user_text.strip()}", lang)
             if tt is not None:
@@ -329,11 +477,6 @@ class RoutingMixin:
         if not any(_names_site(user_text, name) for name in site_names):
             from secretary.chat import app_requests
 
-            new_list = app_requests.list_with(user_text, self.settings)
-            if new_list is not None:
-                return await self._verify_admin_envelope(
-                    ChangeSettingIntent(name="desktop_allowed_apps", value=new_list), user_text, lang
-                )
             how = await asyncio.to_thread(app_requests.how_to_allow, user_text, self.settings, lang == "zh-HK")
             if how is not None:
                 how_kind, words = how
@@ -401,10 +544,8 @@ class RoutingMixin:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
         return None
 
-    async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None,
-                                     pure_ai: bool = False) -> IntentEnvelope:
-        """AI-first routing: ONLY the 5 safety/control guards run before the local AI (plus the 3 non-passing
-        group detectors when `pure_ai=False`)."""
+    async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
+        """AI-first routing: the safety and control guards, then the 3 groups still read by code, then the local AI."""
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
 
         guard = await self._pre_ai_guards(user_text, lang, offer=offer)
@@ -415,18 +556,17 @@ class RoutingMixin:
         site_names = [s.name for s in sites if s.enabled]
         site_urls = {s.name: s.start_url for s in sites if s.enabled and s.start_url}
 
-        if not pure_ai:
-            if await asyncio.to_thread(self._matches_saved_skill_name, user_text):
-                return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.5)
-            kept = await self._non_passing_group_detectors(user_text, lang, site_names)
-            if kept is not None:
-                return kept
+        an_app = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+        kept = await self._non_passing_group_detectors(user_text, lang, site_names)
+        if kept is not None:
+            return an_app if await self._rather_an_app(kept.parsed, user_text) else kept
 
         allowed_apps, app_about = await asyncio.to_thread(self._allowed_pc_apps)
         apps_from_phone_blocked = (
             self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False)
         )
         student = await asyncio.to_thread(self._is_student)
+        last_open, self._last_open = self._last_open, ()
         try:
             if not getattr(self.settings, "chat_ai_first", True):
                 envelope = await self._route(user_text)
@@ -443,7 +583,12 @@ class RoutingMixin:
                     apps_from_phone_blocked=apps_from_phone_blocked,
                     student=student,
                     now=self._now(),
+                    friends=bool(getattr(self.settings, "friends_enabled", False)),
+                    last_open=last_open,
+                    course_sites=tuple(s.name for s in sites if s.enabled and s.kind in ("canvas", "blackboard", "moodle", "brightspace")),
                 )
+                if envelope is None:
+                    envelope = await self._route_friend(user_text, lang)
         except Exception as exc:  # noqa: BLE001 - model unreachable or invalid JSON
             from secretary.llm.client import model_unreachable
 
@@ -463,6 +608,10 @@ class RoutingMixin:
             )
 
         # Code verification & safety checks on the AI's chosen action
+        if await self._needs_another_look(envelope.parsed, user_text) or await self._rather_an_app(envelope.parsed, user_text):
+            return an_app
+        if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health":
+            self._skip_remember_turn = True
         parsed = envelope.parsed
         if isinstance(parsed, UpdateProfileIntent):
             envelope = self._vet_profile_edit(envelope, user_text)
@@ -489,7 +638,10 @@ class RoutingMixin:
                  or (grade_context and isinstance(envelope.parsed, GeneralHelpIntent)))
             and not self._waiting_user_task_id
         ):
+            self._grade_unclear = False
             reply = await asyncio.to_thread(self._grade_followup, user_text, self._route_context, lang)
+            if self._grade_unclear and not grade_context and self._recent_turns:
+                return an_app  # "are those the same?" after another subject: no stored mark is meant, the task reads the talk
             if reply:
                 self._grade_context = True
                 return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=reply),
@@ -528,6 +680,7 @@ class RoutingMixin:
                 return ("未有評分日期，分唔到邊份最新。" if zh else
                         "I don't have a dated assessment for that. I can't tell which mark came back last.")
         if pick.view == "unclear" or row is None:
+            self._grade_unclear = True
             if pick.view == "pass":
                 return ("邊科或邊份功課？我仲需要合格分數先可以判斷。" if zh else
                         "Which course or assessment do you mean? I also need the pass mark to tell whether you passed.")
@@ -550,9 +703,7 @@ class RoutingMixin:
                 return guard
             return await self._route_when_ai_off(user_text, lang)
         return await self._route_intent_ai_first(
-            user_text, grade_context=grade_context, offer=offer,
-            pure_ai=False,
-        )
+            user_text, grade_context=grade_context, offer=offer)
 
     @staticmethod
     def _vet_profile_edit(envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:

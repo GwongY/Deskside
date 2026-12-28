@@ -156,9 +156,9 @@ Total: **20 named `step=` patterns** (19 structured/planner steps + 1 `short_rep
 | 1 | `agent_plan_{step_num}` | `complete_planner_turn` (fallback `complete_json`) | `PlannerCall` | `secretary/agent_loop/runner.py:286, 307` | One agent-loop planning turn. |
 | 2 | `agent_pick_{step_num}` | `short_reply` | choice text | `secretary/agent_loop/runner.py:274` -> `fast_pick.py:81` | Fast single-link pick when confident. |
 | 3 | `agent_assess` | `complete_planner_turn` / `complete_json` | `EvidenceVerdict` / `AnswerVerdict` | `secretary/agent_loop/assessor.py:132, 147, 222` | Per-requirement evidence check and whole-answer second look. |
-| 4a | `chat_group` | `complete_json` | `GroupPick` | `secretary/chat/ai_router.py:997` | Step 1 of AI-first chat router: pick numbered group (1..10, +11 `pc_apps` when allowed apps exist). |
+| 4a | `chat_group` | `complete_json` | `GroupPick` | `secretary/chat/ai_router.py:997` | Step 1 of AI-first chat router: pick numbered group (1..10, 13 health, 11 `pc_apps` when allowed apps exist, 12 friends when Friends is on; the numbers are fixed). Asked once more without 13 when 13 or a number that is not listed was picked (`PlainGroupPick`, 1..10, when neither 11 nor 12 is listed). |
 | 4b | `chat_action` | `complete_json` | `ActionPick` | `secretary/chat/ai_router.py:1050` | Step 2 of AI-first chat router (multi-action groups only): pick action number, verbatim `words`, optional `detail`. |
-| 4c | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py:182` | Legacy single-call router fallback (only when `settings.chat_ai_first=False`). |
+| 4c | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py:182` | Longer one-call form: reads a message or rule for a friend after group 12, and is the whole router when `settings.chat_ai_first=False`. |
 | 5 | `chat_smalltalk` | `complete_json` | `ChatReply` | `secretary/chat/smalltalk.py:111` | Short no-data conversational reply. |
 | 6 | `chat_grade_focus` | `complete_json` | `GradeFocus` | `secretary/chat/grade_focus.py:49` | Resolve follow-up grade question to view/row index. |
 | 7 | `triage` | `complete_json` | `TriageDecision` | `secretary/pipeline/triage.py:108` | Sort mail into `course_or_deadline` / `opportunity` / `promo_or_fyi`. |

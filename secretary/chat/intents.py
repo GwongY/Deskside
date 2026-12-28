@@ -1345,6 +1345,22 @@ _PORTAL_NOT_NOW_RE = re.compile(
 
 
 
+_BROWSER_STEP_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:continue|approve|resume|show)\s+(?:the\s+)?browser(?:\s+step)?\s*[.!]?\s*$|"
+    r"^\s*(?:繼續|批准)\s*瀏覽器(?:步驟)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def detect_browser_step_request(text: str) -> ShowBrowserStepIntent | None:
+    """'continue browser step': the owner's own words, never model output."""
+    raw = (text or "").strip()
+    if not _BROWSER_STEP_RE.match(raw):
+        return None
+    lang: Literal["en", "zh-HK"] = "zh-HK" if re.search(r"[\u4e00-\u9fff]", raw) else "en"
+    return ShowBrowserStepIntent(reply_language=lang)
+
+
 _HOWTO_RE = re.compile(
     r"^\s*(?:(?:how|where)\s+(?:do|can|should|would)\s+i|how\s+(?:to|can\s+i)|where\s+(?:is|are|to))\s+"
     r"(?P<what>.{3,120}?)\s*[?？.!]*\s*$|"
