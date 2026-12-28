@@ -421,7 +421,7 @@ class NaturalChat:
         tier = tier_for_intent(parsed)
         log.info("natural-language intent: %s", parsed.intent)
 
-        if tier == IntentTier.T3_BLOCKED:
+        if tier == IntentTier.T3_BLOCKED and not self.chat.should_use_agent_loop(user_text, envelope):
             if not isinstance(parsed, ProhibitedT3Intent):
                 raise TypeError("T3 tier without a ProhibitedT3Intent")
             return Reply(f"Blocked ({parsed.attempted_action}): {parsed.safe_t2_alternative}")

@@ -229,7 +229,9 @@ def _block_reason(res: Any, box: SiteController) -> str:
     """Why the gate stopped the step, in the words of the control itself (the caller names the owner's step by it)."""
     entry = res.ledger.entries[-1] if res.ledger.entries else None
     n = (entry.args_summary or {}).get("n") if entry is not None else None
-    ctrl = next((c for c in (box.last_obs.controls if box.last_obs else ()) if c.n == n), None)
+    mine = getattr(res.state, "his_step", None)  # the step the owner was led to, by its name
+    ctrl = next((c for c in (box.last_obs.controls if box.last_obs else ())
+                 if (c.label == mine.label if mine is not None else c.n == n)), None)
     if ctrl is not None and ctrl.tier == "T3":
         return f"{ctrl.block_reason or 'T3 action forbidden'}: '{ctrl.label[:80]}'"
     return entry.observation if entry is not None else "T3 action forbidden"

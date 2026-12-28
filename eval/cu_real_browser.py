@@ -29,7 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from eval import computer_use as cu  # noqa: E402
-from eval import cu_course_site, cu_filter_site, cu_holdout_site, cu_messy_site  # noqa: E402
+from eval import cu_course_site, cu_filter_site, cu_holdout_site, cu_lead_site, cu_messy_site  # noqa: E402
 from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface  # noqa: E402
 
 HOST = "canvas.polyu.edu.hk"
@@ -119,8 +119,10 @@ def local_site(late_s: float = 0.0) -> Iterator[tuple[int, list[str]]]:
                 return
             site = {"course": cu_course_site, "messy": cu_messy_site, "filter": cu_filter_site,
                     "holdout": cu_holdout_site}.get(self.headers.get("X-Test-Site") or "")
+            if (self.headers.get("Host") or "").split(":", 1)[0] in cu_lead_site.SITES:
+                site = cu_lead_site
             if site is not None:
-                page = site.render(path, unquote_plus(self.path.partition("?")[2]))
+                page = site.render((f"//{self.headers.get('Host')}{path}" if site is cu_lead_site else path), unquote_plus(self.path.partition("?")[2]))
             else:
                 page = render_page(path)
             if page is None and path.startswith("/menu/"):

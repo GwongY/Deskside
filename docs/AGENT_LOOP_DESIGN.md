@@ -121,6 +121,9 @@ filling already does.
 - **Thinking has a limit.** A planner reply that is still thinking after 3,000 tokens is asked for again without thinking.
 - **Steps that are always the owner's** (sign in, pay, submit, drop, delete) are answered at once with what to do
   (`owner_only.py`). This only saves time: the gate still blocks them.
+  Since 28 Dec such a request is led to its last step instead when a browser or app is there (`lead_there.py`): T0 steps only, no
+  cards, a stop in front of the button, and closing words written by code. Passwords and codes, unattended runs, "don't change
+  anything" and previews keep the fixed answer or their own rules.
 - **Nobody there, no cards.** A run from a schedule or watch can't create a card. A step that needs one ends that
   run, and the owner gets a message.
 - **Limits:** 12 steps, 5 minutes (200 s in chat), 3 cards per task. Every step goes into the activity log and can be undone where

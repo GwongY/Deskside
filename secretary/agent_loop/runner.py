@@ -18,7 +18,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal
 
@@ -42,7 +42,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import fast_filter, fast_pick
+from secretary.agent_loop import fast_filter, fast_pick, lead_there
 from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, first_in_app, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
@@ -219,6 +219,12 @@ class AgentTaskState:
     plans_written: int = 0
     planned_steps_run: int = 0
     plan_stops: dict[str, int] = field(default_factory=dict)
+    lead: str = ""  # the task ends at a step only the owner may take (lead_there.py): which kind of step it is
+    his_step: lead_there.HisStep | None = None  # that step, once it is on screen
+    lead_opened: list[str] = field(default_factory=list)  # names of the pages opened on the way
+    lead_sent_back: bool = False
+    lead_since: float = 0.0
+    wrong_buttons: int = 0  # buttons it wanted on the way that belong to something else
 
 
 @dataclass(frozen=True)
@@ -241,6 +247,28 @@ class AgentRunResult:
     step_timings: list[dict[str, float]] = field(default_factory=list)
 
 
+MAX_LEAD_PAGES = 10
+MAX_LEAD_S = 25.0
+# Why the task paused, was stopped by the owner or by an attack is told in its own words.
+_LEAD_KEEPS_WORDS = frozenset({"waiting_user", "waiting_approval", "paused_user_input", "cancelled", "stopped_injection"})
+
+
+def _site_names(ctx: ToolContext) -> list[str]:
+    try:
+        conn = connect(ctx.db_path)
+        try:
+            return [str(s.name) for s in repo.list_sites(conn, enabled_only=True)]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the task works without the hint
+        return []
+
+
+def _lead_words(state: AgentTaskState, status: str, answer: str) -> str:
+    problem = answer if status in ("stopped_no_browser", "stopped_model_error") else ""
+    return lead_there.closing_words(state.lead, state.owner_request, state.his_step, state.lead_opened, problem=problem)
+
+
 def _make_result(
     state: AgentTaskState,
     status: RunStatus,
@@ -252,6 +280,10 @@ def _make_result(
     evidence_verified: bool | None = None,
     evidence_checks: list[dict[str, Any]] | None = None,
 ) -> AgentRunResult:
+    if state.lead and status not in _LEAD_KEEPS_WORDS:
+        answer, status = _lead_words(state, status, answer), "blocked"
+        evidence_verified, evidence_checks = None, None  # nothing is claimed beyond what code saw
+        state.status = status
     return AgentRunResult(
         status=status,
         answer=answer,
@@ -1615,6 +1647,47 @@ def _run_steps(
             f"Step {step} ({tool}) was not done: it could change something, and the owner asked for no changes. Do not try it "
             "again. Read with search, open, look or a plain link instead, or call finish with what you already know.")})
 
+    def _his_turn(step: int, found: lead_there.HisStep) -> AgentRunResult:
+        """Stop in front of the step only the owner may take, and say what to press."""
+        state.his_step = found
+        state.steps_taken = step
+        what = "sign in" if found.sign_in else f"'{found.label}'"
+        entry = LedgerEntry(step=step, tool="owner_step", args_summary={"kind": state.lead}, tier="T3", status="blocked",
+                            observation=f"This step is yours: {what} on {found.where or 'the open page'}. Nothing was pressed.")
+        state.ledger.append(entry)
+        state.session.guide_steps.append({"tool": "owner_step", "instruction": entry.observation, "tier": "T3"})
+        _audit_step(ctx, state.task_id, entry)
+        res = _make_result(state, "blocked", entry.observation)
+        _emit(on_event, {"type": "stopped", "status": "blocked", "message": res.answer, "steps": state.ledger.to_dicts()})
+        return res
+
+    def _open_now(target: str) -> Any:
+        return state.session.last_desktop_obs if target == "desktop" else state.session.last_browser_obs
+
+    def _lead_skip(step: int, tool: str, args: Any, tier: str, timing: dict[str, float], seen: str, told: str) -> None:
+        state.steps_taken = step
+        state.last_call_sig = None
+        entry = LedgerEntry(step=step, tool=tool, args_summary=sanitize_args_for_ledger(args.model_dump()), tier=tier,
+                            status="skipped", observation=seen, timing_ms=timing)
+        state.ledger.append(entry)
+        _audit_step(ctx, state.task_id, entry)
+        state.messages.append({"role": "user", "content": f"Step {step} ({tool}): {told}"})
+
+    def _lead_stop(step: int, tool: str, args: Any, timing: dict[str, float]) -> AgentRunResult | None:
+        """In a guided task no card is made: a step that needs the owner is where it ends. None: it was the wrong button."""
+        obs = _open_now(getattr(args, "target", "browser"))
+        ctrl = next((c for c in getattr(obs, "controls", ()) or () if c.n == getattr(args, "n", None)), None)
+        found = lead_there.his_step(obs, ctrl)
+        sure = 1.0 if ctrl is None or found.sign_in else lead_there.how_sure(obs, state.owner_request, ctrl.label, ctx.llm)
+        found = replace(found, unsure=sure < lead_there.SURE)
+        if sure < lead_there.LIKELY:
+            state.wrong_buttons += 1
+            if state.wrong_buttons >= MAX_NO_PROGRESS:
+                return _make_result(state, "blocked", "")
+            _lead_skip(step, tool, args, "T3", timing, "Not pressed: it is not what you asked for.", lead_there.NOT_THIS)
+            return None
+        return _his_turn(step, found) if found.label or found.sign_in else _make_result(state, "blocked", "")
+
     def _refuse_preview_write(step: int, tool: str, args: Any, tier: str, timing: dict[str, float]) -> None:
         """The owner asked to see a preview first: skip unapproved local writes so nothing is written yet."""
         state.steps_taken = step
@@ -1716,7 +1789,7 @@ def _run_steps(
         )
         is_planned_step, coded_call = planned_call is not None, None
         if simple_call is None and forced_look is None and planned_call is None:
-            coded_call = _send_it_now(state, ctx)
+            coded_call = None if state.lead else _send_it_now(state, ctx)
             if coded_call is not None:
                 state.last_call_sig = None
 
@@ -1998,6 +2071,21 @@ def _run_steps(
                     + "\nUse open with the address of the most likely one or two now. If the page you already read is clearly the right one and "
                     "answers the owner, call finish again with the same answer.")})
                 continue
+        if tool_name == "finish" and state.lead:
+            obs_now = state.session.last_browser_obs or state.session.last_desktop_obs
+            found = lead_there.named_in(valid_args.answer, obs_now)
+            sure = 0.0 if found is None else 1.0 if found.sign_in else lead_there.how_sure(
+                obs_now, state.owner_request, found.label, ctx.llm)
+            if found is not None and sure >= lead_there.LIKELY:
+                return _his_turn(step_num, replace(found, unsure=sure < lead_there.SURE))
+            if not state.lead_sent_back and step_num < max_steps:
+                state.lead_sent_back = True
+                state.last_call_sig = None
+                likely = [f"{' '.join(name.split())[:60]}: {url[:300]}" for name, url in state.session.unopened_links()[:12]]
+                state.messages.append({"role": "user", "content": lead_there.LOOK_ON + (
+                    "\n" + wrap_untrusted("\n".join(likely), source="page:links") if likely else "")})
+                continue
+            return _make_result(state, "blocked", "")
         if tool_name == "finish":
             assess_t0 = clock()
             can_retry = state.finish_retries < MAX_FINISH_RETRIES and step_num < max_steps
@@ -2239,6 +2327,24 @@ def _run_steps(
                          or valid_args.url not in (state.owner_request or ""))):
                 _skip_off_host(step_num, tool_name, valid_args, verdict.tier, f"{verdict.reason} ({valid_args.url})", timing_ms)
                 continue
+            if state.lead and verdict.tier == "T3" and tool_name in ("click", "type", "choose"):
+                led = _lead_stop(step_num, tool_name, valid_args, timing_ms)
+                if led is None:
+                    continue
+                return led
+            if state.lead and verdict.tier == "T3" and state.no_progress_streak < MAX_NO_PROGRESS - 1:
+                state.no_progress_streak += 1  # "drop ENGL1013" as search words: refused all the same, but the way there goes on
+                _lead_skip(step_num, tool_name, valid_args, "T3", timing_ms, "Not run: it names a step only you take.", lead_there.NOT_IN_WORDS)
+                continue
+            if (tool_name == "click" and verdict.tier == "T3" and verdict.guide_hint and state.mode == "live" and state.computer_use
+                    and not ctx.unattended and all(e.tier == "T0" for e in state.ledger.entries)):
+                obs_now = _open_now(getattr(valid_args, "target", "browser"))
+                ctrl_now = next((c for c in obs_now.controls if c.n == valid_args.n), None)
+                found = lead_there.his_step(obs_now, ctrl_now)
+                if found.label and (not _only_looking(state.owner_request) or (callable(getattr(ctx.llm, "short_reply", None))
+                                    and lead_there.how_sure(obs_now, state.owner_request, found.label, ctx.llm) >= lead_there.LIKELY)):  # nothing was changed so far: the owner needs the button's name, not a list of steps
+                    state.lead = "sign_in" if found.sign_in else "other"
+                    return _his_turn(step_num, found)
             state.steps_taken = step_num
             guide_text = verdict.guide_hint or (
                 verdict.reason
@@ -2262,6 +2368,12 @@ def _run_steps(
                 msg = _with_findings(_findings(), msg)
             _emit(on_event, {"type": "stopped", "status": final_status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, final_status, msg)
+
+        if state.lead and state.mode == "live" and verdict.decision == "needs_approval":
+            led = _lead_stop(step_num, tool_name, valid_args, timing_ms)
+            if led is None:
+                continue
+            return led
 
         if (state.read_only and state.mode == "live" and tool_name != "tell_user" and verdict.reason != SSO_REASON
                 and (verdict.decision == "needs_approval" or verdict.tier != "T0")):
@@ -2386,6 +2498,10 @@ def _run_steps(
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
             pinfo = exc.pending_approval
+            if state.lead:
+                return _his_turn(step_num, lead_there.HisStep(
+                    label=str(verdict.target or getattr(valid_args, "description", ""))[:60],
+                    where=lead_there.page_name(_open_now(getattr(valid_args, "target", "browser")))))
             if state.read_only:
                 _refuse_change(step_num, tool_name, valid_args, exc.tier, timing_ms)
                 continue
@@ -2497,6 +2613,19 @@ def _run_steps(
             _emit(on_event, {"type": "stopped", "status": state.status, "message": msg, "steps": state.ledger.to_dicts()})
             return _make_result(state, state.status, msg)
 
+        if state.lead and status_lbl == "ok" and tool_name in ("open", "look", "click", "back", "scroll"):
+            obs_now = _open_now(getattr(valid_args, "target", "browser"))
+            name = lead_there.page_name(obs_now)
+            if name and name not in state.lead_opened:
+                state.lead_opened.append(name)
+            found = lead_there.step_here(obs_now, state.owner_request, state.lead, ctx.llm)
+            if found is not None:
+                return _his_turn(step_num + 1, found)
+        # It is not on this site: short steps help more than a longer wait.
+        if state.lead and (len(state.lead_opened) >= MAX_LEAD_PAGES or (
+                len(state.lead_opened) >= 4 and time.monotonic() - state.lead_since > MAX_LEAD_S)):
+            return _make_result(state, "blocked", "")
+
         # Simple no-model command runs once and returns immediately
         if simple_call is not None:
             state.status = "done"
@@ -2581,10 +2710,12 @@ def run_agent_loop(
     first_look: bool = False,
     note: str = "",
     answer_on_stop: bool = False,
+    lead: str = "",
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentRunResult:
     """Start a new agent-loop task from the owner's plain prompt.
 
+    `lead` names the owner-only step this request ends with (lead_there.KINDS) when the caller already knows it.
     `first_look` reads the page that is already open before the planner is asked; `note` is a line written by code."""
     cu = bool(computer_use or ctx.computer_use)
     active_mode = mode if mode in ("live", "dry_run", "guide") else "live"
@@ -2672,6 +2803,17 @@ def run_agent_loop(
     # A request only the owner may carry out gets one clear answer in fixed words, without asking the planner.
     # (Tests that script a planner still go through the gate, which blocks the same steps on its own.)
     owner_only = owner_only_request(about.strip()[:2000]) if (cu and planner is None and active_mode == "live") else None
+    if lead not in lead_there.KINDS:
+        lead = owner_only.kind if owner_only is not None else (
+            lead_there.ends_with(about, ctx.llm) if cu and planner is None and active_mode == "live" and not ctx.unattended
+            and not state.read_only and not state.preview_first else "")
+    if (lead in lead_there.KINDS and active_mode == "live" and cu and not ctx.unattended
+            and (owner_only is None or owner_only.kind != "password") and (ctx.browser_steps is not None or app)):
+        state.lead = sess.lead = lead
+        state.lead_since = time.monotonic()
+        owner_only = None
+        named = lead_there.named_site(about, _site_names(ctx))
+        state.messages[-1]["content"] += f"\n\n{lead_there.NOTE}" + (f" He named this site: {named}." if named else "")
     if owner_only is not None:
         entry = LedgerEntry(step=1, tool="owner_step", args_summary={"kind": owner_only.kind}, tier="T3",
                             status="blocked", observation=owner_only.message)
