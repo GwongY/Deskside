@@ -47,6 +47,7 @@ from secretary.chat.intents import (
     MarkInterestedIntent,
     OpenSitesIntent,
     PauseAgentIntent,
+    PcCommandIntent,
     PlanStudyIntent,
     ReadDeadlinesIntent,
     RemoveSiteIntent,
@@ -99,8 +100,15 @@ _MINUTES_RE = re.compile(r"(\d{1,4})\s*(?:m|min|mins|minute|minutes|分鐘)", re
 
 # ---- Step 1: Group definitions -----------------------------------------------------------------------------
 
-# The numbers are fixed: 11 to 13 are not always offered, and the prompt names groups by number.
-PC_APPS, FRIENDS, HEALTH = 11, 12, 13
+# The numbers are fixed: 11 and 12 are not always offered, and the prompt names groups by number.
+PC_APPS, FRIENDS, HEALTH, THIS_PC = 11, 12, 13, 14
+# pc_chat.py asks its own small form after this group.
+_THIS_PC_LINE = (
+    "This PC itself: free disk space, what takes up space, finding, listing or opening MY OWN files and folders by name "
+    "or date, why the PC is slow or what is running, PC/battery/network info, running a typed command like ipconfig, "
+    "making/renaming/moving/copying/deleting a file or folder, closing a program "
+    "(NOT course slides or what my notes say, which are 6; NOT doing something inside an app). "
+    "Examples: 'C drive nearly full' / 'find my CV' / 'open my downloads' / '部機好慢' / '搵返份報稅表' / 'ping google.com'")
 
 GROUPS: tuple[tuple[str, str], ...] = (
     ("calendar_tasks",
@@ -276,14 +284,20 @@ GROUP_ACTIONS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
 class GroupPick(BaseModel):
     model_config = ConfigDict(json_schema_extra=every_field)
 
-    group_number: int = Field(ge=1, le=HEALTH)
+    group_number: int = Field(ge=1, le=THIS_PC)
     alt_group_number: int | None = None
 
 
 class PlainGroupPick(GroupPick):
-    """The second look, when only the ten groups that are always there are listed."""
+    """The second look, when only the groups that are always there are listed."""
 
-    group_number: int = Field(ge=1, le=len(GROUPS))
+    group_number: Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14]
+
+
+class NotHealthPick(GroupPick):
+    """The second look after health, without this PC."""
+
+    group_number: int = Field(ge=1, le=10)
 
 
 class ActionPick(BaseModel):
@@ -1158,6 +1172,8 @@ def route(
     if friends:
         active_groups[FRIENDS] = ("friends", "A friend connected in this app: tell, text or ask them or their AI something, "
                                              "or change what they may see")
+    # Before 13, which stays last: an unsure small model picks the last one listed, and 13 is asked again.
+    active_groups[THIS_PC] = ("this_pc", _THIS_PC_LINE)
     active_groups[HEALTH] = ("health", "My own body: how I slept, my steps or heart rate, pain, or feeling ill")
     group_listing = "\n".join(f"{i}. {desc}" for i, (_k, desc) in active_groups.items())
     sys1, canary1 = inject_canary(_STEP1_SYSTEM.replace("{apps}", _APPS_RULE if apps else _NO_APPS_RULE)
@@ -1178,11 +1194,14 @@ def route(
     if number == HEALTH or number not in active_groups:
         # A small model also falls back to the last number when it is unsure, or names one that is not listed. It looks again
         # without that choice: any other wish wins, and only what is left as mere chat is about his health.
+        # "My chest feels tight" went to this PC when that was still listed, and no request about the PC ever started at 13.
         del active_groups[HEALTH]
+        if number == HEALTH:
+            del active_groups[THIS_PC]
         listing = "\n".join(f"{i}. {desc}" for i, (_k, desc) in active_groups.items())
         again: GroupPick = llm.complete_json(
             system=sys1, user=_format_user_payload(listing, user_text, recent_context),
-            schema=PlainGroupPick if len(active_groups) == len(GROUPS) else GroupPick,
+            schema=GroupPick if apps or friends else NotHealthPick if number == HEALTH else PlainGroupPick,
             step="chat_group", private=True, max_tokens=40)
         if detect_canary_leak(again.model_dump_json(), canary1):
             return _ask(lang, "Sorry, I couldn't process that safely. Could you rephrase in one short sentence?",
@@ -1206,6 +1225,9 @@ def route(
             parsed=CheckMessageIntent(item_id=item_id, text=pasted, reply_language=lang),
             reply_language=lang, confidence=0.95,
         )
+
+    if group_key == "this_pc":
+        return IntentEnvelope(parsed=PcCommandIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
 
     if group_key == "app_help":
         return IntentEnvelope(parsed=AppHelpIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)

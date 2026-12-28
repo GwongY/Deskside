@@ -32,7 +32,7 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
          "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change",
-         "friend_rule_change", "calendar_change", "user_kind")
+         "friend_rule_change", "calendar_change", "user_kind", "pc_change")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -183,6 +183,10 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
         from secretary.pipeline import calendar_book
 
         return calendar_book.snapshot(conn, [int(i) for i in ref["ids"]])
+    if kind == "pc_change":
+        from secretary.pc import change
+
+        return change.read_state(ref)
     raise ValueError(f"unknown undo kind {kind!r}")
 
 
@@ -333,6 +337,10 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
 
         calendar_book.restore(conn, before)
         repo.mark_study_plan_stale(conn, now=now, commit=False)
+    elif kind == "pc_change":
+        from secretary.pc import change
+
+        change.undo(after)
     else:
         raise ValueError(f"unknown undo kind {kind!r}")
 
@@ -379,7 +387,7 @@ _LABEL = {
     "lesson_add": "a lesson I remembered", "lesson_remove": "forgetting a lesson",
     "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
     "reminder_add": "adding a reminder", "user_kind": "who you are", "file_download": "downloading a file",
-    "calendar_change": "a calendar change",
+    "calendar_change": "a calendar change", "pc_change": "a change to your files",
 }
 
 
@@ -443,6 +451,8 @@ def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
         return {"friend_id": int(before["friend_id"]), "topic": str(before["topic"])}
     if kind == "calendar_change":
         return {"ids": [int(i) for i in before["rows"]]}
+    if kind == "pc_change":
+        return {k: before[k] for k in ("action", "source", "target")}
     raise ValueError(kind)
 
 
@@ -462,7 +472,11 @@ def undo(conn: sqlite3.Connection, undo_id: int, *, now: datetime) -> UndoResult
         current = None
     if current != after:
         return UndoResult(False, _STALE_MSG, kind, undo_id)
-    write_state(conn, kind, before, after, now=now)
+    try:
+        write_state(conn, kind, before, after, now=now)
+    except OSError:  # a file that is open in an app cannot be moved back
+        conn.rollback()
+        return UndoResult(False, "Windows could not change it back. Close the file if it is open, then try again.", kind, undo_id)
     conn.execute("UPDATE undo_entry SET undone_at = ? WHERE id = ?", (repo.utc_iso(now), undo_id))
     request_id = requestlog.current()
     repo.audit(conn, "owner", "undo", {"undo_id": undo_id, "kind": kind}, now=now, commit=False, request_id=request_id)

@@ -110,7 +110,7 @@ class CodesTogglePayload(BaseModel):
 
 class AiSetupPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    what: Literal["main", "vision", "speed"] = "main"
+    what: Literal["main", "vision", "speed", "voice"] = "main"
 
 
 class ModelStartPayload(BaseModel):

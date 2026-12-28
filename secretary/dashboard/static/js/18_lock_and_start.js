@@ -31,6 +31,7 @@ function bootUnlocked() {
   layoutStrip();
   startTelemetry();
   startGraphFeed();
+  startVoiceLine();
   if (typeof startCodesPoll === 'function') startCodesPoll();
 }
 onVaultLocked = showLockScreen;

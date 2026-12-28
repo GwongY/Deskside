@@ -25,7 +25,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from secretary.llm import on_demand, server
+from secretary.llm import ear, on_demand, server
 from secretary.procutil import NO_WINDOW
 from secretary.safety import egress
 
@@ -76,6 +76,14 @@ VISION = (
     Part("mmproj-Fara1.5-4B-f16.gguf", "its image encoder",
          _HF + "bartowski/Fara1.5-4B-GGUF/resolve/b97f335231e01efbbad37bb89b5310340fc10735/mmproj-Fara1.5-4B-f16.gguf",
          672_423_584, "373320845fb5539dd55a66d3faafcd8f123e83a7318334d557a04d604f5ef84d"))
+
+# Turns speech into text for hold-to-talk (secretary/llm/ear.py finds the two files by name). Apache 2.0.
+_ASR = _HF + "koelony/Qwen3-ASR-0.6B-Cantonese-HK-GGUF/resolve/d682790b3c62852d7131597a311c7aa4409366b5/"
+VOICE = (
+    Part(ear.MODEL_FILE, "the listening part", _ASR + ear.MODEL_FILE, 396_700_672,
+         "05ec6b785cd59b7e57ace187b4377d82fa6df389b918a89a4e3ecbf9d73afe56"),
+    Part(ear.SOUND_FILE, "its sound file", _ASR + ear.SOUND_FILE, 214_392_416,
+         "e9140ebcb5b9f5c666e01884da51914bc9e204c1c268c142868ebd859eb6448f"))
 
 
 class SetupError(RuntimeError):
@@ -187,7 +195,7 @@ class AiSetup:
         return engine_parts(self._major, self._system)
 
     def _parts(self, what: str) -> tuple[Part, ...]:
-        return {"vision": VISION, "speed": (DRAFT,)}.get(what) or (*self._engine()[1], MODEL, DRAFT)
+        return {"vision": VISION, "speed": (DRAFT,), "voice": VOICE}.get(what) or (*self._engine()[1], MODEL, DRAFT)
 
     def _engine_dir(self) -> Path:
         return ai_dir(self.settings) / f"llama-{BUILD}-{self._engine()[0]}"
@@ -209,6 +217,8 @@ class AiSetup:
         if what == "speed":  # nothing to offer when the model in use is not the one the file was made for
             model = Path(server._effective_path(self.settings, "llm_model_file") or "-").name
             return bool(server.draft_file(self.settings)) or model != MODEL.name
+        if what == "voice":
+            return ear.files(self.settings) is not None
         need = server.vision_missing(self.settings) if what == "vision" else server.missing(self.settings, experts=False)
         return not need
 
@@ -228,7 +238,7 @@ class AiSetup:
         return out
 
     def start(self, what: str = "main") -> None:
-        if what not in ("main", "vision", "speed"):
+        if what not in ("main", "vision", "speed", "voice"):
             raise SetupError("Unknown download.")
         if not self._system:
             raise SetupError("The one-button setup works on Windows and on Macs with an Apple chip.")
@@ -264,8 +274,8 @@ class AiSetup:
             for part in parts:
                 self._get(part)
             base = ai_dir(self.settings)
-            if what == "speed":
-                return  # used from the next time the AI starts
+            if what in ("speed", "voice"):
+                return  # found by name the next time they are needed
             if what == "vision":
                 self._save({"vision_model_file": str(base / VISION[0].name), "vision_mmproj_file": str(base / VISION[1].name)})
                 return

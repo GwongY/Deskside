@@ -24,11 +24,11 @@ from secretary import (
     corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, user_kind, watch as watch_mod,
 )
 from secretary.bot import commands, messages
-from secretary.chat import app_guide, calendar_chat, settings_chat
+from secretary.chat import app_guide, calendar_chat, pc_chat, settings_chat
 from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
-    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, SettingWordsIntent,
+    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, PcCommandIntent, SettingWordsIntent,
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent, FriendMessageIntent,
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
@@ -122,6 +122,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._session_waiting: list[str] = []
         self._recent_turns: list[tuple[str, str]] = []
         self._last_user_text = ""
+        self._pc_memory = pc_chat.Memory()  # the numbered files of the last answer about this PC
         self._calendar_draft: tuple[datetime, dict[str, Any]] | None = None  # the new event on the last card
         self._last_via = "chat"
         self._health_pending: tuple[datetime, date, str] | None = None  # a typed number waiting for "yes, delete"
@@ -593,6 +594,12 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 if out.offer and out.offer["arguments"]["action"] == "add":
                     self._calendar_draft = (self._now(), dict(out.offer["arguments"]["fields"]))
                 return out
+
+            if isinstance(intent_obj, PcCommandIntent):
+                if self._last_via.startswith("discord"):  # file names stay on this PC
+                    return self._text_result(pc_chat.ON_PC_ONLY[1 if self._says_chinese() else 0], "pc")
+                return pc_chat.answer(conn, self.llm, self.settings, intent_obj.text, memory=self._pc_memory,
+                                      now=now.astimezone(self.settings.tz))
 
             if isinstance(intent_obj, SettingWordsIntent):
                 return settings_chat.answer(conn, self.llm, self.settings, intent_obj.text, now=now, model_ready=self._model_ready())
@@ -1500,6 +1507,12 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 conn.close()
         if action_type == "watch_site":  # "watch-<hash>": the card names the page and the question
             return self._execute_watch(str(target), arguments)
+        if action_type == "pc_change":
+            conn = connect(self.db_path)
+            try:
+                return pc_chat.execute(conn, arguments, now=self._now())
+            finally:
+                conn.close()
         if action_type == "calendar_change":
             conn = connect(self.db_path)
             try:

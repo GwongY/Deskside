@@ -79,6 +79,7 @@ function loadSettings() {
   loadAboutYou(host);
   loadAiHelper(host);
   loadBackground(host);
+  loadVoice(host);
   if (typeof loadWinNotifySettings === 'function') loadWinNotifySettings(host);
   loadSetupChecklist(host);
   loadMailAccount(host);
