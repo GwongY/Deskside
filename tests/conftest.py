@@ -170,6 +170,15 @@ def _never_look_through_this_pc(monkeypatch, tmp_path):
     monkeypatch.setattr(places, "known", lambda name: empty if name == "home" else
                         (empty / places.KNOWN[name][0] if name in places.KNOWN else None))
 
+    # On Windows the temp folder itself is in AppData, a private place: only what is below the made-up home counts.
+    real = places.is_private
+
+    def is_private(path):
+        below = Path(empty.anchor) / path.relative_to(empty) if path.is_relative_to(empty) else path
+        return real(below) or any(places._under(path, p) for p in places.app_places())
+
+    monkeypatch.setattr(places, "is_private", is_private)
+
     def refuse(*_a, **_k):
         raise AssertionError("a test reached the real PC")
 
