@@ -104,11 +104,12 @@ _MINUTES_RE = re.compile(r"(\d{1,4})\s*(?:m|min|mins|minute|minutes|分鐘)", re
 PC_APPS, FRIENDS, HEALTH, THIS_PC = 11, 12, 13, 14
 # pc_chat.py asks its own small form after this group.
 _THIS_PC_LINE = (
-    "This PC itself: free disk space, what takes up space, finding, listing or opening MY OWN files and folders by name "
-    "or date, why the PC is slow or what is running, PC/battery/network info, running a typed command like ipconfig, "
-    "making/renaming/moving/copying/deleting a file or folder, closing a program "
-    "(NOT course slides or what my notes say, which are 6; NOT doing something inside an app). "
-    "Examples: 'C drive nearly full' / 'find my CV' / 'open my downloads' / '部機好慢' / '搵返份報稅表' / 'ping google.com'")
+    "This PC itself and the files on it: free disk space, what takes up space, finding, listing or opening MY OWN files, photos "
+    "and folders by name, kind or date, why the PC is slow or what is running, whether the PC is online, PC/battery/network info, "
+    "running a typed command like ipconfig, making/renaming/moving/copying/deleting a file or folder, closing a program "
+    "(NOT course slides or what my notes say, which are 6; NOT doing something inside an app; NOT my own body). "
+    "Examples: 'C drive nearly full' / 'find my CV' / 'latest photos' / 'the contract pdf i saved on monday' / 'open my downloads' / "
+    "'is my wifi working' / 'close Chrome' / '部機好慢' / '搵返份報稅表' / 'ping google.com'")
 
 GROUPS: tuple[tuple[str, str], ...] = (
     ("calendar_tasks",

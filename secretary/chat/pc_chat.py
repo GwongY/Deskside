@@ -72,7 +72,9 @@ _SYSTEM = (
     "Examples:\n"
     "'why is my laptop so slow' -> programs. 'C drive nearly full, what is eating it' -> big_files.\n"
     "'搵返我份CV' -> find, name CV, other_names [\"resume\", \"curriculum vitae\"]. 'photos from yesterday' -> find, kind photo, days 2.\n"
-    "'open my downloads' -> open, place downloads. 'latest pdf in downloads' -> find, kind pdf, place downloads.\n"
+    "'open my downloads' -> open, place downloads. '熄咗 Chrome' / 'quit Chrome' -> close_program, name Chrome.\n"
+    "'largest files in documents' -> big_files, place documents. 'run ipconfig' -> run_command, command ipconfig.\n"
+    "'latest pdf in downloads' -> find, kind pdf, place downloads.\n"
     "'put budget.xlsx in documents' -> move, name budget.xlsx, to_place documents. "
     "'call the draft Final essay' -> rename, name draft, new_name Final essay.\n"
 )
