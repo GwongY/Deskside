@@ -28,7 +28,7 @@ from secretary.chat import app_guide, calendar_chat, pc_chat, settings_chat
 from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
-    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, PcCommandIntent, SettingWordsIntent,
+    AppHelpIntent, ApplySettingIntent, CalendarIntent, ConnectCalendarIntent, PcCommandIntent, SettingWordsIntent, WriteHereIntent,
     AddReminderIntent, AddTypedSiteIntent, AgentStatusIntent, AskNotesIntent, CheckMessageIntent,
     ComplianceReportIntent, CorrectionIntent, ExplainDecisionIntent, FinanceSummaryIntent, ForgetLessonIntent, FriendMessageIntent,
     GeneralHelpIntent, GetCourseFileIntent, IntentUnion, LectureCommandIntent, ListOpportunitiesIntent, ListSitesIntent, MailAccuracyIntent,
@@ -125,6 +125,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._pc_memory = pc_chat.Memory()  # the numbered files of the last answer about this PC
         self._calendar_draft: tuple[datetime, dict[str, Any]] | None = None  # the new event on the last card
         self._last_via = "chat"
+        self._write_spot: Any = None  # the box "write here" is about, and the run it belongs to
+        self._last_reply = ""  # what "put that here" may mean
         self._health_pending: tuple[datetime, date, str] | None = None  # a typed number waiting for "yes, delete"
         self._health_confirmed: tuple[date, str] | None = None
         self._health_reply: str | None = None  # the last reply naming a typed number: never kept as chat context
@@ -163,6 +165,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
     def note_chat_turn(self, user_text: str, reply_text: str) -> None:
         """Keep the latest owner message and reply so the next turn can follow the conversation."""
+        self._last_reply = "" if reply_text == self._health_reply else (reply_text or "")[:4000]
         self._remember_turn(user_text, reply_text)
 
     def _says_chinese(self) -> bool:
@@ -594,6 +597,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 if out.offer and out.offer["arguments"]["action"] == "add":
                     self._calendar_draft = (self._now(), dict(out.offer["arguments"]["fields"]))
                 return out
+
+            if isinstance(intent_obj, WriteHereIntent):
+                return self._text_result(self._write_here(conn, intent_obj), "write_here")
 
             if isinstance(intent_obj, PcCommandIntent):
                 if self._last_via.startswith("discord"):  # file names stay on this PC

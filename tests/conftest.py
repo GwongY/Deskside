@@ -106,6 +106,18 @@ def _never_list_or_open_real_apps(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_write_in_a_real_window(monkeypatch):
+    """No test may look at the window this PC's owner works in, or put text there; a test brings its own pretend one."""
+    from secretary.collectors.desktop import clicked
+
+    def refuse():
+        raise AssertionError("a test reached the real screen")
+
+    monkeypatch.setattr(clicked, "SUPPORTED", False)
+    monkeypatch.setattr(clicked, "CLICKED", clicked.Clicked(refuse))
+
+
+@pytest.fixture(autouse=True)
 def _no_live_agent_chrome(monkeypatch):
     """No test reaches a real Agent Chrome left open on this PC (port 9333): its tabs would change what the test
     sees (Bosco's Dec 20 PC run: an open eStudent sign-in tab failed test_agent_chrome_endpoints). A test that

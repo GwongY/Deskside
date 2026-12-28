@@ -22,7 +22,7 @@ from secretary.chat.intents import (
     AddReminderIntent, FinanceSummaryIntent,
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
-    IntentEnvelope, OpenSitesIntent, PcCommandIntent, ProfileEdit, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
+    IntentEnvelope, OpenSitesIntent, PcCommandIntent, ProfileEdit, WriteHereIntent, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
     SetFriendRuleIntent, SetUserKindIntent, ShowAuditIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
     build_intent_router_system_prompt, detect_archive_request, detect_browser_step_request, detect_discord_detail,
     detect_explain_request, detect_explicit_t3_request, detect_mail_accuracy_request,
@@ -128,6 +128,64 @@ class RoutingMixin:
         except sqlite3.Error:
             requestlog.CURRENT.set(None)  # a log failure never blocks the owner's request
         return envelope
+
+    async def route_write_here(self, user_text: str, *, thread_id: str = "", run_id: str = "") -> IntentEnvelope | None:
+        """"Write ... here": the owner's words are for the box he clicked. None: the message is read as always.
+        Only the page's own chat calls this, never Discord."""
+        from secretary.chat import write_here
+        from secretary.collectors.desktop import clicked
+
+        self._write_spot = None
+        if not clicked.SUPPORTED or not self._model_ready() or not (user_text or "").strip() or len(user_text) > 4000:
+            return None
+        if (detect_personal_detail_statement(user_text) is not None or personal_detail.contains_hkid_pattern(user_text)
+                or _detect_verification_code_request(user_text) or detect_injection(user_text, owner_chat=True)):
+            return None  # the usual guards answer these
+        if user_text.strip().lower() in _LOOP_STOP_WORDS:
+            return None
+        spoken = thread_id.startswith("voice_")
+
+        def look() -> Any:
+            spot = clicked.CLICKED.place(spoken=spoken)
+            return (spot, write_here.wanted(self.llm, user_text, spoken=spoken, kept=bool(clicked.CLICKED.kept))) if spot else (None, "")
+
+        try:
+            spot, mode = await asyncio.to_thread(look)
+        except Exception:  # noqa: BLE001 - no place: an ordinary message
+            return None
+        if spot is None or not mode:
+            return None
+        self._last_user_text, self._last_via = user_text, "chat"
+        self._write_spot = (spot, run_id)
+        self._last_view = None
+        try:
+            requestlog.CURRENT.set(await asyncio.to_thread(self._write_request, "chat", user_text, "write_here", False))
+        except sqlite3.Error:
+            requestlog.CURRENT.set(None)
+        lang = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        return IntentEnvelope(parsed=WriteHereIntent(text=user_text, mode=mode), reply_language=lang, confidence=1.0)
+
+    def _write_here(self, conn: sqlite3.Connection, intent: WriteHereIntent) -> str:
+        from secretary.agent_loop.runner import CancellationToken
+        from secretary.chat import write_here
+        from secretary.collectors.desktop.clicked import CLICKED
+
+        (spot, run_id), self._write_spot = self._write_spot or (None, ""), None
+        zh = self._says_chinese()
+        if spot is None:
+            return "撳一下你想我寫嘅位，再同我講。" if zh else "Click where you want the text and tell me again."
+        token = self._cancel_tokens[run_id] = CancellationToken()
+        try:
+            done, said, text = write_here.do(
+                self.llm, CLICKED, intent.text, spot, intent.mode, name=repo.get_profile(conn).get("name", ""),
+                before=self._last_reply, zh=zh, stopped=token.is_cancelled)
+        except Exception:  # noqa: BLE001 - the model stopped or gave no text
+            return "段文字寫唔到，格入面冇改過。試多次好嗎？" if zh else "I could not write that text. Nothing in the box changed. Please try once more."
+        finally:
+            self._cancel_tokens.pop(run_id, None)
+        # how it went and where, never the words
+        repo.audit(conn, "agent", "write_here", {"app": spot.process, "result": done.how, "why": done.why, "chars": len(text)}, now=self._now())
+        return said
 
     def _write_request(self, via: str, text: str, intent: str, redact: bool) -> int:
         conn = connect(self.db_path)

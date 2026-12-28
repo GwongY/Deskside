@@ -698,7 +698,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                                           + " or ".join(f"[{c.n}] '{c.label}'" for c in boxes[-2:]) + ".")
             if obs.front_ok:
                 if args.text.startswith("vault:") or not is_owners_text(args.text, ctx.owner_request):
-                    shown = args.text if args.text.startswith("vault:") else f"'{args.text[:300]}'"
+                    shown = args.text if args.text.startswith("vault:") else f"'{args.text}'"  # all of it: what is approved is what is typed
                     summary, card_target = _app_card(obs, ctx.session, f"Type {shown} into '{ctrl.label}'")
                     return _apply_unattended(
                         GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,

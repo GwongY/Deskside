@@ -734,6 +734,14 @@ class PcCommandIntent(_StrictBase):
     text: str = Field(min_length=1, max_length=600)
 
 
+class WriteHereIntent(_StrictBase):
+    """Text for the box the owner clicked (chat/write_here.py). Built by code only; the place itself stays in memory."""
+
+    intent: Literal["write_here"] = "write_here"
+    text: str = Field(min_length=1, max_length=4000)
+    mode: Literal["write", "put"]
+
+
 class SettingWordsIntent(_StrictBase):
     """A settings change in everyday words (chat/settings_chat.py): the model reads only the owner's own message."""
 
@@ -782,6 +790,7 @@ IntentUnion = Annotated[
     ReadDeadlinesIntent
     | CalendarIntent
     | PcCommandIntent
+    | WriteHereIntent
     | ConnectCalendarIntent
     | SearchMemoryIntent
     | ListOpportunitiesIntent
@@ -873,6 +882,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "read_deadlines": IntentTier.T0_READ,
     "calendar": IntentTier.T0_READ,
     "pc_command": IntentTier.T0_READ,
+    "write_here": IntentTier.T1_STATE,  # text at his own caret, with undo; it can press nothing
     "connect_calendar": IntentTier.T1_STATE,
     "app_setting": IntentTier.T1_STATE,
     "apply_setting": IntentTier.T1_STATE,

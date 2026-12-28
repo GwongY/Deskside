@@ -535,6 +535,7 @@ def create_dashboard_app(
         clarify_t2_target=chat_service.clarify_t2_target,
         should_use_agent_loop=chat_service.should_use_agent_loop,
         run_agent_loop=chat_service.run_agent_loop_for_chat,
+        write_here=chat_service.route_write_here,
     ))
 
     @app.post("/api/agent-loop/stop", dependencies=[Depends(guard_action)])
