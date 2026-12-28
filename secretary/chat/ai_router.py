@@ -1071,6 +1071,57 @@ def _build_action(
     return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.8)
 
 
+# ---- A reminder: add one, or something else with one he has -------------------------------------------------
+
+class ReminderWish(BaseModel):
+    model_config = ConfigDict(json_schema_extra=every_field)
+
+    wish: Literal["add_new", "remove", "finished", "change", "see"]
+    about: str = Field(default="", max_length=120)
+
+
+_REMINDER_SYSTEM = (
+    "The owner wrote one message about a reminder. Say what should happen to it.\n"
+    "add_new = make a reminder that does not exist yet. remove = delete or cancel one that exists. finished = what it was about is done. "
+    "change = give one that exists another day, time or text. see = only look at reminders.\n"
+    "about: the few words of the message that name what the reminder is about, copied exactly, without the word reminder.\n"
+    "Return JSON only."
+) + "\n" + UNTRUSTED_RULES
+
+
+def checked_reminder(llm: Any, user_text: str, envelope: IntentEnvelope) -> IntentEnvelope:
+    """The list of actions only has "add a reminder", so a wish to delete one lands there too. The AI is asked which it is;
+    without a clear answer nothing is added. Removing goes to the signed card, as every deletion does."""
+    lang = envelope.reply_language
+    system, canary = inject_canary(_REMINDER_SYSTEM)
+    unsure = _ask(lang, "Do you want a new reminder, or something done with one you already have?",
+                  "你想加一個新提醒，定係改或者刪除現有嘅提醒？")
+    try:
+        got: ReminderWish = llm.complete_json(system=system, user=f"Owner's message: {user_text[:600]}", schema=ReminderWish,
+                                              step="chat_reminder", private=True, max_tokens=80)
+    except Exception:  # noqa: BLE001 - no answer is no permission to do the opposite
+        return unsure
+    if detect_canary_leak(got.model_dump_json(), canary):
+        return unsure
+    if got.wish == "add_new":
+        return envelope
+    about = next(iter(verify_words([got.about], user_text)), None)
+    id_m = re.search(r"#\s*(\d{1,9})", user_text)
+    item_id = id_m.group(1) if id_m else None
+    if got.wish in ("remove", "finished") and not (item_id or about):
+        return _ask(lang, "Which reminder do you mean?", "你指邊個提醒？")
+    parsed: Any
+    if got.wish == "remove":
+        parsed = ForgetDataIntent(scope="item", item_id=item_id, title_hint=about)
+    elif got.wish == "finished":
+        parsed = MarkDoneIntent(item_id=item_id, title_hint=about)
+    elif got.wish == "see":
+        parsed = ReadDeadlinesIntent(window_days=30)
+    else:
+        parsed = GeneralHelpIntent(reply_language=lang)  # the task finds it and changes it
+    return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=0.9)
+
+
 # ---- Main entry point --------------------------------------------------------------------------------------
 
 def route(

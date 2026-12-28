@@ -129,6 +129,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._health_reply: str | None = None  # the last reply naming a typed number: never kept as chat context
         self._route_context = ""
         self._grade_context = False
+        self._grade_unrelated = False  # the last question read as one about marks was about something else
         self._grade_unclear = False  # the last marks question named no stored mark
         self._last_open: tuple[str, ...] = ()
         self._last_view: dict[str, Any] | None = None  # the saved list the previous message was answered with

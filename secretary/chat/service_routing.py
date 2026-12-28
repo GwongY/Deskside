@@ -18,6 +18,7 @@ from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
+    AddReminderIntent, FinanceSummaryIntent,
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
     IntentEnvelope, OpenSitesIntent, ProfileEdit, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
@@ -265,8 +266,8 @@ class RoutingMixin:
             return not await asyncio.to_thread(self._explains_something, parsed)
         if isinstance(parsed, ShowAuditIntent):
             return bool(not parsed.item_id and self._route_context and not await asyncio.to_thread(self._audits_something, parsed))
-        if isinstance(parsed, _SAVED_VIEWS) and not _LOCAL_DATA_RE.search(user_text):
-            # a saved list cannot say what a site shows: when he names one of his own sites, the task looks there
+        if isinstance(parsed, (*_SAVED_VIEWS, FinanceSummaryIntent)) and not _LOCAL_DATA_RE.search(user_text):
+            # a saved list or the money summary cannot say what a site shows: when he names his own site, the task looks there
             sites = await asyncio.to_thread(self._chat_sites)
             if any(s.enabled and _names_site(user_text, s.name) for s in sites):
                 return True
@@ -611,6 +612,8 @@ class RoutingMixin:
                 )
                 if envelope is None:
                     envelope = await self._route_friend(user_text, lang)
+                elif isinstance(envelope.parsed, AddReminderIntent):
+                    envelope = await asyncio.to_thread(ai_router.checked_reminder, self.llm, user_text, envelope)
         except Exception as exc:  # noqa: BLE001 - model unreachable or invalid JSON
             from secretary.llm.client import model_unreachable
 
@@ -660,8 +663,10 @@ class RoutingMixin:
                  or (grade_context and isinstance(envelope.parsed, GeneralHelpIntent)))
             and not self._waiting_user_task_id
         ):
-            self._grade_unclear = False
+            self._grade_unclear = self._grade_unrelated = False
             reply = await asyncio.to_thread(self._grade_followup, user_text, self._route_context, lang)
+            if self._grade_unrelated and isinstance(envelope.parsed, ShowGradesIntent):
+                return an_app  # "how much is my hall fee?": no mark is asked for
             if self._grade_unclear and not grade_context and self._recent_turns:
                 return an_app  # "are those the same?" after another subject: no stored mark is meant, the task reads the talk
             if reply:
@@ -680,9 +685,10 @@ class RoutingMixin:
                      if s.kind in ("canvas", "blackboard", "moodle", "brightspace")]
         finally:
             conn.close()
-        if not rows and not history:
-            return None
         pick = grade_focus.select(self.llm, question, history, rows)
+        self._grade_unrelated = bool(pick and pick.view == "unrelated")
+        if not rows and not history:
+            return None  # the marks page says by itself that none are stored
         if not pick or pick.view in ("overview", "unrelated"):
             return None
         zh = lang == "zh-HK"

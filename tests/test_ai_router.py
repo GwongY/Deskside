@@ -397,3 +397,71 @@ def test_waiting_browser_step_and_skill_words_need_no_model(tmp_path: Path):
     svc = _make_service(tmp_path, FakeRouterLLM([]))
     assert isinstance(asyncio.run(svc.parse_intent("continue browser step")).parsed, ShowBrowserStepIntent)
     assert isinstance(asyncio.run(svc.parse_intent("list my skills")).parsed, GeneralHelpIntent)
+
+
+# ---- Three misreadings seen on 28 Dec ----------------------------------------------------------------------
+
+def _picked_add(**wish: Any) -> list[Any]:
+    from secretary.chat.ai_router import ReminderWish
+
+    return [GroupPick(group_number=1), ActionPick(action_number=3, words=["dentist", "Friday"]), ReminderWish(**wish)]
+
+
+def test_deleting_a_reminder_never_adds_one(tmp_path: Path):
+    from secretary.chat.intents import ForgetDataIntent, MarkDoneIntent
+    from secretary.store.db import connect
+
+    llm = FakeRouterLLM(_picked_add(wish="remove", about="dentist"))
+    svc = _make_service(tmp_path, llm)
+    asyncio.run(svc.execute_safe_intent(AddReminderIntent(what="dentist", when_text="tomorrow", reply_language="en")))
+    env = asyncio.run(svc.parse_intent("delete the reminder about the dentist on Friday"))
+    assert isinstance(env.parsed, ForgetDataIntent) and env.parsed.title_hint == "dentist"
+    target = asyncio.run(svc.resolve_t2_target(env.parsed))
+    assert target and target.startswith("item:")  # the card names the stored reminder; nothing is gone yet
+    conn = connect(tmp_path / "s.db")
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
+    finally:
+        conn.close()
+    llm = FakeRouterLLM(_picked_add(wish="finished", about="dentist"))
+    assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("the dentist reminder Friday is sorted")).parsed, MarkDoneIntent)
+    llm = FakeRouterLLM(_picked_add(wish="add_new", about="dentist"))
+    assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("ping me about the dentist Friday")).parsed, AddReminderIntent)
+
+
+def test_an_unclear_reminder_wish_is_asked(tmp_path: Path):
+    from secretary.chat.ai_router import ReminderWish
+
+    def broken(*_a: Any) -> Any:
+        raise ValueError("no answer")
+
+    for last, part in ((broken, "a new reminder"), (ReminderWish(wish="remove", about="something else"), "Which reminder")):
+        llm = FakeRouterLLM([*_picked_add(wish="see")[:2], last])
+        env = asyncio.run(_make_service(tmp_path, llm).parse_intent("get rid of the dentist one Friday"))
+        assert isinstance(env.parsed, GeneralHelpIntent) and part in env.parsed.clarification_prompt
+
+
+def test_a_fee_is_no_mark_and_a_named_site_is_looked_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+
+    from secretary.chat.grade_focus import GradeFocus
+
+    asks_the_task = GeneralHelpIntent.model_fields["clarification_prompt"].default
+    grades = [k for k, *_ in ai_router.GROUP_ACTIONS["websites"]].index("show_grades") + 1
+    pick = [GroupPick(group_number=3), ActionPick(action_number=grades, words=[])]
+    env = asyncio.run(_make_service(tmp_path, FakeRouterLLM([*pick, GradeFocus(view="unrelated", row=0)])).parse_intent("how much is my hall fee"))
+    assert isinstance(env.parsed, GeneralHelpIntent) and env.parsed.clarification_prompt == asks_the_task and env.confidence < 1
+    env = asyncio.run(_make_service(tmp_path, FakeRouterLLM([*pick, GradeFocus(view="overview", row=0)])).parse_intent("how am i doing in class"))
+    assert isinstance(env.parsed, ShowGradesIntent)
+
+    money = [k for k, *_ in ai_router.GROUP_ACTIONS["settings"]].index("finance_summary") + 1
+    svc = _make_service(tmp_path, FakeRouterLLM([GroupPick(group_number=4), ActionPick(action_number=money, words=[])]))
+    site = SimpleNamespace(name="Bright Power", enabled=True, start_url="https://power.example/", kind="generic", hosts=())
+    monkeypatch.setattr(svc, "_chat_sites", lambda: [site])
+
+    async def no_step(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(svc, "_ends_at_his_step", no_step)
+    env = asyncio.run(svc.parse_intent("did I pay my electricity bill at Bright Power?"))
+    assert isinstance(env.parsed, GeneralHelpIntent) and env.confidence < 1
