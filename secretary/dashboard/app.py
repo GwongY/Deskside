@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -433,6 +434,8 @@ def create_dashboard_app(
             last_daily: dict[int, str] = {}
             while True:
                 await asyncio.sleep(15)
+                if not settings.friends_enabled:  # Friends can be turned on while the app runs
+                    continue
                 try:
                     _start_friends_listener_if_ready()
                     await fservice.flush_and_process_tick(
@@ -443,7 +446,7 @@ def create_dashboard_app(
                     pass
 
         friends_bg = None
-        if not sandbox_public and getattr(settings, "friends_enabled", False):
+        if not sandbox_public:
             _start_friends_listener_if_ready()
             friends_bg = asyncio.create_task(friends_bg_loop())
         _start_ai_room_if_ready()
@@ -628,6 +631,13 @@ def create_dashboard_app(
     )
     for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, item_care_routes, status, codes, health_routes, lecture_routes, voice):
         group.register(app, parts)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def _busy(_req: Any, exc: Exception) -> JSONResponse:
+        if "locked" in str(exc) or "busy" in str(exc):
+            return JSONResponse({"detail": "The app is busy saving something else, so nothing was changed. "
+                                           "Please try again in a moment."}, status_code=503)
+        return JSONResponse({"detail": "internal error", "type": type(exc).__name__}, status_code=500)
 
     @app.exception_handler(Exception)
     async def _unhandled(_req: Any, exc: Exception) -> JSONResponse:  # never leak internals/paths

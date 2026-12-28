@@ -179,7 +179,7 @@ Checks that change state outside this PC are marked **`[EXTERNAL CHANGE]`**.
   - In **Friends** → select `<friend>` → type a question covering each topic and press **Send** (or in **Ask** chat: `ask <friend>'s AI when are you free this week?`).
 - **What counts as a pass:**
   - The `share` topic answers using only code-fetched facts (no ungrounded dates, clock times, or course codes).
-  - The `ask` topic holds a draft under **Held drafts** (**Edit & Send** / approval card) and replies `"I'll check with {owner}."` until approved.
+  - The `ask` topic shows a question in that friend's chat (**Send this answer** / **Don't answer**) and replies `"I'll check with {owner}."` until approved.
   - The `never` topic leaks zero facts; mail text, grades, finance, notes, and personal details never leave the PC.
   - Sending an injection-like string pauses the connection and skips the model.
 

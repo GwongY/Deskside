@@ -108,7 +108,7 @@ function renderHealthSuggestion(sg) {
   var head = el('div', 'srcline');
   head.appendChild(el('span', 'tag quiet', 'Lighter day suggestion'));
   box.appendChild(head);
-  box.appendChild(el('div', 'small', sg.message || 'Want a lighter study day today?'));
+  box.appendChild(el('div', 'small', sg.message || word('Want a lighter study day today?', 'Want a lighter day today?')));
   var row = el('div', 'pd-btns'), msg = el('span', 'muted small');
   var yes = btn("Move today's study blocks", 'primary'), no = btn('Not today');
   yes.onclick = function () {
@@ -290,9 +290,9 @@ function loadHealthSettings(host) {
   function draw(d) {
     clear(body);
     var line = el('div', 'crow');
-    line.appendChild(el('span', null, 'Suggest a lighter study day on Home after short sleep'));
+    line.appendChild(el('span', null, word('Suggest a lighter study day on Home after short sleep', 'Suggest a lighter day on Home after short sleep')));
     var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = Boolean(d.lighter_day_enabled);
-    cb.setAttribute('aria-label', 'Suggest a lighter study day on Home after short sleep');
+    cb.setAttribute('aria-label', word('Suggest a lighter study day on Home after short sleep', 'Suggest a lighter day on Home after short sleep'));
     cb.onchange = function () {
       sendJSON('POST', '/api/health/settings', {lighter_day: cb.checked}).then(function (r) {
         status.textContent = r.httpOk ? (cb.checked ? 'Lighter-day suggestion turned on.' : 'Lighter-day suggestion turned off.') : r.message;

@@ -35,6 +35,104 @@ function loadFriends() {
     return det;
   }
 
+  // Every button that saves goes through here, so a failed save is always said in words next to the button.
+  function _fPost(url, body, say, done, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    say('');
+    var slow = setTimeout(function () { say('Still working. The app may be busy saving something else.'); }, 2500);
+    function stop(msg) { clearTimeout(slow); if (btnEl) btnEl.disabled = false; say(msg); }
+    fetch(url, { method: 'POST', headers: _fHeaders(), body: JSON.stringify(body || {}) }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (b) {
+        if (!r.ok || (b.ok === false && b.status !== 'queued')) {
+          var why = typeof b.detail === 'string' && b.detail !== 'internal error' ? b.detail : (b.message || b.status);
+          stop(typeof why === 'string' && why ? why : 'That did not work, and nothing was changed. Please try again.');
+          return;
+        }
+        stop('');
+        done(b);
+      });
+    }).catch(function () { stop('The app did not answer. Please try again in a moment.'); });
+  }
+
+  function _fStatusEl() {
+    var n = _fEl('div', '', 'pl-msg');
+    n.setAttribute('role', 'status');
+    n.setAttribute('aria-live', 'polite');
+    n.say = function (t) { n.textContent = t; };
+    return n;
+  }
+
+  function _statusWord(status) {
+    return { active: 'Connected', waiting: 'Waiting', paused: 'Paused', disconnected: 'Disconnected' }[status] || status || '';
+  }
+
+  function _ruleWord(dec) { return { share: 'Share', ask: 'Ask me', never: 'Never' }[dec] || dec; }
+
+  /* A question the AI may not answer by itself, shown in the chat right where it was asked.
+     Nothing leaves this PC before Send is pressed: the press signs exactly the words in the box. */
+  function _askCard(o) {
+    var card = _fEl('div', null, 'friend-held-row');
+    card.appendChild(_fEl('div', o.title, 'friend-ask-title'));
+    if (o.question) card.appendChild(_fEl('div', '\u201C' + o.question + '\u201D', 'fmsg-text'));
+    card.appendChild(_fEl('div', !o.question ? 'Nothing is sent until you press Send. You can change the words first.'
+      : o.draft ? 'Your AI suggests this answer. You can change it first.' : 'Your AI has no answer for this. Write one, or leave it.', 'muted small'));
+    var ta = document.createElement('textarea');
+    ta.className = 'field';
+    ta.rows = 2;
+    ta.value = ta.dataset.start = o.draft || '';
+    ta.placeholder = 'Your answer';
+    ta.setAttribute('aria-label', 'Answer');
+    card.appendChild(ta);
+    var readers = o.readers || '';
+    var readersEl = _fEl('div', readers ? 'Who will read it: ' + readers : '', 'muted small');
+    card.appendChild(readersEl);
+    if (o.stays) card.appendChild(_fEl('div', o.stays, 'muted small'));
+    var acts = _fEl('div', null, 'pd-btns');
+    var send = _fEl('button', o.question ? 'Send this answer' : 'Send', 'btn primary sm');
+    var drop = _fEl('button', o.question ? "Don't answer" : "Don't send", 'btn sm');
+    send.type = drop.type = 'button';
+    var msg = _fStatusEl();
+    function lock(on) { send.disabled = drop.disabled = ta.readOnly = on; }
+    send.addEventListener('click', function () {
+      var words = ta.value.trim();
+      if (!words) { msg.say('Write an answer first.'); return; }
+      lock(true);
+      function failed(t) { msg.say(t); if (t && t.indexOf('Still working') !== 0) lock(false); }
+      _fPost(o.url + '/propose', { text: words }, failed, function (prop) {
+        if (!prop.arguments || prop.arguments.text !== words) { failed('The answer changed on the way. Nothing was sent.'); return; }
+        if (readers && prop.readers && prop.readers !== readers) {
+          readers = prop.readers;
+          readersEl.textContent = 'Who will read it: ' + readers;
+          failed('Who will read it has just changed. Have a look, then press Send again.');
+          return;
+        }
+        _fPost('/api/approvals/confirm', {
+          token_id: prop.token_id, signature: prop.signature, action_type: prop.action_type,
+          target: prop.target, arguments: prop.arguments, diff_acknowledged: true
+        }, failed, function (res) {
+          var out = res.result || {};
+          if (out.ok === false && out.status !== 'queued') { failed(out.message || out.status || 'It was not sent. Please try again.'); return; }
+          o.done();
+        });
+      });
+    });
+    drop.addEventListener('click', function () {
+      lock(true);
+      _fPost(o.url + '/drop', {}, function (t) { msg.say(t); if (t && t.indexOf('Still working') !== 0) lock(false); }, o.done);
+    });
+    acts.appendChild(send);
+    acts.appendChild(drop);
+    card.appendChild(acts);
+    card.appendChild(msg);
+    return card;
+  }
+
+  // The message a held answer belongs to, so the question can be shown above the answer.
+  function _askedText(messages, held) {
+    var hit = (messages || []).filter(function (m) { return m.id === held.reply_to; })[0];
+    return hit || null;
+  }
+
   var AVATAR_PRESETS = ['🤖', '✨', '🧠', '🦊', '🐱', '🚀', '📚', '⚡', '🎯', '🌟', ''];
   var AVATAR_COLORS = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#db2777', '#059669', '#4f46e5', '#dc2626'];
 
@@ -181,7 +279,7 @@ function loadFriends() {
       grades: 'Grades (opt-in)',
       study_plan: 'Study plan blocks (opt-in)',
       profile: 'Basic profile (no IDs)',
-      notes: 'Study notes snippets (opt-in)',
+      notes: word('Study notes snippets (opt-in)', 'Parts of my notes (opt-in)'),
       other: 'Other (always ask)'
     };
     return labels[topic] || String(topic || '').replace(/_/g, ' ');
@@ -198,6 +296,8 @@ function loadFriends() {
   var selectedGroupId = null;
   var groupDetailSeq = 0;
   var cachedFriends = [];
+  var _shown = {};  // what each open chat was drawn from, so that it is drawn again only when something changed
+  function _shownAs(d) { return JSON.stringify([d.friend || d.group, d.messages, d.held, d.plans]); }
 
   container.textContent = '';
   container.style.maxWidth = 'none';
@@ -347,6 +447,8 @@ function loadFriends() {
   copyRow.appendChild(copyMsg);
   inviteBox.appendChild(inviteOut);
   inviteBox.appendChild(copyRow);
+  var inviteNote = _fEl('div', '', 'muted small');
+  inviteBox.appendChild(inviteNote);
 
   var statusLine = _fEl('div', '', 'pl-msg');
   statusLine.setAttribute('role', 'status');
@@ -366,6 +468,8 @@ function loadFriends() {
         if (!r.ok) { statusLine.textContent = body.detail || 'Could not create invite.'; return; }
         inviteOut.textContent = body.invite || '';
         inviteBox.hidden = !inviteOut.textContent;
+        inviteNote.textContent = 'Your friend pastes this in their app within 15 minutes, then you confirm.'
+          + (body.only_this_pc ? ' For now it only works between two apps on this PC. For a friend on another PC, Tailscale has to be set up first.' : '');
         nameInput.value = '';
         if (body.friend_id) selectedFriendId = Number(body.friend_id);
         loadList();
@@ -381,6 +485,30 @@ function loadFriends() {
   inviteSec.appendChild(inviteRow);
   inviteSec.appendChild(inviteBox);
   inviteSec.appendChild(statusLine);
+
+  // The other side of an invite
+  var gotRow = _fEl('div', null, 'friends-invite-row');
+  var gotInput = document.createElement('input');
+  gotInput.type = 'text';
+  gotInput.className = 'field';
+  gotInput.placeholder = 'Paste an invite you got';
+  gotInput.setAttribute('aria-label', 'Invite from a friend');
+  var gotBtn = _fEl('button', 'Connect', 'btn');
+  gotBtn.type = 'button';
+  var gotMsg = _fStatusEl();
+  gotBtn.addEventListener('click', function () {
+    if (!gotInput.value.trim()) { gotMsg.say('Paste the invite line your friend sent you.'); return; }
+    _fPost('/api/friends/accept', { invite: gotInput.value.trim() }, gotMsg.say, function (b) {
+      gotInput.value = '';
+      gotMsg.say('');
+      selectedFriendId = Number(b.friend_id);
+      loadList();
+    }, gotBtn);
+  });
+  gotRow.appendChild(gotInput);
+  gotRow.appendChild(gotBtn);
+  inviteSec.appendChild(gotRow);
+  inviteSec.appendChild(gotMsg);
 
   var listWrap = _fEl('div', null, 'friends-list');
   var detailWrap = _fEl('div', null, 'friends-detail');
@@ -422,6 +550,7 @@ function loadFriends() {
       return r.json();
     }).then(function (d) {
       if (seq !== friendDetailSeq) return;
+      if (d) _shown['/api/friends/' + encodeURIComponent(fid)] = _shownAs(d);
       if (!d) {
         detailWrap.textContent = '';
         detailWrap.appendChild(_fEl('p', 'Could not load friend details.', 'muted'));
@@ -432,44 +561,36 @@ function loadFriends() {
       var head = _fEl('div', null, 'friends-detail-head');
       var titleBox = _fEl('div', null, 'friends-detail-title');
       titleBox.appendChild(_fEl('h3', f.name || 'Friend'));
-      titleBox.appendChild(_fEl('span', f.status || 'unknown', _statusTagCls(f.status)));
+      titleBox.appendChild(_fEl('span', _statusWord(f.status), _statusTagCls(f.status)));
       head.appendChild(titleBox);
 
       var controls = _fEl('div', null, 'friends-controls');
-      if (f.status === 'waiting') {
-        var confirmBtn = _fEl('button', 'Confirm connection', 'btn primary sm');
-        confirmBtn.type = 'button';
-        confirmBtn.addEventListener('click', function () {
-          confirmBtn.disabled = true;
-          fetch('/api/friends/' + encodeURIComponent(fid) + '/confirm', {
-            method: 'POST', headers: _fHeaders(), body: '{}'
-          }).then(function () { loadList(); loadDetail(fid); });
+      var headMsg = _fStatusEl();
+      function again() { loadList(); loadDetail(fid); }
+      function ctl(label, cls, path, body) {
+        var b = _fEl('button', label, cls);
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          _fPost('/api/friends/' + encodeURIComponent(fid) + '/' + path, body, headMsg.say, again, b);
         });
-        controls.appendChild(confirmBtn);
+        controls.appendChild(b);
       }
-      var pauseBtn = _fEl('button', f.status === 'paused' ? 'Resume' : 'Pause', 'btn sm');
-      pauseBtn.type = 'button';
-      pauseBtn.addEventListener('click', function () {
-        pauseBtn.disabled = true;
-        fetch('/api/friends/' + encodeURIComponent(fid) + '/pause', {
-          method: 'POST', headers: _fHeaders(), body: JSON.stringify({ paused: f.status !== 'paused' })
-        }).then(function () { loadList(); loadDetail(fid); });
-      });
-      var discBtn = _fEl('button', 'Disconnect', 'btn sm');
-      discBtn.type = 'button';
-      discBtn.addEventListener('click', function () {
-        discBtn.disabled = true;
-        fetch('/api/friends/' + encodeURIComponent(fid) + '/disconnect', {
-          method: 'POST', headers: _fHeaders(), body: '{}'
-        }).then(function () { loadList(); loadDetail(fid); });
-      });
-      controls.appendChild(pauseBtn);
-      controls.appendChild(discBtn);
+      var unused = f.invite_hash && !f.invite_used_at, tooOld = unused && f.invite_expires && new Date(f.invite_expires) < new Date();
+      if (f.status === 'waiting' && !f.local_confirmed && !unused) ctl('Confirm connection', 'btn primary sm', 'confirm', {});
+      if (f.status === 'active') ctl('Pause', 'btn sm', 'pause', { paused: true });
+      if (f.status === 'paused') ctl('Resume', 'btn primary sm', 'pause', { paused: false });
+      if (f.status !== 'disconnected') ctl(f.status === 'waiting' ? 'Remove' : 'Disconnect', 'btn sm', 'disconnect', {});
       head.appendChild(controls);
       detailWrap.appendChild(head);
-
-      if (f.paused_reason) {
-        detailWrap.appendChild(_fEl('p', f.paused_reason, 'muted small'));
+      detailWrap.appendChild(headMsg);
+      if (f.status === 'waiting') {
+        detailWrap.appendChild(_fEl('p', f.local_confirmed
+          ? 'You have confirmed. ' + (f.name || 'Your friend') + ' still has to confirm in their own app.'
+          : tooOld ? 'This invite has run out. Create a new one.'
+          : unused ? 'Waiting for your friend to paste the invite in their app.'
+          : (f.name || 'Your friend') + ' added your invite. If this is the person you invited, press Confirm connection.', 'muted small'));
+      } else if (f.status === 'paused') {
+        detailWrap.appendChild(_fEl('p', 'Paused: no messages go in or out until you press Resume.' + (f.paused_reason && f.paused_reason !== 'Paused by owner.' ? ' Reason: ' + f.paused_reason : ''), 'muted small'));
       }
 
       // Shared chat
@@ -488,11 +609,20 @@ function loadFriends() {
         var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
         bubble.appendChild(_fEl('div', who, 'fmsg-who'));
         bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
+        if (m.direction === 'out' && m.status === 'queued') bubble.appendChild(_fEl('div', 'Waiting to be delivered', 'muted small'));
         chatBox.appendChild(bubble);
       });
       if (!shownMsgs) {
         chatBox.appendChild(_fEl('p', 'No messages yet.', 'muted small'));
       }
+      (d.held || []).forEach(function (h) {
+        var q = _askedText(d.messages, h);
+        chatBox.appendChild(_askCard({
+          title: q ? (f.name || 'Your friend') + (q.author === 'ai' ? "'s AI" : '') + ' asked this. Only you can say yes.' : 'A message to ' + (f.name || 'your friend') + ' waits for your yes.',
+          question: q ? q.text : '', draft: h.text || '',
+          url: '/api/friends/' + encodeURIComponent(fid) + '/held/' + encodeURIComponent(h.id), done: again
+        }));
+      });
       chatSec.appendChild(chatBox);
       requestAnimationFrame(function () { chatBox.scrollTop = chatBox.scrollHeight; });
 
@@ -501,7 +631,8 @@ function loadFriends() {
       msgInput.type = 'text';
       msgInput.className = 'field';
       var isActive = f.status === 'active';
-      msgInput.placeholder = isActive ? 'Write a message...' : 'Confirm connection before sending messages';
+      msgInput.placeholder = isActive ? 'Write a message...'
+        : f.status === 'paused' ? 'Paused. Press Resume to write.' : 'You can write once you are both connected.';
       msgInput.setAttribute('aria-label', 'Message to ' + (f.name || 'friend'));
       msgInput.disabled = !isActive;
       var sendBtn = _fEl('button', 'Send', 'btn primary');
@@ -520,8 +651,8 @@ function loadFriends() {
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (body) {
             sendBtn.disabled = false;
-            if (!r.ok || body.ok === false) {
-              sendMsg.textContent = body.detail || body.status || 'Could not send message.';
+            if (!r.ok || (body.ok === false && body.status !== 'queued')) {
+              sendMsg.textContent = (body.detail !== 'internal error' && body.detail) || body.status || 'Could not send message.';
               return;
             }
             msgInput.value = '';
@@ -556,25 +687,26 @@ function loadFriends() {
       // Sharing rules
       var rulesSec = _fEl('div', null, 'friends-subsec');
       rulesSec.appendChild(_fEl('h4', 'Sharing rules'));
+      rulesSec.appendChild(_fEl('p', 'Share: your AI may answer by itself. Ask me: the question waits in the chat for your answer. Never: it says no.', 'muted small'));
+      var ruleMsg = _fStatusEl();
+      rulesSec.appendChild(ruleMsg);
       var rules = d.rules || {};
       Object.keys(rules).forEach(function (topic) {
         var dec = rules[topic];
         var row = _fEl('div', null, 'friend-rule-row');
         var label = _fEl('div', null, 'friend-rule-label');
         label.appendChild(_fEl('span', _ruleLabel(topic)));
-        label.appendChild(_fEl('span', dec, _ruleTagCls(dec)));
+        label.appendChild(_fEl('span', _ruleWord(dec), _ruleTagCls(dec)));
         row.appendChild(label);
         if (topic !== 'other') {
           var btnGroup = _fEl('div', null, 'friend-rule-btns');
           ['share', 'ask', 'never'].forEach(function (choice) {
-            var b = _fEl('button', choice, 'btn sm');
+            var b = _fEl('button', _ruleWord(choice), 'btn sm');
             b.type = 'button';
             b.setAttribute('aria-pressed', String(dec === choice));
             b.addEventListener('click', function () {
-              b.disabled = true;
-              fetch('/api/friends/' + encodeURIComponent(fid) + '/rule', {
-                method: 'POST', headers: _fHeaders(), body: JSON.stringify({ topic: topic, decision: choice })
-              }).then(function () { loadDetail(fid); });
+              _fPost('/api/friends/' + encodeURIComponent(fid) + '/rule', { topic: topic, decision: choice }, ruleMsg.say,
+                function () { loadDetail(fid); }, b);
             });
             btnGroup.appendChild(b);
           });
@@ -584,7 +716,7 @@ function loadFriends() {
       });
       var noteWrap = _fEl('div', null, 'friends-subsec');
       noteWrap.appendChild(_fEl('h4', 'Custom sharing note'));
-      noteWrap.appendChild(_fEl('p', 'Describe custom conditions in your own words (e.g. only share COMP2011 grades, or free times after 3pm).', 'muted small'));
+      noteWrap.appendChild(_fEl('p', 'Describe custom conditions in your own words (e.g. ' + word('only share COMP2011 grades, or ', '') + 'only free times after 3pm).', 'muted small'));
       var noteTa = document.createElement('textarea');
       noteTa.className = 'field';
       noteTa.rows = 2;
@@ -594,9 +726,9 @@ function loadFriends() {
       noteTa.style.minHeight = '72px';
       noteTa.style.padding = '10px 14px';
       noteTa.style.resize = 'vertical';
-      noteTa.placeholder = 'Optional custom rule in your own words (e.g. only share COMP2011 grades, or free times after 3pm)';
+      noteTa.placeholder = 'Optional custom rule in your own words (e.g. ' + word('only share COMP2011 grades, or ', '') + 'only free times after 3pm)';
       noteTa.setAttribute('aria-label', 'Custom sharing note for ' + (f.name || 'friend'));
-      noteTa.value = d.sharing_note || '';
+      noteTa.value = noteTa.dataset.start = d.sharing_note || '';
       var noteRow = _fEl('div', null, 'pd-btns');
       noteRow.style.marginTop = '8px';
       var noteSaveBtn = _fEl('button', 'Save note', 'btn sm');
@@ -626,111 +758,24 @@ function loadFriends() {
       rulesSec.appendChild(noteWrap);
       detailWrap.appendChild(_fDetails('Privacy & sharing rules', rulesSec));
 
-      // Held drafts
-      var heldSec = _fEl('div', null, 'friends-subsec');
-      heldSec.appendChild(_fEl('h4', 'Held drafts'));
-      var held = d.held || [];
-      if (!held.length) {
-        heldSec.appendChild(_fEl('p', 'No held drafts waiting for approval.', 'muted small'));
-      }
-      held.forEach(function (h) {
-        var hRow = _fEl('div', null, 'friend-held-row');
-        var ta = document.createElement('textarea');
-        ta.className = 'field';
-        ta.rows = 3;
-        ta.value = h.text || '';
-        var acts = _fEl('div', null, 'pd-btns');
-        var confirmSlot = _fEl('div', null, 'pd-btns');
-        confirmSlot.hidden = true;
-        var sendDraftBtn = _fEl('button', 'Edit & Send', 'btn sm');
-        sendDraftBtn.type = 'button';
-        sendDraftBtn.addEventListener('click', function () {
-          statusLine.textContent = '';
-          sendDraftBtn.disabled = true;
-          fetch('/api/friends/' + encodeURIComponent(fid) + '/held/' + encodeURIComponent(h.id) + '/propose', {
-            method: 'POST', headers: _fHeaders(), body: JSON.stringify({ text: ta.value })
-          }).then(function (r) {
-            return r.json().catch(function () { return {}; }).then(function (prop) {
-              sendDraftBtn.disabled = false;
-              if (!r.ok) { statusLine.textContent = prop.detail || 'Could not sign draft.'; return; }
-              confirmSlot.textContent = '';
-              confirmSlot.hidden = false;
-              var approveBtn = _fEl('button', 'Confirm Send', 'btn primary sm');
-              approveBtn.type = 'button';
-              approveBtn.addEventListener('click', function () {
-                approveBtn.disabled = true;
-                fetch('/api/approvals/confirm', {
-                  method: 'POST',
-                  headers: _fHeaders(),
-                  body: JSON.stringify({
-                    token_id: prop.token_id,
-                    signature: prop.signature,
-                    action_type: prop.action_type,
-                    target: prop.target,
-                    arguments: prop.arguments,
-                    diff_acknowledged: true
-                  })
-                }).then(function (ar) {
-                  if (!ar.ok) {
-                    approveBtn.disabled = false;
-                    statusLine.textContent = 'Approval failed or expired.';
-                    return;
-                  }
-                  loadDetail(fid);
-                }).catch(function () {
-                  approveBtn.disabled = false;
-                  statusLine.textContent = 'Approval failed or expired.';
-                });
-              });
-              confirmSlot.appendChild(_fEl('span', 'Review exact text above, then confirm:', 'muted small'));
-              confirmSlot.appendChild(approveBtn);
-            });
-          }).catch(function () {
-            sendDraftBtn.disabled = false;
-            statusLine.textContent = 'Could not sign draft.';
-          });
-        });
-        var dropBtn = _fEl('button', 'Drop', 'btn sm');
-        dropBtn.type = 'button';
-        dropBtn.addEventListener('click', function () {
-          dropBtn.disabled = true;
-          fetch('/api/friends/' + encodeURIComponent(fid) + '/held/' + encodeURIComponent(h.id) + '/drop', {
-            method: 'POST', headers: _fHeaders(), body: '{}'
-          }).then(function () { loadDetail(fid); });
-        });
-        acts.appendChild(sendDraftBtn);
-        acts.appendChild(dropBtn);
-        hRow.appendChild(ta);
-        hRow.appendChild(acts);
-        hRow.appendChild(confirmSlot);
-        heldSec.appendChild(hRow);
-      });
-      detailWrap.appendChild(heldSec);
-
       // Shared plan
       var planSec = _fEl('div', null, 'friends-subsec');
       planSec.appendChild(_fEl('h4', 'Shared plan'));
       var plans = d.plans || [];
-      if (!plans.length) {
-        planSec.appendChild(_fEl('p', 'No shared plans yet.', 'muted small'));
-      }
       plans.forEach(function (p) {
         var pRow = _fEl('div', null, 'friend-plan-row');
-        pRow.appendChild(_fEl('span', p.title + ' · ' + (p.when_at || 'no time') + ' (' + p.status + ')'));
+        pRow.appendChild(_fEl('span', p.title + ' · ' + (p.when_at || 'no time yet') + ' (' + (p.status === 'proposed' ? 'not agreed yet' : p.status) + ')'));
         if (p.status === 'proposed' && !p.local_confirmed) {
           var cpBtn = _fEl('button', 'Confirm plan', 'btn primary sm');
           cpBtn.type = 'button';
           cpBtn.addEventListener('click', function () {
-            cpBtn.disabled = true;
-            fetch('/api/friends/' + encodeURIComponent(fid) + '/plans/' + encodeURIComponent(p.id) + '/confirm', {
-              method: 'POST', headers: _fHeaders(), body: '{}'
-            }).then(function () { loadDetail(fid); });
+            _fPost('/api/friends/' + encodeURIComponent(fid) + '/plans/' + encodeURIComponent(p.id) + '/confirm', {}, headMsg.say, again, cpBtn);
           });
           pRow.appendChild(cpBtn);
         }
         planSec.appendChild(pRow);
       });
-      detailWrap.appendChild(planSec);
+      if (plans.length) detailWrap.appendChild(planSec);
     }).catch(function () {
       if (seq !== friendDetailSeq) return;
       detailWrap.textContent = '';
@@ -742,7 +787,7 @@ function loadFriends() {
   var groupsSection = _fEl('div', null, 'sec friend-groups-section');
   groupsSection.appendChild(_fEl('h2', 'Friend Groups'));
   groupsSection.appendChild(
-    _fEl('p', 'Create groups from already-connected friends. Each topic follows the strictest member rule (never > ask > share).', 'muted small')
+    _fEl('p', 'One chat with several friends. Your AI follows your sharing rules for every member, and the strictest rule counts.', 'muted small')
   );
   var groupStatusLine = _fEl('div', '', 'pl-msg');
   groupStatusLine.setAttribute('role', 'status');
@@ -762,17 +807,23 @@ function loadFriends() {
 
   function renderMemberCheckboxes() {
     groupMembersBox.textContent = '';
-    if (!cachedFriends.length) {
-      groupMembersBox.appendChild(_fEl('span', 'Connect friends first to add them to a group.', 'muted small'));
-      return;
+    var picks = cachedFriends.filter(function (f) { return f.status !== 'disconnected'; });
+    function notYet(f) { return f.status !== 'active' && !(f.local_confirmed && f.peer_confirmed); }
+    var ready = picks.filter(function (f) { return !notYet(f); });
+    groupCreateBtn.disabled = !ready.length;
+    if (!ready.length) {
+      groupMembersBox.appendChild(_fEl('span', 'A group needs a friend who is connected.' + (picks.length ? '' : ' Add one under Friends first.'), 'muted small'));
     }
-    cachedFriends.forEach(function (f) {
+    picks.forEach(function (f) {
+      var waiting = notYet(f);
       var lbl = document.createElement('label');
       var cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.value = String(f.id);
+      cb.disabled = waiting;
       lbl.appendChild(cb);
-      lbl.appendChild(document.createTextNode(f.name + ' (' + f.status + ')'));
+      lbl.appendChild(document.createTextNode(f.name + (waiting ? ': not connected yet, so not in a group for now'
+        : f.status === 'paused' ? ': paused, gets no messages until you resume' : '')));
       groupMembersBox.appendChild(lbl);
     });
   }
@@ -783,27 +834,16 @@ function loadFriends() {
     groupMembersBox.querySelectorAll('input[type="checkbox"]:checked').forEach(function (cb) {
       chosen.push(Number(cb.value));
     });
-    if (!groupNameInput.value.trim() || !chosen.length) {
-      groupStatusLine.textContent = 'Enter a group name and select at least one friend.';
-      return;
-    }
-    groupCreateBtn.disabled = true;
-    fetch('/api/friend-groups', {
-      method: 'POST',
-      headers: _fHeaders(),
-      body: JSON.stringify({ name: groupNameInput.value.trim(), member_ids: chosen })
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (body) {
-        groupCreateBtn.disabled = false;
-        if (!r.ok) { groupStatusLine.textContent = body.detail || 'Could not create group.'; return; }
-        groupNameInput.value = '';
-        if (body.group && body.group.id) selectedGroupId = Number(body.group.id);
-        loadGroups();
-      });
-    }).catch(function () {
-      groupCreateBtn.disabled = false;
-      groupStatusLine.textContent = 'Could not create group.';
-    });
+    if (!groupNameInput.value.trim()) { groupStatusLine.textContent = 'Give the group a name first.'; groupNameInput.focus(); return; }
+    if (!chosen.length) { groupStatusLine.textContent = 'Tick at least one friend for this group.'; return; }
+    var label = groupNameInput.value.trim();
+    _fPost('/api/friend-groups', { name: label, member_ids: chosen }, function (t) { groupStatusLine.textContent = t; }, function (body) {
+      groupNameInput.value = '';
+      groupMembersBox.querySelectorAll('input').forEach(function (cb) { cb.checked = false; });
+      groupStatusLine.textContent = 'Group \u201C' + label + '\u201D is ready.';
+      if (body.group && body.group.id) selectedGroupId = Number(body.group.id);
+      loadGroups();
+    }, groupCreateBtn);
   });
 
   groupCreateRow.appendChild(groupNameInput);
@@ -834,6 +874,7 @@ function loadFriends() {
       return r.json();
     }).then(function (d) {
       if (seq !== groupDetailSeq) return;
+      if (d) _shown['/api/friend-groups/' + encodeURIComponent(gid)] = _shownAs(d);
       if (!d) {
         groupDetailWrap.textContent = '';
         groupDetailWrap.appendChild(_fEl('p', 'Could not load group details.', 'muted'));
@@ -844,53 +885,52 @@ function loadFriends() {
       var head = _fEl('div', null, 'friends-detail-head');
       var titleBox = _fEl('div', null, 'friends-detail-title');
       titleBox.appendChild(_fEl('h3', g.name || 'Group'));
-      titleBox.appendChild(_fEl('span', g.status || 'unknown', _statusTagCls(g.status)));
+      if (g.status === 'paused') titleBox.appendChild(_fEl('span', 'Paused', _statusTagCls(g.status)));
       head.appendChild(titleBox);
 
+      var gMsg = _fStatusEl();
+      var able = (d.members || []).some(function (m) { return m.status === 'active'; });
+      function gAgain() { loadGroupDetail(gid); }
       var controls = _fEl('div', null, 'friends-controls');
       var pauseBtn = _fEl('button', g.status === 'paused' ? 'Resume group' : 'Pause group', 'btn sm');
       pauseBtn.type = 'button';
       pauseBtn.addEventListener('click', function () {
-        pauseBtn.disabled = true;
-        fetch('/api/friend-groups/' + encodeURIComponent(gid) + '/pause', {
-          method: 'POST', headers: _fHeaders(), body: JSON.stringify({ paused: g.status !== 'paused' })
-        }).then(function () { loadGroups(); loadGroupDetail(gid); });
+        _fPost('/api/friend-groups/' + encodeURIComponent(gid) + '/pause', { paused: g.status !== 'paused' }, gMsg.say, function () { loadGroups(); }, pauseBtn);
       });
       var meetBtn = _fEl('button', 'Propose meeting time', 'btn sm');
       meetBtn.type = 'button';
       meetBtn.addEventListener('click', function () {
-        meetBtn.disabled = true;
-        fetch('/api/friend-groups/' + encodeURIComponent(gid) + '/propose-meeting', {
-          method: 'POST', headers: _fHeaders(), body: '{}'
-        }).then(function () { loadGroupDetail(gid); });
+        _fPost('/api/friend-groups/' + encodeURIComponent(gid) + '/propose-meeting', {}, gMsg.say, gAgain, meetBtn);
       });
       controls.appendChild(pauseBtn);
-      controls.appendChild(meetBtn);
+      if (able && g.status === 'active') controls.appendChild(meetBtn);
       head.appendChild(controls);
       groupDetailWrap.appendChild(head);
+      groupDetailWrap.appendChild(gMsg);
 
-      if (g.paused_reason) {
-        groupDetailWrap.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
+      if (g.status === 'paused') {
+        groupDetailWrap.appendChild(_fEl('p', 'Paused: no messages go in or out until you press Resume group.', 'muted small'));
+      } else if (!able) {
+        groupDetailWrap.appendChild(_fEl('p', 'Nobody in this group can get messages now. Open Friends and resume or connect one of them.', 'muted small'));
       }
 
       var memSec = _fEl('div', null, 'friends-subsec');
       memSec.appendChild(_fEl('h4', 'Members'));
-      var memNames = (d.members || []).map(function (m) { return m.name + ' (' + m.status + ')'; });
+      var memNames = (d.members || []).map(function (m) { return m.name + (m.status === 'active' ? '' : ' (' + _statusWord(m.status).toLowerCase() + ')'); });
       memSec.appendChild(_fEl('p', memNames.length ? memNames.join(', ') : 'No members', 'muted small'));
       groupDetailWrap.appendChild(memSec);
 
       var ruleSec = _fEl('div', null, 'friends-subsec');
-      ruleSec.appendChild(_fEl('h4', 'Effective group rules (strictest member wins)'));
+      ruleSec.appendChild(_fEl('p', 'These come from your rules for each member. The strictest one counts.', 'muted small'));
       var grules = d.rules || {};
       Object.keys(grules).forEach(function (topic) {
         var rRow = _fEl('div', null, 'friend-rule-row');
         var lbl = _fEl('div', null, 'friend-rule-label');
         lbl.appendChild(_fEl('span', _ruleLabel(topic)));
-        lbl.appendChild(_fEl('span', grules[topic], _ruleTagCls(grules[topic])));
+        lbl.appendChild(_fEl('span', _ruleWord(grules[topic]), _ruleTagCls(grules[topic])));
         rRow.appendChild(lbl);
         ruleSec.appendChild(rRow);
       });
-      groupDetailWrap.appendChild(ruleSec);
 
       var chatSec = _fEl('div', null, 'friends-subsec');
       chatSec.appendChild(_fEl('h4', 'Group chat'));
@@ -907,11 +947,21 @@ function loadFriends() {
         var bubble = _fEl('div', null, 'fmsg ' + (m.direction === 'out' ? 'out' : 'in'));
         bubble.appendChild(_fEl('div', who, 'fmsg-who'));
         bubble.appendChild(_fEl('div', m.text || '', 'fmsg-text'));
+        if (m.direction === 'out' && m.status === 'queued') bubble.appendChild(_fEl('div', 'Waiting to be delivered', 'muted small'));
         chatBox.appendChild(bubble);
       });
       if (!shownMsgs) {
         chatBox.appendChild(_fEl('p', 'No group messages yet.', 'muted small'));
       }
+      var readersNow = (d.members || []).filter(function (m) { return m.status === 'active'; }).map(function (m) { return m.name; }).join(', ');
+      (d.held || []).forEach(function (h) {
+        var q = _askedText(d.messages, h);
+        chatBox.appendChild(_askCard({
+          title: q ? (q.sender_name || 'Someone in this group') + (q.author === 'ai' ? "'s AI" : '') + ' asked this. Only you can say yes.' : 'A message to this group waits for your yes.',
+          question: q ? q.text : '', draft: h.text || '', readers: readersNow,
+          url: '/api/friend-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id), done: gAgain
+        }));
+      });
       chatSec.appendChild(chatBox);
       requestAnimationFrame(function () { chatBox.scrollTop = chatBox.scrollHeight; });
 
@@ -919,10 +969,13 @@ function loadFriends() {
       var msgInput = document.createElement('input');
       msgInput.type = 'text';
       msgInput.className = 'field';
-      msgInput.placeholder = 'Write a group message...';
+      var gOpen = able && g.status === 'active';
+      msgInput.disabled = !gOpen;
+      msgInput.placeholder = gOpen ? 'Write a group message...' : 'Nobody can get messages now.';
       msgInput.setAttribute('aria-label', 'Message to group ' + (g.name || ''));
       var sendBtn = _fEl('button', 'Send to group', 'btn primary');
       sendBtn.type = 'button';
+      sendBtn.disabled = !gOpen;
       var gSendMsg = _fEl('div', '', 'pl-msg');
       gSendMsg.setAttribute('role', 'status');
       gSendMsg.setAttribute('aria-live', 'polite');
@@ -936,8 +989,8 @@ function loadFriends() {
         }).then(function (r) {
           return r.json().catch(function () { return {}; }).then(function (body) {
             sendBtn.disabled = false;
-            if (!r.ok || body.ok === false) {
-              gSendMsg.textContent = body.detail || body.status || 'Could not send group message.';
+            if (!r.ok || (body.ok === false && body.status !== 'queued')) {
+              gSendMsg.textContent = (body.detail !== 'internal error' && body.detail) || body.status || 'Could not send group message.';
               return;
             }
             msgInput.value = '';
@@ -969,109 +1022,25 @@ function loadFriends() {
         groupDetailWrap.appendChild(sumSec);
       }
 
-      var heldSec = _fEl('div', null, 'friends-subsec');
-      heldSec.appendChild(_fEl('h4', 'Held group drafts'));
-      var gHeld = d.held || [];
-      if (!gHeld.length) {
-        heldSec.appendChild(_fEl('p', 'No held group drafts waiting for approval.', 'muted small'));
-      }
-      gHeld.forEach(function (h) {
-        var hRow = _fEl('div', null, 'friend-held-row');
-        var ta = document.createElement('textarea');
-        ta.className = 'field';
-        ta.rows = 3;
-        ta.value = h.text || '';
-        var acts = _fEl('div', null, 'pd-btns');
-        var confirmSlot = _fEl('div', null, 'pd-btns');
-        confirmSlot.hidden = true;
-        var sendDraftBtn = _fEl('button', 'Edit & Send', 'btn sm');
-        sendDraftBtn.type = 'button';
-        sendDraftBtn.addEventListener('click', function () {
-          groupStatusLine.textContent = '';
-          sendDraftBtn.disabled = true;
-          fetch('/api/friend-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id) + '/propose', {
-            method: 'POST', headers: _fHeaders(), body: JSON.stringify({ text: ta.value })
-          }).then(function (r) {
-            return r.json().catch(function () { return {}; }).then(function (prop) {
-              sendDraftBtn.disabled = false;
-              if (!r.ok) { groupStatusLine.textContent = prop.detail || 'Could not sign group draft.'; return; }
-              confirmSlot.textContent = '';
-              confirmSlot.hidden = false;
-              var approveBtn = _fEl('button', 'Confirm Send', 'btn primary sm');
-              approveBtn.type = 'button';
-              approveBtn.addEventListener('click', function () {
-                approveBtn.disabled = true;
-                fetch('/api/approvals/confirm', {
-                  method: 'POST',
-                  headers: _fHeaders(),
-                  body: JSON.stringify({
-                    token_id: prop.token_id,
-                    signature: prop.signature,
-                    action_type: prop.action_type,
-                    target: prop.target,
-                    arguments: prop.arguments,
-                    diff_acknowledged: true
-                  })
-                }).then(function (ar) {
-                  if (!ar.ok) {
-                    approveBtn.disabled = false;
-                    groupStatusLine.textContent = 'Approval failed or expired.';
-                    return;
-                  }
-                  loadGroupDetail(gid);
-                }).catch(function () {
-                  approveBtn.disabled = false;
-                  groupStatusLine.textContent = 'Approval failed or expired.';
-                });
-              });
-              confirmSlot.appendChild(_fEl('span', 'Review exact text above, then confirm:', 'muted small'));
-              confirmSlot.appendChild(approveBtn);
-            });
-          }).catch(function () {
-            sendDraftBtn.disabled = false;
-            groupStatusLine.textContent = 'Could not sign group draft.';
-          });
-        });
-        var dropBtn = _fEl('button', 'Drop', 'btn sm');
-        dropBtn.type = 'button';
-        dropBtn.addEventListener('click', function () {
-          dropBtn.disabled = true;
-          fetch('/api/friend-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id) + '/drop', {
-            method: 'POST', headers: _fHeaders(), body: '{}'
-          }).then(function () { loadGroupDetail(gid); });
-        });
-        acts.appendChild(sendDraftBtn);
-        acts.appendChild(dropBtn);
-        hRow.appendChild(ta);
-        hRow.appendChild(acts);
-        hRow.appendChild(confirmSlot);
-        heldSec.appendChild(hRow);
-      });
-      groupDetailWrap.appendChild(heldSec);
+      groupDetailWrap.appendChild(_fDetails('What your AI may share here', ruleSec));
 
       var planSec = _fEl('div', null, 'friends-subsec');
       planSec.appendChild(_fEl('h4', 'Shared group plans'));
       var gPlans = d.plans || [];
-      if (!gPlans.length) {
-        planSec.appendChild(_fEl('p', 'No shared group plans yet.', 'muted small'));
-      }
       gPlans.forEach(function (p) {
         var pRow = _fEl('div', null, 'friend-plan-row');
-        pRow.appendChild(_fEl('span', p.title + ' · ' + (p.when_at || 'no time') + ' (' + p.status + ')'));
+        pRow.appendChild(_fEl('span', p.title + ' · ' + (p.when_at || 'no time yet') + ' (' + (p.status === 'proposed' ? 'not agreed yet' : p.status) + ')'));
         if (p.status === 'proposed' && !p.local_confirmed) {
           var cpBtn = _fEl('button', 'Confirm plan', 'btn primary sm');
           cpBtn.type = 'button';
           cpBtn.addEventListener('click', function () {
-            cpBtn.disabled = true;
-            fetch('/api/friend-groups/' + encodeURIComponent(gid) + '/plans/' + encodeURIComponent(p.id) + '/confirm', {
-              method: 'POST', headers: _fHeaders(), body: '{}'
-            }).then(function () { loadGroupDetail(gid); });
+            _fPost('/api/friend-groups/' + encodeURIComponent(gid) + '/plans/' + encodeURIComponent(p.id) + '/confirm', {}, gMsg.say, gAgain, cpBtn);
           });
           pRow.appendChild(cpBtn);
         }
         planSec.appendChild(pRow);
       });
-      groupDetailWrap.appendChild(planSec);
+      if (gPlans.length) groupDetailWrap.appendChild(planSec);
     }).catch(function () {
       if (seq !== groupDetailSeq) return;
       groupDetailWrap.textContent = '';
@@ -1082,7 +1051,7 @@ function loadFriends() {
   function loadGroups() {
     groupListWrap.textContent = '';
     fetch('/api/friend-groups', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) return null;
+      if (!r.ok) { groupListWrap.appendChild(_fEl('p', 'Could not load your groups. Please try again in a moment.', 'muted small')); return null; }
       return r.json();
     }).then(function (d) {
       if (!d) return;
@@ -1100,7 +1069,9 @@ function loadFriends() {
         b.type = 'button';
         b.dataset.groupId = String(g.id);
         b.appendChild(_fEl('span', g.name));
-        b.appendChild(_fEl('span', g.status + ', ' + (g.members ? g.members.length : 0) + ' members', _statusTagCls(g.status)));
+        var asks = Number(g.held_count || 0), count = g.members ? g.members.length : 0;
+        b.appendChild(asks ? _fEl('span', plural(asks, 'question', 'questions') + ' for you', 'tag notice')
+          : _fEl('span', (g.status === 'paused' ? 'Paused, ' : '') + plural(count, 'member', 'members'), _statusTagCls(g.status)));
         b.addEventListener('click', function () { loadGroupDetail(g.id); });
         groupListWrap.appendChild(b);
       });
@@ -1139,7 +1110,8 @@ function loadFriends() {
         b.type = 'button';
         b.dataset.friendId = String(f.id);
         b.appendChild(_fEl('span', f.name));
-        b.appendChild(_fEl('span', f.status, _statusTagCls(f.status)));
+        b.appendChild(f.held_count ? _fEl('span', plural(f.held_count, 'question', 'questions'), 'tag notice')
+          : _fEl('span', _statusWord(f.status), _statusTagCls(f.status)));
         b.addEventListener('click', function () { loadDetail(f.id); });
         listWrap.appendChild(b);
       });
@@ -1582,11 +1554,11 @@ function loadFriends() {
         var rRow = _fEl('div', null, 'friend-rule-row');
         var lbl = _fEl('div', null, 'friend-rule-label');
         lbl.appendChild(_fEl('span', _ruleLabel(topic)));
-        lbl.appendChild(_fEl('span', cur, _ruleTagCls(cur)));
+        lbl.appendChild(_fEl('span', _ruleWord(cur), _ruleTagCls(cur)));
         rRow.appendChild(lbl);
         var btnGrp = _fEl('div', null, 'pd-btns');
         ['never', 'ask', 'share'].forEach(function (mode) {
-          var b = _fEl('button', mode, mode === cur ? 'btn primary sm' : 'btn sm');
+          var b = _fEl('button', _ruleWord(mode), mode === cur ? 'btn primary sm' : 'btn sm');
           b.type = 'button';
           b.disabled = (mode === cur);
           b.addEventListener('click', function () {
@@ -1855,6 +1827,16 @@ function loadFriends() {
       sendBtn.addEventListener('click', doAiSend);
       sendRow.appendChild(inputWrap);
       sendRow.appendChild(sendBtn);
+      // Outside the message list, because that list is drawn again every few seconds.
+      (d.held || []).forEach(function (h) {
+        var q = _askedText(d.messages, h);
+        chatSec.appendChild(_askCard({
+          title: ((q && (q.sender_label || q.sender_name)) || 'An AI in this group') + ' asked this. Only you can say yes.',
+          question: q ? q.text : '', draft: h.text || '', readers: h.readers || '', stays: h.what_stays || '',
+          url: '/api/ai-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id),
+          done: function () { loadAiGroupDetail(gid); }
+        }));
+      });
       chatSec.appendChild(mentionPop);
       chatSec.appendChild(sendRow);
       chatSec.appendChild(sendMsg);
@@ -1863,103 +1845,6 @@ function loadFriends() {
       aiPaneRight.appendChild(metaSec);
       aiPaneRight.appendChild(memSec);
       aiPaneRight.appendChild(_fDetails('Privacy & sharing rules', aiRuleSec));
-
-      // Held drafts (private fact review: exact words, who reads them, what stays, Send / Edit / Don't share)
-      var heldList = d.held || [];
-      if (heldList.length) {
-        var heldSec = _fEl('div', null, 'friends-subsec');
-        heldSec.appendChild(_fEl('h4', 'Held drafts waiting for your approval'));
-        heldList.forEach(function (h) {
-          var card = _fEl('div', null, 'friend-held-row');
-          var topicNote = h.task ? ('Topic: ' + h.task) : 'Private fact draft';
-          card.appendChild(_fEl('div', topicNote, 'muted small'));
-          var exactEl = _fEl('p', h.text || '');
-          card.appendChild(exactEl);
-          card.appendChild(_fEl('p', 'Who will read these words: ' + (h.readers || ''), 'muted small'));
-          card.appendChild(_fEl('p', h.what_stays || 'Your timetable, mail and event names stay on this PC.', 'muted small'));
-          var cardStatus = _fEl('p', '', 'muted small');
-          var editWrap = _fEl('div', null);
-          editWrap.hidden = true;
-          var editArea = document.createElement('textarea');
-          editArea.className = 'field';
-          editArea.rows = 3;
-          editArea.value = h.text || '';
-          editArea.setAttribute('aria-label', 'Edit held draft text');
-          var newCardBtn = _fEl('button', 'Create new approval card', 'btn sm');
-          newCardBtn.type = 'button';
-          editWrap.appendChild(editArea);
-          editWrap.appendChild(newCardBtn);
-
-          var signedBox = _fEl('div', null);
-          signedBox.hidden = true;
-
-          function showSignedProposal(prop) {
-            signedBox.textContent = '';
-            signedBox.hidden = false;
-            signedBox.appendChild(_fEl('p', 'Exact words to send: ' + (prop.exact_text || '')));
-            signedBox.appendChild(_fEl('p', 'Who will read them: ' + (prop.readers || ''), 'muted small'));
-            signedBox.appendChild(_fEl('p', prop.what_stays || 'Your timetable, mail and event names stay on this PC.', 'muted small'));
-            var confirmBtn = _fEl('button', 'Confirm and send these words', 'btn primary sm');
-            confirmBtn.type = 'button';
-            confirmBtn.addEventListener('click', function () {
-              confirmBtn.disabled = true;
-              fetch('/api/approvals/confirm', {
-                method: 'POST', headers: _fHeaders(),
-                body: JSON.stringify({
-                  token_id: prop.token_id, signature: prop.signature,
-                  action_type: prop.action_type, target: prop.target,
-                  arguments: prop.arguments, diff_acknowledged: true
-                })
-              }).then(function (ar) {
-                return ar.json().catch(function () { return {}; }).then(function (ad) {
-                  if (!ar.ok) { confirmBtn.disabled = false; cardStatus.textContent = ad.detail || 'Approval failed.'; return; }
-                  loadAiGroupDetail(gid);
-                });
-              });
-            });
-            signedBox.appendChild(confirmBtn);
-          }
-
-          function proposeDraft(textOverride) {
-            cardStatus.textContent = '';
-            fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id) + '/propose', {
-              method: 'POST', headers: _fHeaders(),
-              body: JSON.stringify(textOverride != null ? { text: textOverride } : {})
-            }).then(function (r) {
-              return r.json().catch(function () { return {}; }).then(function (prop) {
-                if (!r.ok) { cardStatus.textContent = prop.detail || 'Could not prepare approval card.'; return; }
-                showSignedProposal(prop);
-              });
-            });
-          }
-
-          var btns = _fEl('div', null, 'pd-btns');
-          var sendWordsBtn = _fEl('button', 'Send these words', 'btn primary sm');
-          sendWordsBtn.type = 'button';
-          sendWordsBtn.addEventListener('click', function () { proposeDraft(null); });
-          var editBtn = _fEl('button', 'Edit', 'btn sm');
-          editBtn.type = 'button';
-          editBtn.addEventListener('click', function () { editWrap.hidden = !editWrap.hidden; signedBox.hidden = true; });
-          newCardBtn.addEventListener('click', function () { proposeDraft(editArea.value); });
-          var dropBtn = _fEl('button', "Don't share", 'btn sm');
-          dropBtn.type = 'button';
-          dropBtn.addEventListener('click', function () {
-            dropBtn.disabled = true;
-            fetch('/api/ai-groups/' + encodeURIComponent(gid) + '/held/' + encodeURIComponent(h.id) + '/drop', {
-              method: 'POST', headers: _fHeaders(), body: JSON.stringify({})
-            }).then(function () { loadAiGroupDetail(gid); });
-          });
-          btns.appendChild(sendWordsBtn);
-          btns.appendChild(editBtn);
-          btns.appendChild(dropBtn);
-          card.appendChild(btns);
-          card.appendChild(editWrap);
-          card.appendChild(signedBox);
-          card.appendChild(cardStatus);
-          heldSec.appendChild(card);
-        });
-        aiGroupDetailWrap.appendChild(heldSec);
-      }
 
       // Share from my app (only title, date, course -> signed T2 card)
       var shareSec = _fEl('div', null, 'friends-subsec');
@@ -2260,7 +2145,24 @@ function loadFriends() {
     }).catch(function () {});
   }
 
-  window._aiGroupPollTimer = setInterval(_pollActiveAiGroup, 3000);
+  // Friends and Friend Groups: a new message or question shows by itself, but never while the person is writing.
+  function _pollOpenChat() {
+    var one = activeTab === 'friends' && selectedFriendId, grp = activeTab === 'groups' && selectedGroupId;
+    if (!container.isConnected || container.offsetParent === null || (!one && !grp)) return;
+    var url = one ? '/api/friends/' + encodeURIComponent(one) : '/api/friend-groups/' + encodeURIComponent(grp);
+    fetch(url, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (!d) return;
+      var now = _shownAs(d), before = _shown[url];
+      var wrap = one ? detailWrap : groupDetailWrap;
+      var writing = Array.prototype.some.call(wrap.querySelectorAll('input, textarea'), function (n) {
+        return n === document.activeElement || (n.value !== n.defaultValue && n.dataset.start !== n.value);
+      });
+      if (before === undefined || before === now || writing) return;
+      if (one) loadList(); else loadGroups();
+    }).catch(function () {});
+  }
+
+  window._aiGroupPollTimer = setInterval(function () { _pollActiveAiGroup(); _pollOpenChat(); }, 3000);
 
   loadList();
   loadGroups();

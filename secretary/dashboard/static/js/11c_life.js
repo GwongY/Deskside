@@ -46,8 +46,8 @@ function _lifeRow(it, onChanged) {
   var info = el('div', 'life-info');
   info.appendChild(sourceTitle(it.title, it.id));
   var sub = el('div', 'muted small');
+  if (it.amount) sub.appendChild(document.createTextNode(it.amount + ' · '));
   sub.appendChild(document.createTextNode(it.due_words + (it.due_time ? ' at ' + it.due_time : '') + ' · ' + (it.source_label || 'Mail')));
-  if (it.is_bill && it.bill_note) sub.appendChild(document.createTextNode(' · ' + it.bill_note));
   info.appendChild(sub);
   var acts = el('div', 'life-acts');
   var status = el('span', 'muted small');
@@ -133,7 +133,7 @@ function loadHomeLife() {
     nearest.forEach(function (it) {
       var row = el('div', 'row life-home-row');
       row.appendChild(sourceTitle(it.title, it.id));
-      row.appendChild(el('div', 'muted small', it.due_words + (it.due_time ? ' \u00B7 ' + it.due_time : '') + ' \u00B7 ' + (it.source_label || 'Mail')));
+      row.appendChild(el('div', 'muted small', (it.amount ? it.amount + ' \u00B7 ' : '') + it.due_words + (it.due_time ? ' \u00B7 ' + it.due_time : '') + ' \u00B7 ' + (it.source_label || 'Mail')));
       rows.appendChild(row);
     });
     box.appendChild(rows);

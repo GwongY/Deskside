@@ -129,7 +129,7 @@ function fieldRow(body, label, value, ph) {
 function loadModelServer(host) {
   var s = sec(host, 'Model', 'On this PC'), body = el('div'); s.appendChild(body);
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  var btns = el('div', 'pd-btns'), base = btn('Start (base model)', 'primary'), exp = btn('Start with campus experts'), stop = btn('Stop'), chk = btn('Check again'), rst = btn('Restart', 'primary');
+  var btns = el('div', 'pd-btns'), base = btn('Start (base model)', 'primary'), exp = btn(word('Start with campus experts', 'Start with trained helpers')), stop = btn('Stop'), chk = btn('Check again'), rst = btn('Restart', 'primary');
   rst.hidden = true;
   btns.appendChild(rst); btns.appendChild(base); btns.appendChild(exp); btns.appendChild(stop); btns.appendChild(chk);
   body.appendChild(line); body.appendChild(btns); body.appendChild(status);
@@ -220,7 +220,7 @@ function loadAgentChrome(host) {
   var line = el('div'), sites = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   var btns = el('div', 'pd-btns'), start = btn('Start Agent Chrome', 'primary'), restart = btn('Close and restart'), chk = btn('Check again');
   btns.appendChild(start); btns.appendChild(restart); btns.appendChild(chk);
-  body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for your school sites. You sign in there yourself; the agent never types a password.'));
+  body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for ' + word('your school sites', 'your sites') + '. You sign in there yourself; the agent never types a password.'));
   body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
   settingPathRow(body, 'chrome_path', 'Chrome program (only if Chrome is not found)', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'chrome program');
@@ -229,7 +229,7 @@ function loadAgentChrome(host) {
   settingValues().then(function (v) {
     var on = String((v.polyu_sso_auto || {}).raw || 'true').toLowerCase() !== 'false';
     var r = el('div', 'crow');
-    r.appendChild(el('span', null, 'Resume my school sign-in automatically: ' + (on ? 'On. When a school page shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing your school\u2019s Login.')));
+    r.appendChild(el('span', null, word('Resume my school sign-in automatically: ', 'Resume my sign-in automatically: ') + (on ? 'On. When ' + word('a school page', 'one of your sites') + ' shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing Login.')));
     var b = btn(on ? 'Turn off' : 'Turn on'); b.onclick = function () { openAsk('set resume my school sign-in automatically to ' + (on ? 'off' : 'on')); };
     var bw = el('div', 'pd-btns'); bw.appendChild(b); r.appendChild(bw); sso.appendChild(r);
     sso.appendChild(el('div', 'muted small', 'A page that asks for your password or a code always stops; you sign in yourself. Each press is in the activity log.'));
@@ -423,7 +423,7 @@ function loadPortalPages(host) {
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   body.appendChild(el('div', 'muted small', 'Saves a copy of the page open in Agent Chrome, with your name, numbers, emails and form values removed, so the browser agent can be tested on it. It only reads the tab. Copies stay in data/portal_pages.'));
   function field(label, ph) { var r = el('div', 'pd-row'), i = el('input', 'field'); i.type = 'text'; i.placeholder = ph; i.setAttribute('aria-label', label); r.appendChild(el('label', null, label)); r.appendChild(i); body.appendChild(r); return i; }
-  var name = field('Name', 'timetable, sections or learn-assignments'), words = field('Words to hide', 'your name, comma separated');
+  var name = field('Name', word('timetable, sections or learn-assignments', 'bookings or messages')), words = field('Words to hide', 'your name, comma separated');
   var sr = el('label', 'small'), sc = el('input'); sc.type = 'checkbox'; sr.appendChild(sc); sr.appendChild(document.createTextNode(' Also change every digit')); body.appendChild(sr);
   var save = btn('Save the open Agent Chrome page', 'primary'), b = el('div', 'pd-btns'); b.appendChild(save); body.appendChild(b); body.appendChild(status);
   var list = el('div'); body.appendChild(list);

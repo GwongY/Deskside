@@ -263,3 +263,39 @@ def test_a_bank_mail_bill_reaches_the_list_and_a_payment_closes_it(tmp_path, mon
 
 def test_a_bill_without_a_company_keeps_its_own_title() -> None:
     assert bills_mod.clean_title("Pay the water bill HK$120.00 by 5 Jan") == "Pay the water bill by 5 Jan"
+
+
+def test_bill_amount_shows_with_the_bill_and_never_when_unsure_or_locked(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from secretary.dashboard.app import create_dashboard_app
+    from secretary.store import vault_lock
+
+    now = datetime(2026, 12, 1, 9, 0, tzinfo=HKT)
+    db, vault = tmp_path / "s.db", tmp_path / "f.db"
+    conn, fconn = connect(db), finance_db.connect(vault)
+    src = repo.upsert_source(conn, kind="gmail", name="gmail:x")
+    for i, company in enumerate(("CLP Power", "Netflix", "CSL Mobile", "Towngas")):
+        raw, _ = repo.insert_raw_item(conn, source_id=src, external_id=str(i), title=company, body_text="bill", url=None,
+                                      fetched_at=now, label="simulated", received_at=now)
+        repo.insert_item(conn, raw, ItemRow(
+            type="deadline", title=bills_mod.format_bill_title(company), evidence_quote="bill",
+            due_at=datetime(2026, 12, 15, 9, 0, tzinfo=HKT), time_known=False, due_date="2026-12-15", life_kind="bill"), now=now)
+    for sha, biller, amount, due in (
+        ("a", "CLP Power", 1420.5, "2026-12-15"), ("b", "Netflix (USD)", 15.99, "2026-12-15"),
+        ("c", "CSL Mobile", 100.0, "2026-12-15"), ("d", "CSL Mobile", 200.0, "2026-12-15"),  # two amounts: say none
+        ("e", "Towngas", 88.0, "2026-11-15"),  # last month's bill
+    ):
+        finance_db.add_bills(fconn, sha, [BillDue(biller=biller, amount_hkd=amount, due_date=due, evidence_quote="x")])
+    conn.close()
+    fconn.close()
+    page = TestClient(create_dashboard_app(
+        db, llm=None, settings=Settings(_env_file=None, db_path=db, finance_db_path=vault), now_fn=lambda: now))
+
+    def amounts() -> dict[str, str | None]:
+        return {b["title"]: b["amount"] for b in page.get("/api/life").json()["groups"]["bills"]}
+
+    assert list(amounts().values()) == ["HK$1,420.50", "USD 15.99", None, None] or amounts() == {
+        "Pay CLP Power bill": "HK$1,420.50", "Pay Netflix bill": "USD 15.99", "Pay CSL Mobile bill": None, "Pay Towngas bill": None}
+    monkeypatch.setattr(vault_lock, "is_locked", lambda _d: True)
+    assert set(amounts().values()) == {None}

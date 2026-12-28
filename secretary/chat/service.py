@@ -1397,6 +1397,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                         conn, db_key=str(self.db_path), friend_id=fid, author=author, text=text,
                         facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(), vault=vault,
                     )
+                ok = ok or (bool(mid) and st == "queued")  # stored and sent later: never ask again, or it goes out twice
                 if ok:
                     fstore.update_message_status(conn, held_id, status="approved")
                 return {"ok": ok, "message_id": mid, "status": st}
@@ -1419,6 +1420,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                     conn, db_key=str(self.db_path), group_id=gid, author=author, text=text,
                     facts=[], shared_chat_texts=[text] if author == "ai" else None, now=self._now(), vault=vault,
                 )
+                ok = ok or (bool(mid) and st == "queued")
                 if ok:
                     fstore.update_group_message_status(conn, held_id, status="approved")
                 return {"ok": ok, "message_id": mid, "status": st}
