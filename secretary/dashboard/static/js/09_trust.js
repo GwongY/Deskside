@@ -48,7 +48,7 @@ function onTelemetry(t) {
   $('a-tag').textContent = a.chain_valid ? 'Valid' : 'Broken'; $('a-tag').className = 'tag ' + (a.chain_valid ? 'ok' : 'danger');
   $('a-hash').textContent = a.head_short ? a.head_short + '…' : 'empty chain'; $('a-hash').title = a.head || '';
   if (t.data_label) setDataLabel(t.data_label);
-  if (S.pane === 'trust' && !counted) countUp();
+  if (S.view === 'privacy' && !counted) countUp();
   S.telemSettings = t;
 }
 var stageTimers = {};
@@ -65,7 +65,7 @@ function updateLastRun() {
 }
 var packetAnim = null;
 function packetTo(stage, red) {
-  if (reduce || S.view !== 'home' || S.pane !== 'trust') return;
+  if (reduce || S.view !== 'privacy') return;
   var s = $('st-' + stage), pk = $('packet'); if (!s) return;
   var x = s.offsetLeft + s.offsetWidth / 2 - 6;
   pk.className = 'packet' + (red ? ' red' : '');
@@ -153,10 +153,10 @@ async function testAttack() {
     var why = REASONS[r.reason] || '';
     if (r.detected && r.caught_at) {
       var stage = r.caught_at;
-      if (S.view === 'graph') { Graph.attack(stage); if (!reduce) await wait(900); } else if (S.pane === 'trust') await attackStrip(stage);
+      if (S.view === 'graph') { Graph.attack(stage); if (!reduce) await wait(900); } else if (S.view === 'privacy') await attackStrip(stage);
       else caught(stage);
       if (S.view === 'graph' && reduce) caught(stage);
-      if (why) { note.textContent = why; note.hidden = S.view !== 'home'; }
+      if (why) { note.textContent = why; note.hidden = S.view !== 'privacy'; }
     } else if (r.detected) {
       note.textContent = 'Held in quarantine. ' + why; note.hidden = false;
     } else {
@@ -171,5 +171,5 @@ async function testAttack() {
 }
 document.addEventListener('click', function (e) { if (e.target.closest('[data-attack]')) testAttack(); });
 $('expand').addEventListener('click', function () { location.hash = '#graph'; });
-$('g-close').addEventListener('click', function () { location.hash = '#trust'; });
+$('g-close').addEventListener('click', function () { location.hash = '#privacy'; });
 

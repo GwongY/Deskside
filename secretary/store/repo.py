@@ -615,7 +615,7 @@ def source_display_label(kind: str, name: str) -> tuple[str, str]:
         return f"Email from {sender}", "email"
     if k == "ics":
         return ("Timetable", "timetable") if "timetable" in (name or "").lower() else ("Calendar feed", "timetable")
-    return {"web": "Web page", "pdf": "PDF"}.get(k, "Other source"), "other"
+    return {"web": "Web page", "pdf": "PDF", "owner": "Your reminder", "manual": "Added by you"}.get(k, "Other source"), "other"
 
 
 def _safe_http_url(url: str | None) -> str | None:
@@ -660,6 +660,14 @@ def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
         "revisions": revisions,
         "cleaning": _cleaning_line(row["meta_json"]),
     }
+
+
+def item_source_text(conn: sqlite3.Connection, item_id: int) -> dict | None:
+    """The stored message an item came from: its text and where it came in. Untrusted display text."""
+    row = conn.execute(
+        "SELECT r.body_text, r.external_id FROM item i JOIN raw_item r ON r.id = i.raw_item_id WHERE i.id = ?",
+        (item_id,)).fetchone()
+    return None if row is None else {"text": row["body_text"] or "", "external_id": row["external_id"]}
 
 
 def _cleaning_line(meta_json: str | None) -> str | None:

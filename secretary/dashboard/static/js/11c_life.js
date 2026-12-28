@@ -44,7 +44,7 @@ function _lifeAddForm(parent, onSaved) {
 function _lifeRow(it, onChanged) {
   var row = el('div', 'row life-row');
   var info = el('div', 'life-info');
-  info.appendChild(el('div', 'title', it.title));
+  info.appendChild(sourceTitle(it.title, it.id));
   var sub = el('div', 'muted small');
   sub.appendChild(document.createTextNode(it.due_words + (it.due_time ? ' at ' + it.due_time : '') + ' · ' + (it.source_label || 'Mail')));
   if (it.is_bill && it.bill_note) sub.appendChild(document.createTextNode(' · ' + it.bill_note));
@@ -75,7 +75,7 @@ function _lifeRow(it, onChanged) {
 }
 
 function loadLife(host) {
-  var box = sec(host, 'Home and life'), body = el('div');
+  var box = sec(host, 'Bills and appointments'), body = el('div');
   box.appendChild(body);
   function said(note, undoId) {
     if (!note) return;
@@ -120,37 +120,23 @@ function loadLife(host) {
   refresh();
 }
 
+/* The nearest bills and appointments on Home; nothing is shown when there are none (Schedule has the whole list). */
 function loadHomeLife() {
-  var home = $('v-home');
-  if (!home) return;
-  var left = home.children[0] || home;
   var box = $('home-life-box');
-  if (!box) {
-    box = el('div', 'sec home-life');
-    box.id = 'home-life-box';
-    left.appendChild(box);
-  }
-  clear(box);
-  var h = el('div', 'sec-head');
-  h.appendChild(el('h2', null, 'Home and life'));
-  box.appendChild(h);
-  var body = el('div');
-  box.appendChild(body);
+  if (!box) return;
   getJSON('/api/life').then(function (d) {
-    var nearest = d.nearest || [];
-    if (!nearest.length) {
-      empty(body, 'Bills, renewals, appointments, and things to collect will appear here.');
-      _lifeAddForm(body, loadHomeLife);
-      return;
-    }
+    var nearest = (d.nearest || []).filter(function (it) { return (S.weekIds || []).indexOf(it.id) < 0; });  // not twice: This week has it
+    clear(box); box.hidden = !nearest.length;
+    if (!nearest.length) return;
+    box.appendChild(el('h2', null, 'Bills and appointments'));
     var rows = el('div', 'rows');
     nearest.forEach(function (it) {
       var row = el('div', 'row life-home-row');
-      row.appendChild(el('div', 'title', it.title));
-      row.appendChild(el('div', 'muted small', it.due_words + (it.due_time ? ' · ' + it.due_time : '') + ' · ' + (it.source_label || 'Mail')));
+      row.appendChild(sourceTitle(it.title, it.id));
+      row.appendChild(el('div', 'muted small', it.due_words + (it.due_time ? ' \u00B7 ' + it.due_time : '') + ' \u00B7 ' + (it.source_label || 'Mail')));
       rows.appendChild(row);
     });
-    body.appendChild(rows);
+    box.appendChild(rows);
   }).catch(function () { box.hidden = true; });
 }
 

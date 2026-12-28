@@ -653,7 +653,7 @@ function ask(text) {
     ended.outcome = 'failed'; thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
   }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); return ended; });
 }
-form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
+form.addEventListener('submit', function (e) { e.preventDefault(); if (input.value.trim()) openAsk(input.value); });
 log.addEventListener('click', function (e) {
   var c = e.target.closest('.chip[data-ask], .chip[data-fill]'); if (!c) return;
   if (c.dataset.fill) { input.value = c.dataset.fill; input.focus(); } else ask(c.dataset.ask);

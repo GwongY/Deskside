@@ -151,7 +151,7 @@ function loadCalendar(host) {
       box.appendChild(el('div', null, c.a.title + ' and ' + c.b.title + ' overlap on ' + fmtWhen(c.b.start) + '.'));
       if (c.free.length) {
         box.appendChild(el('div', 'muted', c.move + ' could move to ' + c.free.map(fmtWhen).join(' or ') + '.'));
-        var fix = btn('Help me fix it'); fix.onclick = function () { ask('Fix the clash in my calendar'); }; box.appendChild(fix);
+        var fix = btn('Help me fix it'); fix.onclick = function () { openAsk('Fix the clash in my calendar'); }; box.appendChild(fix);
       }
       body.appendChild(box);
     });

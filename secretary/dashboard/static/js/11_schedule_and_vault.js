@@ -41,7 +41,7 @@ function loadSchedule() {
       var row = el('div', 'row');
       var day = el('div', 'day num'); day.appendChild(document.createTextNode(new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
       day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
-      row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
+      row.appendChild(day); row.appendChild(sourceTitle(withCourse(u.course, u.title), u.id));
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
       if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
       if (u.type === 'deadline' || u.type === 'event') {
@@ -375,7 +375,7 @@ function showPrepared(box, params) {
       (st.quotes || []).forEach(function (q) { var qq = el('div', 'small muted'); qq.appendChild(el('q', null, q)); r.appendChild(qq); });
       if (st.status === 'ready' && st.command) {
         var a = btn('Approve'); a.style.marginLeft = '6px';
-        a.onclick = function () { a.disabled = true; ask(st.command); };
+        a.onclick = function () { a.disabled = true; openAsk(st.command); };
         r.appendChild(a);
       } else if (st.status === 'not_possible') r.appendChild(el('span', 'tag quiet', 'Not possible'));
       else r.appendChild(el('span', 'tag notice', 'Your step'));

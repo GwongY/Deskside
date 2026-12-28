@@ -405,7 +405,7 @@ with the same code the pipeline uses (the model never saw your vault, contacts o
 The app counts every network connection it makes, whichever library opens it, and **blocks any
 destination it has no reason to use** (`EGRESS_ENFORCE=true`, the default). Allowed: this PC (the
 model, Chrome, the dashboard), Discord and Gmail only when set up, and a link you approved for a few
-minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--selftest]`) shows:
+minutes. The **Privacy report** (Settings, Advanced settings, Privacy, or `secretary privacy-report [--selftest]`) shows:
 
 - the ledger [Real]: connections per destination, and unexpected ones (should be 0);
 - every way data can leave this PC and whether it is on;

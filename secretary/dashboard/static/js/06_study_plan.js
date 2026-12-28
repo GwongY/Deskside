@@ -118,7 +118,6 @@ function planItems(v, opts) {
 function openAsk(text) {
   if (location.hash !== '#ask') location.hash = '#ask';
   route();
-  if (getComputedStyle($('sheetbar')).display !== 'none' && !root.classList.contains('sheet-open')) $('sheetbar').click();
   ask(text);
 }
 

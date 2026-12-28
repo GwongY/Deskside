@@ -56,7 +56,7 @@ function aiSetupBox(host, opts) {
   render();
 }
 
-/* "Who are you?": asked in the guide, changed in Settings under About you, or said in chat ("I'm not a student").
+/* "Who are you?": asked once in the guide for a new user; after that it is changed by telling the AI ("I'm not a student").
    Someone who is not a student does not see the school parts. Nothing is deleted. */
 var KINDS = [['student', 'Student'], ['working', 'Working'], ['family', 'Parent or family'], ['retired', 'Retired'], ['other', 'Something else']];
 function applyUserKind(kind) {
@@ -95,19 +95,6 @@ function kindButtons(host, done) {
   });
   host.appendChild(row); host.appendChild(msg);
 }
-function loadAboutYou(host) {
-  var s = sec(host, 'About you'), body = el('div'); s.appendChild(body);
-  function ask() {
-    clear(body);
-    body.appendChild(el('p', null, 'Who are you? This only changes what I show you.'));
-    kindButtons(body, function () {});
-  }
-  if (!S.userKind) { ask(); return; }
-  var line = el('div', 'crow'), change = btn('Change');
-  line.appendChild(el('span', null, 'You are: ' + KINDS.filter(function (k) { return k[0] === S.userKind; })[0][1]));
-  line.appendChild(change); change.onclick = ask; body.appendChild(line);
-}
-
 var Guide = (function () {
   var STEPS = [['Welcome', welcome], ['Who are you?', who], ['The AI', ai], ['Your websites', school], ['First check', check], ['Reminders', reminders]];
   var wrap = null, body, foot, dots, at = 0, back = null;
@@ -152,7 +139,7 @@ var Guide = (function () {
   }
   function who(host, h) {
     h.textContent = 'Who are you?';
-    para(host, 'Pick one. It only changes what I show you, and you can change it later in Settings.');
+    para(host, 'Pick one. It only changes what I show you, and you can change it later: just tell the AI, for example "I am retired now".');
     kindButtons(host, function () { if (wrap) show(at + 1); });
   }
   function ai(host, h) {

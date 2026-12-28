@@ -20,6 +20,7 @@ NETWORK_ALLOWLIST_PREFIXES = (
     "friends/client.py",  # single A2A client called only by friends/send.py (loopback or .ts.net only)
 )
 URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
+    "dashboard/source_link.py",  # picks the page to open in the owner's own browser when they press Open; never fetches
     "safety/allowlist.py",
     "safety/mail_clean.py",  # parses link text for tracker hosts; never fetches
     "friends/invite.py",  # parses invite text only; never fetches

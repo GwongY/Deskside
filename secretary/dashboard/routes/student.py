@@ -12,6 +12,7 @@ from secretary.bot import commands
 from secretary.bot.messages import reason_text
 from secretary.compliance import build_compliance_report
 from secretary.dashboard.parts import DashboardParts
+from secretary.dashboard import source_link
 from secretary.dashboard.payloads import (
     EffortPayload, ResolveConflictPayload, SnoozePayload, StudyPrefsPayload,
 )
@@ -138,6 +139,40 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                     "uncertainty": uncertainty.assess(conn, item_id, tz=settings.tz).as_dict()}
         finally:
             conn.close()
+
+    @app.get("/api/items/{item_id}/source")
+    def api_item_source(item_id: int) -> dict[str, Any]:
+        """The message or page an item came from, as stored on this PC. All of it is untrusted: the page shows it
+        with textContent. `open_label` is set when there is a page or mailbox to open."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            prov, stored = repo.item_provenance(conn, item_id), repo.item_source_text(conn, item_id)
+            if prov is None or stored is None:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            target = source_link.target(conn, settings, prov, stored["external_id"])
+            return {"title": prov["title"], "subject": prov["subject"], "source_label": prov["source_label"],
+                    "received_at": prov["received_at"], "suspicious": prov["suspicious"],
+                    "evidence_quote": prov["evidence_quote"], "text": stored["text"][:source_link.MAX_TEXT],
+                    "conflict_count": len(deadlines.find_conflicts(conn, item_id, tz=settings.tz)),
+                    "open_label": target.label if target else None}
+        finally:
+            conn.close()
+
+    @app.post("/api/items/{item_id}/open-source", dependencies=[Depends(guard_mutation)])
+    def api_item_open_source(item_id: int) -> dict[str, Any]:
+        """Open that page or mailbox in the owner's own browser. The address is worked out here, never sent by the page."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            prov, stored = repo.item_provenance(conn, item_id), repo.item_source_text(conn, item_id)
+            target = source_link.target(conn, settings, prov, stored["external_id"]) if prov and stored else None
+        finally:
+            conn.close()
+        if target is None:
+            raise HTTPException(status_code=404, detail="There is no page to open for this one.")
+        ok = source_link.open_in_browser(target.url)
+        return {"ok": ok, "message": "Opened in your browser." if ok else "Your browser did not open."}
 
     @app.get("/api/explain")
     def api_explain(item_id: int | None = Query(None, ge=1), raw_item_id: int | None = Query(None, ge=1),

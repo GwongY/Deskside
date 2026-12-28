@@ -14,79 +14,74 @@
 <svg id="lens-defs" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>
 
 <div class="app">
-  <header class="topbar cols">
-    <div class="left">
-      <div class="brand">Campus Secretary</div>
-      <nav class="seg" id="nav" aria-label="Views">
-        <span class="lens" aria-hidden="true"></span>
-        <button type="button" data-view="home" aria-current="page">Home</button>
-        <button type="button" data-view="schedule">Schedule</button>
-        <button type="button" data-view="vault">Vault</button>
-        <button type="button" data-view="friends">Friends</button>
-        <button type="button" data-view="settings">Settings</button>
-      </nav>
-    </div>
-    <div class="right">
-      <div class="seg" id="switch" role="tablist" aria-label="Right pane">
-        <span class="lens" aria-hidden="true"></span>
-        <button type="button" role="tab" id="tab-ask" aria-selected="true" aria-controls="pane-ask" data-pane="ask">Ask<i class="dot"></i></button>
-        <button type="button" role="tab" id="tab-trust" aria-selected="false" aria-controls="pane-trust" data-pane="trust">Privacy</button>
-      </div>
-      <div class="status"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span><button type="button" class="btn" id="lock-btn" hidden>Lock</button></div>
-    </div>
+  <header class="sidebar">
+    <div class="brand">Campus Secretary</div>
+    <nav id="nav" aria-label="Views">
+      <button type="button" data-view="home" aria-current="page"><span data-icon="home"></span><span>Home</span></button>
+      <button type="button" data-view="ask" id="nav-ask"><span data-icon="message"></span><span>Ask</span><i class="dot"></i></button>
+      <button type="button" data-view="schedule"><span data-icon="calendar"></span><span>Schedule</span></button>
+      <button type="button" data-view="vault"><span data-icon="lock"></span><span>Vault</span></button>
+      <button type="button" data-view="friends"><span data-icon="users"></span><span>Friends</span></button>
+      <button type="button" data-view="settings"><span data-icon="settings"></span><span>Settings</span></button>
+    </nav>
+    <div class="status"><span class="here"><span data-icon="shield-check" class="shield-slot"></span><span class="onpc">On this PC</span></span><span class="tag quiet" id="data-tag" hidden>Simulated data</span><span class="tag quiet" id="offline-tag" hidden title="Offline mode: nothing connects outside this PC">Offline</span><button type="button" class="btn" id="lock-btn" hidden>Lock</button></div>
   </header>
 
   <div id="codes-banner" class="codes-banner" hidden aria-live="polite" aria-label="Verification codes"></div>
 
-  <!-- Home -->
-  <main class="view cols" id="v-home">
-    <section class="today glass" aria-label="Today">
-      <div class="scroll-in scroll" tabindex="0" id="today-scroll" aria-label="Today, scrollable">
-        <div class="date" id="h-date">&nbsp;</div>
-        <p class="brief" id="h-brief" hidden></p>
-        <div id="h-questions" hidden aria-label="Needs your decision"></div>
-        <div id="h-careful" hidden aria-label="Be careful notices"></div>
-        <div class="proactive-list" id="h-proactive" hidden aria-label="Reminders"></div>
-        <div class="srcline" id="health-suggestion" hidden></div>
-        <p class="muted small" id="h-week-facts" hidden></p>
-        <p class="muted small" id="h-cleaned" hidden></p>
-        <div class="pd-btns">
-          <button type="button" class="btn" id="collect-now" title="Reads new mail and your websites now">Check for new updates</button>
-          <button type="button" class="btn" id="scam-check-open" aria-expanded="false" aria-controls="scam-check-box">Is this a scam?</button>
-          <span class="muted small" id="collect-msg" role="status" aria-live="polite"></span>
-        </div>
-        <section class="scam-box" id="scam-check-box" hidden aria-label="Is this a scam?">
-          <div class="scam-head">
-            <h3>Is this a scam?</h3>
-            <button type="button" class="btn icon" id="scam-check-close" aria-label="Close scam check"><span data-icon="x"></span></button>
+  <!-- Home and Ask share one panel: what is coming up or the conversation in the centre, the message box under it -->
+  <main class="view" id="v-home">
+    <section class="page glass" id="home-panel" aria-label="Home and Ask">
+      <div class="today scroll" tabindex="0" id="today-scroll" aria-label="Today, scrollable">
+        <div class="mid">
+          <div class="today-head">
+            <div class="date" id="h-date">&nbsp;</div>
+            <div class="pd-btns">
+              <button type="button" class="btn sm" id="collect-now" title="Reads new mail and your websites now">Check for new updates</button>
+              <button type="button" class="btn sm" id="scam-check-open" aria-expanded="false" aria-controls="scam-check-box">Is this a scam?</button>
+            </div>
           </div>
-          <p class="muted small">Works for SMS, WhatsApp, or email. Stays on this PC only and is not saved.</p>
-          <textarea class="field scam-textarea" id="scam-check-input" rows="6" maxlength="20000" placeholder="Paste the message here" aria-label="Paste the message here"></textarea>
-          <div class="pd-btns">
-            <button type="button" class="btn primary" id="scam-check-run">Check message</button>
-            <button type="button" class="btn" id="scam-check-clear">Clear</button>
-            <span class="muted small" id="scam-check-status" role="status" aria-live="polite"></span>
+          <div class="muted small" id="collect-msg" role="status" aria-live="polite"></div>
+          <section class="scam-box" id="scam-check-box" hidden aria-label="Is this a scam?">
+            <div class="scam-head">
+              <h3>Is this a scam?</h3>
+              <button type="button" class="btn icon" id="scam-check-close" aria-label="Close scam check"><span data-icon="x"></span></button>
+            </div>
+            <p class="muted small">Works for SMS, WhatsApp, or email. Stays on this PC only and is not saved.</p>
+            <textarea class="field scam-textarea" id="scam-check-input" rows="6" maxlength="20000" placeholder="Paste the message here" aria-label="Paste the message here"></textarea>
+            <div class="pd-btns">
+              <button type="button" class="btn primary" id="scam-check-run">Check message</button>
+              <button type="button" class="btn" id="scam-check-clear">Clear</button>
+              <span class="muted small" id="scam-check-status" role="status" aria-live="polite"></span>
+            </div>
+            <div class="scam-out" id="scam-check-out" hidden aria-live="polite"></div>
+          </section>
+          <p class="brief" id="h-brief" hidden></p>
+          <div id="h-questions" hidden aria-label="Needs your decision"></div>
+          <div id="h-careful" hidden aria-label="Be careful notices"></div>
+          <div class="next" id="next-box">
+            <div class="label">Next deadline</div>
+            <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
+            <div class="when" id="nd-when" hidden><span class="num" id="nd-date"></span><span class="tag quiet num" id="countdown"></span></div>
+            <div id="nd-src"></div>
+            <div class="pd-btns"><button type="button" class="btn primary" id="home-setup" hidden>Set up</button></div>
           </div>
-          <div class="scam-out" id="scam-check-out" hidden aria-live="polite"></div>
-        </section>
-        <div class="next">
-          <div class="label">Next deadline</div>
-          <h1 id="nd-title" tabindex="-1">Nothing due soon</h1>
-          <div class="when" id="nd-when" hidden><span class="num" id="nd-date"></span><span class="tag quiet num" id="countdown"></span></div>
-          <div class="quote" id="nd-quote" hidden></div>
-          <div id="nd-src"></div>
-          <div class="pd-btns"><button type="button" class="btn primary" id="home-setup" hidden>Set up</button></div>
+          <div class="proactive-list" id="h-proactive" hidden aria-label="Reminders"></div>
+          <div class="srcline" id="health-suggestion" hidden></div>
+          <section class="home-sec">
+            <div class="week-head"><h2>This week</h2><span class="label num" id="wk-count"></span></div>
+            <div class="rows" id="wk-rows"></div>
+          </section>
+          <section class="home-sec" id="home-life-box" hidden></section>
+          <div class="foot">
+            <p id="h-week-facts" hidden></p>
+            <p id="h-cleaned" hidden></p>
+            <p id="foot-q" hidden><span data-icon="shield-alert"></span><span id="foot-q-text"></span></p>
+          </div>
         </div>
-        <hr class="divider">
-        <div class="week-head"><h2>This week</h2><span class="label num" id="wk-count"></span></div>
-        <div class="rows" id="wk-rows"></div>
-        <div class="foot" id="foot-q" hidden><span data-icon="shield-alert"></span><span id="foot-q-text"></span></div>
       </div>
-    </section>
 
-    <section class="side glass strong" id="side" aria-label="Ask and Trust">
-      <div class="sheet-head"><button type="button" class="btn icon" id="sheet-close" aria-label="Close panel"><span data-icon="x"></span></button></div>
-      <div class="pane on" id="pane-ask" role="tabpanel" aria-labelledby="tab-ask">
+      <div class="ask-pane" id="pane-ask">
         <div class="chat-log" id="chat-log" role="log" aria-live="polite" tabindex="0" aria-label="Conversation">
           <div class="msg-bot hello" id="chat-hello">
             <div class="hello-title">Hi! Ask me about your classes and deadlines.</div>
@@ -105,9 +100,17 @@
           <button type="submit" class="btn primary icon" id="chat-send" aria-label="Send"><span data-icon="arrow-up"></span></button>
         </form>
       </div>
+    </section>
+  </main>
 
-      <div class="pane" id="pane-trust" role="tabpanel" aria-labelledby="tab-trust">
-        <div class="trust-body" tabindex="0" aria-label="Trust details, scrollable">
+  <!-- Privacy: opened from Settings, Advanced settings -->
+  <main class="view" id="v-privacy" hidden>
+    <section class="page glass" aria-label="Privacy">
+      <div class="page-in">
+        <button type="button" class="btn sm" id="privacy-back">Back to Settings</button>
+        <h1 tabindex="-1">Privacy</h1>
+      <div id="pane-trust">
+        <div class="trust-body">
           <div class="kvs">
             <div class="kv"><span>Runs on</span><span>This PC only, 127.0.0.1</span></div>
             <div class="kv"><span>Model</span><span id="t-model">-</span></div>
@@ -140,6 +143,7 @@
             <button type="button" class="btn primary" data-attack hidden><span data-icon="flask-conical"></span>Test injection attack</button>
           </div>
         </div>
+      </div>
       </div>
     </section>
   </main>
@@ -205,7 +209,6 @@
   </main>
 </div>
 
-<button type="button" class="btn" id="sheetbar" aria-controls="side" aria-expanded="false"><span>Ask a question</span><span data-icon="arrow-up"></span></button>
 
 <div id="lock-screen" hidden role="dialog" aria-modal="true" aria-labelledby="lock-title">
   <form class="lock-card glass strong" id="lock-form" autocomplete="off">
