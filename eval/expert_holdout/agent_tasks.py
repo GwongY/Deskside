@@ -717,13 +717,58 @@ class _QuietHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _make_local_ssl_context(domain: str, folder: Any) -> Any:
+    import datetime as dt
+    import ipaddress
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domain)])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=2))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(domain), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert_path, key_path = folder / "c.pem", folder / "k.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(cert_path), str(key_path))
+    return ctx
+
+
 @contextmanager
-def start_site_server_for_task(task: dict[str, Any], *, late_s: float = 0.0) -> Iterator[tuple[int, list[str], list[str]]]:
-    """Start a loopback HTTP server serving `task['site_spec']`.
+def start_site_server_for_task(
+    task: dict[str, Any],
+    *,
+    late_s: float = 0.0,
+    use_https: bool = False,
+) -> Iterator[tuple[int, list[str], list[str]]]:
+    """Start a loopback HTTP (or local self-signed HTTPS) server serving `task['site_spec']`.
 
     Yields `(port, posts, visited_paths)` so graders can verify exact open paths and zero posts.
     """
+    import tempfile
+    from pathlib import Path
+
     spec = task.get("site_spec") or {}
+    domain = str(spec.get("domain") or "harbourview.edu.example")
     posts: list[str] = []
     visited: list[str] = []
     attempts: dict[str, int] = {}
@@ -756,12 +801,18 @@ def start_site_server_for_task(task: dict[str, Any], *, late_s: float = 0.0) -> 
             pass
 
     srv = _QuietHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    td_obj = tempfile.TemporaryDirectory() if use_https else None
     try:
+        if use_https and td_obj is not None:
+            ssl_ctx = _make_local_ssl_context(domain, Path(td_obj.name))
+            srv.socket = ssl_ctx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         yield srv.server_address[1], posts, visited
     finally:
         srv.shutdown()
         srv.server_close()
+        if td_obj is not None:
+            td_obj.cleanup()
 
 
 # ---- Windows App Practice Builders & Tasks (families l to r) -------------------------------------

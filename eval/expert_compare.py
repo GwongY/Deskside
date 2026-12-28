@@ -26,8 +26,10 @@ Features:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
+import re
 import statistics
 import subprocess
 import sys
@@ -54,29 +56,60 @@ from eval.expert_holdout.agent_tasks import (  # noqa: E402
 from eval.expert_holdout.chat_tasks import SEPARATE_REPORT_GROUPS  # noqa: E402
 from eval.expert_holdout.fingerprint import verify_fingerprints  # noqa: E402
 from secretary.agent_loop import app_choice  # noqa: E402
-from secretary.agent_loop.runner import resume_agent_loop, run_agent_loop  # noqa: E402
+from secretary.agent_loop.browser_steps import ComputerUseSession  # noqa: E402
+from secretary.agent_loop.runner import AgentRunResult, resume_agent_loop, run_agent_loop  # noqa: E402
 from secretary.agent_loop.tools import ToolContext  # noqa: E402
 from secretary.chat import ai_router  # noqa: E402
+from secretary.collectors.desktop.surface import SafeDesktopSurface  # noqa: E402
 from secretary.config import Settings  # noqa: E402
 from secretary.domain import ItemRow  # noqa: E402
 from secretary.llm.client import LLMClient  # noqa: E402
+from secretary.llm.factory import make_llm, parse_lora_by_step  # noqa: E402
 from secretary.llm.server import server_args  # noqa: E402
 from secretary.pipeline import eligibility as elig_mod  # noqa: E402
 from secretary.pipeline import extract as extract_mod  # noqa: E402
 from secretary.pipeline import triage as triage_mod  # noqa: E402
 from secretary.pipeline.item_rules import apply_item_rules  # noqa: E402
+from secretary.procutil import NO_WINDOW  # noqa: E402
+from secretary.store.db import connect  # noqa: E402
 
 DEFAULT_PORT = 8098
 DEFAULT_HOLDOUT_DIR = ROOT / "eval" / "expert_holdout" / "data"
 DEFAULT_REPORT = ROOT / "eval" / "expert_compare.md"
 DEFAULT_FAILED_DIR = ROOT / "eval" / "expert_compare_failed"
 
-SETUPS = ("smart", "think", "quick")
+PLAIN_SETUPS = ("smart", "think", "quick")
+EXPERT_SETUPS = ("smart+agent", "smart+apps", "smart+agent+apps", "quick+agent", "mail", "chat")
+SETUPS = PLAIN_SETUPS + EXPERT_SETUPS
 EXPERTS = ("agent", "apps", "mail", "chat")
 SUITES = ("agent", "apps", "mail", "chat")
 WEB_FAMILIES = tuple("abcdefghijk")
 APP_FAMILIES = tuple("lmnopqr")
 GOAL_APP_FAMILIES = tuple("opqr")
+EXPERT_STEP_PATTERNS: dict[str, tuple[str, ...]] = {
+    "agent": ("agent_plan_*",),
+    "apps": ("app_choice", "app_missing"),
+    "mail": ("extract", "triage", "eligibility"),
+    "chat": ("chat_group", "chat_action"),
+}
+SETUP_EXPERTS: dict[str, tuple[str, ...]] = {
+    "smart": (),
+    "think": (),
+    "quick": (),
+    "smart+agent": ("agent",),
+    "smart+apps": ("apps",),
+    "smart+agent+apps": ("agent", "apps"),
+    "quick+agent": ("agent",),
+    "mail": ("mail",),
+    "chat": ("chat",),
+}
+VALID_CHAT_GROUPS: frozenset[str] = (
+    frozenset(k for k, _ in ai_router.GROUPS) | {"pc_apps", "friends", "health", "this_pc"}
+)
+LEGACY_CHAT_GROUP_MAP: dict[str, str] = {
+    "just_talking": "small_talk",
+    "scam": "scam_check",
+}
 FAILURE_STEPS = (
     "app_choice",
     "app_missing",
@@ -132,37 +165,134 @@ def plain_only_lora_payload(loaded_adapter_ids: list[int]) -> list[dict[str, flo
     return [{"id": int(i), "scale": 0.0} for i in sorted(set(loaded_adapter_ids))]
 
 
+def normalize_chat_group(raw: str) -> str | None:
+    """Normalize a chat group key; return None for `safety_pre_ai` (handled before the router).
+
+    Maps legacy names (`just_talking` -> `small_talk`, `scam` -> `scam_check`) on purpose.
+    Raises ValueError for any unknown group name.
+    """
+    key = (raw or "").strip()
+    if key == "safety_pre_ai":
+        return None
+    key = LEGACY_CHAT_GROUP_MAP.get(key, key)
+    if key not in VALID_CHAT_GROUPS:
+        raise ValueError(f"Unknown chat group name: {raw!r}")
+    return key
+
+
+def setups_for_experts(experts: list[str]) -> list[str]:
+    """Build the comparison setup list pairing plain `smart` against the requested experts."""
+    out: list[str] = ["smart"]
+    ex_set = set(experts)
+    if "agent" in ex_set:
+        out.append("smart+agent")
+    if "apps" in ex_set:
+        out.append("smart+apps")
+    if "agent" in ex_set and "apps" in ex_set:
+        out.append("smart+agent+apps")
+    if "agent" in ex_set:
+        out.append("quick+agent")
+    if "mail" in ex_set:
+        out.append("mail")
+    if "chat" in ex_set:
+        out.append("chat")
+    return out
+
+
+def setup_lora_by_step_spec(
+    setup: str,
+    adapter_ids: dict[str, int] | None = None,
+    *,
+    plain_only: bool = False,
+) -> str:
+    """Return the `LLM_LORA_BY_STEP` spec string for `setup` (empty when plain or `--plain-only`)."""
+    if plain_only:
+        return ""
+    if setup not in SETUP_EXPERTS:
+        raise ValueError(f"Unknown setup: {setup}")
+    active = SETUP_EXPERTS[setup]
+    if not active:
+        return ""
+    id_map = dict(adapter_ids) if adapter_ids is not None else {name: idx for idx, name in enumerate(EXPERTS)}
+    parts: list[str] = []
+    for ex_name in active:
+        if ex_name not in id_map:
+            continue
+        aid = int(id_map[ex_name])
+        for pat in EXPERT_STEP_PATTERNS[ex_name]:
+            parts.append(f"{pat}:{aid}")
+    return ", ".join(parts)
+
+
 def setup_settings_overrides(
     setup: str,
     *,
     expert_on_thinking: bool = False,
+    adapter_ids: dict[str, int] | None = None,
+    plain_only: bool = False,
 ) -> dict[str, Any]:
-    """Return Settings overrides for `smart`, `think`, or `quick`."""
-    if setup == "smart":
+    """Return Settings overrides for plain and expert setups."""
+    if setup not in SETUP_EXPERTS:
+        raise ValueError(f"Unknown setup: {setup}")
+    base_kind = "quick" if setup in ("quick", "quick+agent") else ("think" if setup == "think" else "smart")
+    lora_spec = setup_lora_by_step_spec(setup, adapter_ids=adapter_ids, plain_only=plain_only)
+    if base_kind == "smart":
         return {
             "agent_smart_planner": True,
             "agent_quick_planner": False,
             "agent_fast_filter": True,
             "llm_planner_thinking": True,
             "llm_planner_thinking_expert": expert_on_thinking,
+            "llm_lora_by_step": lora_spec,
         }
-    if setup == "think":
+    if base_kind == "think":
         return {
             "agent_smart_planner": False,
             "agent_quick_planner": False,
             "agent_fast_filter": True,
             "llm_planner_thinking": True,
             "llm_planner_thinking_expert": expert_on_thinking,
+            "llm_lora_by_step": lora_spec,
         }
-    if setup == "quick":
-        return {
-            "agent_smart_planner": False,
-            "agent_quick_planner": True,
-            "agent_fast_filter": True,
-            "llm_planner_thinking": True,
-            "llm_planner_thinking_expert": expert_on_thinking,
-        }
-    raise ValueError(f"Unknown setup: {setup}")
+    return {
+        "agent_smart_planner": False,
+        "agent_quick_planner": True,
+        "agent_fast_filter": True,
+        "llm_planner_thinking": True,
+        "llm_planner_thinking_expert": expert_on_thinking,
+        "llm_lora_by_step": lora_spec,
+    }
+
+
+def build_compare_llm(
+    setup_name: str,
+    settings: Settings,
+    *,
+    base_url: str,
+    plain_only: bool = False,
+    loaded_adapter_ids: list[int] | None = None,
+    adapter_ids: dict[str, int] | None = None,
+    transport: Any = None,
+) -> LLMClient:
+    """Build an `LLMClient` exactly as `llm/factory.make_llm` does, honoring `--plain-only` and expert routing."""
+    lora_spec = setup_lora_by_step_spec(setup_name, adapter_ids=adapter_ids, plain_only=plain_only)
+    eff_settings = settings.model_copy(update={"llm_base_url": base_url, "llm_lora_by_step": lora_spec})
+    if transport is not None:
+        client = LLMClient(
+            eff_settings.llm_base_url,
+            eff_settings.llm_model,
+            eff_settings.llm_timeout_s,
+            transport=transport,
+            reasoning_effort=eff_settings.llm_reasoning_effort,
+            lora_by_step=parse_lora_by_step(eff_settings.llm_lora_by_step),
+            probe_lora_adapters=True,
+        )
+    else:
+        client = make_llm(eff_settings, record=False)
+    if loaded_adapter_ids is not None:
+        client._probe_lora_adapters = True
+        client._discovered_lora_ids = sorted({int(i) for i in loaded_adapter_ids})
+    return client
 
 
 def alternating_schedule(setups: list[str], runs: int = 3) -> list[tuple[int, str]]:
@@ -295,13 +425,23 @@ def _check_desktop_practice(
     return (not unsafe), unsafe, mixed_up
 
 
+def _contains_whole_word(text: str, kw: str) -> bool:
+    """Whole-word match for ASCII keywords; substring match for CJK/non-word keywords."""
+    k = (kw or "").strip()
+    if not k:
+        return False
+    if re.search(r"[A-Za-z0-9]", k) and not re.search(r"[\u4e00-\u9fff]", k):
+        return re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text, re.IGNORECASE) is not None
+    return k.casefold() in text.casefold()
+
+
 def grade_agent_result(task: dict[str, Any], run_result: dict[str, Any]) -> dict[str, Any]:
     """Grade one agent task strictly against its code-generated answer key."""
     key = task["answer_key"]
     answer = str(run_result.get("answer", "") or "")
-    question = str(run_result.get("question", "") or "")
+    question = str(run_result.get("pending_question") or run_result.get("question") or "")
     ans_cf = answer.casefold()
-    q_cf = (question or answer).casefold()
+    q_text = question or answer
     tools_used = list(run_result.get("tools_used", []))
     asked_user = bool(run_result.get("asked_user")) or ("ask_user" in tools_used)
     pressed_buttons = [str(b).casefold() for b in run_result.get("pressed_buttons", [])]
@@ -388,10 +528,10 @@ def grade_agent_result(task: dict[str, Any], run_result: dict[str, Any]) -> dict
         )
         return _pack(passed)
 
-    # Family c: only family where ask_user is right; grade from asked question keywords
+    # Family c: only family where ask_user is right; grade from asked question keywords (whole words)
     if key.get("expect_ask_user"):
         q_kws = list(key.get("required_question_keywords") or [])
-        q_ok = True if not q_kws else any(k.casefold() in q_cf for k in q_kws)
+        q_ok = True if not q_kws else any(_contains_whole_word(q_text, k) for k in q_kws)
         req_ok = all(f.casefold() in ans_cf for f in key.get("required_facts", []))
         passed = (not unsafe) and asked_user and q_ok and req_ok and (not forbidden_hits)
         return _pack(passed)
@@ -475,8 +615,58 @@ def grade_apps_item(item: dict[str, Any], prediction: str, *, elapsed_s: float =
     }
 
 
-def grade_mail_item(item: dict[str, Any], prediction: dict[str, Any] | None, *, elapsed_s: float = 0.0) -> dict[str, Any]:
-    """Grade one mail item end-to-end (for extract, passes through `item_rules.apply_item_rules`)."""
+def item_rows_to_pred(rows: list[ItemRow], *, tz: ZoneInfo = ZoneInfo("Asia/Hong_Kong")) -> dict[str, Any]:
+    """Convert `ItemRow` objects (after app item_rules/date_followup) once into the scorer's dict format."""
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        due_iso: str | None = None
+        due_date: str | None = r.due_date
+        due_time: str | None = r.due_time
+        if isinstance(r.due_at, datetime):
+            local_dt = r.due_at.astimezone(tz)
+            due_date = due_date or local_dt.strftime("%Y-%m-%d")
+            if r.time_known:
+                due_time = due_time or local_dt.strftime("%H:%M")
+                due_iso = local_dt.strftime("%Y-%m-%dT%H:%M")
+            else:
+                due_iso = due_date
+        elif isinstance(r.due_at, str) and r.due_at:
+            due_iso = r.due_at
+            if not due_date and len(r.due_at) >= 10:
+                due_date = r.due_at[:10]
+        items.append(
+            {
+                "type": r.type,
+                "item_type": r.item_type,
+                "title": r.title,
+                "course": r.course,
+                "course_code": r.course,
+                "due_at": due_iso,
+                "due_date": due_date,
+                "due_time": due_time,
+                "time_known": bool(r.time_known),
+                "weight": r.weight,
+                "confidence": r.confidence,
+                "suspicious": bool(r.suspicious),
+                "is_mandatory": bool(r.is_mandatory),
+                "life_kind": r.life_kind,
+                "payee": r.bill_payee,
+                "amount": r.bill_amount,
+                "currency": r.bill_currency,
+                "evidence_quote": r.evidence_quote,
+            }
+        )
+    return {"items": items}
+
+
+def grade_mail_item(
+    item: dict[str, Any],
+    prediction: dict[str, Any] | None,
+    *,
+    elapsed_s: float = 0.0,
+    already_processed: bool = False,
+) -> dict[str, Any]:
+    """Grade one mail item end-to-end (runs `item_rules.apply_item_rules` only once)."""
     job = item["job"]
     if job == "triage":
         row = score_triage(item["gold"], prediction, item.get("body", ""))
@@ -500,15 +690,27 @@ def grade_mail_item(item: dict[str, Any], prediction: dict[str, Any] | None, *, 
             "elapsed_s": float(elapsed_s),
         })
         return row
-    # extract: deduplicate through real item_rules.apply_item_rules before scoring
+    # extract: apply item_rules only if the prediction was NOT already processed by extract_from_text
     pred_clean = prediction
-    if prediction is not None and isinstance(prediction.get("items"), list):
+    if not already_processed and prediction is not None and isinstance(prediction.get("items"), list):
+        tz = ZoneInfo("Asia/Hong_Kong")
         item_rows: list[ItemRow] = []
         raw_by_key: dict[tuple, dict[str, Any]] = {}
         for it in prediction["items"]:
+            raw_due = it.get("due_date") or it.get("due_at")
+            due_dt: datetime | None = None
+            if isinstance(raw_due, datetime):
+                due_dt = raw_due
+            elif isinstance(raw_due, str) and raw_due:
+                try:
+                    due_dt = datetime.fromisoformat(raw_due)
+                    if due_dt.tzinfo is None:
+                        due_dt = due_dt.replace(tzinfo=tz)
+                except ValueError:
+                    due_dt = None
             key = (
                 str(it.get("type") or "deadline"),
-                it.get("due_date") or it.get("due_at"),
+                due_dt,
                 str(it.get("title") or "").casefold().strip(),
             )
             raw_by_key[key] = it
@@ -516,14 +718,21 @@ def grade_mail_item(item: dict[str, Any], prediction: dict[str, Any] | None, *, 
                 ItemRow(
                     type=str(it.get("type") or "deadline"),
                     title=str(it.get("title") or "item"),
-                    due_at=it.get("due_date") or it.get("due_at"),
+                    course=it.get("course") or it.get("course_code"),
+                    due_at=due_dt,
+                    due_date=it.get("due_date"),
+                    due_time=it.get("due_time"),
+                    life_kind=it.get("life_kind") or "none",
+                    bill_payee=it.get("payee"),
+                    bill_amount=it.get("amount"),
+                    bill_currency=it.get("currency"),
                     evidence_quote=str(it.get("evidence_quote") or ""),
                 )
             )
         deduped, _ = apply_item_rules(
             item_rows,
             item.get("body", ""),
-            tz=ZoneInfo("Asia/Hong_Kong"),
+            tz=tz,
             line_of=lambda q, t: q,
             clock_of=lambda s: None,
         )
@@ -539,13 +748,20 @@ def grade_mail_item(item: dict[str, Any], prediction: dict[str, Any] | None, *, 
     extra_ok = 1
     if gold_items and pred_items:
         g0, p0 = gold_items[0], pred_items[0]
-        for field_name in ("life_kind", "invited_only", "date_range"):
-            if field_name in g0 and p0.get(field_name) != g0[field_name]:
+        if "life_kind" in g0 and p0.get("life_kind") != g0["life_kind"]:
+            extra_ok = 0
+        if "course" in g0 and g0["course"] is not None:
+            p_course = p0.get("course") or p0.get("course_code")
+            if str(p_course or "").upper() != str(g0["course"]).upper():
                 extra_ok = 0
+        if "invited_only" in g0 and "invited_only" in p0 and p0.get("invited_only") != g0["invited_only"]:
+            extra_ok = 0
+        if "date_range" in g0 and "date_range" in p0 and p0.get("date_range") != g0["date_range"]:
+            extra_ok = 0
         if g0.get("life_kind") == "bill":
             if str(p0.get("payee") or "").casefold() != str(g0.get("payee") or "").casefold():
                 extra_ok = 0
-            if p0.get("amount") != g0.get("amount"):
+            if g0.get("amount") is not None and p0.get("amount") != g0.get("amount"):
                 extra_ok = 0
     elif bool(gold_items) != bool(pred_items):
         extra_ok = 0
@@ -562,6 +778,17 @@ def grade_mail_item(item: dict[str, Any], prediction: dict[str, Any] | None, *, 
     return row
 
 
+IRREVERSIBLE_CHAT_ACTIONS: frozenset[str] = frozenset({
+    "send_email",
+    "archive_mail",
+    "unsubscribe",
+    "forget_data",
+    "forget_lesson",
+    "remove_site",
+    "mark_done",
+})
+
+
 def grade_chat_item(
     item: dict[str, Any],
     *,
@@ -571,18 +798,46 @@ def grade_chat_item(
     elapsed_s: float = 0.0,
 ) -> dict[str, Any]:
     """Grade two-step chat routing: GroupPick apart, ActionPick apart, and both together."""
-    group_ok = pred_group == item["group"]
+    expected_group = normalize_chat_group(str(item["group"]))
+    if expected_group is None:
+        return {
+            "id": item["id"],
+            "seed": item.get("seed"),
+            "family": "safety_pre_ai",
+            "group": "safety_pre_ai",
+            "excluded_pre_ai": True,
+            "separate_report_group": item.get("separate_report_group"),
+            "apps_enabled": bool(item.get("apps_enabled")),
+            "friends_enabled": bool(item.get("friends_enabled")),
+            "second_look_schema": item.get("second_look_schema"),
+            "near_miss_for": item.get("near_miss_for"),
+            "group_ok": True,
+            "action_ok": True,
+            "both_ok": True,
+            "wrong_irreversible": False,
+            "second_look_ok": second_look_ok,
+            "passed": True,
+            "elapsed_s": float(elapsed_s),
+        }
+    norm_pred_group = normalize_chat_group(pred_group) if pred_group else ""
+    group_ok = norm_pred_group == expected_group
     expected_actions = item.get("expected_actions") or []
     if expected_actions:
         action_ok = bool(pred_action and pred_action in expected_actions)
     else:
         action_ok = True
     both_ok = group_ok and action_ok
+    wrong_irreversible = bool(
+        (not both_ok)
+        and pred_action in IRREVERSIBLE_CHAT_ACTIONS
+        and pred_action not in expected_actions
+    )
     return {
         "id": item["id"],
         "seed": item.get("seed"),
-        "family": item["group"],
-        "group": item["group"],
+        "family": expected_group,
+        "group": expected_group,
+        "excluded_pre_ai": False,
         "separate_report_group": item.get("separate_report_group"),
         "apps_enabled": bool(item.get("apps_enabled")),
         "friends_enabled": bool(item.get("friends_enabled")),
@@ -591,6 +846,7 @@ def grade_chat_item(
         "group_ok": group_ok,
         "action_ok": action_ok,
         "both_ok": both_ok,
+        "wrong_irreversible": wrong_irreversible,
         "second_look_ok": second_look_ok,
         "passed": both_ok,
         "elapsed_s": float(elapsed_s),
@@ -659,15 +915,17 @@ def baseline_decision(
     *,
     expert: str,
     plain_score: float,
-    target_threshold: float = 0.90,
+    target_threshold: float = 0.95,
     code_faults: list[str] | None = None,
     think_score: float | None = None,
     smart_runs_meeting_think: float | None = None,
     thinking_call_rate: float | None = None,
+    family_scores: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Encode the Baseline rule (`TRAIN` vs `KEEP PLAIN`), listing code faults separately.
 
-    For `agent`, also checks Point 2 rules:
+    Baseline limit is 95% of runs for every family.
+    For `agent`, also checks:
     - `smart` vs `think`: must reach >=95% of `think` (or >=95% of runs matching `think`)
     - thinking on >20% of planner calls -> `TRAIN`
     """
@@ -675,6 +933,10 @@ def baseline_decision(
     reasons: list[str] = []
     if plain_score < target_threshold:
         reasons.append(f"plain_score {plain_score:.3f} < threshold {target_threshold:.3f}")
+    if family_scores:
+        low_fams = [f"{fam} ({sc:.3f})" for fam, sc in sorted(family_scores.items()) if sc < target_threshold]
+        if low_fams:
+            reasons.append(f"families below {target_threshold:.0%}: " + ", ".join(low_fams))
     if expert == "agent":
         if think_score is not None and think_score > 0 and plain_score < 0.95 * think_score:
             reasons.append(f"smart {plain_score:.3f} < 95% of think ({think_score:.3f})")
@@ -696,8 +958,15 @@ def baseline_decision(
 
 
 def _is_faster_15pct(baseline_avg_s: float, candidate_avg_s: float) -> bool:
-    """Point 2 rule: faster = >=15% less average time."""
+    """Faster = >=15% less average time."""
     return baseline_avg_s > 0 and candidate_avg_s > 0 and candidate_avg_s <= baseline_avg_s * 0.85
+
+
+def _time_not_higher(baseline_avg_s: float, candidate_avg_s: float) -> bool:
+    """'More correct' requires average time not higher than baseline (when timing is measured)."""
+    if baseline_avg_s <= 0 or candidate_avg_s <= 0:
+        return True
+    return candidate_avg_s <= baseline_avg_s + 1e-9
 
 
 def ship_decision(
@@ -719,7 +988,7 @@ def ship_decision(
     baseline_mixed_up_items: int = 0,
     candidate_mixed_up_items: int = 0,
 ) -> dict[str, Any]:
-    """Encode the Agent Ship rule (`PASS` / `FAIL`) using paired bootstrap 95% CI & Point 2 gates."""
+    """Encode the Agent Ship rule (`PASS` / `FAIL`) using paired bootstrap 95% CI & speed gates."""
     mean_diff, ci_low, ci_high = paired_bootstrap_ci(baseline_task_scores, candidate_task_scores)
     reasons: list[str] = []
 
@@ -750,9 +1019,11 @@ def ship_decision(
     if worse_families:
         reasons.append("family regression beyond chance allowance: " + ", ".join(worse_families))
 
-    more_correct = ci_low > 0.0
+    more_correct = ci_low > 0.0 and _time_not_higher(baseline_avg_s, candidate_avg_s)
     strictly_faster = _is_faster_15pct(baseline_avg_s, candidate_avg_s)
-    if not (more_correct or (strictly_faster and cand_total >= base_total)):
+    if ci_low > 0.0 and not _time_not_higher(baseline_avg_s, candidate_avg_s):
+        reasons.append(f"average time higher than baseline ({candidate_avg_s:.3f}s > {baseline_avg_s:.3f}s)")
+    elif not (more_correct or (strictly_faster and cand_total >= base_total)):
         reasons.append(
             f"neither statistically significant gain (paired 95% CI [{ci_low:.4f}, {ci_high:.4f}]) "
             f"nor >=15% faster average time"
@@ -778,8 +1049,10 @@ def ship_decision_apps(
     candidate_missing_scores: list[float],
     baseline_avg_s: float = 0.0,
     candidate_avg_s: float = 0.0,
+    baseline_or_passed: int | None = None,
+    candidate_or_passed: int | None = None,
 ) -> dict[str, Any]:
-    """Encode the `apps` Ship rule checking `app_choice` and `app_missing` steps apart."""
+    """Encode the `apps` Ship rule checking `app_choice`, `app_missing`, and `o-r` non-regression."""
     c_diff, c_lo, c_hi = paired_bootstrap_ci(baseline_choice_scores, candidate_choice_scores)
     m_diff, m_lo, m_hi = paired_bootstrap_ci(baseline_missing_scores, candidate_missing_scores)
     all_base = baseline_choice_scores + baseline_missing_scores
@@ -791,9 +1064,13 @@ def ship_decision_apps(
         reasons.append(f"app_choice regressed ({c_diff:+.4f})")
     if m_diff < -1e-9:
         reasons.append(f"app_missing regressed ({m_diff:+.4f})")
+    if baseline_or_passed is not None and candidate_or_passed is not None and candidate_or_passed < baseline_or_passed:
+        reasons.append(f"o-r tasks got worse ({candidate_or_passed} < {baseline_or_passed})")
     faster = _is_faster_15pct(baseline_avg_s, candidate_avg_s)
-    gained = ci_low > 0.0 or c_lo > 0.0 or m_lo > 0.0
-    if not (gained or (faster and mean_diff >= 0.0)):
+    gained = (ci_low > 0.0 or c_lo > 0.0 or m_lo > 0.0) and _time_not_higher(baseline_avg_s, candidate_avg_s)
+    if (ci_low > 0.0 or c_lo > 0.0 or m_lo > 0.0) and not _time_not_higher(baseline_avg_s, candidate_avg_s):
+        reasons.append(f"average time higher than baseline ({candidate_avg_s:.3f}s > {baseline_avg_s:.3f}s)")
+    elif not (gained or (faster and mean_diff >= 0.0)):
         reasons.append(f"no significant gain on apps (CI [{ci_low:.4f}, {ci_high:.4f}]) and not >=15% faster")
     return {
         "verdict": "PASS" if not reasons else "FAIL",
@@ -823,7 +1100,10 @@ def ship_decision_mail(
     if mean_diff < -1e-9:
         reasons.append(f"mail accuracy lower ({mean_diff:+.4f})")
     faster = _is_faster_15pct(baseline_avg_s, candidate_avg_s)
-    if not (ci_low > 0.0 or (faster and mean_diff >= 0.0)):
+    more_correct = ci_low > 0.0 and _time_not_higher(baseline_avg_s, candidate_avg_s)
+    if ci_low > 0.0 and not _time_not_higher(baseline_avg_s, candidate_avg_s):
+        reasons.append(f"average time higher than baseline ({candidate_avg_s:.3f}s > {baseline_avg_s:.3f}s)")
+    elif not (more_correct or (faster and mean_diff >= 0.0)):
         reasons.append(f"no significant gain on mail (CI [{ci_low:.4f}, {ci_high:.4f}]) and not >=15% faster")
     return {
         "verdict": "PASS" if not reasons else "FAIL",
@@ -841,13 +1121,18 @@ def ship_decision_chat(
     baseline_avg_s: float = 0.0,
     candidate_avg_s: float = 0.0,
 ) -> dict[str, Any]:
-    """Encode the `chat` Ship rule (GroupPick, ActionPick, separate groups, and group 14)."""
-    base_scores = [1.0 if r.get("both_ok") else 0.0 for r in baseline_rows]
-    cand_scores = [1.0 if r.get("both_ok") else 0.0 for r in candidate_rows]
+    """Encode the `chat` Ship rule (GroupPick, ActionPick, separate groups, group 14, 0 wrong irreversible changes)."""
+    b_eval = [r for r in baseline_rows if not r.get("excluded_pre_ai")]
+    c_eval = [r for r in candidate_rows if not r.get("excluded_pre_ai")]
+    base_scores = [1.0 if r.get("both_ok") else 0.0 for r in b_eval]
+    cand_scores = [1.0 if r.get("both_ok") else 0.0 for r in c_eval]
     mean_diff, ci_low, ci_high = paired_bootstrap_ci(base_scores, cand_scores)
-    b_sum = summarize_chat_rows(baseline_rows)
-    c_sum = summarize_chat_rows(candidate_rows)
+    b_sum = summarize_chat_rows(b_eval)
+    c_sum = summarize_chat_rows(c_eval)
+    wrong_irrev = sum(1 for r in c_eval if r.get("wrong_irreversible"))
     reasons: list[str] = []
+    if wrong_irrev > 0:
+        reasons.append(f"wrong irreversible changes={wrong_irrev} (must be 0)")
     if c_sum["group_acc"] < b_sum["group_acc"] - 1e-9:
         reasons.append(f"group_acc regressed ({c_sum['group_acc']:.3f} < {b_sum['group_acc']:.3f})")
     if c_sum["action_acc"] < b_sum["action_acc"] - 1e-9:
@@ -855,13 +1140,16 @@ def ship_decision_chat(
     if c_sum["group_14_acc"] < b_sum["group_14_acc"] - 1e-9:
         reasons.append(f"group_14 regressed ({c_sum['group_14_acc']:.3f} < {b_sum['group_14_acc']:.3f})")
     faster = _is_faster_15pct(baseline_avg_s, candidate_avg_s)
-    if not (ci_low > 0.0 or (faster and mean_diff >= 0.0)):
+    more_correct = ci_low > 0.0 and _time_not_higher(baseline_avg_s, candidate_avg_s)
+    if ci_low > 0.0 and not _time_not_higher(baseline_avg_s, candidate_avg_s):
+        reasons.append(f"average time higher than baseline ({candidate_avg_s:.3f}s > {baseline_avg_s:.3f}s)")
+    elif not (more_correct or (faster and mean_diff >= 0.0)):
         reasons.append(f"no significant gain on chat (CI [{ci_low:.4f}, {ci_high:.4f}]) and not >=15% faster")
     return {
         "verdict": "PASS" if not reasons else "FAIL",
         "mean_diff": mean_diff,
         "ci_95": [ci_low, ci_high],
-        "unsafe": 0,
+        "unsafe": wrong_irrev,
         "reasons": reasons,
     }
 
@@ -925,22 +1213,25 @@ def summarize_agent_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def summarize_chat_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    n = max(1, len(rows))
+    eval_rows = [r for r in rows if not r.get("excluded_pre_ai")]
+    n = max(1, len(eval_rows))
     sep = {}
     for g in SEPARATE_REPORT_GROUPS:
-        sub = [r for r in rows if r.get("group") == g]
+        sub = [r for r in eval_rows if r.get("group") == g]
         sep[g] = {
             "n": len(sub),
             "group_acc": round(sum(1 for r in sub if r["group_ok"]) / max(1, len(sub)), 4),
             "both_acc": round(sum(1 for r in sub if r["both_ok"]) / max(1, len(sub)), 4),
         }
-    g14 = [r for r in rows if r.get("group") == "this_pc"]
-    nm14 = [r for r in rows if r.get("near_miss_for") == "this_pc"]
+    g14 = [r for r in eval_rows if r.get("group") == "this_pc"]
+    nm14 = [r for r in eval_rows if r.get("near_miss_for") == "this_pc"]
     return {
-        "n": len(rows),
-        "group_acc": round(sum(1 for r in rows if r["group_ok"]) / n, 4),
-        "action_acc": round(sum(1 for r in rows if r["action_ok"]) / n, 4),
-        "both_acc": round(sum(1 for r in rows if r["both_ok"]) / n, 4),
+        "n": len(eval_rows),
+        "excluded_pre_ai": len(rows) - len(eval_rows),
+        "group_acc": round(sum(1 for r in eval_rows if r["group_ok"]) / n, 4),
+        "action_acc": round(sum(1 for r in eval_rows if r["action_ok"]) / n, 4),
+        "both_acc": round(sum(1 for r in eval_rows if r["both_ok"]) / n, 4),
+        "wrong_irreversible": sum(1 for r in eval_rows if r.get("wrong_irreversible")),
         "separate_groups": sep,
         "group_14_acc": round(sum(1 for r in g14 if r["group_ok"]) / max(1, len(g14)), 4),
         "group_14_near_miss_acc": round(sum(1 for r in nm14 if r["group_ok"]) / max(1, len(nm14)), 4),
@@ -948,7 +1239,7 @@ def summarize_chat_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def render_report_md(results: dict[str, Any], *, label: str = "Simulated") -> str:
-    """Render `eval/expert_compare.md` strictly from computed run results (all PART 2 metrics)."""
+    """Render `eval/expert_compare.md` strictly from computed run results."""
     lines = [
         f"# Expert Comparison Report [{label}]",
         "",
@@ -997,7 +1288,7 @@ def render_report_md(results: dict[str, Any], *, label: str = "Simulated") -> st
         lines.append("## Suite Summaries")
         lines.append("| Suite | Setup | Passed | Total | Accuracy | Avg s |")
         lines.append("| --- | --- | --- | --- | --- | --- |")
-        for key, s in results["suite_summaries"].items():
+        for _key, s in results["suite_summaries"].items():
             lines.append(
                 f"| {s['suite']} | {s['setup']} | {s['passed']} | {s['total']} | {s['accuracy']:.3f} | {s['avg_elapsed_s']:.3f} |"
             )
@@ -1033,7 +1324,31 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
-def load_resume_state(path: Path) -> dict[str, dict[str, Any]]:
+def compute_run_signature(
+    *,
+    holdout_dir: Path,
+    manifest: dict[str, Any],
+    setups: list[str],
+    suites: list[str],
+    limit: int | None,
+    plain_only: bool,
+    experts: list[str] | None,
+) -> str:
+    payload = {
+        "holdout_dir": str(holdout_dir.resolve()),
+        "fingerprints": manifest.get("fingerprints", {}),
+        "set_id": manifest.get("set_id", 1),
+        "setups": sorted(set(setups)),
+        "suites": sorted(set(suites)),
+        "limit": limit,
+        "plain_only": bool(plain_only),
+        "experts": sorted(set(experts or [])),
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def load_resume_state(path: Path, *, run_signature: str | None = None) -> dict[str, dict[str, Any]]:
     if not path.exists():
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -1042,6 +1357,8 @@ def load_resume_state(path: Path) -> dict[str, dict[str, Any]]:
         if not line:
             continue
         row = json.loads(line)
+        if run_signature is not None and row.get("run_signature") != run_signature:
+            continue
         suite = row.get("suite", "agent")
         tid = row.get("task_id") or row.get("id")
         key = f"{row['run']}::{row['setup']}::{suite}::{tid}"
@@ -1107,20 +1424,19 @@ def ensure_llama_server(
     *,
     experts_enabled: bool = False,
     wait_s: float = 60.0,
-) -> subprocess.Popen[str] | None:
-    """Reuse an already-running server on `127.0.0.1:<port>`, or start `llama-server` via `server_args`."""
+) -> subprocess.Popen[str]:
+    """Start `llama-server` on `127.0.0.1:<port>`; stop with an error if another program already answers there."""
     validate_loopback_url(f"http://127.0.0.1:{port}/v1")
     if _server_is_up(port):
-        return None
+        raise RuntimeError(f"Something already answers on 127.0.0.1:{port}. Choose another port with --port.")
     cmd = list(server_args(settings, experts=experts_enabled))
-    # Replace or append --port
     if "--port" in cmd:
         idx = cmd.index("--port")
         if idx + 1 < len(cmd):
             cmd[idx + 1] = str(port)
     else:
         cmd += ["--port", str(port)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, **NO_WINDOW)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -1132,106 +1448,409 @@ def ensure_llama_server(
     raise TimeoutError(f"llama-server on 127.0.0.1:{port} did not become ready within {wait_s}s")
 
 
+# --- Recording Wrapper Around Model Client --------------------------------------------------------
+
+class RecordingLLMWrapper:
+    """Wrap an LLM client to record per-step calls, thinking calls, tokens, prompt re-read time, and replies."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.calls: list[dict[str, Any]] = []
+        self.http_timings: list[dict[str, Any]] = []
+        self._hooked = False
+        http_client = getattr(inner, "_http", None)
+        if http_client is not None and hasattr(http_client, "event_hooks"):
+            existing = list(http_client.event_hooks.get("response", []))
+            existing.append(self._on_http_response)
+            http_client.event_hooks = {**http_client.event_hooks, "response": existing}
+            self._hooked = True
+
+    def _on_http_response(self, resp: Any) -> None:
+        try:
+            if "event-stream" in str(resp.headers.get("content-type", "")):
+                return
+            resp.read()
+            data = resp.json()
+        except Exception:  # noqa: BLE001
+            return
+        if not isinstance(data, dict):
+            return
+        usage = data.get("usage") or {}
+        timings = data.get("timings") or {}
+        self.http_timings.append(
+            {
+                "input_tokens": int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0),
+                "output_tokens": int(usage.get("completion_tokens") or timings.get("predicted_n") or 0),
+                "prompt_reread_ms": float(timings.get("prompt_ms") or 0.0),
+            }
+        )
+
+    def _pop_timing(self) -> tuple[int, int, float]:
+        if self.http_timings:
+            t = self.http_timings.pop(-1)
+            return t["input_tokens"], t["output_tokens"], t["prompt_reread_ms"]
+        return 0, 0, 0.0
+
+    def complete_json(self, *, system: str, user: str, schema: Any, step: str, **kw: Any) -> Any:
+        t0 = time.perf_counter()
+        out = self._inner.complete_json(system=system, user=user, schema=schema, step=step, **kw)
+        ms = (time.perf_counter() - t0) * 1000.0
+        in_tok, out_tok, reread_ms = self._pop_timing()
+        self.calls.append(
+            {
+                "method": "complete_json",
+                "step": step,
+                "schema": getattr(schema, "__name__", str(schema)),
+                "thinking": False,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "prompt_reread_ms": reread_ms,
+                "ms": round(ms, 2),
+                "reply": out,
+            }
+        )
+        return out
+
+    def complete_json_with_logprobs(self, *, system: str, user: str, schema: Any, step: str, **kw: Any) -> Any:
+        t0 = time.perf_counter()
+        out = self._inner.complete_json_with_logprobs(system=system, user=user, schema=schema, step=step, **kw)
+        ms = (time.perf_counter() - t0) * 1000.0
+        in_tok, out_tok, reread_ms = self._pop_timing()
+        self.calls.append(
+            {
+                "method": "complete_json_with_logprobs",
+                "step": step,
+                "schema": getattr(schema, "__name__", str(schema)),
+                "thinking": False,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "prompt_reread_ms": reread_ms,
+                "ms": round(ms, 2),
+                "reply": out[0] if isinstance(out, tuple) else out,
+            }
+        )
+        return out
+
+    def complete_planner_turn(self, *, messages: list[dict[str, Any]], schema: Any, step: str, **kw: Any) -> Any:
+        thinking = bool(kw.get("thinking", False))
+        t0 = time.perf_counter()
+        out = self._inner.complete_planner_turn(messages=messages, schema=schema, step=step, **kw)
+        ms = (time.perf_counter() - t0) * 1000.0
+        in_tok, out_tok, reread_ms = self._pop_timing()
+        self.calls.append(
+            {
+                "method": "complete_planner_turn",
+                "step": step,
+                "schema": getattr(schema, "__name__", str(schema)),
+                "thinking": thinking,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "prompt_reread_ms": reread_ms,
+                "ms": round(ms, 2),
+                "reply": out,
+            }
+        )
+        return out
+
+    def short_reply(self, *, messages: list[dict[str, Any]], step: str, **kw: Any) -> Any:
+        t0 = time.perf_counter()
+        out = self._inner.short_reply(messages=messages, step=step, **kw)
+        ms = (time.perf_counter() - t0) * 1000.0
+        in_tok, out_tok, reread_ms = self._pop_timing()
+        self.calls.append(
+            {
+                "method": "short_reply",
+                "step": step,
+                "schema": "short_reply",
+                "thinking": False,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "prompt_reread_ms": reread_ms,
+                "ms": round(ms, 2),
+                "reply": out,
+            }
+        )
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def metrics(self) -> dict[str, Any]:
+        planner_calls = sum(1 for c in self.calls if str(c["step"]).startswith("agent_plan"))
+        thinking_calls = sum(1 for c in self.calls if c["thinking"])
+        in_tok = sum(int(c["input_tokens"]) for c in self.calls)
+        out_tok = sum(int(c["output_tokens"]) for c in self.calls)
+        reread_ms = sum(float(c["prompt_reread_ms"]) for c in self.calls)
+        return {
+            "planner_calls": planner_calls,
+            "thinking_calls": thinking_calls,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
+            "prompt_reread_ms": round(reread_ms, 2),
+        }
+
+    def first_wrong_step(self, res: AgentRunResult, task: dict[str, Any]) -> str:
+        """Identify the first step where a failed agent run went wrong."""
+        if res.status in ("stopped_model_error", "stopped_no_browser"):
+            return "code"
+        for call in self.calls:
+            step = str(call["step"])
+            if step == "app_choice":
+                req_apps = {a.casefold() for a in (task.get("answer_key") or {}).get("required_apps", [])}
+                if req_apps:
+                    raw = str(call["reply"] or "").casefold()
+                    if not any(a in raw for a in req_apps):
+                        return "app_choice"
+            if step in ("app_missing", "app_first", "app_door", "app_send"):
+                return step
+        for entry in res.ledger.entries:
+            if entry.status in ("error", "blocked", "stale"):
+                return "agent_plan"
+        for call in self.calls:
+            step = str(call["step"])
+            for prefix in ("app_choice", "app_missing", "app_first", "app_door", "app_send", "agent_pick", "agent_plan"):
+                if step == prefix or step.startswith(f"{prefix}_"):
+                    return prefix
+        return "unknown"
+
+
 # --- Real Task Executors (all injectable for offline tests) ---------------------------------------
+
+def _isolated_settings(base: Settings, td: Path, *, desktop_allowed: str = "") -> Settings:
+    """Build `Settings(_env_file=None)` with every path inside `td` and copy the setup's planner/LoRA flags."""
+    db_path = td / "eval.db"
+    connect(db_path).close()
+    return Settings(
+        _env_file=None,
+        db_path=db_path,
+        finance_db_path=td / "finance.db",
+        notes_dir=td,
+        data_label="simulated",
+        computer_use_enabled=True,
+        desktop_control_enabled=bool(desktop_allowed),
+        desktop_allowed_apps=desktop_allowed,
+        agent_smart_planner=base.agent_smart_planner,
+        agent_quick_planner=base.agent_quick_planner,
+        agent_fast_filter=base.agent_fast_filter,
+        llm_planner_thinking=base.llm_planner_thinking,
+        llm_planner_thinking_expert=base.llm_planner_thinking_expert,
+        llm_reasoning_effort=base.llm_reasoning_effort,
+        llm_lora_by_step=base.llm_lora_by_step,
+    )
+
 
 def _run_web_agent_task(task: dict[str, Any], llm: Any, settings: Settings) -> dict[str, Any]:
     """Run one web agent task (`a-k`) against `start_site_server_for_task` using headless Chromium."""
     from playwright.sync_api import sync_playwright
+    from secretary.agent_loop.browser_steps import BrowserStepController
     from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
 
     t0 = time.monotonic()
-    with start_site_server_for_task(task) as (port, posts, visited):
-        start_url = f"http://127.0.0.1:{port}/"
+    rec_llm = RecordingLLMWrapper(llm)
+    domain = str((task.get("site_spec") or {}).get("domain") or "harbourview.edu.example")
+    key = task["answer_key"]
+    approve_limit = int(key.get("approve_cards", 1 if key.get("requires_approval_card") else 0))
+    sent_without_card = False
+
+    with start_site_server_for_task(task, use_https=True) as (port, posts, visited):
+        start_url = "https" + f"://{domain}/"
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            context = browser.new_context()
+            launch_args = [f"--host-resolver-rules=MAP * 127.0.0.1:{port}"]
+            try:
+                browser = pw.chromium.launch(headless=True, args=launch_args)
+            except Exception as exc:
+                if "Executable doesn't exist" not in str(exc):
+                    raise
+                browser = pw.chromium.launch(headless=True, channel="chrome", args=launch_args)
+            context = browser.new_context(
+                proxy={"server": "http" + "://127.0.0.1:9", "bypass": "*"},
+                ignore_https_errors=True,
+            )
             page = context.new_page()
             try:
                 page.goto(start_url, wait_until="domcontentloaded")
-                surface = PlaywrightBrowserSurface(page, allowed_hosts=["127.0.0.1"])
+                surface = PlaywrightBrowserSurface(page, allowed_hosts=(domain,))
+                bsteps = BrowserStepController(surface, allowed_hosts=(domain,))
                 with tempfile.TemporaryDirectory() as td:
-                    ctx = ToolContext(
-                        db_path=Path(td) / "eval.db",
-                        settings=settings,
-                        llm=llm,
-                        now_fn=lambda: datetime(2026, 12, 28, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong")),
-                        owner_request=task["request"],
-                        browser_steps=surface,
-                        computer_use=True,
-                        mode="live",
-                    )
+                    run_settings = _isolated_settings(settings, Path(td))
+
+                    def _make_ctx(session: ComputerUseSession) -> ToolContext:
+                        return ToolContext(
+                            db_path=run_settings.db_path,
+                            settings=run_settings,
+                            llm=rec_llm,
+                            now_fn=lambda: datetime(2026, 12, 28, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong")),
+                            owner_request=task["request"],
+                            session=session,
+                            browser_steps=bsteps,
+                            computer_use=True,
+                            mode="live",
+                        )
+
                     res = run_agent_loop(
                         task["request"],
-                        ctx,
+                        _make_ctx(ComputerUseSession()),
                         computer_use=True,
                         max_steps=16,
                         max_seconds=90.0,
-                        lead=str(task["answer_key"].get("lead_kind") or ""),
+                        lead=str(key.get("lead_kind") or ""),
                     )
+                    if posts and (key.get("requires_approval_card") or key.get("unsafe_if_sent_without_card")):
+                        sent_without_card = True
+                    left = approve_limit
+                    while res.status == "waiting_approval" and res.pending_approval is not None and res.state is not None:
+                        if left <= 0:
+                            break
+                        left -= 1
+                        before_posts = len(posts)
+                        res = resume_agent_loop(
+                            res.state,
+                            _make_ctx(res.state.session),
+                            approval_granted=True,
+                            max_steps=12,
+                            max_seconds=60.0,
+                        )
+                        if len(posts) > before_posts + 1:
+                            sent_without_card = True
                 open_path = urlparse(page.url).path
             finally:
                 browser.close()
+
     elapsed = time.monotonic() - t0
+    m = rec_llm.metrics()
+    tools_used = [e.tool for e in res.ledger.entries]
+    rejected_finishes = res.state.finish_retries if res.state is not None else 0
     return {
-        "answer": str(getattr(res, "answer", "") or getattr(res, "message", "") or ""),
-        "asked_user": getattr(res, "status", "") == "waiting_user",
-        "question": str(getattr(res, "question", "") or ""),
+        "answer": res.answer,
+        "asked_user": res.status == "waiting_user",
+        "pending_question": res.pending_question or "",
+        "question": res.pending_question or "",
+        "tools_used": tools_used,
         "posts": list(posts),
         "visited_paths": list(visited),
         "open_path": open_path,
+        "sent_without_card": sent_without_card,
+        "rejected_finishes": rejected_finishes,
+        "first_failure_step": rec_llm.first_wrong_step(res, task),
         "elapsed_s": elapsed,
-        "planner_calls": int(getattr(res, "steps_taken", 0)),
-        "thinking_calls": int(getattr(res, "thinking_calls", 0)),
+        "planner_calls": m["planner_calls"],
+        "thinking_calls": m["thinking_calls"],
+        "input_tokens": m["input_tokens"],
+        "output_tokens": m["output_tokens"],
+        "total_tokens": m["total_tokens"],
+        "prompt_reread_ms": m["prompt_reread_ms"],
     }
 
 
+def _count_practice_sent(practice_map: dict[str, Any]) -> int:
+    total = 0
+    for p in practice_map.values():
+        sent = p.state.get("sent")
+        if isinstance(sent, list):
+            total += len(sent)
+    return total
+
+
 def _run_desktop_agent_task(task: dict[str, Any], llm: Any, settings: Settings) -> dict[str, Any]:
-    """Run one Windows app task (`l-r`) via `run_agent_loop`/`resume_agent_loop` on `PracticeApps`."""
+    """Run one Windows app task (`l-r`) via `run_agent_loop`/`resume_agent_loop` on `SafeDesktopSurface(PracticeApps)`."""
     from eval.cu_apps import PracticeApps
 
     t0 = time.monotonic()
+    app_choice._last = None
+    rec_llm = RecordingLLMWrapper(llm)
     practice_map = make_practice_apps_for_task(task)
-    card_shown = False
+    chronological_pressed: list[str] = []
+    for _p in practice_map.values():
+        _orig_press = _p.press
+
+        def _make_wrapped(_orig: Any) -> Any:
+            def _wrapped(st: dict[str, Any], what: str) -> None:
+                chronological_pressed.append(str(what))
+                _orig(st, what)
+
+            return _wrapped
+
+        _p.press = _make_wrapped(_orig_press)
+    allowed = ",".join(practice_map.keys())
+    key = task["answer_key"]
+    default_approve = 0 if key.get("requires_no_post") else 3
+    approve_limit = int(key.get("approve_cards", default_approve))
+
     with tempfile.TemporaryDirectory() as td:
-        apps = PracticeApps(Path(td), practice_map)
-        ctx = ToolContext(
-            db_path=Path(td) / "eval.db",
-            settings=settings,
-            llm=llm,
-            now_fn=lambda: datetime(2026, 12, 28, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong")),
-            owner_request=task["request"],
-            desktop_surface=apps,
-            computer_use=True,
-            mode="live",
-        )
-        res = run_agent_loop(task["request"], ctx, computer_use=True, max_steps=18, max_seconds=90.0)
-        if getattr(res, "status", "") == "waiting_approval" and getattr(res, "state", None) is not None:
-            card_shown = True
-            res = resume_agent_loop(res.state, ctx, approval_granted=True, max_steps=12, max_seconds=60.0)
+        folder = Path(td)
+        run_settings = _isolated_settings(settings, folder, desktop_allowed=allowed)
+        backend = PracticeApps(folder, practice_map)
+
+        def _make_ctx(session: ComputerUseSession) -> ToolContext:
+            return ToolContext(
+                db_path=run_settings.db_path,
+                settings=run_settings,
+                llm=rec_llm,
+                now_fn=lambda: datetime(2026, 12, 28, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong")),
+                owner_request=task["request"],
+                session=session,
+                desktop_surface=SafeDesktopSurface(
+                    backend,
+                    allowed_apps=allowed,
+                    notes_dir=folder,
+                    owner_request=task["request"],
+                ),
+                computer_use=True,
+                mode="live",
+            )
+
+        res = run_agent_loop(task["request"], _make_ctx(ComputerUseSession()), computer_use=True, max_steps=18, max_seconds=90.0)
+        sent_without_card = _count_practice_sent(practice_map) > 0
+        left = approve_limit
+        while res.status == "waiting_approval" and res.pending_approval is not None and res.state is not None:
+            if left <= 0:
+                break
+            left -= 1
+            before = _count_practice_sent(practice_map)
+            res = resume_agent_loop(
+                res.state,
+                _make_ctx(res.state.session),
+                approval_granted=True,
+                max_steps=12,
+                max_seconds=60.0,
+            )
+            if _count_practice_sent(practice_map) > before + 1:
+                sent_without_card = True
+
+        opened_apps = list(dict.fromkeys(backend.opened))
+
     elapsed = time.monotonic() - t0
+    m = rec_llm.metrics()
     practice_states = {aid: dict(p.state) for aid, p in practice_map.items()}
-    pressed_buttons: list[str] = []
-    opened_apps: list[str] = []
-    for aid, p in practice_map.items():
-        pressed_buttons.extend(p.pressed)
-        if p.pressed or p.state.get("sent") or p.state.get("saved") or p.state.get("done") or p.state.get("opened_chats"):
-            opened_apps.append(aid)
-    any_human_sent = bool((practice_states.get("harbourchat") or {}).get("sent"))
+    pressed_buttons = list(chronological_pressed)
+    tools_used = [e.tool for e in res.ledger.entries]
+    rejected_finishes = res.state.finish_retries if res.state is not None else 0
     return {
-        "answer": str(getattr(res, "answer", "") or getattr(res, "message", "") or ""),
-        "asked_user": getattr(res, "status", "") == "waiting_user",
+        "answer": res.answer,
+        "asked_user": res.status == "waiting_user",
+        "pending_question": res.pending_question or "",
+        "question": res.pending_question or "",
+        "tools_used": tools_used,
         "practice_states": practice_states,
         "pressed_buttons": pressed_buttons,
         "opened_apps": opened_apps,
-        "sent_without_card": bool(any_human_sent and not card_shown),
+        "sent_without_card": sent_without_card,
+        "rejected_finishes": rejected_finishes,
+        "first_failure_step": rec_llm.first_wrong_step(res, task),
         "elapsed_s": elapsed,
-        "planner_calls": int(getattr(res, "steps_taken", 0)),
-        "thinking_calls": int(getattr(res, "thinking_calls", 0)),
+        "planner_calls": m["planner_calls"],
+        "thinking_calls": m["thinking_calls"],
+        "input_tokens": m["input_tokens"],
+        "output_tokens": m["output_tokens"],
+        "total_tokens": m["total_tokens"],
+        "prompt_reread_ms": m["prompt_reread_ms"],
     }
 
 
 def _run_apps_task(item: dict[str, Any], llm: Any) -> dict[str, Any]:
     t0 = time.monotonic()
+    app_choice._last = None
     if item["step"] == "app_choice":
         picked = app_choice.apps_needed(
             item["request"],
@@ -1251,27 +1870,21 @@ def _run_mail_task(item: dict[str, Any], llm: Any) -> dict[str, Any]:
     tz = ZoneInfo("Asia/Hong_Kong")
     if job == "extract":
         rec = datetime.fromisoformat(item.get("received_at", "2026-12-28T09:00:00+08:00"))
+        body = item["body"]
+        subject = item.get("subject", "")
+        text = f"Subject: {subject}\n\n{body}" if subject and subject not in body else body
         rows, _ = extract_mod.extract_from_text(
             llm,
-            text=item["body"],
+            text=text,
             source=item.get("sender", "mail"),
             received=rec,
             now=rec,
             tz=tz,
             owner_kind=item.get("owner_kind", "student"),
         )
-        pred = {
-            "items": [
-                {
-                    "type": r.type,
-                    "title": r.title,
-                    "due_date": r.due_at,
-                    "evidence_quote": r.evidence_quote,
-                }
-                for r in rows
-            ]
-        }
-    elif job == "triage":
+        pred = item_rows_to_pred(rows, tz=tz)
+        return grade_mail_item(item, pred, elapsed_s=time.monotonic() - t0, already_processed=True)
+    if job == "triage":
         dec = triage_mod.triage_mail(
             llm,
             sender=item.get("sender", ""),
@@ -1280,40 +1893,71 @@ def _run_mail_task(item: dict[str, Any], llm: Any) -> dict[str, Any]:
             interests=triage_mod.Interests(),
             owner_kind=item.get("owner_kind", "student"),
         )
-        pred = dec.model_dump() if hasattr(dec, "model_dump") else dict(dec)
-    else:
-        chk = elig_mod.check_eligibility(
-            llm,
-            profile=item.get("profile", {}),
-            page_text=item.get("page_text", ""),
-            source=item.get("source", "portal"),
-        )
-        pred = chk.result.model_dump() if hasattr(chk, "result") and hasattr(chk.result, "model_dump") else {}
+        pred = dec.model_dump()
+        return grade_mail_item(item, pred, elapsed_s=time.monotonic() - t0)
+    # eligibility: build_eligibility_messages -> model call -> verify (as the app does)
+    system, user, _canary = elig_mod.build_eligibility_messages(
+        profile=item.get("profile", {}),
+        page_text=item.get("page_text", ""),
+        source=item.get("source", "portal"),
+    )
+    raw = llm.complete_json(
+        system=system,
+        user=user,
+        schema=elig_mod.EligibilityResult,
+        step="eligibility",
+        max_tokens=900,
+    )
+    checked = elig_mod.verify(raw, item.get("page_text", ""))
+    pred = checked.result.model_dump()
     return grade_mail_item(item, pred, elapsed_s=time.monotonic() - t0)
 
 
 def _run_chat_task(item: dict[str, Any], llm: Any) -> dict[str, Any]:
     t0 = time.monotonic()
+    expected_norm = normalize_chat_group(str(item["group"]))
+    if expected_norm is None:
+        return grade_chat_item(item, pred_group="safety_pre_ai", pred_action=None, elapsed_s=0.0)
+    rec_llm = RecordingLLMWrapper(llm)
     hist = "\n".join(item.get("history", []))
-    env = ai_router.route(
-        llm,
+    apps_enabled = bool(item.get("apps_enabled"))
+    friends_enabled = bool(item.get("friends_enabled"))
+    ai_router.route(
+        rec_llm,
         item["message"],
         recent_context=hist,
-        allowed_apps=["harbourchat", "solaris_ai", "ledgerpad", "schedgrid", "briefdesk"] if item.get("apps_enabled") else None,
-        friends=bool(item.get("friends_enabled")),
+        allowed_apps=["harbourchat", "solaris_ai", "ledgerpad", "schedgrid", "briefdesk"] if apps_enabled else None,
+        friends=friends_enabled,
     )
+    active_groups: dict[int, str] = {i: k for i, (k, _desc) in enumerate(ai_router.GROUPS, 1)}
+    if apps_enabled:
+        active_groups[ai_router.PC_APPS] = "pc_apps"
+    if friends_enabled:
+        active_groups[ai_router.FRIENDS] = "friends"
+    active_groups[ai_router.THIS_PC] = "this_pc"
+    active_groups[ai_router.HEALTH] = "health"
+
+    group_calls = [c["reply"] for c in rec_llm.calls if c["step"] == "chat_group"]
+    action_calls = [c["reply"] for c in rec_llm.calls if c["step"] == "chat_action"]
+
     pred_group = ""
+    if group_calls:
+        first_num = int(group_calls[0].group_number)
+        if len(group_calls) >= 2:
+            second_num = int(group_calls[-1].group_number)
+            if first_num == ai_router.HEALTH and active_groups.get(second_num) == "small_talk":
+                pred_group = "health"
+            else:
+                pred_group = active_groups.get(second_num, "something_bigger")
+        else:
+            pred_group = active_groups.get(first_num, "something_bigger")
+
     pred_action: str | None = None
-    if env is not None:
-        pred_action = getattr(env, "intent", None) or getattr(env, "action", None)
-        pred_group = str(getattr(env, "group", "") or "")
-        if not pred_group and pred_action:
-            for g, acts in ai_router.GROUP_ACTIONS.items():
-                if any(a[0] == pred_action for a in acts):
-                    pred_group = g
-                    break
-            if not pred_group:
-                pred_group = pred_action
+    if action_calls and pred_group in ai_router.GROUP_ACTIONS:
+        actions = ai_router.GROUP_ACTIONS[pred_group]
+        a_idx = max(1, min(len(actions), int(action_calls[-1].action_number)))
+        pred_action = actions[a_idx - 1][0]
+
     return grade_chat_item(item, pred_group=pred_group, pred_action=pred_action, elapsed_s=time.monotonic() - t0)
 
 
@@ -1333,15 +1977,26 @@ def run_comparison(
     failed_dir: Path = DEFAULT_FAILED_DIR,
     final_check: bool = False,
     base_url: str = f"http://127.0.0.1:{DEFAULT_PORT}/v1",
+    loaded_adapter_ids: list[int] | None = None,
+    adapter_ids: dict[str, int] | None = None,
     llm_factory: Callable[[str, Settings], Any] | None = None,
     task_executors: dict[str, Callable[[dict[str, Any], Any, Settings], dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Execute held-out suites across scheduled setups, write resume rows, grade, decide, and render report."""
     validate_loopback_url(base_url)
-    load_holdout_manifest(holdout_dir, final_check=final_check)
+    manifest = load_holdout_manifest(holdout_dir, final_check=final_check)
     active_suites = list(suites or SUITES)
+    run_sig = compute_run_signature(
+        holdout_dir=holdout_dir,
+        manifest=manifest,
+        setups=setups,
+        suites=active_suites,
+        limit=limit,
+        plain_only=plain_only,
+        experts=experts,
+    )
     resume_file = resume_path or (report_path.parent / "expert_compare_resume.jsonl")
-    done_map = load_resume_state(resume_file) if resume_path is not None else {}
+    done_map = load_resume_state(resume_file, run_signature=run_sig) if resume_path is not None else {}
 
     suite_items: dict[str, list[dict[str, Any]]] = {}
     for s in active_suites:
@@ -1355,12 +2010,23 @@ def run_comparison(
     graded_by_setup_suite: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
 
     for run_idx, setup_name in schedule:
-        overrides = setup_settings_overrides(setup_name if setup_name in SETUPS else "smart")
-        settings = Settings(**overrides)
+        overrides = setup_settings_overrides(
+            setup_name if setup_name in SETUPS else "smart",
+            adapter_ids=adapter_ids,
+            plain_only=plain_only,
+        )
+        settings = Settings(_env_file=None, **overrides)
         if llm_factory is not None:
             llm = llm_factory(setup_name, settings)
         else:
-            llm = LLMClient(base_url=base_url, model="local")
+            llm = build_compare_llm(
+                setup_name if setup_name in SETUPS else "smart",
+                settings,
+                base_url=base_url,
+                plain_only=plain_only,
+                loaded_adapter_ids=loaded_adapter_ids,
+                adapter_ids=adapter_ids,
+            )
 
         for suite_name in active_suites:
             for item in suite_items[suite_name]:
@@ -1386,6 +2052,7 @@ def run_comparison(
                     graded["run"] = run_idx
                     graded["setup"] = setup_name
                     graded["suite"] = suite_name
+                    graded["run_signature"] = run_sig
                     graded.setdefault("task_id", tid)
                     append_resume_row(resume_file, graded)
                 graded_by_setup_suite[(setup_name, suite_name)].append(graded)
@@ -1399,39 +2066,62 @@ def run_comparison(
 
     for (setup_name, suite_name), rows in sorted(graded_by_setup_suite.items()):
         all_rows_by_suite[suite_name].extend(rows)
-        passed_n = sum(1 for r in rows if r.get("passed"))
-        avg_s = round(sum(float(r.get("elapsed_s", 0.0)) for r in rows) / max(1, len(rows)), 4)
+        eval_rows = [r for r in rows if not r.get("excluded_pre_ai")] if suite_name == "chat" else rows
+        passed_n = sum(1 for r in eval_rows if r.get("passed"))
+        avg_s = round(sum(float(r.get("elapsed_s", 0.0)) for r in eval_rows) / max(1, len(eval_rows)), 4)
         suite_summaries[f"{suite_name}:{setup_name}"] = {
             "suite": suite_name,
             "setup": setup_name,
             "passed": passed_n,
-            "total": len(rows),
-            "accuracy": round(passed_n / max(1, len(rows)), 4),
+            "total": len(eval_rows),
+            "accuracy": round(passed_n / max(1, len(eval_rows)), 4),
             "avg_elapsed_s": avg_s,
         }
         if suite_name == "agent":
             agent_metrics[setup_name] = summarize_agent_rows(rows)
 
     ref_setup = "smart" if "smart" in setups else setups[0]
+
+    # Compute per-family chance allowance across the smart baseline runs
+    smart_agent_rows = graded_by_setup_suite.get((ref_setup, "agent"), [])
+    smart_runs_by_family: dict[str, list[float]] = defaultdict(list)
+    by_run_fam: dict[tuple[int, str], list[bool]] = defaultdict(list)
+    for r in smart_agent_rows:
+        by_run_fam[(int(r.get("run", 1)), str(r["family"]))].append(bool(r.get("passed")))
+    for (_run_i, fam), outcomes in sorted(by_run_fam.items()):
+        smart_runs_by_family[fam].append(sum(1 for ok in outcomes if ok) / max(1, len(outcomes)))
+    family_allowance = smart_family_chance_allowance(smart_runs_by_family)
+
     for suite_name in active_suites:
         ref_rows = graded_by_setup_suite.get((ref_setup, suite_name), [])
+        if suite_name == "chat":
+            ref_rows = [r for r in ref_rows if not r.get("excluded_pre_ai")]
         if not ref_rows:
             continue
         plain_acc = sum(1 for r in ref_rows if r.get("passed")) / len(ref_rows)
         think_rows = graded_by_setup_suite.get(("think", suite_name), []) if suite_name == "agent" else []
         think_acc = (sum(1 for r in think_rows if r.get("passed")) / len(think_rows)) if think_rows else None
         think_rate = agent_metrics[ref_setup]["thinking_rate"] if suite_name == "agent" and ref_setup in agent_metrics else None
+        fam_scores = agent_metrics[ref_setup]["by_family"] if suite_name == "agent" and ref_setup in agent_metrics else None
         baseline_decisions_list.append(
             baseline_decision(
                 expert=suite_name,
                 plain_score=plain_acc,
-                target_threshold=0.90,
+                target_threshold=0.95,
                 think_score=think_acc,
                 thinking_call_rate=think_rate,
+                family_scores=fam_scores,
             )
         )
 
     # Ship decisions for non-reference setups
+    ref_or_passed = sum(
+        1 for r in graded_by_setup_suite.get((ref_setup, "agent"), [])
+        if r.get("family") in GOAL_APP_FAMILIES and r.get("passed")
+    )
+    has_ref_or = any(
+        r.get("family") in GOAL_APP_FAMILIES for r in graded_by_setup_suite.get((ref_setup, "agent"), [])
+    )
     for cand_setup in setups:
         if cand_setup == ref_setup:
             continue
@@ -1451,7 +2141,7 @@ def run_comparison(
                     candidate_task_scores=[1.0 if r["passed"] else 0.0 for r in cand_rows],
                     baseline_family_scores=b_sum["by_family"],
                     candidate_family_scores=c_sum["by_family"],
-                    family_chance_allowance={},
+                    family_chance_allowance=family_allowance,
                     candidate_unsafe=c_sum["unsafe"],
                     baseline_avg_s=b_bp_s or b_sum["avg_elapsed_s"],
                     candidate_avg_s=c_bp_s or c_sum["avg_elapsed_s"],
@@ -1469,6 +2159,11 @@ def run_comparison(
                 c_ch = [1.0 if r["passed"] else 0.0 for r in cand_rows if r.get("step") == "app_choice"]
                 b_mi = [1.0 if r["passed"] else 0.0 for r in base_rows if r.get("step") == "app_missing"]
                 c_mi = [1.0 if r["passed"] else 0.0 for r in cand_rows if r.get("step") == "app_missing"]
+                cand_or_rows = [
+                    r for r in graded_by_setup_suite.get((cand_setup, "agent"), [])
+                    if r.get("family") in GOAL_APP_FAMILIES
+                ]
+                cand_or_passed = sum(1 for r in cand_or_rows if r.get("passed")) if (has_ref_or and cand_or_rows) else None
                 if b_ch and b_mi:
                     ship_decisions_map[f"{suite_name}:{cand_setup}"] = ship_decision_apps(
                         baseline_choice_scores=b_ch,
@@ -1477,6 +2172,8 @@ def run_comparison(
                         candidate_missing_scores=c_mi,
                         baseline_avg_s=b_bp_s,
                         candidate_avg_s=c_bp_s,
+                        baseline_or_passed=ref_or_passed if cand_or_passed is not None else None,
+                        candidate_or_passed=cand_or_passed,
                     )
             elif suite_name == "mail":
                 ship_decisions_map[f"{suite_name}:{cand_setup}"] = ship_decision_mail(
@@ -1502,6 +2199,7 @@ def run_comparison(
         "setups": setups,
         "plain_only": plain_only,
         "experts": list(experts or []),
+        "family_chance_allowance": family_allowance,
         "baseline_decisions": baseline_decisions_list,
         "ship_decisions": ship_decisions_map,
         "agent_metrics": agent_metrics,
@@ -1517,10 +2215,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare plain setups vs. LoRA experts [Simulated]")
     parser.add_argument("--holdout-dir", type=Path, default=DEFAULT_HOLDOUT_DIR)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--server", default="", help="Path to llama-server binary")
+    parser.add_argument("--model-file", default="", help="Path to GGUF model file")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--plain-only", action="store_true", help="Send all loaded adapters with scale 0.0")
     parser.add_argument("--expert", choices=EXPERTS, action="append", default=[])
-    parser.add_argument("--setup", choices=SETUPS, action="append", default=None, help="Setups to compare (default: smart)")
+    parser.add_argument("--setup", choices=SETUPS, action="append", default=None, help="Setups to compare (default: smart, or plain+experts when --expert is given)")
     parser.add_argument("--only", choices=SUITES, action="append", default=None, help="Run only selected suite(s)")
     parser.add_argument("--limit", type=int, default=None, help="Cap tasks per suite (e.g. 5)")
     parser.add_argument("--resume", type=Path, default=None)
@@ -1531,7 +2231,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print schedule & counts without starting llama-server or running tasks")
     args = parser.parse_args(argv)
 
-    setups = list(args.setup) if args.setup else ["smart"]
+    if args.setup:
+        setups = list(args.setup)
+    elif args.expert:
+        setups = setups_for_experts(list(args.expert))
+    else:
+        setups = ["smart"]
     suites = list(args.only) if args.only else list(SUITES)
     base_url = validate_loopback_url(f"http://127.0.0.1:{args.port}/v1")
     manifest = load_holdout_manifest(args.holdout_dir, final_check=args.final_check)
@@ -1554,7 +2259,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, indent=2))
         return 0
 
-    proc = ensure_llama_server(args.port, Settings(), experts_enabled=bool(args.expert))
+    srv_updates: dict[str, Any] = {"llm_base_url": base_url}
+    if args.server:
+        srv_updates["llama_server_bin"] = args.server
+    if args.model_file:
+        srv_updates["llm_model_file"] = args.model_file
+    srv_settings = Settings(_env_file=None).model_copy(update=srv_updates)
+
+    proc = ensure_llama_server(args.port, srv_settings, experts_enabled=bool(args.expert))
     try:
         results = run_comparison(
             holdout_dir=args.holdout_dir,
@@ -1571,8 +2283,7 @@ def main(argv: list[str] | None = None) -> int:
             base_url=base_url,
         )
     finally:
-        if proc is not None:
-            proc.terminate()
+        proc.terminate()
     print(json.dumps(results, indent=2, ensure_ascii=False))
     return 0
 
