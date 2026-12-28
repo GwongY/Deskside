@@ -23,7 +23,7 @@ from secretary.store import repo
 Place = Literal["none", "desktop", "downloads", "documents", "pictures", "videos", "music", "home", "named"]
 _ACTIONS: tuple[tuple[str, str], ...] = (
     ("disk_space", "how much free space the drives have"),
-    ("big_files", "what takes up the most space"),
+    ("big_files", "the largest files, what takes up the most space, on the PC or in one folder"),
     ("find", "find or look for a file or folder, by name, kind or date"),
     ("list", "show what is in a folder, or its newest files"),
     ("open", "open a file or folder"),
@@ -31,7 +31,7 @@ _ACTIONS: tuple[tuple[str, str], ...] = (
     ("pc_info", "about the PC: Windows version, processor, memory, battery, how long it has been on"),
     ("network", "is it online, its network address"),
     ("run_command", "they typed a command to run, such as ipconfig or ping example.com"),
-    ("new_folder", "make a new folder"),
+    ("new_folder", "make a new folder that does not exist yet"),
     ("rename", "rename a file or folder"),
     ("move", "move a file or folder into another folder"),
     ("copy", "copy a file into another folder"),
@@ -72,7 +72,7 @@ _SYSTEM = (
     "Examples:\n"
     "'why is my laptop so slow' -> programs. 'C drive nearly full, what is eating it' -> big_files.\n"
     "'搵返我份CV' -> find, name CV, other_names [\"resume\", \"curriculum vitae\"]. 'photos from yesterday' -> find, kind photo, days 2.\n"
-    "'open my downloads' -> open, place downloads. '熄咗 Chrome' / 'quit Chrome' -> close_program, name Chrome.\n"
+    "'open my downloads' / '開我個下載資料夾' -> open, place downloads. '熄咗 Chrome' / 'quit Chrome' -> close_program, name Chrome.\n"
     "'largest files in documents' -> big_files, place documents. 'run ipconfig' -> run_command, command ipconfig.\n"
     "'latest pdf in downloads' -> find, kind pdf, place downloads.\n"
     "'put budget.xlsx in documents' -> move, name budget.xlsx, to_place documents. "
