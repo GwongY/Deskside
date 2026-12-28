@@ -264,17 +264,19 @@ def test_words_said_before_the_question_was_shown_are_not_its_answer():
 
 def test_what_counts_as_a_yes():
     class Llm:
-        def __init__(self, choice, sure=0.99):
-            self.choice, self.sure, self.seen = choice, sure, []
+        def __init__(self, choice, sure=0.99, more="only agrees"):
+            self.choice, self.sure, self.more, self.seen = choice, sure, more, []
 
         def short_reply(self, *, step, messages):
             self.seen.append(messages)
-            return self.choice, self.sure
+            return (self.more if "another task" in messages[0]["content"] else self.choice), self.sure
 
     yes = Llm("permission given")
     assert consent.read("yeah please do that", yes) == "yes" and consent.read("得啦冇問題", Llm("permission given")) != "no"
     for said in ("yes but not to Ben", "ok wait", "yes if he is free", "唔係咁", "好但改一改", "y" * 90):
         assert consent.read(said, yes) != "yes", said
+    assert consent.read("open Spotify", yes) != "yes"  # the model alone may not give one
+    assert consent.read("ok, now open Spotify for me", Llm("permission given", more="asks for another task")) != "yes"  # a longer one is looked at twice
     assert consent.read("yeah please do that", Llm("permission given", 0.7)) == "unclear"
     assert consent.read("yeah please do that") == "unclear" and consent.read("") == "unclear"
     assert consent.read("what time is it", Llm("a different request")) == "other"

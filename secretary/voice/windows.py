@@ -195,7 +195,7 @@ class WinBox:
             (u, "GetForegroundWindow", p, []), (u, "MonitorFromWindow", p, [p, n]), (u, "GetMonitorInfoW", i, [p, p]),
             (u, "UnregisterClassW", i, [ctypes.c_wchar_p, p]),
             (g, "CreateSolidBrush", p, [n]), (g, "CreateRoundRectRgn", p, [i] * 6), (g, "SelectObject", p, [p, p]),
-            (g, "DeleteObject", i, [p]), (g, "SetTextColor", n, [p, n]), (g, "SetBkMode", i, [p, i]),
+            (g, "DeleteObject", i, [p]), (g, "SetTextColor", n, [p, n]), (g, "SetBkColor", n, [p, n]), (g, "SetBkMode", i, [p, i]),
             (g, "CreateFontW", p, [i, i, i, i, i, n, n, n, n, n, n, n, n, ctypes.c_wchar_p]),
         ):
             fn = getattr(lib, name)
@@ -376,6 +376,7 @@ class WinBubble(WinBox):
         self._edit = self._u.CreateWindowExW(0, "EDIT", "", 0x40000000 | 0x00800000 | 0x80, 0, 0, 10, 10, self._hwnd, None,
                                              self._inst, None)
         self._edit_font: Any = None
+        self._line_brush = self._g.CreateSolidBrush(0x4A3F38)
 
     def _saved(self) -> tuple[int, int] | None:
         try:
@@ -446,6 +447,10 @@ class WinBubble(WinBox):
             rect = self._w.RECT()
             self._u.GetClientRect(hwnd, ctypes.byref(rect))
             return 1 if self._on_x(at.x, at.y, rect.right) else 2
+        if msg == 0x0133:  # WM_CTLCOLOREDIT: the text line is dark too
+            self._g.SetTextColor(wparam, 0xFFFFFF)
+            self._g.SetBkColor(wparam, 0x4A3F38)
+            return self._line_brush
         if msg == 0x0202:  # WM_LBUTTONUP
             self._leave()
             return 0
