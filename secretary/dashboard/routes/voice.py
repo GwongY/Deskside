@@ -25,7 +25,7 @@ from secretary.store.db import connect
 from secretary.llm import ear as ear_mod
 from secretary.llm import on_demand, server as model_server
 from secretary.voice import buttons, consent, words
-from secretary.voice.service import Parts, VoiceService
+from secretary.voice.service import Parts, Report, VoiceService
 
 SUPPORTED = sys.platform == "win32"
 _KNOWN = ("hi", "see you", "Gemini", "Muse", "Spotify", "WhatsApp", "Canvas", "Discord", "Gmail", "Outlook")
@@ -90,6 +90,10 @@ class PageLine:
 
     def add(self, ws: WebSocket) -> None:
         self._pages.append((ws, asyncio.get_running_loop()))
+
+    def front(self, ws: WebSocket) -> None:
+        """This window is the one the owner is using now."""
+        self._pages.sort(key=lambda p: p[0] is ws)
 
     def remove(self, ws: WebSocket) -> None:
         self._pages = [p for p in self._pages if p[0] is not ws]
@@ -212,6 +216,17 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                                 "only switch its sound and tell Windows nothing; then choose a key on the keyboard or mouse.")
         return api_voice_set(VoicePayload(button=word))
 
+    def talk(kind: str, got: dict[str, Any], heard: str) -> None:
+        """The microphone button and the live call in the chat (voice/in_chat.py)."""
+        if kind == "answer":
+            outcome = str(got.get("outcome") or "")
+            service.chat.order("answer", Report(
+                outcome if outcome in words.OUTCOMES else "finished", str(got.get("reply") or "")[:6000],
+                words.is_chinese(heard) if heard else service.zh, str(got.get("step") or "")[:200],
+                private=got.get("private") is True or _about_health(heard)))
+        elif kind in ("once", "call", "done", "end", "hush"):
+            service.chat.order(kind)
+
     @app.websocket("/ws/voice")
     async def ws_voice(ws: WebSocket) -> None:
         # stricter than the other feeds: only this app's own window may hear what the owner said
@@ -229,6 +244,10 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                     continue
                 if isinstance(got, dict):
                     heard = str(got.get("heard") or "")
+                    if "talk" in got:
+                        line.front(ws)
+                        talk(str(got["talk"]), got, heard)
+                        continue
                     service.report(str(got.get("outcome") or ""), str(got.get("reply") or ""), step=str(got.get("step") or "")[:200],
                                    zh=words.is_chinese(heard) if heard else None, private=got.get("private") is True or _about_health(heard),
                                    silent=got.get("did") is True and not _is_question(heard))

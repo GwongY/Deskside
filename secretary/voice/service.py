@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from secretary.llm.ear import EarError, EarUnclear
 from secretary.voice import buttons, consent, words
+from secretary.voice.in_chat import InChat
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class Keys(Protocol):
 class Mic(Protocol):
     def start(self) -> None: ...
     def stop(self) -> tuple[bytes, float, int]: ...  # wav, seconds, loudest sample
+    def new(self) -> bytes: ...  # what came in since the last look, while it is open
 
 
 class Box(Protocol):
@@ -50,6 +52,7 @@ class Box(Protocol):
 
 class Mouth(Protocol):
     def say(self, text: str, zh: bool) -> None: ...
+    def busy(self) -> bool: ...  # still speaking
     def hush(self) -> None: ...
     def close(self) -> None: ...
 
@@ -104,7 +107,8 @@ class VoiceService:
         self._chosen: queue.Queue[str | buttons.ButtonError] = queue.Queue()
         self._claimed_for: tuple[int, ...] = ()
         self._claimed = False  # Windows gives the key to us alone, so a quick tap can start and end a sentence too
-        self._zh = False  # the language of the last thing that was said
+        self.zh = False  # the language of the last thing that was said
+        self.chat = InChat(self)
 
     # ---- the owner's choices, read each time so that a change works at once
 
@@ -233,9 +237,53 @@ class VoiceService:
         if tapped or p.keys.down(keys):
             self._held(p, keys)
             return
+        if self.chat.look(p):
+            return
         self._typed(p)
         self._tell(p)
         p.ear.rest(60.0 * max(1, int(getattr(self.settings, "ai_idle_minutes", 15) or 15)))
+
+    # ---- for the chat page (in_chat.py)
+
+    def problem(self) -> str:
+        return ("locked" if self._locked() else "not_ready" if not self._ready()
+                else "no_page" if not self._connected() else "")
+
+    def over(self) -> bool:
+        """The switch went off, the app is locked, or its window is gone."""
+        return self._stop.is_set() or not self.enabled or not self._connected() or self._locked()
+
+    def now(self) -> float:
+        return self._clock()
+
+    def wait(self, seconds: float) -> None:
+        self._sleep(seconds)
+
+    def wake(self) -> None:
+        self._wake()
+
+    def names(self) -> tuple[str, ...]:
+        return self._names()
+
+    def read_yes(self, text: str) -> str:
+        return self._read_yes(text)
+
+    def tell_page(self, kind: str, text: str) -> bool:
+        return self._deliver(kind, text)
+
+    def loud_enough(self, seconds: float, peak: int) -> bool:
+        return seconds >= MIN_S and peak >= QUIET_PEAK
+
+    def no_to_waiting(self, p: Parts) -> None:
+        """A step from a quiet job still waits for its yes: a new conversation begins, so it is a no."""
+        if self._waiting is not None:
+            self._deliver("no", self._waiting.step)
+            self._waiting = None
+        p.bubble.hide()
+        p.box.hide()
+
+    def let_go_of_key(self, p: Parts) -> None:
+        self._released(p, self.keys)
 
     def _released(self, p: Parts, keys: tuple[int, ...]) -> None:
         while p.keys.down(keys) and not self._stop.is_set():
@@ -264,10 +312,9 @@ class VoiceService:
             self._sleep(STEP_S)
         self._pressed()  # before anything is drawn
         p.mouth.hush()
-        problem = ("locked" if self._locked() else "not_ready" if not self._ready()
-                   else "no_page" if not self._connected() else "")
+        problem = self.problem()
         if problem:
-            p.box.show(words.box(problem, self._zh), seconds=5)
+            p.box.show(words.box(problem, self.zh), seconds=5)
             self._released(p, keys)
             return
         p.ear.warm()
@@ -275,11 +322,11 @@ class VoiceService:
         try:
             p.mic.start()
         except NoMicrophone:
-            p.box.show(words.box("no_mic", self._zh), seconds=7)
+            p.box.show(words.box("no_mic", self.zh), seconds=7)
             self._released(p, keys)
             return
-        p.box.show(words.box("listening_tap", self._zh, button=buttons.name_of(self.button)) if by_tap
-                   else words.box("listening", self._zh))
+        p.box.show(words.box("listening_tap", self.zh, button=buttons.name_of(self.button)) if by_tap
+                   else words.box("listening", self.zh))
         p.keys.tapped()  # the press that started this
         began, dropped = self._clock(), False
         try:
@@ -301,25 +348,25 @@ class VoiceService:
             self._let_go(p, keys)
             return
         if peak < QUIET_PEAK:
-            p.box.show(words.box("nothing", self._zh), seconds=4)
+            p.box.show(words.box("nothing", self.zh), seconds=4)
             self._released(p, keys)
             return
-        p.box.show(words.box("writing", self._zh))
+        p.box.show(words.box("writing", self.zh))
         try:
             text = p.ear.hear(wav, self._names())
         except EarUnclear:
-            p.box.show(words.box("unclear", self._zh), seconds=4)
+            p.box.show(words.box("unclear", self.zh), seconds=4)
             self._released(p, keys)
             return
         except EarError:
-            p.box.show(words.box("failed", self._zh), seconds=4)
+            p.box.show(words.box("failed", self.zh), seconds=4)
             self._released(p, keys)
             return
         if not text.strip(" .,!?。，！？"):
-            p.box.show(words.box("nothing", self._zh), seconds=4)
+            p.box.show(words.box("nothing", self.zh), seconds=4)
             self._released(p, keys)
             return
-        self._zh = words.is_chinese(text)
+        self.zh = words.is_chinese(text)
         self._released(p, keys)
         self._hand_over(p, keys, text)
 
@@ -330,13 +377,13 @@ class VoiceService:
             self._deliver("stop", text)
             return
         # the words stay on the screen for a moment: a wrong word is seen before anything happens
-        p.box.show(text, words.box("again", self._zh, button=buttons.name_of(self.button)))
+        p.box.show(text, words.box("again", self.zh, button=buttons.name_of(self.button)))
         until = self._clock() + min(2.5, 0.9 + 0.02 * len(text))
         while self._clock() < until:
             if self._stop.is_set():
                 return
             if p.keys.tapped() or p.keys.down(keys):  # a tap cancels; holding on starts a new sentence
-                p.box.show(words.box("cancelled", self._zh), seconds=1.5)
+                p.box.show(words.box("cancelled", self.zh), seconds=1.5)
                 self._let_go(p, keys)
                 return
             self._sleep(STEP_S)
@@ -344,7 +391,7 @@ class VoiceService:
 
     def _take(self, p: Parts, text: str) -> None:
         """The owner's words, spoken or typed: the answer to the step that waits, or something new."""
-        step, zh = self._waiting, self._zh
+        step, zh = self._waiting, self.zh
         if step is not None:
             meant = self._read_yes(text)
             if meant == "unclear" and not self._asked_again:
@@ -368,7 +415,7 @@ class VoiceService:
     def _send(self, p: Parts, kind: str, text: str) -> bool:
         if self._deliver(kind, text):
             return True
-        p.box.show(words.box("no_page", self._zh), seconds=5)
+        p.box.show(words.box("no_page", self.zh), seconds=5)
         return False
 
     def _typed(self, p: Parts) -> None:
@@ -376,9 +423,9 @@ class VoiceService:
         step = self._waiting
         if got is not None and got[0] == "text":
             if self._locked():
-                p.box.show(words.box("locked", self._zh), seconds=5)
+                p.box.show(words.box("locked", self.zh), seconds=5)
                 return
-            self._zh = words.is_chinese(got[1])
+            self.zh = words.is_chinese(got[1])
             p.mouth.hush()
             if words.is_stop(got[1]):
                 self._waiting = None
@@ -401,7 +448,7 @@ class VoiceService:
                private: bool = False) -> None:
         if outcome in words.OUTCOMES or outcome == "queued":
             try:
-                self._reports.put_nowait(Report(outcome, reply[:6000], self._zh if zh is None else zh, step, silent, private))
+                self._reports.put_nowait(Report(outcome, reply[:6000], self.zh if zh is None else zh, step, silent, private))
             except queue.Full:
                 pass
 

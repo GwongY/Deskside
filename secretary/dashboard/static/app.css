@@ -298,6 +298,13 @@ button.open-src:focus-visible { outline: 3px solid var(--action-text); outline-o
 .resolved .tag { max-width: 100%; white-space: normal; height: auto; min-height: 32px; padding-top: 4px; padding-bottom: 4px; }
 .composer { box-sizing: content-box; width: auto; padding: 12px 40px 22px; display: flex; gap: 10px; }
 .today + .ask-pane .composer { align-self: center; width: min(var(--mid), calc(100% - 80px)); }
+.talk-bar { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: calc(100% - 80px); max-width: var(--mid); margin: 10px auto 0; padding: 8px 10px 8px 16px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); font-size: 16px; }
+.talk-bar[hidden] { display: none; }
+#talk-says { flex: 1; min-width: 0; }
+.talk-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--hint); flex-shrink: 0; }
+.talk-bar[data-state="listening"] .talk-dot, .talk-bar[data-state="hearing"] .talk-dot { background: var(--danger); }
+.talk-bar[data-state="hearing"] .talk-dot { box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 30%, transparent); }
+.talk-bar[data-state="speaking"] .talk-dot { background: var(--action-text); }
 .field { flex: 1; min-width: 0; height: 48px; padding: 0 18px; border: 0; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; }
 .field::placeholder { color: var(--hint); }
 #pane-ask.drop-on { outline: 2px dashed var(--action-text); outline-offset: -8px; }

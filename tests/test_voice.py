@@ -1,6 +1,7 @@
 """Hold-to-talk (secretary/voice/): the loop with a pretend key, microphone, model, box and voice. Nothing real is used."""
 from __future__ import annotations
 
+import array
 import base64
 import json
 import time
@@ -14,7 +15,7 @@ from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
 from secretary.llm import ear as ear_mod
 from secretary.voice import buttons, consent, sound, words
-from secretary.voice.service import NoMicrophone, Parts, VoiceService
+from secretary.voice.service import NoMicrophone, Parts, Report, VoiceService
 
 VK = buttons.parse("right ctrl")
 
@@ -118,10 +119,27 @@ class Rig:
         pass
 
     def say(self, text, zh):
+        assert not self.mic_open
         self.said.append((text, zh))
+        self.speaks_until = self.t + 1
 
     def hush(self):
-        pass
+        self.speaks_until = 0.0
+
+    # speaking in the chat: sound comes in as time passes, and the voice needs a second for every sentence
+    speaks_until, talking, heard_to = 0.0, (), 0.0
+
+    def busy(self):
+        return self.t < self.speaks_until
+
+    def new(self):
+        assert self.mic_open and not self.busy()  # it never listens to itself
+        since, self.heard_to = max(self.heard_to, self.t0), self.t
+        out = array.array("h")
+        for i in range(int((self.t - since) * 16000)):
+            loud = any(a <= since + i / 16000 < b for a, b in self.talking)
+            out.append(((i * 7919) % 201 - 100) * (60 if loud else 0))
+        return out.tobytes()
 
     def deliver(self, kind, text):
         self.sent.append((kind, text, round(self.t, 1)))
@@ -517,3 +535,163 @@ def test_the_pressed_key_is_saved(client, monkeypatch):
     monkeypatch.setattr(service, "choose", lambda: "")
     r = client.post("/api/voice/key", json={})
     assert r.status_code == 409 and "No key came through" in r.json()["detail"] and service.button == "ctrl + d"
+
+
+# ---- speaking in the chat page
+
+class Chat(Rig):
+    """The page: answers each question of a call after half a second."""
+
+    def __init__(self, sentences, answers=(), *, gap=0.2, **kw):
+        super().__init__([], **kw)
+        self.sentences, self.answers, self.gap, self.page = list(sentences), list(answers), gap, []
+        self.at = []  # orders the owner gives at a moment: (time, kind)
+
+    def start(self):
+        super().start()
+        if self.sentences:  # the owner speaks for a second whenever it listens
+            self.talking = (*self.talking, (self.t + self.gap, self.t + self.gap + 1))
+
+    def hear(self, wav, names):
+        self.heard = self.sentences.pop(0)
+        return super().hear(wav, names)
+
+    def deliver(self, kind, text):
+        self.page.append((kind, text))
+        if kind in ("talk_ask", "talk_yes") and self.answers:
+            self.at.append((self.t + 0.5, "answer", self.answers.pop(0)))
+        return super().deliver(kind, text)
+
+    def sleep(self, s):
+        super().sleep(s)
+        for one in [o for o in self.at if o[0] <= self.t]:
+            self.at.remove(one)
+            self.service.chat.order(*one[1:])
+
+    def talk(self, kind):
+        self.service.chat.order(kind)
+        self.run(1.0 if kind == "once" else 0.1)
+        return self
+
+    def got(self, kind):
+        return [t for k, t in self.page if k == kind]
+
+
+def _says(outcome="finished", reply="", **kw):
+    return Report(outcome, reply, **kw)
+
+
+def test_the_microphone_button_writes_into_the_message_box_after_a_pause():
+    r = Chat(["what is due this week"]).talk("once")
+    assert r.got("talk_text") == ["what is due this week"] and r.got("talk_ask") == [] and r.got("talk_end") == [""]
+    assert r.got("talk_state") == ["listening", "hearing", "writing"] and r.said == [] and not r.mic_open
+    assert 2.6 < r.t < 3.5  # 0.2 + 1 second of speech + the pause
+    r = Chat([], peak=9000).talk("once")
+    assert "heard nothing" in r.got("talk_end")[0] and r.t < 10
+    r = Chat(["hello"], mic_ok=False).talk("once")
+    assert "cannot use the microphone" in r.got("talk_end")[0]
+    r = Chat(["hello"], locked=True).talk("once")
+    assert "locked" in r.got("talk_end")[0] and r.recorded == 0
+
+
+def test_the_button_can_end_or_drop_a_message():
+    r = Chat(["hello"])
+    r.at = [(0.9, "done")]
+    assert r.talk("once").got("talk_text") == ["hello"] and r.t < 2
+    r = Chat(["hello"])
+    r.at = [(0.9, "end")]
+    assert r.talk("once").got("talk_text") == [] and not r.mic_open and r.got("talk_end") == [""]
+
+
+def test_a_call_goes_back_and_forth_and_never_hears_itself():
+    r = Chat(["what is due", "聽日有咩做", "bye"], [_says(reply="**Lab report** is due on Friday"), _says(reply="聽日冇嘢做", zh=True)]).talk("call")
+    assert r.got("talk_ask") == ["what is due", "聽日有咩做"] and r.got("talk_end") == [""]
+    assert r.said == [("Lab report is due on Friday.", False), ("聽日冇嘢做。", True)]  # Rig.new and Rig.say check that it never overlaps
+    assert not r.mic_open and r.bubble.asked == []
+
+
+def test_an_answer_can_be_cut_short_and_the_call_ended():
+    r = Chat(["one", "two"], [_says(reply="A long answer")])
+    r.at = [(3.6, "hush"), (4.4, "end")]
+    r.talk("call")
+    assert len(r.said) == 1 and r.t < 5 and not r.mic_open and r.got("talk_end") == [""]
+    r = Chat(["one"])  # hung up while it thinks: no answer comes any more
+    r.at = [(5, "end"), (6, "answer", _says(reply="late"))]
+    assert r.talk("call").said == [] and r.t < 6
+    r.run(8)
+    assert r.said == [] and r.got("talk_end") == [""]
+
+
+def test_a_call_ends_by_itself_when_nobody_speaks_or_the_window_closes():
+    r = Chat([]).talk("call")
+    assert "nobody spoke" in r.got("talk_end")[0] and 70 < r.t < 80 and r.recorded == 3
+    r = Chat(["one"])
+    r.service._connected = lambda: r.t < 1
+    r.talk("call")
+    assert not r.mic_open and r.t < 1.5
+
+
+def test_money_and_health_are_never_read_out_in_a_call():
+    r = Chat(["how much did I spend", "bye"], [_says(reply="You spent $420", private=True)]).talk("call")
+    assert r.said == [("The answer is on the screen.", False)]
+
+
+STEP = {"outcome": "approval", "reply": "Send to Ben: see you at 7", "step": "t1"}
+
+
+@pytest.mark.parametrize(("answer", "sent", "last"), [
+    ("yes", [("talk_yes", "t1")], "Done."), ("no", [("talk_no", "t1")], "OK, I did not do it."),
+    ("open Spotify", [("talk_no", "t1")], "ok")])
+def test_a_step_in_a_call_needs_a_yes_to_exactly_that_step(answer, sent, last):
+    r = Chat(["tell Ben", answer, "bye"], [_says(**STEP), _says(reply="" if answer == "yes" else "ok")])
+    r.service._read_yes = lambda t: {"open Spotify": "other"}.get(t) or consent.read(t)
+    r.talk("call")
+    assert [p for p in r.page if p[0] in ("talk_yes", "talk_no")] == sent
+    assert r.bubble.asked[0][1].startswith("Send to Ben: see you at 7") and not r.bubble.shown
+    assert "Ben" not in str(r.said) and r.said[1][0].startswith(last)
+    assert r.got("talk_ask") == ["tell Ben"] + (["open Spotify"] if answer == "open Spotify" else [])
+
+
+def test_an_unclear_answer_is_asked_once_more_and_hanging_up_is_a_no():
+    r = Chat(["tell Ben", "hmm", "hmm", "bye"], [_says(**STEP)]).talk("call")
+    assert "Was that a yes" in r.said[1][0] and r.got("talk_no") == ["t1"] and r.got("talk_yes") == []
+    r = Chat(["tell Ben", "bye"], [_says(**STEP)]).talk("call")
+    assert r.got("talk_no") == ["t1"] and not r.bubble.shown
+    r = Chat(["tell Ben", "bye"], [_says("look")]).talk("call")  # cannot be shown whole: only the card in the chat
+    assert r.bubble.asked == [] and "check this one" in r.said[0][0]
+
+
+def test_what_is_read_out_in_a_call():
+    say = words.for_call
+    assert say("finished", "Due this week:\n- **Quiz** on Monday\n- Essay on Friday\nhttps://x.example/a", False, False)[0] == (
+        "Due this week: Quiz on Monday. Essay on Friday.")
+    long = say("finished", "This is one sentence of it. " * 40, False, False)[0]
+    assert len(long) < 360 and long.endswith("of it. The rest is in the chat.")
+    assert say("finished", "呢個係一句說話。" * 80, False, False)[0].endswith("。 其餘嘅喺對話度。")
+    assert say("failed", "Traceback", False, False)[0] == "That did not work."
+    assert words.ends_call("OK, bye!") and words.ends_call("收線。") and words.ends_call("停") and not words.ends_call("say bye to Ben")
+
+
+def test_the_pause_after_speech_is_found_in_room_noise():
+    import random
+
+    rnd, hears = random.Random(1), sound.Listening()
+    noise = lambda s, amp: array.array("h", [rnd.randint(-amp, amp) for _ in range(int(16000 * s))]).tobytes()  # noqa: E731
+    hears.feed(noise(3, 150))
+    assert not hears.spoken
+    hears.feed(noise(1, 5000))
+    assert hears.spoken and hears.quiet_s < 0.1
+    hears.feed(noise(1.2, 150))
+    assert 1.1 < hears.quiet_s < 1.3
+
+
+def test_the_page_starts_a_call_and_sends_answers(client):
+    service = client.app.state.voice
+    with client:
+        with client.websocket_connect("/ws/voice", headers={"origin": "http://127.0.0.1:8765", "host": "127.0.0.1:8765"}) as ws:
+            for d in ({"talk": "call"}, {"talk": "nonsense"},
+                      {"talk": "answer", "outcome": "finished", "reply": "7 hours", "heard": "how did I sleep last night?"}):
+                ws.send_text(json.dumps(d))
+            assert service.chat.orders.get(timeout=3) == ("call", None)
+            kind, r = service.chat.orders.get(timeout=3)
+            assert (kind, r.reply, r.private) == ("answer", "7 hours", True) and service._reports.empty()

@@ -463,6 +463,11 @@ function approvalCard(d) {
     r.replaceWith(wrap);
     updateWarm(); log.scrollTop = log.scrollHeight;
   }
+  function told(outcome, reply, next) { if (d.told) d.told({outcome: outcome, reply: String(reply || ''), card: next || null}); }  // a live call
+  d.press = function (yes) {
+    if (!r.isConnected || ok.disabled || mailDirty) return false;
+    (yes ? ok : no).click(); return true;
+  };
   function confirm(ack) {
     if (mailDirty) { restageEdits(); return; }
     ok.disabled = no.disabled = true; if (warn) warn.remove();
@@ -480,15 +485,17 @@ function approvalCard(d) {
         r.insertBefore(warn, row);
         ok.textContent = 'I checked it – approve'; ok.disabled = no.disabled = false;
         ok.onclick = function () { confirm(true); };
+        told('approval', '', d);
         return;
       }
-      if (res.status !== 200) { resolve('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'danger'); return; }
+      if (res.status !== 200) { resolve('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'danger'); told('failed'); return; }
       var result = res.body.result || {}, failed = result.ok === false;
       resolve(failed ? 'Finished with a problem' : ((isMail || isLesson) && result.message ? result.message : result.next_card ? 'Approved' : 'Approved and done'), failed ? 'notice' : 'ok',
         function (wrap) { showResult(wrap, result, (isMail || isLesson) && !failed); });
       if (result.next_card) add(approvalCard(result.next_card));
+      told(failed ? 'failed' : 'finished', result.message, result.next_card);
       refreshHomeSoon();
-    }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); });
+    }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); told('failed'); });
   }
   ok.onclick = function () { confirm(false); };
   no.onclick = function () { ok.disabled = no.disabled = true; resolve(isLesson ? 'Only this once. Nothing was saved.' : 'Nothing was done', 'quiet'); };
@@ -544,6 +551,8 @@ function handle(ev, st) {
       var t = st.tools[ev.toolCallId]; if (!t) break;
       var data = {}; try { data = JSON.parse(t.args || '{}'); } catch (e) { data = {raw: t.args}; }
       if (st.ended) st.ended.outcome = data.token_id && data.signature ? 'approval' : t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card' ? 'yours' : st.ended.outcome;
+      if (st.ended && data.token_id && data.signature) (st.ended.cards = st.ended.cards || []).push(data);
+      if (st.ended && (t.name === 'render_finance_card' || data.action === 'health' || data.private)) st.ended.private = true;
       var node = (RENDER[t.name] || function (dd) { return genericCard(t.name, dd); })(data);
       if (node) {
         if ((t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card') && t.parentId && st.text[t.parentId]) {

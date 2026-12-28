@@ -30,6 +30,21 @@ never allowed (terminals, password managers, installers, settings, money) stay r
 - The yes confirms the signed token of that one step (`/api/approvals/confirm`), so changed content must ask again. When the server
   wants a deliberate second look (428), the same step is asked once more.
 
+## Speaking in the chat (`voice/in_chat.py`, `static/js/17h_talk_in_chat.js`)
+Bosco, 29 Dec 2026: "allow voice input in chat / call the ai (live mode)". Two buttons beside the message box, on Windows, while the
+switch is on. Hold-to-talk stays the quiet way; a call speaks, because that is what a call is.
+- **Microphone button:** listens until 1.6 s of quiet (or Done, or the talk key) and writes the words into the message box. They are not
+  sent, so a wrong word can be corrected.
+- **Call button:** listens until 1 s of quiet, sends the words as a chat message, reads the answer out loud, listens again. The whole
+  conversation stands in the chat. It ends with End call, "bye" / "拜拜" / "stop", the closed window, the lock, or 75 s without speech.
+- **Its own voice:** the microphone is closed while the AI thinks and speaks, and opens 0.35 s after the last word, so it cannot hear
+  itself. So talking over it does nothing: **Skip** or the talk key cuts an answer short. No echo filter, no download.
+- Read out: up to about 320 characters without formatting and links, then "The rest is in the chat." Money and health are only shown.
+- A step that needs a yes: its card stands in the chat and its full text in the bubble; a spoken yes presses that one unchanged card.
+  What cannot be shown whole needs a press by hand. Hanging up is a no. An answer to a step is read by the same rules as above.
+- The same thread runs hold-to-talk and the chat, so the microphone has one user at a time. A sound level for the pause comes from
+  the recording itself (`sound.Listening`), 0.1 s pieces at a time. Nothing is saved or logged.
+
 ## The bubble and the cursor (`voice/windows.py`, `voice/cursor.py`, `collectors/pointer.py`)
 - When the place the AI works at is in view and the owner is watching (that window is in front, or the PC was not touched for 4 s),
   the bubble opens beside the AI's cursor. Otherwise it opens in the upper middle, or where the owner last dragged it
@@ -40,7 +55,7 @@ never allowed (terminals, password managers, installers, settings, money) stay r
   windows are read without it. It hides when another window covers the place.
 
 ## Rules
-- The microphone is open only while the key is held. The key is read with `GetAsyncKeyState`; there is no keyboard hook.
+- The microphone is open only while the key is held, or while the chat page says Listening (see above). The key is read with `GetAsyncKeyState`; there is no keyboard hook.
 - The key is the owner's choice: **Change** in Settings, then press it, or by chat ("set the talk key to ctrl d"). Only while
   choosing is every key looked at, by Windows' key state and not by the page, so a button on a microphone or mouse counts too.
   Keys that do harm when held (Enter, Delete, Backspace, Esc, Windows, Alt + F4) are refused (`voice/buttons.py`).

@@ -105,14 +105,15 @@ class WinMic:
         handle = ctypes.c_void_p()
         if self._mm.waveInOpen(ctypes.byref(handle), 0xFFFFFFFF, ctypes.byref(fmt), None, None, 0):
             raise NoMicrophone
-        self._buffer = ctypes.create_string_buffer(RATE * 2 * self._SECONDS)
-        self._header = _Header(ctypes.addressof(self._buffer), len(self._buffer))
-        size = ctypes.sizeof(_Header)
-        if (self._mm.waveInPrepareHeader(handle, ctypes.byref(self._header), size)
-                or self._mm.waveInAddBuffer(handle, ctypes.byref(self._header), size) or self._mm.waveInStart(handle)):
-            self._mm.waveInReset(handle)
-            self._mm.waveInUnprepareHeader(handle, ctypes.byref(self._header), size)
-            self._mm.waveInClose(handle)
+        # one memory block in pieces of a tenth of a second: each full piece can be listened to while the next one fills
+        count, piece, size = self._SECONDS * 10, RATE * 2 // 10, ctypes.sizeof(_Header)
+        self._buffer = ctypes.create_string_buffer(count * piece)
+        start = ctypes.addressof(self._buffer)
+        self._headers = (_Header * count)(*[_Header(start + i * piece, piece) for i in range(count)])
+        self._read = 0
+        if (any(self._mm.waveInPrepareHeader(handle, ctypes.byref(h), size)
+                or self._mm.waveInAddBuffer(handle, ctypes.byref(h), size) for h in self._headers) or self._mm.waveInStart(handle)):
+            self._shut(handle)
             raise NoMicrophone
         self._handle = handle
 
@@ -120,12 +121,26 @@ class WinMic:
         handle, self._handle = self._handle, None
         if handle is None:
             return b"", 0.0, 0
-        self._mm.waveInReset(handle)  # hands back the part that is filled
-        raw = self._buffer.raw[:self._header.recorded // 2 * 2]
-        self._mm.waveInUnprepareHeader(handle, ctypes.byref(self._header), ctypes.sizeof(_Header))
-        self._mm.waveInClose(handle)
+        self._shut(handle)
+        raw = self._buffer.raw[:sum(h.recorded for h in self._headers) // 2 * 2]
         ctypes.memset(self._buffer, 0, len(self._buffer))
         return wav_of(raw)
+
+    def new(self) -> bytes:
+        """The full pieces since the last look."""
+        if self._handle is None:
+            return b""
+        first = self._read
+        while self._read < len(self._headers) and self._headers[self._read].flags & 1:  # WHDR_DONE
+            self._read += 1
+        piece = RATE * 2 // 10
+        return ctypes.string_at(ctypes.addressof(self._buffer) + first * piece, (self._read - first) * piece)
+
+    def _shut(self, handle: Any) -> None:
+        self._mm.waveInReset(handle)  # hands back every piece, the last one partly filled
+        for h in self._headers:
+            self._mm.waveInUnprepareHeader(handle, ctypes.byref(h), ctypes.sizeof(_Header))
+        self._mm.waveInClose(handle)
 
 
 def wav_of(raw: bytes) -> tuple[bytes, float, int]:
@@ -488,10 +503,15 @@ class WinMouth:
 
     def __init__(self) -> None:
         self._orders: queue.Queue[str | None] = queue.Queue()
+        self._speaking = threading.Event()
         self._thread = threading.Thread(target=self._run, name="voice-mouth", daemon=True)
         self._thread.start()
 
+    def busy(self) -> bool:
+        return self._speaking.is_set() and self._thread.is_alive()
+
     def say(self, text: str, zh: bool) -> None:
+        self._speaking.set()
         self._orders.put(f'<voice required="Language={"C04" if zh else "409"}">{escape(text)}</voice>')
 
     def hush(self) -> None:
@@ -515,8 +535,19 @@ class WinMouth:
             table = ctypes.cast(ctypes.cast(voice, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
             speak = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p)(table[20])
             release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
-            while (order := self._orders.get()) is not None:
-                speak(voice, order, self._NOW, None)  # no such voice, or no sound device: the box says the same
+            finished = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_uint)(table[32])  # WaitUntilDone
+            while True:
+                try:
+                    order = self._orders.get(timeout=0.05 if self._speaking.is_set() else None)
+                except queue.Empty:
+                    if finished(voice, 0) == 0:
+                        self._speaking.clear()
+                    continue
+                if order is None:
+                    break
+                # no such voice, or no sound device: the box says the same
+                if speak(voice, order, self._NOW, None) < 0 or not order:
+                    self._speaking.clear()
             speak(voice, "", self._NOW, None)
             release(voice)
         finally:
