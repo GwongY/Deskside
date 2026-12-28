@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 
 from secretary import settings_edit, user_kind
 from secretary.dashboard.parts import DashboardParts
-from secretary.dashboard.payloads import AboutYouPayload, AiSetupPayload, MailAccountPayload, ModelStartPayload, SecretPayload
+from secretary.dashboard.payloads import AboutYouPayload, AiSetupPayload, LookPayload, MailAccountPayload, ModelStartPayload, SecretPayload
 from secretary.dashboard.setup_status import FIRST_START_KEY, first_start
 from secretary.llm.client import server_status
 from secretary.safety import egress
@@ -39,6 +39,22 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                        "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model",
                        "vision_model_file", "vision_mmproj_file", "ocr_base_url", "llm_planner_model",
                        "llm_planner_base_url", "llm_planner_thinking", "chrome_path", "whisper_model_dir", "polyu_sso_auto")
+
+    @app.put("/api/look", dependencies=[Depends(guard_mutation)])
+    def api_look(body: LookPayload) -> dict[str, Any]:
+        """Normal or Wide middle column, the same setting the chat can change."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            planned = settings_edit.plan_change(conn, settings, "page_width", body.width)
+            settings_edit.apply_change(conn, settings, planned.arguments(), now=_now())
+            settings_edit.apply_overrides(settings, conn)
+        except settings_edit.SettingEditError as exc:
+            if settings.page_width != body.width:  # "already set" is fine
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {"ok": True, "width": settings.page_width}
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:

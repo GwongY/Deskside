@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from secretary.dashboard.home import source_brief
 from secretary.dashboard.parts import DashboardParts
 from secretary.pipeline import calendar_book, calendar_sync, form_fill, item_care, study_flow
 from secretary.pipeline.calendar_book import CalendarError
@@ -81,14 +82,15 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             for r in due:
                 at = datetime.fromisoformat(r["due_at"]).astimezone(settings.tz)
                 rows.append({"id": None, "item_id": int(r["id"]), "title": r["title"], "start": at.isoformat(), "end": at.isoformat(),
-                             "all_day": not r["time_known"], "place": "", "calendar": "Found in your mail and sites", "repeats": False,
-                             "kind": r["type"], "also_in": also.get(int(r["id"]), []), "note": item_care.extra(conn, int(r["id"]))["note"]})
+                             "all_day": not r["time_known"], "place": "", "calendar": "", "repeats": False,
+                             "kind": r["type"], **source_brief(conn, int(r["id"]), settings), "also_in": also.get(int(r["id"]), []), "note": item_care.extra(conn, int(r["id"]))["note"]})
             found = []
             for a, b in calendar_book.clashes(conn, now=now, tz=settings.tz):
                 move, times = calendar_book.way_out(conn, a, b, now=now, tz=settings.tz)
                 found.append({"a": _clash(a), "b": _clash(b), "move": move.title if times else "", "free": [t.isoformat() for t in times]})
             return {"start": lo.date().isoformat(), "days": days, "events": sorted(rows, key=lambda x: (x["start"][:10], not x["all_day"], x["start"])),
-                    "clashes": found[:10], "calendars": calendar_book.sources(conn)}
+                    "clashes": found[:10], "calendars": calendar_book.sources(conn),
+                    "not_for_you": item_care.not_for_you(conn, now=datetime.combine(now.date(), time(0), settings.tz))}
         finally:
             conn.close()
 

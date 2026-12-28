@@ -123,6 +123,10 @@ class OpenSitePayload(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
+class LookPayload(BaseModel):
+    width: Literal["wide", "normal"]
+
+
 class ConfirmPayload(BaseModel):
     """Body of every My data export / delete: JSON, with an explicit confirm."""
 

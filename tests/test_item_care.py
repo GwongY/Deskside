@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -243,3 +244,57 @@ def test_the_ai_being_off_never_wipes_a_stored_verdict(conn, monkeypatch):
         status="not_checked", verdict="not_checked", pretends_to_be="none", wants="nothing", reason="", quote=""))
     mail_warn.run_ai_scam_check(conn, None, rid, now=NOW, force=True)
     assert repo.get_scam_check(conn, rid)["verdict"] == "scam"
+
+
+# ---------------------------------------------------------------- nobody waits for the AI with the database locked
+
+class NoAnswer:
+    """An AI that does not answer. While the app waits for it, another part of the app saves something."""
+
+    def __init__(self, db, answers=None):
+        self.db, self.answers, self.asked = db, answers or {}, []
+
+    def complete_json(self, *, schema, step, **_):
+        self.asked.append(step)
+        other = sqlite3.connect(self.db, timeout=0)
+        try:
+            other.execute("INSERT INTO setting(key, value) VALUES ('saved', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+            other.commit()
+        finally:
+            other.close()
+        if step in self.answers:
+            return schema(**self.answers[step])
+        raise TimeoutError("no answer")
+
+
+SAME = {"a_is": "x", "b_is": "y", "answer": "one thing"}
+
+
+@pytest.mark.parametrize("answers", [{}, {"same_item": SAME, "item_for_you": NO}])
+def test_saving_works_while_the_app_waits_for_the_ai(conn, tmp_path, answers):
+    repo.set_profile_value(conn, "programme", "2-year senior year entry") if hasattr(repo, "set_profile_value") else None
+    for t in ("Register for the science talk", "Science talk sign up form", "Science talk registration closes", "Talk about science careers"):
+        _item(conn, t)
+    conn.execute("UPDATE item SET status = status")  # a write someone forgot to finish
+    ai = NoAnswer(tmp_path / "s.db", answers)
+    item_care.after_reading(conn, ai, now=NOW, tz=TZ)
+    assert ai.asked and not conn.in_transaction
+    if not answers:
+        assert ai.asked.count("same_item") <= item_care.MAX_FAILED and ai.asked.count("item_for_you") <= item_care.MAX_FAILED
+
+
+def test_old_warnings_are_looked_at_without_a_lock(conn, tmp_path):
+    for n in range(4):
+        raw = _mail(conn, f"Notice {n}")
+        repo.upsert_scam_check(conn, raw, status="checked", verdict="careful", now=NOW)
+        repo.add_mail_warnings(conn, raw, [(mail_warn.AI_CAREFUL_CODE, "medium")], now=NOW)
+    conn.execute("UPDATE item SET status = status")
+    ai = NoAnswer(tmp_path / "s.db")
+    assert mail_warn.look_at_open_warnings(conn, ai, now=NOW) == 0
+    assert ai.asked and not conn.in_transaction
+
+
+def test_keep_it_hidden_closes_every_kind_of_held_warning(conn):
+    raw = _mail(conn, "Pay now")
+    repo.add_mail_warnings(conn, raw, [("link_mismatch", "high")], now=NOW)
+    assert mail_warn.keep_hidden(conn, raw, now=NOW) and not mail_warn.warned_mails(conn)

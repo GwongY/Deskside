@@ -200,10 +200,6 @@ function loadFriends() {
   var cachedFriends = [];
 
   container.textContent = '';
-  container.style.maxWidth = 'none';
-  container.style.margin = '0';
-  container.style.padding = '0 12px';
-  container.style.width = '100%';
 
   if (window._aiGroupPollTimer) {
     clearInterval(window._aiGroupPollTimer);
@@ -236,8 +232,6 @@ function loadFriends() {
   function _applyPaneState() {
     aiShell.style.setProperty('--f-left-w', leftWidth + 'px');
     aiShell.style.setProperty('--f-right-w', rightWidth + 'px');
-    if (typeof friendsRail !== 'undefined') friendsGrid.style.gridTemplateColumns = leftWidth + 'px minmax(0, 1fr)';
-    if (typeof groupsRail !== 'undefined') groupsGrid.style.gridTemplateColumns = leftWidth + 'px minmax(0, 1fr)';
   }
 
   function _wireResizer(handle, side) {
@@ -281,9 +275,9 @@ function loadFriends() {
         tabBtns[k].setAttribute('aria-selected', String(k === name));
       }
     });
-    if (name === 'ai' && typeof aiPaneLeft !== 'undefined') aiPaneLeft.insertBefore(tabBar, aiPaneLeft.firstChild);
-    if (name === 'friends' && typeof friendsRail !== 'undefined') friendsRail.insertBefore(tabBar, friendsRail.firstChild);
-    if (name === 'groups' && typeof groupsRail !== 'undefined') groupsRail.insertBefore(tabBar, groupsRail.firstChild);
+    /* AI Groups is a workspace with three panes; the other two are ordinary centred pages (app.css, #v-friends[data-tab]) */
+    if (tabPanels[name]) tabPanels[name].insertBefore(tabBar, tabPanels[name].firstChild);
+    $('v-friends').dataset.tab = name;
     _applyPaneState();
   }
 

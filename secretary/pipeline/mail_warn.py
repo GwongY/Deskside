@@ -149,7 +149,10 @@ def look_at_open_warnings(conn: sqlite3.Connection, llm: Any, *, now: datetime, 
         before = {r["code"] for r in repo.mail_warning_rows(conn, rid)}
         if not (repo.raw_item_mail(conn, rid)["body_text"] or "").strip():
             continue  # the text is gone: nothing to judge
+        conn.commit()  # no open write while the AI thinks: the rest of the app would wait and fail
         res = run_ai_scam_check(conn, llm, rid, now=now, force=True, own_address=own_address)
+        if res is not None and res.status == "not_checked":
+            break  # the AI is off: the others wait for the next run
         if res is None or res.status != "checked" or res.verdict != "no_signs":
             continue
         gone += 1
@@ -239,13 +242,13 @@ def open_careful_lines(conn: sqlite3.Connection, *, limit: int = 5) -> list[dict
 def keep_hidden(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> bool:
     """The owner's 'Keep it hidden': the question is closed and the items stay held. Recorded in corrections."""
     rows = repo.mail_warning_rows(conn, raw_item_id)
-    matched = [r["code"] for r in rows if r["code"] in QUESTION_CODES]
-    if not matched:
+    matched = [r["code"] for r in rows]
+    if not any(r["code"] in QUESTION_CODES or r["severity"] == phishing.HIGH for r in rows):
         return False
     tr = undo.begin(conn, "mail_warning_dismiss", {"raw_item_id": raw_item_id})
     conn.execute(
-        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND code IN (?, ?) AND dismissed_at IS NULL",
-        (repo.utc_iso(now), raw_item_id, ASK_CODE, AI_SCAM_CODE),
+        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND dismissed_at IS NULL",
+        (repo.utc_iso(now), raw_item_id),
     )
     repo.audit(conn, "owner", "mail_warning_kept", {"raw_item_id": raw_item_id, "codes": matched}, now=now)
     conn.execute(
