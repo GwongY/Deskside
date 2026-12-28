@@ -18,7 +18,8 @@ from secretary.dashboard.parts import DashboardParts
 from secretary.safety.cross_site import own_origin
 from secretary.store import vault_lock
 from secretary.store.db import connect
-from secretary.voice import ear as ear_mod, words
+from secretary.llm import ear as ear_mod
+from secretary.voice import words
 from secretary.voice.service import Parts, VoiceService
 
 SUPPORTED = sys.platform == "win32"

@@ -22,8 +22,8 @@ Off by default. Settings, **Talk to the AI**, or by chat ("turn on voice control
 | File | Job |
 |---|---|
 | `service.py` | the loop: hold, record, show, hand over, tell; everything from Windows is handed in |
-| `ear.py` | the listening model in its own llama-server, processor only, loaded at the first hold, unloaded when idle, closed with the app |
-| `windows.py` | key, microphone (winmm), box (Win32), voice (SAPI, `zh-HK` and `en-US` voices of Windows) |
+| `llm/ear.py` | the listening model in its own llama-server, processor only, loaded at the first hold, unloaded when idle, closed with the app |
+| `windows.py` | key, microphone (winmm), box (Win32), voice (SAPI over ctypes, `zh-HK` and `en-US` voices of Windows) |
 | `words.py` | every sentence, English and Cantonese |
 | `dashboard/routes/voice.py`, `static/js/17g_voice.js` | settings card, and the line to the chat page |
 

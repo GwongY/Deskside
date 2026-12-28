@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
-from secretary.voice import ear as ear_mod, words
+from secretary.llm import ear as ear_mod
+from secretary.voice import words
 from secretary.voice.service import NoMicrophone, Parts, VoiceService
 
 VK = words.BUTTONS["right ctrl"]

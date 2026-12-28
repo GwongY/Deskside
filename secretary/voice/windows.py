@@ -1,5 +1,5 @@
-"""The Windows side of hold-to-talk: the key, the microphone, the small box and the voice. Standard library only
-(the voice uses pywin32 when it is there). Nothing here takes the front window, the mouse or the keyboard."""
+"""The Windows side of hold-to-talk: the key, the microphone, the small box and the voice. Standard library only.
+Nothing here takes the front window, the mouse or the keyboard."""
 from __future__ import annotations
 
 import array
@@ -8,8 +8,10 @@ import io
 import queue
 import threading
 import time
+import uuid
 import wave
 from typing import Any
+from xml.sax.saxutils import escape
 
 from secretary.voice.service import NoMicrophone, Parts
 
@@ -274,62 +276,45 @@ class WinBox:
 
 
 class WinMouth:
-    """The voices that come with Windows. Without a Cantonese voice, Cantonese stays on the screen only."""
+    """The voices that come with Windows (SAPI). Without a Cantonese voice, Cantonese stays on the screen only."""
 
-    _PLACES = (r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices", r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices")
+    _NOW = 1 | 2 | 8  # in the background, instead of what is being said, with the voice's language in the text
 
     def __init__(self) -> None:
-        self._orders: queue.Queue[tuple[str, bool] | str | None] = queue.Queue()
+        self._orders: queue.Queue[str | None] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="voice-mouth", daemon=True)
         self._thread.start()
 
     def say(self, text: str, zh: bool) -> None:
-        self._orders.put((text, zh))
+        self._orders.put(f'<voice required="Language={"C04" if zh else "409"}">{escape(text)}</voice>')
 
     def hush(self) -> None:
-        self._orders.put("hush")
+        self._orders.put("")
 
     def close(self) -> None:
         self._orders.put(None)
         self._thread.join(2)
 
-    def _voices(self, client: Any) -> dict[bool, Any]:
-        found: dict[bool, Any] = {}
-        for place in self._PLACES:
-            for zh, language in ((True, "C04"), (False, "409")):
-                if zh in found:
-                    continue
-                try:
-                    category = client.Dispatch("SAPI.SpObjectTokenCategory")
-                    category.SetId(place, False)
-                    tokens = category.EnumerateTokens(f"Language={language}")
-                    if tokens.Count:
-                        found[zh] = tokens.Item(0)
-                except Exception:  # noqa: BLE001 - a place that is not there
-                    continue
-        return found
-
     def _run(self) -> None:
+        ole = ctypes.WinDLL("ole32")
+        ole.CoCreateInstance.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_void_p]
+        ole.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        ole.CoInitializeEx(None, 0)
+        voice = ctypes.c_void_p()
         try:
-            import pythoncom
-            import win32com.client as client
-        except ImportError:
-            return
-        pythoncom.CoInitialize()
-        try:
-            voice = client.Dispatch("SAPI.SpVoice")
-            voices = self._voices(client)
+            cls = uuid.UUID("96749377-3391-11d2-9ee3-00c04f797396").bytes_le  # SpVoice
+            iid = uuid.UUID("6c44df74-72b9-4992-a1ec-ef996e0422d4").bytes_le  # ISpVoice
+            if ole.CoCreateInstance(cls, None, 23, iid, ctypes.byref(voice)) or not voice:
+                return
+            table = ctypes.cast(ctypes.cast(voice, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+            speak = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p)(table[20])
+            release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
             while (order := self._orders.get()) is not None:
-                if order == "hush":
-                    voice.Speak("", 3)  # stop what is being said
-                elif isinstance(order, tuple) and order[1] in voices:
-                    voice.Voice = voices[order[1]]
-                    voice.Speak(order[0], 3 | 16)  # plain text, in the background, instead of what is being said
-        except Exception:  # noqa: BLE001 - no sound device: the box says the same
-            return
+                speak(voice, order, self._NOW, None)  # no such voice, or no sound device: the box says the same
+            speak(voice, "", self._NOW, None)
+            release(voice)
         finally:
-            voice = voices = None
-            pythoncom.CoUninitialize()
+            ole.CoUninitialize()
 
 
 def make_parts(ear: Any) -> Parts:

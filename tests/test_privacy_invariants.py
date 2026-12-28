@@ -12,6 +12,7 @@ FORBIDDEN_CLOUD_SDKS = frozenset({"openai", "anthropic", "google", "requests"})
 NETWORK_ALLOWLIST_PREFIXES = (
     "llm/client.py",
     "llm/setup_ai.py",  # downloads the pinned AI files when the owner presses the button; sends nothing
+    "llm/ear.py",  # hold-to-talk: speaks only to its own llama-server on 127.0.0.1 (address fixed in code, tests/test_voice.py)
     "collectors/",
     "bot/",
     "pipeline/live_scout.py",

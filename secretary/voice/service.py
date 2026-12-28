@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from secretary.voice import words
-from secretary.voice.ear import EarError
+from secretary.llm.ear import EarError
 
 log = logging.getLogger(__name__)
 

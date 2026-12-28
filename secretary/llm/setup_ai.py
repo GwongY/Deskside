@@ -25,10 +25,9 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from secretary.llm import on_demand, server
+from secretary.llm import ear, on_demand, server
 from secretary.procutil import NO_WINDOW
 from secretary.safety import egress
-from secretary.voice import ear
 
 BUILD = "b13435"
 _GH = f"https://github.com/ggml-org/llama.cpp/releases/download/{BUILD}/"
@@ -78,7 +77,7 @@ VISION = (
          _HF + "bartowski/Fara1.5-4B-GGUF/resolve/b97f335231e01efbbad37bb89b5310340fc10735/mmproj-Fara1.5-4B-f16.gguf",
          672_423_584, "373320845fb5539dd55a66d3faafcd8f123e83a7318334d557a04d604f5ef84d"))
 
-# Turns speech into text for hold-to-talk (secretary/voice/ear.py finds the two files by name). Apache 2.0.
+# Turns speech into text for hold-to-talk (secretary/llm/ear.py finds the two files by name). Apache 2.0.
 _ASR = _HF + "koelony/Qwen3-ASR-0.6B-Cantonese-HK-GGUF/resolve/d682790b3c62852d7131597a311c7aa4409366b5/"
 VOICE = (
     Part(ear.MODEL_FILE, "the listening part", _ASR + ear.MODEL_FILE, 396_700_672,
