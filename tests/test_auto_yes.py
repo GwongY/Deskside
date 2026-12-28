@@ -60,3 +60,25 @@ def test_changes_the_chat_makes():
 def test_only_with_the_switch_on_and_at_the_pc():
     on = SimpleNamespace(voice_enabled=True)
     assert auto_yes.is_on(on, "chat") and not auto_yes.is_on(on, "discord") and not auto_yes.is_on(SimpleNamespace(voice_enabled=False), "chat")
+
+
+def test_the_app_a_request_is_for_is_found_wherever_it_stands(monkeypatch):
+    from types import SimpleNamespace
+
+    from secretary.chat import app_requests as ar
+    from secretary.collectors.desktop import start_apps
+
+    monkeypatch.setattr(ar, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(start_apps, "installed_apps", lambda: [(n, "x") for n in (
+        "Gemini", "WhatsApp", "Spotify", "YouTube Music", "Calendar", "Mail", "Notion", "Windows PowerShell", "Google Chrome")])
+    monkeypatch.setattr(start_apps, "open_windows", lambda: [("TeamChat.exe", "Team Chat")])
+    s = SimpleNamespace(desktop_control_enabled=True, desktop_allowed_apps="word")
+    for said, app in (("send hi to Gemini", "gemini"), ("Send hi to Gemini.", "gemini"), ("喺 WhatsApp 覆 Ben 話好", "whatsapp"),
+                      ("play some jazz on YouTube Music", "youtube music"), ("In my team chat app, what did Ben write?", "team chat"),
+                      ("write a note in Notion", "notion"), ("add lunch in the Calendar app", "calendar")):
+        assert ar.how_to_allow(said, s, False, anywhere=True) == ("allow", f"word,{app}"), said
+    for said in ("is this email from Spotify a scam?", "add lunch to my calendar", "unsubscribe from Notion", "reply to Spotify's email",
+                 "run it in Windows PowerShell", "open the page in Google Chrome", "what is due this week", "check my mail"):
+        got = ar.how_to_allow(said, s, False, anywhere=True)
+        assert got is None or got[0] == "say", said
+    assert ar.how_to_allow("send hi to Gemini", s, False) is None  # elsewhere only "open ..." is read

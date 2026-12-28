@@ -73,6 +73,8 @@ class ComputerUseSession:
     only_his_words: bool = False  # the whole wish is his words in the box of this app: nothing else is left to do after them
     send_again: int = 0  # presses of Send in an AI chat that came too early (its window still moved) and were done once more
     his_words: str = ""  # those words, until they are typed
+    unread: bool = False  # text in the AI chat's window reads like an order: the planner never sees it, only code types and sends
+    words_for_them: str = ""  # his words for a person or group in the app: never replaced by words the planner made up
     changed_in_app: bool = False  # something else than sending was approved in the app (a file, a choice): it goes out too
     asked_send: bool = False  # whether the typed text is to be sent was asked once, right after typing
     desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card

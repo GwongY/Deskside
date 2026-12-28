@@ -355,8 +355,11 @@ class VoiceService:
             self._waiting = None
             p.bubble.hide()
             self._send(p, "yes" if meant == "yes" else "no", step.step)  # only for the step that was on the screen
+            if meant == "yes":  # the bubble is gone and the work goes on: nothing more to say
+                p.box.hide()
+                return
             if meant != "other":
-                p.box.show(words.box("yes" if meant == "yes" else "no", zh), seconds=1.5)
+                p.box.show(words.box("no", zh), seconds=1.5)
                 return
         p.bubble.hide()
         if self._send(p, "ask", text):

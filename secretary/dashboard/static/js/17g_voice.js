@@ -76,6 +76,12 @@ function voiceCard(name, d, out, inApp) {
   if (name === 'render_help_card' && !d.suggestions) return;
   if (node) inApp.push(node);
 }
+/* One press in an app, said shortly: the button, the app, and the whole text that goes out with it (gate._app_card writes the long form). */
+function voiceStepInApp(summary) {
+  var m = /^(?:Click|Press) '([^'\n]{1,60})' in ([^.\n]{1,60})\.(?: Chosen before: ([\s\S]*?)\.(?: Text typed there \(\d+ characters\): ([\s\S]+))?)?$/.exec(summary);
+  if (!m) return '';
+  return m[1] + ' in ' + m[2] + '?' + (m[3] && m[3] !== 'nothing' ? '\nPressed before: ' + m[3] : '') + (m[4] ? '\n\n' + m[4] : '');
+}
 /* A step that needs a yes: everything it covers is written in the bubble. What cannot be shown whole there gets its card in the app. */
 function voiceShow(d, out, inApp) {
   var text = '', pv = d.preview && typeof d.preview === 'object' ? d.preview : {}, m = d.email && typeof d.email === 'object' ? d.email : null;
@@ -84,14 +90,16 @@ function voiceShow(d, out, inApp) {
     text = 'To: ' + list(m.to) + (list(m.cc) ? '\nCc: ' + list(m.cc) : '') + '\nFrom: ' + list(m.from) + '\nSubject: ' + (m.subject || '') + '\n\n' + (m.body || '');
     text = (d.arguments && d.arguments.mode === 'send' ? 'Send this email?\n' : 'Save this email as a draft?\n') + text;
   } else text = String(d.diff_summary || d.title || '');
+  var app = voiceStepInApp(text), room = 0;
   (d.warnings || []).concat(pv.warnings || []).forEach(function (w) { text += '\n\u26a0 ' + w; });
-  if (pv.leaves_device && pv.destination) text += '\nGoes to: ' + pv.destination;
+  if (pv.leaves_device && pv.destination && !app) text += '\nGoes to: ' + pv.destination;
   if (d.arguments && d.arguments.bound_url) text += '\nLink: ' + d.arguments.bound_url;
-  var room = 0; for (var i = 0; i < text.length; i++) room += text.charCodeAt(i) > 0x2e7f ? 2 : text[i] === '\n' ? 40 : 1;
+  for (var i = 0; i < text.length; i++) room += text.charCodeAt(i) > 0x2e7f ? 2 : text[i] === '\n' ? 40 : 1;
   if (!text || room > 1300 || /\.\.\.$/.test(text) || d.action_type === 'fill_form' || d.action_type === 'save_skill') {
     out.outcome = 'look'; out.reply = ''; inApp.push(approvalCard(d));
     return;
   }
+  if (app) text = text.replace(d.diff_summary, function () { return app; });
   d.heard = out.heard;
   voiceStep = d; out.outcome = 'approval'; out.reply = text; out.step = String(d.token_id);
 }

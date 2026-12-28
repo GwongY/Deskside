@@ -115,26 +115,25 @@ def test_an_app_named_as_the_place_to_write_in_needs_no_allowing(tmp_path, monke
 
     monkeypatch.setattr(app_requests.os, "name", "nt")
     monkeypatch.setattr(start_apps, "installed_apps", lambda: [("Notepad", "n"), ("Word", "w"), ("Windows PowerShell", "p"), ("Sticky Notes", "s")])
-    s = Settings(_env_file=None, db_path=tmp_path / "s.db", desktop_allowed_apps="word,gemini")
+    s = Settings(_env_file=None, db_path=tmp_path / "s.db", desktop_control_enabled=True, desktop_allowed_apps="word,gemini")
     for said, app in (("write a shopping list in Notepad", "notepad"), ("write a poem in my Sticky Notes about rain", "sticky notes"),
                       ("喺Notepad寫個故事", "notepad")):
-        assert app_requests.place_to_write(said, s) == f"word,gemini,{app}"
+        assert app_requests.how_to_allow(said, s, False, anywhere=True) == ("allow", f"word,gemini,{app}")
     for said in ("write a letter in Word", "write a script in Windows PowerShell", "write a story", "write about Notepad"):
-        assert app_requests.place_to_write(said, s) == ""
+        assert (app_requests.how_to_allow(said, s, False, anywhere=True) or ("",))[0] != "allow"
 
 
-@pytest.mark.parametrize("voice, writes, let_in", [(True, "WRITE", True), (False, "WRITE", False), (True, "NO", False)])
-def test_only_with_talk_to_the_ai_on_and_only_for_a_text(tmp_path, monkeypatch, voice, writes, let_in):
+@pytest.mark.parametrize("voice", [True, False])
+def test_only_with_talk_to_the_ai_on(tmp_path, monkeypatch, voice):
     from secretary.chat import app_requests
     from secretary.chat.service import UnifiedChatService
 
     s = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db", notes_dir=tmp_path, voice_enabled=voice,
                  desktop_control_enabled=True, desktop_allowed_apps="word")
     connect(s.db_path).close()
-    svc = UnifiedChatService(s.db_path, s, llm=Llm(writes=writes))
+    svc = UnifiedChatService(s.db_path, s, llm=Llm())
     monkeypatch.setattr(svc, "_model_ready", lambda: True)
-    monkeypatch.setattr(app_requests, "how_to_allow", lambda *_: None)
-    monkeypatch.setattr(app_requests, "place_to_write", lambda *_: "word,notepad")
+    monkeypatch.setattr(app_requests, "how_to_allow", lambda *_, **_k: ("allow", "word,notepad"))
     svc._last_via = "chat"
     svc._let_named_app_in("write a shopping list in Notepad")
-    assert ("notepad" in s.desktop_allowed_apps) is let_in
+    assert ("notepad" in s.desktop_allowed_apps) is voice
