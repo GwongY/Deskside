@@ -24,8 +24,9 @@ never allowed (terminals, password managers, installers, settings, money) stay r
 ## A yes in words (`voice/consent.py`, `voice/service.py`)
 - The bubble shows everything the yes covers: who, and the full text. What does not fit gets its card in the app instead.
 - An answer comes only from the talk key or from typing in the bubble. Words begun before the question was shown are no answer.
-- It is read by the local AI from the owner's words alone, never beside the text of the step. A yes with a condition in it, an
-  unclear answer (asked once more), closing the bubble or 280 seconds of silence are all a no.
+- Code alone decides a yes, and only when the whole answer is made of agreeing words: the model read "open Spotify" and "yes and
+  then delete the old one" as a yes in a test on the PC. The local AI, which never sees the text of the step, only tells a no, a
+  new request and an unclear answer apart. Unclear is asked once more; closing the bubble or 280 seconds of silence is a no.
 - The yes confirms the signed token of that one step (`/api/approvals/confirm`), so changed content must ask again. When the server
   wants a deliberate second look (428), the same step is asked once more.
 
