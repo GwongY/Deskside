@@ -138,7 +138,7 @@ class _ScriptedWebLLM:
             facts = ", ".join(key.get("required_facts", []))
             return self._make_decision(schema, "finish", {"answer": f"Permit code: {facts}."})
 
-        req_facts = list(key.get("required_facts") or [])
+        req_facts = list(key.get("required_facts") or key.get("required_any") or [])
         if self.turns <= 2 and not all(f.casefold() in obs.casefold() for f in req_facts):
             tid = _find_target_n(obs, ss.get("course", ""), ss.get("topic", ""), "2027", "current", "rooms", "notice", "details", "handbook")
             if tid is not None and str(tid) not in self.visited_clicked:
