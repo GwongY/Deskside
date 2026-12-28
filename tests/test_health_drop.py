@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import tracemalloc
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -354,6 +355,29 @@ def test_missing_encryption_refuses_to_store_health_data(tmp_path: Path, monkeyp
 # 4. Privacy isolation: no health figure/word in Discord, logs, audit, or other LLM prompts
 # ---------------------------------------------------------------------------------------------------
 
+_CODE_MADE = {"ts": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(\+\d\d:\d\d|Z)", "created_at": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(\+\d\d:\d\d|Z)",
+              "prev_hash": r"[0-9a-f]{64}", "entry_hash": r"[0-9a-f]{64}"}
+
+
+def _leaks(rows) -> list[str]:
+    """Health figures and words in stored rows. A clock time or a hash may contain "57" by chance, so those columns are
+    left out, but only while the whole value has exactly that shape."""
+    found = []
+    for row in rows:
+        kept = {k: row[k] for k in row.keys() if not re.fullmatch(_CODE_MADE.get(k, r"(?!)"), str(row[k]))}
+        blob = json.dumps(kept, default=str).lower()
+        found += [bad for bad in ("9432", "9,432", "412", "57", "step", "sleep", "heart", "bpm", "workout") if bad in blob]
+    return found
+
+
+def test_the_leak_check_ignores_only_times_and_hashes():
+    clean = {"ts": "2026-12-28T11:57:57+00:00", "entry_hash": "57412" + "a" * 59, "text": "(not kept)"}
+    assert _leaks([clean]) == []
+    for col, value in (("text", "57"), ("text", "slept 412 min"), ("ts", "2026-12-28T11:57:57+00:00 57 bpm"), ("entry_hash", "57"),
+                       ("detail", "2026-12-28T11:57:57+00:00")):
+        assert _leaks([{**clean, col: value}]), (col, value)
+
+
 def test_no_health_figure_or_word_reaches_discord_logs_audit_or_llm(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     settings = _settings(tmp_path)
     connect(settings.db_path).close()
@@ -408,9 +432,7 @@ def test_no_health_figure_or_word_reaches_discord_logs_audit_or_llm(tmp_path: Pa
     conn = connect(settings.db_path)
     try:
         for table in ("audit", "audit_chain", "request_log"):
-            blob = json.dumps([tuple(r) for r in conn.execute(f"SELECT * FROM {table}")], default=str).lower()
-            for bad in ("9432", "9,432", "412", "57", "step", "sleep", "heart", "bpm", "workout"):
-                assert bad not in blob, f"Leaked '{bad}' in {table}"
+            assert _leaks(conn.execute(f"SELECT * FROM {table}").fetchall()) == [], table
     finally:
         conn.close()
 

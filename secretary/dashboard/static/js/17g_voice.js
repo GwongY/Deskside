@@ -44,7 +44,7 @@ function loadVoice(host) {
   }).catch(function (e) { loadError(body, e); });
   function draw(d) {
     clear(body);
-    var name = (d.buttons.filter(function (b) { return b.key === d.button; })[0] || {}).name || '';
+    var name = d.button_name || '';
     if (!d.installed) {
       aiSetupBox(body, {what: 'voice', label: 'Get the listening part', intro: 'Hold a key anywhere in Windows and tell the AI what to do, in Cantonese or English, while you go on with your own work.',
         doneText: '', onChange: function (x) { if (x.installed && !x.running) getJSON('/api/voice').then(draw); }});
@@ -54,7 +54,7 @@ function loadVoice(host) {
     seg.id = 'voice-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Talk to the AI');
     seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
     msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
-    text.textContent = d.enabled ? 'On. Hold ' + name + ', speak, then let go.' : 'Off. The microphone is not used.';
+    text.textContent = d.enabled ? 'On. Hold ' + name + ', speak, then let go.' + (d.tap ? ' Or press it once, speak, and press it again.' : '') : 'Off. The microphone is not used.';
     ['On', 'Off'].forEach(function (lab) {
       var b = el('button', null, lab); b.type = 'button'; b.setAttribute('aria-pressed', String((lab === 'On') === d.enabled));
       b.onclick = function () { save({enabled: lab === 'On'}); }; seg.appendChild(b);
@@ -62,15 +62,31 @@ function loadVoice(host) {
     line.appendChild(text); line.appendChild(seg); body.appendChild(line);
     body.appendChild(el('div', 'muted small', 'Works in any window. You see the words first; press ' + name + ' again to cancel. Say \u201cstop\u201d to stop a job. The microphone is on only while you hold the key, and your voice stays on this PC and is not saved. Anything that needs your yes still waits for a button in the app.'));
     if (d.enabled) {
-      var row = el('div', 'crow'), lab1 = el('label', null, 'Key to hold '), pick = el('select', 'field');
-      d.buttons.forEach(function (b) { var o = el('option', null, b.name); o.value = b.key; o.selected = b.key === d.button; pick.appendChild(o); });
-      pick.onchange = function () { save({button: pick.value}); };
-      lab1.appendChild(pick); row.appendChild(lab1); body.appendChild(row);
+      var row = el('div', 'crow'), pick = el('button', 'btn', 'Change'); pick.type = 'button'; pick.id = 'voice-key';
+      row.appendChild(el('span', null, 'Key or button to hold: ' + name)); row.appendChild(pick); body.appendChild(row);
+      if (d.caution) body.appendChild(el('div', 'muted small', d.caution));
+      pick.onclick = function () { choose(pick); };
       var row2 = el('div', 'crow'), lab2 = el('label'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = d.replies;
       cb.onchange = function () { save({replies: cb.checked}); };
-      lab2.appendChild(cb); lab2.appendChild(document.createTextNode(' Say a short sentence out loud when a job is finished')); row2.appendChild(lab2); body.appendChild(row2);
+      lab2.appendChild(cb); lab2.appendChild(document.createTextNode(' Also say a short sentence out loud when a job is finished')); row2.appendChild(lab2); body.appendChild(row2);
     }
     body.appendChild(msg); placeLenses();
+    function choose(b) {
+      // Windows reads the key, so keys this page never sees work too; the page only keeps the key from doing its usual job here
+      var hold = function (e) { e.preventDefault(); e.stopPropagation(); };
+      var kinds = ['keydown', 'keyup', 'mousedown', 'mouseup', 'auxclick'];
+      kinds.forEach(function (k) { window.addEventListener(k, hold, true); });
+      b.disabled = true; b.textContent = 'Listening for your key...';
+      msg.textContent = 'Now hold the key or button you want for a second, then let go. Up to three keys together also work. Esc cancels.';
+      var done = function () {
+        setTimeout(function () { kinds.forEach(function (k) { window.removeEventListener(k, hold, true); }); }, 200);
+        b.disabled = false; b.textContent = 'Change';
+      };
+      sendJSON('POST', '/api/voice/key', {}).then(function (x) {
+        done();
+        if (x.httpOk) draw(x); else msg.textContent = x.message || x.detail || 'Not changed.';
+      }).catch(function (e) { done(); msg.textContent = 'Not changed: ' + e.message; });
+    }
     function save(change) {
       sendJSON('POST', '/api/voice', change).then(function (x) {
         if (x.httpOk) draw(x); else msg.textContent = x.message || x.detail || 'Not changed.';

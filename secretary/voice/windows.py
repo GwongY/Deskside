@@ -13,26 +13,62 @@ import wave
 from typing import Any
 from xml.sax.saxutils import escape
 
+from secretary.voice import buttons
 from secretary.voice.service import NoMicrophone, Parts
 
 RATE = 16000
 
 
+# key -> the number RegisterHotKey uses for Alt 1, Ctrl 2, Shift 4, Windows 8
+_MODIFIER = {0x12: 1, 0xA4: 1, 0xA5: 1, 0x11: 2, 0xA2: 2, 0xA3: 2, 0x10: 4, 0xA0: 4, 0xA1: 4, 0x5B: 8, 0x5C: 8}
+
+
 class WinKeys:
     """Looks at the key's state. It installs no keyboard hook and keeps no record of what is typed."""
 
-    _MINE = {0xA3: {0x11, 0xA3}, 0xA5: {0x12, 0xA5, 0x11, 0xA2}}  # what Windows reports together with the key
+    _ID = 0x5EC
 
     def __init__(self) -> None:
         self._state = ctypes.WinDLL("user32").GetAsyncKeyState
         self._state.restype, self._state.argtypes = ctypes.c_short, [ctypes.c_int]
+        self._u = ctypes.WinDLL("user32")
+        self._u.RegisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+        self._u.UnregisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self._u.PeekMessageW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
+        self._claimed = False
 
-    def down(self, vk: int) -> bool:
-        return bool(self._state(vk) & 0x8000)
+    def down(self, keys: tuple[int, ...]) -> bool:
+        return all(self._state(k) & 0x8000 for k in keys)
 
-    def other_down(self, vk: int) -> bool:
-        mine = self._MINE.get(vk, {vk})
+    def other_down(self, keys: tuple[int, ...]) -> bool:
+        mine = buttons.mine(keys)
         return any(self._state(k) & 0x8000 for k in range(0x08, 0xE0) if k not in mine)
+
+    def claim(self, keys: tuple[int, ...]) -> bool:
+        """Asks Windows to give this key to us alone (Ctrl + D then adds no bookmark and deletes no file). Belongs to the
+        thread that asks, and ends with it."""
+        self.close()
+        main = [k for k in keys if k not in _MODIFIER]
+        self._claimed = len(main) == 1 and bool(self._u.RegisterHotKey(
+            None, self._ID, sum({_MODIFIER[k] for k in keys if k in _MODIFIER}) | 0x4000, main[0]))  # no repeats
+        return self._claimed
+
+    def tapped(self) -> bool:
+        """The claimed key was pressed since the last look, however short the press was."""
+        msg, got = ctypes.create_string_buffer(64), False
+        while self._claimed and self._u.PeekMessageW(msg, None, 0x0312, 0x0312, 1):  # WM_HOTKEY
+            got = True
+        return got
+
+    def close(self) -> None:
+        if self._claimed:
+            self.tapped()
+            self._u.UnregisterHotKey(None, self._ID)
+            self._claimed = False
+
+    def pressed(self) -> set[int]:
+        """Read only while the owner chooses a key in Settings. Left and right click are left out."""
+        return {k for k in range(0x04, 0xFF) if k not in (0x07, 0xE5, 0xE7) and self._state(k) & 0x8000}
 
 
 class _Format(ctypes.Structure):

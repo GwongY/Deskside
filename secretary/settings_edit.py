@@ -152,6 +152,13 @@ class Spec:
             if t not in self.choices:
                 raise SettingEditError(f"Choose one of: {', '.join(self.choices)}.")
             return t
+        if self.kind == "key":
+            from secretary.voice import buttons
+
+            try:
+                return buttons.word_of(buttons.parse(raw.rstrip("!")))
+            except buttons.ButtonError as exc:
+                raise SettingEditError(str(exc)) from None
         if self.kind in ("model_off", "local_url_off") and raw.casefold().rstrip(".!") in ("off", "none", "no", "same"):
             return "off"
         if self.kind in ("model", "model_off"):
@@ -238,6 +245,10 @@ class Spec:
             return "on" if value else "off"
         if isinstance(value, float):
             return f"{value:g}{self.unit}"
+        if self.kind == "key":
+            from secretary.voice import buttons
+
+            return buttons.name_of(str(value))
         return f"{value}{self.unit}" if self.kind in ("int",) else str(value)
 
 
@@ -481,8 +492,8 @@ SPECS: tuple[Spec, ...] = (
     # --- hold-to-talk (secretary/voice/) ---
     Spec("voice_enabled", "talking to me by holding a key", "bool", "override",
          ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制")),
-    Spec("voice_button", "talk button", "choice", "override",
-         ("talk button", "talk key", "voice button", "voice_button", "講嘢掣"), choices=("right ctrl", "right alt", "f8", "f9")),
+    Spec("voice_button", "talk button", "key", "override",
+         ("talk button", "talk key", "voice button", "voice_button", "講嘢掣")),
     Spec("voice_replies", "spoken replies", "bool", "override",
          ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
 )

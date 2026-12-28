@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import re
 
-BUTTONS = {"right ctrl": 0xA3, "right alt": 0xA5, "f8": 0x77, "f9": 0x78}
-BUTTON_NAMES = {"right ctrl": "Right Ctrl", "right alt": "Right Alt", "f8": "F8", "f9": "F9"}
-
 BOX = {
     "listening": ("Listening... let go when you are done", "聽緊... 講完就放手"),
+    "listening_tap": ("Listening... press {button} again when you are done", "聽緊... 講完再撳一下 {button}"),
     "writing": ("Writing it down...", "寫緊低..."),
     "nothing": ("I heard nothing. Is your microphone switched on?", "聽唔到聲，個咪開咗未？"),
     "no_mic": ("I cannot use the microphone. Check it in Windows Settings, Privacy, Microphone.",

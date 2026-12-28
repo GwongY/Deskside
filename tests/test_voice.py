@@ -13,10 +13,10 @@ from fastapi.testclient import TestClient
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
 from secretary.llm import ear as ear_mod
-from secretary.voice import words
+from secretary.voice import buttons, words
 from secretary.voice.service import NoMicrophone, Parts, VoiceService
 
-VK = words.BUTTONS["right ctrl"]
+VK = buttons.parse("right ctrl")
 
 
 class Rig:
@@ -43,11 +43,24 @@ class Rig:
         return self
 
     # key
-    def down(self, vk):
-        return vk == VK and any(a <= self.t < b for a, b in self.downs)
+    def down(self, keys):
+        return keys == buttons.parse(self.settings.voice_button) and any(a <= self.t < b for a, b in self.downs)
 
     def other_down(self, vk):
         return any(a <= self.t < b for a, b in self.others)
+
+    claimable, claims, looked = False, (), -1.0
+
+    def claim(self, keys):
+        self.claims = (*self.claims, keys)
+        return self.claimable
+
+    def tapped(self):
+        since, self.looked = self.looked, self.t
+        return self.claimable and any(since < a <= self.t for a, _ in self.downs)
+
+    def pressed(self):
+        return set(self.press) if any(a <= self.t < b for a, b in self.downs) else set()
 
     # microphone
     def start(self):
@@ -248,7 +261,7 @@ def test_off_until_turned_on_and_changes_work_at_once(client):
     assert (r["enabled"], r["button"], r["replies"]) == (True, "f9", False)
     assert client.app.state.voice.enabled and client.app.state.voice.button == "f9"
     assert client.post("/api/voice", json={"enabled": True}).json()["ok"]  # the same again is not an error
-    assert client.post("/api/voice", json={"button": "a"}).status_code == 422
+    assert client.post("/api/voice", json={"button": "enter"}).status_code == 409
 
 
 def test_the_words_go_only_to_the_apps_own_page(client):
@@ -276,7 +289,91 @@ def test_changeable_by_chat_without_a_card(conn):
     from secretary.chat import settings_chat
 
     s = Settings(_env_file=None)
-    for key, value in (("voice_enabled", "on"), ("voice_button", "f8"), ("voice_replies", "off")):
+    for key, value in (("voice_enabled", "on"), ("voice_button", "ctrl d"), ("voice_replies", "on")):
         assert key in settings_chat.WORDS and settings_edit._BY_KEY[key] in settings_chat.changeable()
         assert settings_chat.is_everyday(settings_edit.plan_change(conn, s, key, value))
         assert not settings_edit.is_secret_name(key)
+
+
+# ---- the owner's own key
+
+def test_key_names():
+    assert buttons.word_of(buttons.parse("Ctrl D")) == buttons.word_of(buttons.parse("d+ctrl")) == "ctrl + d"
+    assert buttons.name_of("ctrl + d") == "Ctrl + D" and buttons.parse("ctrl-alt-m") == buttons.parse("m + alt + ctrl")
+    for word in ("right ctrl", "f13", "mouse 4", "numpad 5", "numpad plus", "-", "key 180", "ctrl + -", "right alt", "caps lock"):
+        assert buttons.word_of(buttons.parse(word)) == word and buttons.name_of(word)
+    for bad in ("enter", "Delete", "esc", "left win", "alt + f4", "ctrl + enter", "banana", "", "key 1", "key 999", "a+b+c+d"):
+        with pytest.raises(buttons.ButtonError):
+            buttons.parse(bad)
+    assert buttons.tidy({0x11, 0xA3}) == {0xA3}
+    assert buttons.tidy({0x11, 0xA2, 0x44}) == {0x11, 0x44}
+    assert "typing" in buttons.caution("a") and "typing" in buttons.caution("shift + a") and buttons.caution("right ctrl") == ""
+    assert "only talks" in buttons.caution("ctrl + d") and "Another program" in buttons.caution("ctrl + d", taken=True)
+    assert [buttons.can_claim(buttons.parse(w)) for w in ("ctrl + d", "f9", "right ctrl", "a", "mouse 4", "caps lock")] == [
+        True, True, False, False, False, False]
+
+
+def _ctrl_d(downs, *, claimable=True, **kw):
+    r = Rig(downs, **kw)
+    r.settings.voice_button, r.claimable = "ctrl + d", claimable
+    return r
+
+
+def test_a_combination_is_held_like_a_single_key_and_claimed_once():
+    r = _ctrl_d([(1, 3)]).run()
+    assert [s[:2] for s in r.sent] == [("ask", "開 Gemini")] and r.claims == (buttons.parse("ctrl d"),) and not r.service.taken
+    r = _ctrl_d([(1, 3)], claimable=False).run()
+    assert len(r.sent) == 1 and r.service.taken
+
+
+@pytest.mark.parametrize("long", [0.0, 0.01, 0.1])
+def test_a_button_that_only_taps_starts_and_ends_a_sentence(long):
+    r = _ctrl_d([(1, 1 + long), (4, 4 + long)], others=[(2, 3)]).run()
+    assert [s[1] for s in r.sent] == ["開 Gemini"] and r.recorded == 1 and "press Ctrl + D again" in r.titles[0]
+    r = _ctrl_d([(1, 1 + long), (4, 4 + long), (4.5, 4.5 + long)]).run()  # the third tap cancels and starts nothing
+    assert r.sent == [] and r.recorded == 1 and "取消咗" in r.titles
+    assert _ctrl_d([(1, 1.1), (4, 4.1)], claimable=False).run(8).recorded == 0
+
+
+def _choose(r, press, downs):
+    import threading
+
+    r.press, r.downs, r.t, got = press, downs, 0.0, []
+
+    def ask():
+        try:
+            got.append(r.service.choose())
+        except buttons.ButtonError as exc:
+            got.append(str(exc))
+
+    t = threading.Thread(target=ask)
+    t.start()
+    while not r.service._wanted.is_set():
+        time.sleep(0.001)
+    r.service.tick()
+    t.join(3)
+    assert r.recorded == 0
+    return got[0]
+
+
+def test_the_owner_presses_the_key_they_want():
+    r = Rig([])
+    assert _choose(r, {0x11, 0xA2, 0x44}, [(0, 0.5), (1, 2)]) == "ctrl + d"  # what was already down does not count
+    assert _choose(r, {0x11, 0xA2, 0x44}, [(1, 1.05)]) == "ctrl + d"  # a tap is enough for a key that can be claimed
+    assert _choose(r, {0x05}, [(1, 2)]) == "mouse 4"
+    assert "quick tap" in _choose(r, {0x05}, [(1, 1.05)])
+    assert "sends messages" in _choose(r, {0x0D}, [(1, 2)])
+    assert _choose(r, {0x1B}, [(1, 2)]) == "" and _choose(r, set(), []) == ""
+    r.settings.voice_enabled = False
+    assert r.service.choose() == ""
+
+
+def test_the_pressed_key_is_saved(client, monkeypatch):
+    client.post("/api/voice", json={"enabled": True})
+    service = client.app.state.voice
+    monkeypatch.setattr(service, "choose", lambda: "ctrl + d")
+    r = client.post("/api/voice/key", json={}).json()
+    assert r["button"] == "ctrl + d" and r["button_name"] == "Ctrl + D" and r["replies"] is False
+    monkeypatch.setattr(service, "choose", lambda: "")
+    r = client.post("/api/voice/key", json={})
+    assert r.status_code == 409 and "No key came through" in r.json()["detail"] and service.button == "ctrl + d"

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from secretary.voice import words
+from secretary.voice import buttons, words
 from secretary.llm.ear import EarError
 
 log = logging.getLogger(__name__)
@@ -19,7 +19,8 @@ MAX_S = 30.0
 MIN_S = 0.4
 STEP_S = 0.03
 QUIET_PEAK = 250  # of 32,767: below this nobody spoke
-DEFAULT_BUTTON = "right ctrl"
+CHOOSE_S = 12.0  # to press the key the owner wants
+TAP_S = 0.15  # a button that lets go sooner cannot be held
 
 
 class NoMicrophone(RuntimeError):
@@ -27,8 +28,12 @@ class NoMicrophone(RuntimeError):
 
 
 class Keys(Protocol):
-    def down(self, vk: int) -> bool: ...
-    def other_down(self, vk: int) -> bool: ...
+    def down(self, keys: tuple[int, ...]) -> bool: ...
+    def other_down(self, keys: tuple[int, ...]) -> bool: ...
+    def pressed(self) -> set[int]: ...
+    def claim(self, keys: tuple[int, ...]) -> bool: ...
+    def tapped(self) -> bool: ...
+    def close(self) -> None: ...
 
 
 class Mic(Protocol):
@@ -70,6 +75,10 @@ class VoiceService:
         self._reports: queue.Queue[tuple[str, str, bool]] = queue.Queue(maxsize=20)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._choosing, self._wanted = threading.Lock(), threading.Event()
+        self._chosen: queue.Queue[str | buttons.ButtonError] = queue.Queue()
+        self._claimed_for: tuple[int, ...] = ()
+        self._claimed = False  # Windows gives the key to us alone, so a quick tap can start and end a sentence too
         self._zh = False  # the language of the last thing that was said
 
     # ---- the owner's choices, read each time so that a change works at once
@@ -79,9 +88,71 @@ class VoiceService:
         return bool(getattr(self.settings, "voice_enabled", False))
 
     @property
+    def keys(self) -> tuple[int, ...]:
+        try:
+            return buttons.parse(str(getattr(self.settings, "voice_button", "") or buttons.DEFAULT))
+        except buttons.ButtonError:
+            return buttons.parse(buttons.DEFAULT)
+
+    @property
+    def taken(self) -> bool:
+        """Another program already has this key, so that program acts on it as well."""
+        return bool(self._claimed_for) and self._claimed_for == self.keys and not self._claimed and buttons.can_claim(self.keys)
+
+    @property
     def button(self) -> str:
-        name = str(getattr(self.settings, "voice_button", "") or DEFAULT_BUTTON)
-        return name if name in words.BUTTONS else DEFAULT_BUTTON
+        return buttons.word_of(self.keys)
+
+    # ---- choosing the key: the owner presses it once, and only then every key is looked at
+
+    def choose(self) -> str:
+        """Waits for the owner's key. Returns its words; "" when nothing came; raises ButtonError when it cannot be used."""
+        if not self.enabled or not self._choosing.acquire(blocking=False):
+            return ""
+        try:
+            self._chosen = queue.Queue()
+            self._wanted.set()
+            try:
+                got = self._chosen.get(timeout=CHOOSE_S + 6)
+            except queue.Empty:
+                return ""
+            if isinstance(got, buttons.ButtonError):
+                raise got
+            return got
+        finally:
+            self._wanted.clear()
+            self._choosing.release()
+
+    def _choose(self, p: Parts) -> None:
+        answer: str | buttons.ButtonError = ""
+        until = self._clock() + CHOOSE_S
+        while p.keys.pressed() and self._clock() < until and not self._stop.is_set():
+            self._sleep(STEP_S)  # the click or the key that started this
+        while self._clock() < until and not self._stop.is_set():
+            seen = p.keys.pressed()
+            if not seen:
+                self._sleep(0.01)
+                continue
+            began, held = self._clock(), seen
+            while held and self._clock() - began < 3 and not self._stop.is_set():
+                seen = seen | held
+                self._sleep(0.01)
+                held = p.keys.pressed()
+            keys = buttons.tidy(seen)
+            if keys == {0x1B}:
+                break
+            try:
+                if self._clock() - began < TAP_S and not buttons.can_claim(tuple(keys)):
+                    raise buttons.ButtonError("That was only a quick tap. Hold it for a second. If your button always sends a "
+                                              "quick tap, it cannot be held, so choose another one.")
+                answer = buttons.word_of(buttons.parse(buttons.word_of(keys)))
+            except buttons.ButtonError as exc:
+                answer = exc
+            while p.keys.pressed() and self._clock() < until and not self._stop.is_set():
+                self._sleep(STEP_S)  # let go first, or the new key would start listening at once
+            break
+        self._wanted.clear()
+        self._chosen.put(answer)
 
     # ---- life
 
@@ -98,8 +169,9 @@ class VoiceService:
 
     def _put_away(self) -> None:
         p, self._parts = self._parts, None
+        self._claimed_for, self._claimed = (), False
         if p is not None:
-            for part in (p.ear, p.box, p.mouth):
+            for part in (p.keys, p.ear, p.box, p.mouth):
                 try:
                     part.close()
                 except Exception:  # noqa: BLE001 - closing one part must not keep the others open
@@ -124,24 +196,44 @@ class VoiceService:
     def tick(self) -> None:
         if self._parts is None:
             self._parts = self._make()
-        p, vk = self._parts, words.BUTTONS[self.button]
-        if p.keys.down(vk):
-            self._held(p, vk)
+        p, keys = self._parts, self.keys
+        if self._wanted.is_set():
+            self._choose(p)
+            return
+        if keys != self._claimed_for:
+            p.keys.close()
+            self._claimed = buttons.can_claim(keys) and p.keys.claim(keys)
+            self._claimed_for = keys
+        tapped = p.keys.tapped()
+        if tapped or p.keys.down(keys):
+            self._held(p, keys)
             return
         self._tell(p)
         p.ear.rest(60.0 * max(1, int(getattr(self.settings, "ai_idle_minutes", 15) or 15)))
 
-    def _released(self, p: Parts, vk: int) -> None:
-        while p.keys.down(vk) and not self._stop.is_set():
+    def _released(self, p: Parts, keys: tuple[int, ...]) -> None:
+        while p.keys.down(keys) and not self._stop.is_set():
             self._sleep(STEP_S)
+        p.keys.tapped()
 
-    def _held(self, p: Parts, vk: int) -> None:
+    def _let_go(self, p: Parts, keys: tuple[int, ...]) -> None:
+        """Forgets a short press; a key that stays down goes on to a new sentence."""
         began = self._clock()
+        while p.keys.down(keys) and self._clock() - began < HOLD_S:
+            self._sleep(STEP_S)
+        p.keys.tapped()
+
+    def _held(self, p: Parts, keys: tuple[int, ...]) -> None:
+        began = self._clock()
+        by_tap = False
         while self._clock() - began < HOLD_S:
-            if not p.keys.down(vk):
-                return
-            if p.keys.other_down(vk):  # Ctrl+C and the like
-                self._released(p, vk)
+            if not p.keys.down(keys):
+                if not self._claimed:
+                    return
+                by_tap = True
+                break
+            if p.keys.other_down(keys):  # Ctrl+C and the like
+                self._released(p, keys)
                 return
             self._sleep(STEP_S)
         p.mouth.hush()
@@ -149,20 +241,24 @@ class VoiceService:
                    else "no_page" if not self._connected() else "")
         if problem:
             p.box.show(words.box(problem, self._zh), seconds=5)
-            self._released(p, vk)
+            self._released(p, keys)
             return
         p.ear.warm()
         try:
             p.mic.start()
         except NoMicrophone:
             p.box.show(words.box("no_mic", self._zh), seconds=7)
-            self._released(p, vk)
+            self._released(p, keys)
             return
-        p.box.show(words.box("listening", self._zh))
+        p.box.show(words.box("listening_tap", self._zh, button=buttons.name_of(self.button)) if by_tap
+                   else words.box("listening", self._zh))
+        p.keys.tapped()  # the press that started this
         began, dropped = self._clock(), False
         try:
-            while p.keys.down(vk) and self._clock() - began < MAX_S and not self._stop.is_set():
-                if p.keys.other_down(vk):
+            while self._clock() - began < MAX_S and not self._stop.is_set():
+                if (p.keys.tapped() or p.keys.down(keys)) if by_tap else not p.keys.down(keys):
+                    break
+                if not by_tap and p.keys.other_down(keys):
                     dropped = True
                     break
                 self._sleep(STEP_S)
@@ -170,40 +266,44 @@ class VoiceService:
             wav, seconds, peak = p.mic.stop()
         if dropped or self._stop.is_set():
             p.box.hide()
-            self._released(p, vk)
+            self._released(p, keys)
             return
         if seconds < MIN_S:
             p.box.hide()
+            self._let_go(p, keys)
             return
         if peak < QUIET_PEAK:
             p.box.show(words.box("nothing", self._zh), seconds=4)
-            self._released(p, vk)
+            self._released(p, keys)
             return
         p.box.show(words.box("writing", self._zh))
         try:
             text = p.ear.hear(wav, self._names())
         except EarError:
             p.box.show(words.box("failed", self._zh), seconds=4)
+            self._released(p, keys)
             return
         if not text.strip(" .,!?。，！？"):
             p.box.show(words.box("nothing", self._zh), seconds=4)
+            self._released(p, keys)
             return
         self._zh = words.is_chinese(text)
-        self._released(p, vk)
-        self._hand_over(p, vk, text)
+        self._released(p, keys)
+        self._hand_over(p, keys, text)
 
-    def _hand_over(self, p: Parts, vk: int, text: str) -> None:
+    def _hand_over(self, p: Parts, keys: tuple[int, ...], text: str) -> None:
         if words.is_stop(text):
             self._deliver("stop", text)
             return
         # the words stay on the screen for a moment: a wrong word is seen before anything happens
-        p.box.show(text, words.box("again", self._zh, button=words.BUTTON_NAMES[self.button]))
+        p.box.show(text, words.box("again", self._zh, button=buttons.name_of(self.button)))
         until = self._clock() + min(2.5, 0.9 + 0.02 * len(text))
         while self._clock() < until:
             if self._stop.is_set():
                 return
-            if p.keys.down(vk):  # a tap cancels; holding on starts a new sentence
+            if p.keys.tapped() or p.keys.down(keys):  # a tap cancels; holding on starts a new sentence
                 p.box.show(words.box("cancelled", self._zh), seconds=1.5)
+                self._let_go(p, keys)
                 return
             self._sleep(STEP_S)
         if self._deliver("ask", text):
@@ -231,5 +331,5 @@ class VoiceService:
         title, spoken = (pair[1 if zh else 0] for pair in words.OUTCOMES[outcome])
         body = words.short(reply)
         p.box.show(title, body, seconds=min(12.0, 3.0 + 0.05 * len(body)))
-        if getattr(self.settings, "voice_replies", True):
+        if getattr(self.settings, "voice_replies", False):
             p.mouth.say(spoken, zh)
