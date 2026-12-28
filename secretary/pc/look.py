@@ -16,6 +16,7 @@ import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from secretary.pc import places
@@ -45,6 +46,7 @@ class Found:
     cloud: bool = False
 
 
+@lru_cache(maxsize=4096)
 def _fold(text: str) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", text or "").casefold()).split())
 
@@ -77,7 +79,7 @@ def _roots(folder: Path | None) -> list[Path]:
 def _kind_fits(name: str, is_dir: bool, kind: str) -> bool:
     if kind == "folder":
         return is_dir
-    return kind in ("", "any") or (not is_dir and Path(name).suffix.casefold() in KINDS.get(kind, frozenset()))
+    return kind in ("", "any") or (not is_dir and os.path.splitext(name)[1].casefold() in KINDS.get(kind, frozenset()))
 
 
 def find(names: list[str], *, kind: str = "any", folder: Path | None = None, newer: datetime | None = None,
@@ -85,14 +87,14 @@ def find(names: list[str], *, kind: str = "any", folder: Path | None = None, new
     """Files and folders whose name holds the words. The first of `names` is the owner's own; the others are the model's
     guesses at what the file may be called, and rank below it. With no name: the newest of that kind. True = not all was seen."""
     stop, hits, seen = places.Stop(seconds), [], set()
-    names = [n for n in names if _fold(n)]
+    names, after = [n for n in names if _fold(n)], newer.timestamp() if newer else 0.0
     for root in _roots(folder):
-        for e, st, is_dir in places.walk(root, stop):
-            if e.path in seen or not _kind_fits(e.name, is_dir, kind) or (is_dir and not names):
+        for e, st, is_dir, _private in places.walk(root, stop):
+            if (after and st.st_mtime < after) or (is_dir and not names) or not _kind_fits(e.name, is_dir, kind):
                 continue
-            best = max(((_matches(e.name, n) + (3 if i == 0 else 0)) if _matches(e.name, n) else 0 for i, n in enumerate(names)),
-                       default=1)
-            if not best or (newer and st.st_mtime < newer.timestamp()):
+            ranks = [_matches(e.name, n) + (3 if i == 0 else 0) for i, n in enumerate(names) if _matches(e.name, n)]
+            best = max(ranks, default=0 if names else 1)
+            if not best or e.path in seen:
                 continue
             seen.add(e.path)
             hits.append((best, st.st_mtime, _found(e, st, is_dir)))
@@ -137,14 +139,14 @@ def biggest(folder: Path | None = None, *, limit: int = 6, seconds: float = SIZE
     biggest single files. Programs' own data counts in the folder sizes, but none of its files is named."""
     root = folder or places.home()
     stop, sizes, files = places.Stop(seconds), defaultdict(int), []
-    depth = len(root.parts)
-    for e, st, is_dir in places.walk(root, stop, names_only_private=True):
+    cut = len(str(root).rstrip(os.sep)) + 1
+    for e, st, is_dir, private in places.walk(root, stop, names_only_private=True):
         if is_dir or places.in_cloud(st):
             continue
-        path = Path(e.path)
-        if len(path.parts) > depth + 1:
-            sizes[root / path.parts[depth]] += st.st_size
-        if st.st_size > 50_000_000 and not places.is_private(path):
+        top, sep, _rest = e.path[cut:].partition(os.sep)
+        if sep:
+            sizes[root / top] += st.st_size
+        if st.st_size > 50_000_000 and not private:
             files.append(_found(e, st, False))
     files.sort(key=lambda f: -f.size)
     return sorted(sizes.items(), key=lambda s: -s[1])[:limit], files[:limit], stop.early

@@ -19,6 +19,11 @@ def timed(label, fn):
 
 timed("folders found", lambda: {k: bool(places.known(k) and places.known(k).is_dir()) for k in places.KNOWN})
 timed("drives", lambda: [(d, round(f / 2**30), round(t / 2**30)) for d, f, t in look.disk_space()])
+def count(root, seconds=60):
+    stop = places.Stop(seconds)
+    return sum(1 for _ in places.walk(root, stop)), "early" if stop.early else "all seen"
+for root in [places.home(), *places.drives()]:
+    timed("files to look at", lambda: count(root))
 timed("find a pdf", lambda: (lambda r: (len(r[0]), "early" if r[1] else "all seen"))(look.find([], kind="pdf")))
 timed("find by name", lambda: (lambda r: (len(r[0]), "early" if r[1] else "all seen"))(look.find(["zzqqnothing"])))
 timed("biggest in Downloads", lambda: (lambda r: (len(r[0]), len(r[1]), "early" if r[2] else "all seen"))(look.biggest(places.known("downloads"))))

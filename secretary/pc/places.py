@@ -99,31 +99,36 @@ def is_link(entry: os.DirEntry[str] | Path) -> bool:
     return bool(junction and junction())
 
 
-def walk(root: Path, stop: "Stop", *, names_only_private: bool = False) -> Iterator[tuple[os.DirEntry[str], os.stat_result, bool]]:
-    """(entry, stat, is folder) below `root`, nearest first, never through a link. Places in `is_private` are left out;
-    with `names_only_private` their files still come, for a total of sizes in which no name is shown."""
-    todo: list[Path] = [root]
+def walk(root: Path, stop: "Stop", *, names_only_private: bool = False) -> Iterator[tuple[os.DirEntry[str], os.stat_result, bool, bool]]:
+    """(entry, stat, is folder, is private) below `root`, nearest first, never through a link. Places in `is_private` are
+    left out; with `names_only_private` they still come, for a total of sizes in which none of them is named.
+
+    A PC has hundreds of thousands of files, so each one costs only a look at its own name: what its folder is, is known."""
+    own = {os.path.normcase(p) for p in app_places()}
+    todo: list[tuple[str, bool]] = [(str(root), is_private(root))]
     while todo and not stop.now():
-        following: list[Path] = []
-        for folder in todo:
+        following: list[tuple[str, bool]] = []
+        for folder, folder_private in todo:
             if stop.now():
                 return
             try:
                 with os.scandir(folder) as entries:
                     for e in entries:
                         try:
-                            st = e.stat(follow_symlinks=False)
                             if is_link(e):
                                 continue
-                            path, is_dir = Path(e.path), stat.S_ISDIR(st.st_mode)
+                            st = e.stat(follow_symlinks=False)
                         except OSError:
                             continue
-                        if not names_only_private and (is_private(path) or _attributes(st) & (_HIDDEN | _SYSTEM_ATTR)
-                                                       or (is_dir and e.name.casefold() in _NOISE)):
+                        is_dir, name = stat.S_ISDIR(st.st_mode), e.name.casefold()
+                        private = (folder_private or name.startswith(".") or name in _PRIVATE or name in _SYSTEM
+                                   or bool(_attributes(st) & (_HIDDEN | _SYSTEM_ATTR))
+                                   or (is_dir and (name in _NOISE or os.path.normcase(e.path) in own)))
+                        if private and not names_only_private:
                             continue
-                        yield e, st, is_dir
+                        yield e, st, is_dir, private
                         if is_dir:
-                            following.append(path)
+                            following.append((e.path, private))
             except OSError:
                 continue
         todo = following

@@ -77,7 +77,7 @@ def plan(action: str, *, source: Path | None = None, folder: Path | None = None,
     _may_change(target)
     if not target.parent.is_dir():
         raise CannotChange("folder")
-    same = source is not None and action == "rename" and os.path.normcase(source) == os.path.normcase(target) and source != target
+    same = source is not None and action == "rename" and source == target and str(source) != str(target)
     if target.exists() and not same:
         raise CannotChange("taken")
     if source is not None:
