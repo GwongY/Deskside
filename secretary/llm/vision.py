@@ -11,6 +11,7 @@ import json
 import os
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from secretary.llm import on_demand, server
@@ -94,9 +95,17 @@ def let_go(settings: Any) -> bool:
     return server.stop_vision(settings)[0] == 0
 
 
+def _last_used(state: dict[str, Any]) -> float:
+    """When it was asked last, else when it was started: one that nobody asked yet has not rested since 1970."""
+    try:
+        return float(state.get("used") or 0) or datetime.fromisoformat(str(state.get("started"))).timestamp()
+    except ValueError:
+        return 0.0
+
+
 def rest(settings: Any, *, clock: Callable[[], float] = time.time) -> bool:
     """Called every minute: end it when nobody asked it anything for a while. True when it was ended."""
     state = server._read_state(settings, "vision")
-    if not state or clock() - float(state.get("used") or 0) < REST_S:
+    if not state or clock() - _last_used(state) < REST_S:
         return False
     return let_go(settings)

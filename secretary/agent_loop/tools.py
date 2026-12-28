@@ -2021,6 +2021,8 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
             text=f"'{listed.label}' is control [{listed.n}] in the list. Use click with n={listed.n} and "
                  f"snapshot_hash={obs.snapshot_hash}.",
             sources=[src_label])
+    if is_desktop:  # the picture is of now, so the places of the buttons have to be of now too
+        obs = sess.last_desktop_obs = ctx.desktop_surface.observe(obs.window_id)
     png = ctx.desktop_surface.screenshot(obs.window_id) if is_desktop else ctx.browser_steps.screenshot()
     pt = _call_point_helper(ctx, args.description, png, ctx_label)
     found = bool(getattr(pt, "found", False))
