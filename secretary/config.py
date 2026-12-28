@@ -62,8 +62,8 @@ class Settings(BaseSettings):
 
     # Hold a key and speak (docs/VOICE_SPEC.md); off until the owner turns it on
     voice_enabled: bool = False
-    voice_button: str = "right ctrl"  # right ctrl | right alt | f8 | f9
-    voice_replies: bool = True  # one short fixed sentence out loud when a job is finished
+    voice_button: str = "right ctrl"  # any key or up to three together: secretary/voice/buttons.py
+    voice_replies: bool = False  # also one short fixed sentence out loud when a job is finished
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

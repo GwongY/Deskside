@@ -8,10 +8,10 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from secretary import settings_edit
 from secretary.dashboard.parts import DashboardParts
@@ -19,7 +19,7 @@ from secretary.safety.cross_site import own_origin
 from secretary.store import vault_lock
 from secretary.store.db import connect
 from secretary.llm import ear as ear_mod
-from secretary.voice import words
+from secretary.voice import buttons, words
 from secretary.voice.service import Parts, VoiceService
 
 SUPPORTED = sys.platform == "win32"
@@ -29,7 +29,7 @@ _KNOWN = ("Gemini", "Muse", "Spotify", "WhatsApp", "Canvas", "Discord", "Gmail",
 class VoicePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
-    button: Literal["right ctrl", "right alt", "f8", "f9"] | None = None
+    button: str | None = Field(None, max_length=60)
     replies: bool | None = None
 
 
@@ -105,8 +105,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     def state() -> dict[str, Any]:
         return {"supported": SUPPORTED, "installed": ear_mod.files(settings) is not None, "enabled": service.enabled,
-                "button": service.button, "buttons": [{"key": k, "name": v} for k, v in words.BUTTON_NAMES.items()],
-                "replies": bool(getattr(settings, "voice_replies", True))}
+                "button": service.button, "button_name": buttons.name_of(service.button), "tap": buttons.can_claim(service.keys) and not service.taken,
+                "caution": buttons.caution(service.button, taken=service.taken),
+                "replies": bool(getattr(settings, "voice_replies", False))}
 
     @app.get("/api/voice")
     def api_voice() -> dict[str, Any]:
@@ -130,6 +131,19 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             conn.close()
         return {"ok": True, **state()}
+
+    @app.post("/api/voice/key", dependencies=[Depends(guard_mutation)])
+    def api_voice_key() -> dict[str, Any]:
+        """The owner presses the key they want; it is saved when it can be held and does no harm."""
+        _no_my_data_in_sandbox()
+        try:
+            word = service.choose()
+        except buttons.ButtonError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if not word:
+            raise HTTPException(status_code=409, detail="No key came through, so nothing changed. Some buttons on a microphone "
+                                "only switch its sound and tell Windows nothing; then choose a key on the keyboard or mouse.")
+        return api_voice_set(VoicePayload(button=word))
 
     @app.websocket("/ws/voice")
     async def ws_voice(ws: WebSocket) -> None:
