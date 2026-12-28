@@ -164,6 +164,8 @@ Total: **20 named `step=` patterns** (19 structured/planner steps + 1 `short_rep
 | - | `scam_second_look` | `complete_json` | `SecondLook` | `secretary/pipeline/scam_second_look.py` | Only for mail the scam check flagged. Not trained. |
 | - | `same_item` | `complete_json` | `SameThing` | `secretary/pipeline/item_care.py` | Are two similar items one thing. Not trained. |
 | - | `item_for_you` | `complete_json` | `ForYou` | `secretary/pipeline/item_care.py` | Is an item meant for this owner. Not trained. |
+| - | `remind_before` | `complete_json` | `RemindAsk` | `secretary/chat/remind_chat.py` | Which listed thing to be reminded of, and how long before. Not trained. |
+| - | `same_opportunity` | `complete_json` | `SameThing` | `secretary/pipeline/open_opportunities.py` | Are two similar opportunities one thing. Not trained. |
 | 5 | `chat_smalltalk` | `complete_json` | `ChatReply` | `secretary/chat/smalltalk.py:111` | Short no-data conversational reply. |
 | 6 | `chat_grade_focus` | `complete_json` | `GradeFocus` | `secretary/chat/grade_focus.py:49` | Resolve follow-up grade question to view/row index. |
 | 7 | `triage` | `complete_json` | `TriageDecision` | `secretary/pipeline/triage.py:108` | Sort mail into `course_or_deadline` / `opportunity` / `promo_or_fyi`. |
