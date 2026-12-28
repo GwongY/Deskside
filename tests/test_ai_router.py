@@ -465,3 +465,19 @@ def test_a_fee_is_no_mark_and_a_named_site_is_looked_at(tmp_path: Path, monkeypa
     monkeypatch.setattr(svc, "_ends_at_his_step", no_step)
     env = asyncio.run(svc.parse_intent("did I pay my electricity bill at Bright Power?"))
     assert isinstance(env.parsed, GeneralHelpIntent) and env.confidence < 1
+
+
+def test_a_reminder_read_as_an_event_is_found_by_its_stored_title(tmp_path: Path):
+    from secretary.chat.ai_router import ReminderWish
+    from secretary.chat.intents import CalendarIntent, ForgetDataIntent
+
+    svc = _make_service(tmp_path, FakeRouterLLM([]))
+    for what in ("dentist", "交租"):
+        asyncio.run(svc.execute_safe_intent(AddReminderIntent(what=what, when_text="tomorrow", reply_language="en")))
+    for text, number in (("get rid of my dentist reminder", "1"), ("取消交租個提醒", "2")):
+        llm = FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=1, words=[]), ReminderWish(wish="remove", about="")])
+        env = asyncio.run(_make_service(tmp_path, llm).parse_intent(text))
+        assert isinstance(env.parsed, ForgetDataIntent) and env.parsed.item_id == number
+    # nothing stored fits: the calendar answers as before, with no extra question to the AI
+    llm = FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=1, words=[])])
+    assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("cancel lunch with Ben")).parsed, CalendarIntent)

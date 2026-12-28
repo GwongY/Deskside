@@ -1103,9 +1103,10 @@ _REMINDER_SYSTEM = (
 ) + "\n" + UNTRUSTED_RULES
 
 
-def checked_reminder(llm: Any, user_text: str, envelope: IntentEnvelope) -> IntentEnvelope:
+def checked_reminder(llm: Any, user_text: str, envelope: IntentEnvelope, named: int | None = None) -> IntentEnvelope:
     """The list of actions only has "add a reminder", so a wish to delete one lands there too. The AI is asked which it is;
-    without a clear answer nothing is added. Removing goes to the signed card, as every deletion does."""
+    without a clear answer nothing is added. Removing goes to the signed card, as every deletion does.
+    `named` is the stored reminder whose title the message shares words with."""
     lang = envelope.reply_language
     system, canary = inject_canary(_REMINDER_SYSTEM)
     unsure = _ask(lang, "Do you want a new reminder, or something done with one you already have?",
@@ -1121,7 +1122,7 @@ def checked_reminder(llm: Any, user_text: str, envelope: IntentEnvelope) -> Inte
         return envelope
     about = next(iter(verify_words([got.about], user_text)), None)
     id_m = re.search(r"#\s*(\d{1,9})", user_text)
-    item_id = id_m.group(1) if id_m else None
+    item_id = id_m.group(1) if id_m else (str(named) if named is not None else None)
     if got.wish in ("remove", "finished") and not (item_id or about):
         return _ask(lang, "Which reminder do you mean?", "你指邊個提醒？")
     parsed: Any

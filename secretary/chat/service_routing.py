@@ -18,6 +18,7 @@ from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
+    CalendarIntent, ForgetDataIntent,
     AddReminderIntent, FinanceSummaryIntent,
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
@@ -259,9 +260,39 @@ class RoutingMixin:
         return IntentEnvelope(parsed=ProhibitedT3Intent(attempted_action=action, safe_t2_alternative=_T3_DEFAULT_ALTERNATIVES[action]),
                               reply_language=lang, confidence=1.0)
 
+    def _reminder_named(self, user_text: str) -> int | None:
+        """The one open reminder of his own that shares words with the message, by the stored titles. None when no
+        reminder does, when two fit equally well, or when an event in his calendar fits just as well."""
+        from secretary.pipeline import calendar_book
+
+        def parts(text: str) -> set[str]:
+            text = text.casefold()
+            found = set(re.findall(r"[a-z0-9]{3,}", text))
+            for run in re.findall(r"[\u4e00-\u9fff]+", text):
+                found |= {run[i:i + 2] for i in range(len(run) - 1)}
+            return found
+
+        said, now = parts(user_text), self._now()
+        try:
+            conn = connect(self.db_path)
+            try:
+                rows = conn.execute("SELECT i.id, i.title FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s "
+                                    "ON s.id = r.source_id WHERE s.kind = 'owner' AND i.status = 'active'").fetchall()
+                events = calendar_book.expand(conn, start=now, end=now + timedelta(days=60)) if rows else []
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return None
+        scores = sorted(((len(said & parts(r["title"])), int(r["id"])) for r in rows), reverse=True)
+        if not scores or not scores[0][0] or (len(scores) > 1 and scores[1][0] == scores[0][0]):
+            return None
+        return None if any(len(said & parts(e.title)) >= scores[0][0] for e in events) else scores[0][1]
+
     async def _needs_another_look(self, parsed: Any, user_text: str) -> bool:
         """The chosen answer cannot say anything new, by the stored facts alone: no such message to explain, no such item to
         trace, or the very list he was just shown for other words. The task then looks further."""
+        from secretary.agent_loop import lead_there
+
         if isinstance(parsed, ExplainDecisionIntent):
             return not await asyncio.to_thread(self._explains_something, parsed)
         if isinstance(parsed, ShowAuditIntent):
@@ -269,7 +300,8 @@ class RoutingMixin:
         if isinstance(parsed, (*_SAVED_VIEWS, FinanceSummaryIntent)) and not _LOCAL_DATA_RE.search(user_text):
             # a saved list or the money summary cannot say what a site shows: when he names his own site, the task looks there
             sites = await asyncio.to_thread(self._chat_sites)
-            if any(s.enabled and _names_site(user_text, s.name) for s in sites):
+            names = [s.name for s in sites if s.enabled]
+            if any(_names_site(user_text, n) for n in names) or lead_there.named_site(user_text, names):
                 return True
         return bool(isinstance(parsed, _SAVED_VIEWS) and self._view_shown(parsed) and self._recent_turns
                     and " ".join(user_text.casefold().split()) != " ".join(self._recent_turns[-1][0].casefold().split()))
@@ -618,8 +650,10 @@ class RoutingMixin:
                 )
                 if envelope is None:
                     envelope = await self._route_friend(user_text, lang)
-                elif isinstance(envelope.parsed, AddReminderIntent):
-                    envelope = await asyncio.to_thread(ai_router.checked_reminder, self.llm, user_text, envelope)
+                elif isinstance(envelope.parsed, (AddReminderIntent, CalendarIntent, ForgetDataIntent)):
+                    named = await asyncio.to_thread(self._reminder_named, user_text)
+                    if named is not None or isinstance(envelope.parsed, AddReminderIntent):
+                        envelope = await asyncio.to_thread(ai_router.checked_reminder, self.llm, user_text, envelope, named)
         except Exception as exc:  # noqa: BLE001 - model unreachable or invalid JSON
             from secretary.llm.client import model_unreachable
 
