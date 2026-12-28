@@ -66,6 +66,7 @@ WORDS: dict[str, tuple[str, str]] = {
     "proactive_quiet_end": ("no messages before this time in the morning", "朝早幾點先再搵你"),
     "voice_enabled": ("talking to me by holding a key on the keyboard", "撳住鍵盤一個掣同我講嘢"),
     "voice_button": ("the key you hold to talk to me", "講嘢嗰陣要撳住嘅掣"),
+    "page_width": ("how wide the middle of the screen is", "畫面中間有幾闊"),
     "voice_replies": ("the short sentence I say out loud when a job is done", "做完嘢我講出聲嗰句"),
 }
 _QUIET = ("proactive_quiet_start", "proactive_quiet_end")

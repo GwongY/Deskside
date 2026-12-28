@@ -44,7 +44,11 @@ def _day_part(dt: datetime) -> str:
 def _when(dt: datetime, now: datetime, *, with_part: bool) -> str:
     days = (dt.date() - now.date()).days
     day = "today" if days == 0 else "tomorrow" if days == 1 else f"on {dt:%A}"
-    return f"{day} {_day_part(dt)}" if with_part else day
+    if not with_part:
+        return day
+    if days == 0:
+        return "tonight" if _day_part(dt) == "night" else f"this {_day_part(dt)}"
+    return f"{day} {_day_part(dt)}"
 
 
 def _count_word(n: int) -> str:
@@ -143,6 +147,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
             "due_at": _local(deadline_row["due_at"], settings).isoformat(),
             "quote": quote or None,
             "source": source["source_name"] if source else None,
+            "note": item_care.extra(conn, int(deadline_row["id"]))["note"],
             **source_brief(conn, int(deadline_row["id"]), settings),
         }
     week = [{
@@ -163,6 +168,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
     return {
         "now": now.astimezone(settings.tz).isoformat(timespec="seconds"),
         "data_label": settings.data_label,
+        "page_width": settings.page_width,  # wide | normal: the middle column
         "briefing": build_briefing(rows, deadline_row, now=now.astimezone(settings.tz), settings=settings),
         "next_deadline": next_deadline,
         "week": week,

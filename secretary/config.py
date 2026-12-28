@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     use_owner_cursor: bool = False  # when a click in the background fails, use the owner's own mouse without asking first
     voice_replies: bool = True  # out loud too, only when it matters: a question, a problem, or an answer that was asked for
 
+    page_width: Literal["wide", "normal"] = "wide"  # the middle column of every screen
+
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts
     chat_ai_first: bool = True  # local AI routes chat first (chat/ai_router.py) for passing groups

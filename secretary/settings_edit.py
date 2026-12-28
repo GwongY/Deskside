@@ -504,6 +504,8 @@ SPECS: tuple[Spec, ...] = (
               "either one and I stop. Sending to people, deleting and sharing still ask."),
     Spec("voice_replies", "spoken replies", "bool", "override",
          ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
+    Spec("page_width", "page width", "choice", "override",
+         ("page width", "column width", "middle column", "page_width", "版面闊度"), choices=("wide", "normal")),
 )
 _BY_KEY = {s.key: s for s in SPECS}
 _PROACTIVE_FIELD = {
@@ -796,7 +798,8 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
                                    "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
                                    "proactive_quiet_end")),
-           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")))
+           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")),
+           ("How it looks", ("page_width",)))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:
