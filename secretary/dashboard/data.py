@@ -191,7 +191,7 @@ class Collector:
             raw_filtered = conn.execute(
                 "SELECT COUNT(*) FROM raw_item WHERE filtered_reason IS NOT NULL").fetchone()[0]
             rows = conn.execute(
-                "SELECT id, type, title, course, due_at, status FROM item "
+                "SELECT id, type, title, course, due_at, time_known, status FROM item "
                 "WHERE status != 'superseded' AND suspicious = 0 AND type != 'noise' ORDER BY id DESC LIMIT 15"
             ).fetchall()
             return {"counts_by_type": by_type, "raw_items": raw_total, "filtered": raw_filtered,

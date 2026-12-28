@@ -80,14 +80,31 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         conn = connect(db_path)
         try:
             opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+            links = {o.id: source_link.opportunity_url(conn, o) for o in opps[:30]}
             return {"opportunities": [
-                {"id": o.id, "name": o.name, "organiser": o.organiser,
+                {"id": o.id, "item_id": o.item_id, "time_known": o.deadline_time_known,
+                 "link_host": links[o.id][1] if links[o.id] else None, "name": o.name, "organiser": o.organiser,
                  "deadline": o.deadline.isoformat() if o.deadline else None,
                  "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url}
                 for o in opps[:30]
             ]}
         finally:
             conn.close()
+
+    @app.post("/api/opportunities/{opp_id}/open", dependencies=[Depends(guard_mutation)])
+    def api_open_opportunity(opp_id: int) -> dict[str, Any]:
+        """Open the opportunity's website in the owner's own browser. The page sends only the number, never an address."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            opp = repo.get_opportunity(conn, opp_id)
+            link = source_link.opportunity_url(conn, opp) if opp else None
+        finally:
+            conn.close()
+        if link is None:
+            raise HTTPException(status_code=404, detail="There is no website to open for this one.")
+        ok = source_link.open_in_browser(link[0])
+        return {"ok": ok, "message": "Opened in your browser." if ok else "Your browser did not open."}
 
     @app.get("/api/prepare")
     def api_prepare(item_id: int | None = None, opp_id: int | None = None) -> dict[str, Any]:

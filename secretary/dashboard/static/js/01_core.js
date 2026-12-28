@@ -113,4 +113,11 @@ var themeMQ = matchMedia('(prefers-color-scheme: light)');
 var theme = themeMQ.matches ? 'light' : 'dark';
 root.dataset.theme = theme;
 var motionOn = storeGet('cs.motion') !== 'off';
+/* Normal or Wide middle column. The setting lives on the server (chat can change it); the copy here only avoids a jump at start. */
+function setPageWidth(w) {
+  if (root.dataset.width === w) return;
+  root.dataset.width = w; storeSet('cs.width', w);
+  $$('#width-seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.width === w)); });
+}
+setPageWidth(storeGet('cs.width') === 'normal' ? 'normal' : 'wide');
 

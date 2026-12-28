@@ -29,61 +29,50 @@ function moreBlock(host, showText, hideText, hint) {
 function empty(parent, text) { parent.appendChild(el('div', 'empty', text)); }
 function loadError(parent, e) { empty(parent, 'This part could not be loaded (' + (e && e.message ? e.message : 'error') + ').'); }
 
+/* Schedule shows one part at a time: S.schedTab is the chosen one, kept while the app is open. */
+var SCHED_TABS = [
+  ['calendar', 'Calendar', function (h) { loadCalendar(h); }],
+  ['plan', '', function (h) {
+    loadStudyPlan(h.appendChild(el('div')));
+    if (isStudent() && typeof loadLectureTips === 'function') loadLectureTips(h);
+  }],
+  ['bills', 'Bills and appointments', function (h) { loadLife(h); }],
+  ['opps', 'Opportunities', function (h) { loadOpportunities(h); }],  // scholarships and competitions: students only
+  ['mail', 'Mail read', function (h) { loadMailRead(h); }]
+];
 function loadSchedule() {
   var host = $('p-schedule'); clear(host);
-  loadCalendar(host);
-  var sp = sec(host, word('Study plan', 'Plan my time')), spBody = el('div'); sp.appendChild(spBody); loadStudyPlan(spBody);
-  var cal = sec(host, 'Found in your mail and sites'), calBody = el('div'); cal.appendChild(calBody);
-  getJSON('/api/calendar').then(function (d) {
-    if (!d.upcoming.length) { empty(calBody, 'Nothing coming up.'); drawNotForYou(calBody, d.not_for_you); return; }
+  var tabs = SCHED_TABS.filter(function (t) { return t[0] !== 'opps' || isStudent(); });
+  if (S.focusStudySettings) S.schedTab = 'plan';  // the plan card's Settings button
+  if (!tabs.some(function (t) { return t[0] === S.schedTab; })) S.schedTab = 'calendar';
+  var bar = el('div', 'tabs'), body = el('div', 'tab-body');
+  bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'What to show');
+  function show(t) {
+    S.schedTab = t[0]; clear(body); body.dataset.tab = t[0];
+    Array.prototype.forEach.call(bar.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset.tab === t[0])); });
+    t[2](body);
+  }
+  tabs.forEach(function (t) {
+    var b = btn(t[1] || word('Study plan', 'Plan my time')); b.dataset.tab = t[0]; b.onclick = function () { show(t); }; bar.appendChild(b);
+  });
+  host.appendChild(bar); host.appendChild(body);
+  show(tabs.filter(function (t) { return t[0] === S.schedTab; })[0]);
+}
+var KIND_WORDS = {deadline: 'Something to do', event: 'Event', mark: 'Result', announcement: 'News', opportunity: 'Opportunity'};
+function loadMailRead(host) {
+  getJSON('/api/inbox').then(function (d) {
+    host.appendChild(el('p', 'muted', plural(d.raw_items || 0, 'message', 'messages') + ' read so far. I left out ' + (d.filtered || 0) + ' that did not look important to you.'));
+    if (!d.recent || !d.recent.length) { empty(host, 'Nothing found yet.'); return; }
+    host.appendChild(el('h2', null, 'The newest things I found'));
     var rows = el('div', 'rows');
-    d.upcoming.forEach(function (u) {
-      var row = el('div', 'row');
-      var day = el('div', 'day num'); day.appendChild(document.createTextNode(new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
-      day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
-      row.appendChild(day); row.appendChild(sourceTitle(withCourse(u.course, u.title), u.id));
-      row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', noTime(u) ? '' : fmtTime(u.due_at)));
-      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
-      if (u.type === 'deadline' || u.type === 'event') {
-        var pb = btn('Prepare this'), pbox = el('div'); pb.classList.add('row-act'); pbox.className = 'row-act'; pb.onclick = function () { showPrepared(pbox, 'item_id=' + encodeURIComponent(u.id)); };
-        row.appendChild(pb); row.appendChild(pbox);
-      }
-      itemTools(u).forEach(function (n) { row.appendChild(n); });
+    d.recent.forEach(function (r) {
+      var row = el('div', 'row mail-row');
+      row.appendChild(sourceTitle(isStudent() ? withCourse(r.course, r.title) : r.title, r.id));
+      row.appendChild(el('div', 'muted small', (KIND_WORDS[r.type] || cap(r.type)) + (r.due_at ? ' \u00B7 ' + (r.time_known === 0 ? fmtDay(r.due_at) : fmtWhen(r.due_at)) : '')));
       rows.appendChild(row);
     });
-    calBody.appendChild(rows); drawNotForYou(calBody, d.not_for_you);
-  }).catch(function (e) { loadError(calBody, e); });
-  loadLife(host);
-  var oppBody = el('div');  // scholarships and competitions: students only (the box stays off the page for others)
-  if (isStudent()) sec(host, 'Opportunities').appendChild(oppBody);
-  getJSON('/api/opportunities').then(function (d) {
-    var list = d.opportunities || [];
-    if (!list.length) { empty(oppBody, 'No open opportunities. They appear here when a mail announces one.'); return; }
-    table([
-      ['Name', 'name'], ['Organiser', 'organiser'],
-      ['Deadline', 'deadline', function (v) { var d = new Date(v); return v && !isNaN(d) ? d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'}) + ', ' + fmtTime(v) : ''; }],
-      ['Fit', 'fit_score', function (v) { return typeof v === 'number' ? Math.round(v * 100) + '%' : ''; }],
-      ['Status', 'status', function (v) { return cap(v || ''); }],
-      ['Link', 'official_url']
-    ], list, oppBody);
-    var pw = el('div', 'plan-btns'), pbox = el('div');
-    list.slice(0, 10).forEach(function (o) {
-      var b = btn('Prepare: ' + String(o.name || '').slice(0, 40)); b.onclick = function () { showPrepared(pbox, 'opp_id=' + encodeURIComponent(o.id)); };
-      pw.appendChild(b);
-    });
-    oppBody.appendChild(pw); oppBody.appendChild(pbox);
-  }).catch(function (e) { loadError(oppBody, e); });
-  var inbox = sec(host, 'Mail read'), inBody = el('div'); inbox.appendChild(inBody);
-  getJSON('/api/inbox').then(function (d) {
-    var kv = el('dl', 'kvl');
-    [['Read', d.raw_items], ['Filtered out', d.filtered]].forEach(function (p) { kv.appendChild(el('dt', null, p[0])); kv.appendChild(el('dd', 'num', p[1])); });
-    inBody.appendChild(kv);
-    if (d.recent && d.recent.length) {
-      var gap = el('div'); gap.style.height = '10px'; inBody.appendChild(gap);
-      table([['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Due', 'due_at', function (v) { return v ? fmtWhen(v) : ''; }], ['Status', 'status']].filter(function (c) { return isStudent() || c[1] !== 'course'; }), d.recent, inBody);
-    }
-  }).catch(function (e) { loadError(inBody, e); });
-  if (isStudent() && typeof loadLectureTips === 'function') loadLectureTips(host);
+    host.appendChild(rows);
+  }).catch(function (e) { loadError(host, e); });
 }
 
 /* Message warnings (docs/TRUST_UPGRADES_SPEC.md U3). Sender, subject, reasons and evidence come from the message:

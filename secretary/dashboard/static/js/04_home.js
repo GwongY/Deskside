@@ -142,7 +142,8 @@ function sourceBlock(rec) {
   return [line];
 }
 function noTime(rec) { return !!(rec && rec.uncertainty && (rec.uncertainty.codes || []).indexOf('no_time') >= 0); }
-/* One line of "This week". */
+var HOME_NEXT = 4;
+/* One line of "Today" or "Coming up". */
 function weekRow(w) {
   var row = el('div', 'row'), day = el('div', 'day num');
   day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
@@ -214,22 +215,29 @@ function renderHome(h) {
     title.className = ''; clear(title); title.appendChild(sourceTitle(withCourse(nd.course, nd.title), nd.item_id));
     $('nd-date').textContent = noTime(nd) ? fmtDay(nd.due_at) : fmtWhen(nd.due_at); $('nd-when').hidden = false;
     ND = {due: Date.parse(nd.due_at) + (noTime(nd) ? 24 * 3600e3 - 60e3 : 0)};  // no time given: the end of that day
-    var ns = $('nd-src'); clear(ns);
-    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
+    var ns = $('nd-src');
+    if (!ns.contains(openTools.node)) { clear(ns); sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).concat(itemTools({item_id: nd.item_id, title: nd.title, due_at: nd.due_at, time_known: noTime(nd) ? 0 : 1, note: nd.note})).forEach(function (n) { ns.appendChild(n); }); }
   } else {
     clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? word('Connect your school to see deadlines', 'Connect your email to see what is due') : 'Nothing due soon';
     $('nd-when').hidden = true;
   }
+  if (h && h.page_width) setPageWidth(h.page_width);
   $('home-setup').hidden = !(h && h.connected === false);
   tick();
   if (toolsBusy()) return finish();  // an open "Edit or skip" form stays as it is
-  var rows = $('wk-rows'); clear(rows);
-  var week = (h && h.week) || [];
-  S.weekIds = week.map(function (w) { return w.item_id; });
-  $('wk-count').textContent = week.length ? plural(week.length, 'item', 'items') : '';
-  if (!week.length) rows.appendChild(el('div', 'empty', 'Nothing planned this week.'));
-  week.forEach(function (w) { rows.appendChild(weekRow(w)); });
+  /* Home is today and the next few things; the whole week is the calendar in Schedule. The big one above is not said twice. */
+  var rows = $('wk-rows'), soon = $('nx-rows'); clear(rows); clear(soon);
+  var key = hkParts(new Date(nowMs).toISOString()).day, first = nd && nd.item_id;
+  var week = ((h && h.week) || []).filter(function (w) { return !w.item_id || w.item_id !== first; });
+  var today = week.filter(function (w) { return hkParts(w.start).day <= key; }), next = week.filter(function (w) { return today.indexOf(w) < 0; });
+  var shown = next.slice(0, HOME_NEXT);
+  S.weekIds = today.concat(shown).map(function (w) { return w.item_id; }).concat(first ? [first] : []);
+  if (!today.length) rows.appendChild(el('div', 'empty', nd && hkParts(nd.due_at).day === key ? 'Nothing else today.' : 'Nothing today.'));
+  today.forEach(function (w) { rows.appendChild(weekRow(w)); });
+  $('nx-box').hidden = !next.length;
+  shown.forEach(function (w) { soon.appendChild(weekRow(w)); });
+  $('nx-more').textContent = next.length > shown.length ? 'See the whole week (' + (next.length - shown.length) + ' more)' : 'See the whole week';
   finish();
   function finish() {
   if (h) {
@@ -250,6 +258,7 @@ function tick() {
   tag.textContent = (d ? plural(d, 'day', 'days') + ' ' : '') + h + ' h ' + m + ' min left';
   tag.className = 'tag num ' + (ms < 48 * 3600e3 ? 'notice' : 'quiet');
 }
+$('nx-more').onclick = function () { S.schedTab = 'calendar'; S.calFrom = S.calDay = null; location.hash = '#schedule'; };
 var homeTimer = 0;
 /* Collect now: read new mail (read-only) and your sites, the same run the bot does on its timer. */
 (function () {

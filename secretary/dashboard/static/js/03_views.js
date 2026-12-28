@@ -34,6 +34,8 @@ function viewBox(v) { return $(v === 'ask' ? 'v-home' : 'v-' + v); }  // Home an
 function placeLenses() {
   var mb = document.querySelector('#motion-seg [aria-pressed="true"]');
   if (mb) placeLens($('motion-seg'), mb, 'lens-motion');
+  var wb = document.querySelector('#width-seg [aria-pressed="true"]');
+  if (wb) placeLens($('width-seg'), wb, 'lens-width');
   var bb = document.querySelector('#background-seg [aria-pressed="true"]');
   if (bb) placeLens($('background-seg'), bb, 'lens-background');
   var vb = document.querySelector('#voice-seg [aria-pressed="true"]');

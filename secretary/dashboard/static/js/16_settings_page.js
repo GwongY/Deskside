@@ -40,6 +40,7 @@ function loadSettings() {
   if (typeof loadWinNotifySettings === 'function') loadWinNotifySettings(host);
   loadSetupChecklist(host);
   loadMailAccount(host);
+  loadPageWidth(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');
   crow.appendChild(el('span', null, 'Moving water behind the panels'));
   var seg = el('div', 'seg'); seg.id = 'motion-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Moving background');
@@ -74,6 +75,24 @@ function loadSettings() {
   openAdvancedSettings = function () { showAdv(true); };
   showAdv(settingsAdvancedOpen);
   if (S.pendingSettingsSection) jumpToPendingSettingsSection();
+}
+
+function loadPageWidth(host) {
+  var s = sec(host, 'Page width'), row = el('div', 'crow'), seg = el('div', 'seg'), said = el('div', 'muted small');
+  row.appendChild(el('span', null, 'How wide the middle of the screen is'));
+  seg.id = 'width-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Page width'); said.setAttribute('role', 'status');
+  seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
+  [['normal', 'Normal'], ['wide', 'Wide']].forEach(function (o) {
+    var b = el('button', null, o[1]); b.type = 'button'; b.dataset.width = o[0]; b.setAttribute('aria-pressed', String(root.dataset.width === o[0]));
+    b.onclick = function () {
+      var before = root.dataset.width; said.textContent = '';
+      setPageWidth(o[0]); requestAnimationFrame(placeLenses);
+      sendJSON('PUT', '/api/look', {width: o[0]}).then(function (r) { if (!r.httpOk) throw new Error(r.message || 'not saved'); })
+        .catch(function (e) { setPageWidth(before); requestAnimationFrame(placeLenses); said.textContent = 'Not changed: ' + e.message; });
+    };
+    seg.appendChild(b);
+  });
+  row.appendChild(seg); s.appendChild(row); s.appendChild(said);
 }
 
 function loadAdvancedSettings(host) {
