@@ -132,11 +132,17 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   approvals: the task stops at the card limit. The chat still reads "put on something good for studying" as a study plan. The first set
   shares apps with `cu_unseen_apps.py`, so its shift task no longer counts as unseen. All three sets have now been looked at.
 - **Led to the last step (28 Dec):** "pay my hall fee", "submit my assignment", "drop ...", "delete ..." and "sign in ..." now open the
-  page and stop in front of the button (`agent_loop/lead_there.py`; chat: `service_loop._may_lead`). The gate is unchanged. Three
-  short questions, no planner wording changed except a note in these tasks: what the request ends with (56 of 58 sentences, 0.04 s),
-  is this the button (90 of 91 page and request pairs), else the planner's own press, which the gate stops. `[Simulated]`,
-  `eval/cu_lead.py`, made-up sites: the building set 8, 7 and 7 of 8 (the miss: a bill that does not exist ended at another bill, now called "not sure"), the set never tuned on 6 of 6 twice, about 2 s each, 10 to 25 s when there is no such page. Nothing was pressed in any run.
-  Known limits: a link that is itself named "Pay ..." or "Payment" is T3, so the way ends there. Not tried on a real site.
+  page and stop in front of the button (`agent_loop/lead_there.py`; chat: `service_loop._may_lead`, and
+  `service_routing._ends_at_his_step` for requests that name one of his sites). The gate is unchanged. Short questions to the AI: what
+  the request ends with (56 of 58 sentences, no false alarm on 58 ordinary tasks, 0.04 s) and whether this is the button (89 of 91 page
+  and request pairs); else the planner's own press, which the gate stops. The planner gets one note in these tasks (`NOTE`, `LOOK_ON`).
+  `[Simulated]`, made-up sites: `eval/cu_lead.py` 8 of 8 (building set, last run; 7 or 8 before), set never tuned on 6 of 6 four times,
+  about 2 s each; when there is no such page it gives short steps, after about 25 s at most plus the step it is in. Through the chat stream all 14 requests
+  ended right. Nothing was pressed in any run. Ordinary tasks: practice apps 12 of 12, unseen apps 6 of 6, websites 24 of 25,
+  `cu_goals.py` first set 5, 4, 6 of 8 (main before it: 5, 5, 3).
+  Known limits: a link that is itself named "Pay ..." or "Payment" is T3, so the way ends there. Not tried on a real site. Seen on the
+  way, not changed: "how much is my hall fee on the student portal?" is read as a grades question, "did I pay ... at Bright Power?" as
+  the Finance Vault summary.
 - **"Send this to that app" (28 Dec):** `[Real]`, whole chat, from the typed request to "Sent", sent for real: Muse 10 of 10, median
   1.4 s, slowest 1.8 s; Gemini 10 of 10, median 1.8 s, slowest 4.4 s (waits while Gemini still answers). An earlier Gemini run in
   the same hour had 9 of 10: Send was pressed while its window still moved. The first request after the AI was unloaded needs
