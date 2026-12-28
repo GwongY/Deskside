@@ -110,6 +110,23 @@ def listed(apps: Any, lines: dict[str, str]) -> str:
 
 # ---- which ones
 
+def build_apps_needed_messages(
+    said: str,
+    apps: list[str],
+    lines: dict[str, str] | None = None,
+    *,
+    max_chars: int = 600,
+) -> list[dict[str, str]]:
+    """Build the exact message list sent for `app_choice` (shared by live code and training data)."""
+    lines = lines or {}
+    turns = [{"role": "system", "content": _SYSTEM}]
+    for shown, wish, answer in _SHOTS:
+        turns += [{"role": "user", "content": f"Apps:\n{listed(shown, shown)}\n\nThe owner: {wish}"},
+                  {"role": "assistant", "content": f"Apps: **{answer}**"}]
+    turns.append({"role": "user", "content": f"Apps:\n{wrap_untrusted(listed(apps, lines), 'app-list')}\n\nThe owner: {said[:max_chars]}"})
+    return turns
+
+
 def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | None = None) -> tuple[str, ...]:
     """The apps this request is about in the order of use. Without a model: the ones the owner named."""
     global _last
@@ -120,11 +137,7 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
     key = (said, tuple(apps), tuple(sorted(lines.items())))
     if _last is not None and _last[0] == key:
         return _last[1]
-    turns = [{"role": "system", "content": _SYSTEM}]
-    for shown, wish, answer in _SHOTS:
-        turns += [{"role": "user", "content": f"Apps:\n{listed(shown, shown)}\n\nThe owner: {wish}"},
-                  {"role": "assistant", "content": f"Apps: **{answer}**"}]
-    turns.append({"role": "user", "content": f"Apps:\n{wrap_untrusted(listed(apps, lines), 'app-list')}\n\nThe owner: {said[:600]}"})
+    turns = build_apps_needed_messages(said, apps, lines, max_chars=600)
     try:
         reply, _sure = ask(messages=turns, step="app_choice", begin="Apps: **", max_tokens=40)
     except Exception:  # noqa: BLE001 - only the named apps then
@@ -287,14 +300,20 @@ _MISSING_SHOTS = (
     ("write the score in my notes", 'pressed in sports: Results; typed in scribble: "3 to 1"', "nothing"))
 
 
-def missing_part(request: str, done: str, llm: Any) -> str:
-    """The part of the wish that the steps recorded by code do not show, or "". The planner's own report is not asked: small models
-    say that a message went out when it did not."""
+def build_missing_part_messages(request: str, done: str) -> list[dict[str, str]]:
+    """Build the exact message list sent for `app_missing` (shared by live code and training data)."""
     said = " ".join(words_about_the_task(request).split())[:600]
     turns = [{"role": "system", "content": _MISSING_SYSTEM}]
     for wish, did, missing in _MISSING_SHOTS:
         turns += [{"role": "user", "content": f"He wants: {wish}\nDone: {did}"}, {"role": "assistant", "content": f"Missing: **{missing}**"}]
     turns.append({"role": "user", "content": f"He wants: {said}\nDone: {wrap_untrusted(done or 'nothing', 'steps')}"})
+    return turns
+
+
+def missing_part(request: str, done: str, llm: Any) -> str:
+    """The part of the wish that the steps recorded by code do not show, or "". The planner's own report is not asked: small models
+    say that a message went out when it did not."""
+    turns = build_missing_part_messages(request, done)
     try:
         reply, _sure = llm.short_reply(messages=turns, step="app_missing", begin="Missing: **", max_tokens=30)
     except Exception:  # noqa: BLE001 - only a reminder
