@@ -1638,7 +1638,7 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
             res = ctx.desktop_surface.fill(
                 obs.window_id, ctrl.n, actual, expected_hash=args.snapshot_hash,
                 approved=approved, allow_foreground=args.allow_foreground,
-                **({"add": True} if args.text.startswith(long_text.DRAFT) and long_text.is_added(actual, str(getattr(ctrl, "value", "") or "")) else {}),
+                **({"add": True} if long_text.is_added(ctrl, actual, sess) else {}),
             )
         except StaleDesktopSnapshotError as exc:
             raise StaleSnapshotError(str(exc)) from exc

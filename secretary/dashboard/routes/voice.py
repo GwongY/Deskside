@@ -130,6 +130,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     def start() -> None:
         """Talking was turned on before it was one switch with app control: the owner's apps join it once."""
+        if vault_lock.is_campus_locked(data_dir):  # the app must open to ask for the passphrase
+            service.start()
+            return
         conn = connect(db_path)
         try:
             row = conn.execute("SELECT 1 FROM setting WHERE key = ?", (settings_edit.OVERRIDE_PREFIX + "desktop_control_enabled",))

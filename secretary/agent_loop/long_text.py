@@ -14,6 +14,7 @@ from typing import Any
 
 from secretary.agent_loop.schemas import TypeArgs
 from secretary.collectors.desktop.policy import is_search_box, text_to_paste, texts_given, words_about_the_task
+from secretary.safety.untrusted import wrap_untrusted
 
 DRAFT = "draft:"
 SHORT = 25  # a name, a month or a price the planner types stays as it is
@@ -51,6 +52,62 @@ def wanted(request: str, session: Any, llm: Any) -> bool:
     return session.composes
 
 
+_SEND_ASK = """An owner tells his assistant to write a text on his computer. After writing, may the assistant also press Send or Publish?
+SENT: only when he says to send, post, publish, email, reply to or tell somebody.
+STAYS: when he says draft, write, prepare or compose. What the person in the text is asked does not matter."""
+_SEND_SHOTS = (
+    ("draft an email to Ann about the broken lift", "STAYS"), ("email Ann that the lift is broken", "SENT"),
+    ("write a poem about snow in Scribble", "STAYS"), ("draft a message to Joe in Pingo asking if the room is free", "STAYS"),
+    ("ask Joe in Pingo if the room is free", "SENT"), ("post something nice about our trip on Corner", "SENT"),
+    ("compose an email to Lee asking if he can lend me his bike", "STAYS"), ("喺 Corner 寫篇帖先，唔好出", "STAYS"),
+    ("寫封電郵俾 Ann 並寄出", "SENT"), ("write to Ann that I am ill and send it", "SENT"), ("write an email to my boss about Monday", "STAYS"),
+)
+SURE_SENT = 0.8  # in doubt the text stays where it is, and the reply says that it was not sent
+
+
+def stays(request: str, session: Any, llm: Any) -> bool:
+    """A text of the AI's own is wanted and only has to stand in its box: it is never sent then, and no card is shown for it."""
+    if not wanted(request, session, llm):
+        return False
+    if session.draft_stays is None:
+        session.draft_stays = False
+        turns = [{"role": "system", "content": _SEND_ASK}]
+        for wish, word in _SEND_SHOTS:
+            turns += [{"role": "user", "content": f"The owner: {wish}"}, {"role": "assistant", "content": f"Word: **{word}**"}]
+        said = " ".join(words_about_the_task(request).split())[:600]
+        try:
+            reply, sure = llm.short_reply(messages=[*turns, {"role": "user", "content": f"The owner: {said}"}], step="agent_writes_send",
+                                          begin="Word: **")
+            session.draft_stays = not str(reply).strip("* .").upper().startswith("SEN") or float(sure) < SURE_SENT
+        except Exception:  # noqa: BLE001 - then sending is asked about, as before
+            pass
+    return session.draft_stays
+
+
+_BOX_ASK = """A window has several boxes to write in. Which one is for the text itself (the body, the note, the story), not for a name, a title, a
+subject, an address, a date or a search? Reply with the name of that box exactly, or none."""
+_BOX_SHOTS = (("Recipient | Topic | Your letter", "Your letter"), ("Name of the recipe | Minutes", "none"), ("標題 | 內容", "內容"))
+
+
+def is_for_the_text(ctrl: Any, controls: Any, session: Any, llm: Any) -> bool:
+    """The long text goes only into the box made for it; a subject or a title keeps the planner's own short words."""
+    boxes = tuple(dict.fromkeys(" ".join(c.label.split())[:80] for c in controls
+                                if (getattr(c, "control_type", "") in ("edit", "box") or getattr(c, "kind", "") == "input") and not is_search_box(c.label)))
+    if len(boxes) < 2:
+        return True
+    if boxes not in session.text_boxes:
+        turns = [{"role": "system", "content": _BOX_ASK}]
+        for shown, name in _BOX_SHOTS:
+            turns += [{"role": "user", "content": f"Boxes: {shown}"}, {"role": "assistant", "content": f"Box: **{name}**"}]
+        try:
+            reply, _sure = llm.short_reply(messages=[*turns, {"role": "user", "content": f"Boxes: {wrap_untrusted(' | '.join(boxes), 'app-boxes')}"}],
+                                           step="agent_text_box", begin="Box: **", max_tokens=30)
+        except Exception:  # noqa: BLE001 - the planner's own words are typed
+            reply = ""
+        session.text_boxes[boxes] = " ".join(str(reply).replace("*", "").split()).casefold()
+    return " ".join(ctrl.label.split())[:80].casefold() == session.text_boxes[boxes]
+
+
 def shortened(args: dict[str, Any], request: str, session: Any, llm: Any) -> dict[str, Any]:
     """The planner wrote more than its form takes. For a text the writer does anyway that is no mistake: the start is its draft."""
     text = args.get("text")
@@ -78,11 +135,9 @@ def hand_over(args: TypeArgs, request: str, session: Any, llm: Any, *, name: str
     draft = args.text
     if draft.startswith(("owner:", "vault:", DRAFT)) or len(draft) < SHORT and "\n" not in draft or not wanted(request, session, llm):
         return args, ""
-    if " ".join(draft.split()).casefold() in " ".join(request.split()).casefold():
-        return args, ""  # his own words
     obs = session.last_desktop_obs if args.target == "desktop" else session.last_browser_obs
     ctrl = next((c for c in getattr(obs, "controls", ()) or () if c.n == args.n), None)
-    if ctrl is None or is_search_box(ctrl.label):
+    if ctrl is None or is_search_box(ctrl.label) or not is_for_the_text(ctrl, obs.controls, session, llm):
         return args, ""
     where = (args.target, str(getattr(obs, "window_id", "") or getattr(obs, "url", "")))
     value = str(getattr(ctrl, "value", "") or "")
@@ -90,10 +145,13 @@ def hand_over(args: TypeArgs, request: str, session: Any, llm: Any, *, name: str
         if at == where and value and "".join(text.split())[:60] in "".join(value.split()):
             return args, "Nothing was typed: the text you wrote is in that box already, whole. Go on with what is still to do, or finish."
     box = SimpleNamespace(label=ctrl.label, text=value, marked="")
-    try:
-        text = write_here.write(llm, request, box if ctrl.label or value else Spot(0), name=name, draft=draft)
-    except Exception:  # noqa: BLE001 - the short draft is typed, as before
-        return args, ""
+    text = ""
+    for _ in range(2):  # a small model breaks its form now and then
+        try:
+            text = write_here.write(llm, request, box if ctrl.label or value else Spot(0), name=name, draft=draft)
+            break
+        except Exception:  # noqa: BLE001 - then the short draft is typed, as before
+            continue
     if not text.strip():
         return args, ""
     key = DRAFT + hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
@@ -101,6 +159,12 @@ def hand_over(args: TypeArgs, request: str, session: Any, llm: Any, *, name: str
     return args.model_copy(update={"text": key}), ""
 
 
-def is_added(text: str, value: str) -> bool:
-    """A long text goes below what already stands in the box. A short one takes its place, as in any form."""
-    return bool(value.strip()) and ("\n" in text or "\n" in value or len(text) > 120)
+PAGE_HIGH = 150  # a box this high is a page of the owner's, not a field of a form
+
+
+def is_added(ctrl: Any, text: str, session: Any) -> bool:
+    """What the owner wrote himself is never replaced: on a page of his, and for a long text, the new words go below it."""
+    value, rect = str(getattr(ctrl, "value", "") or "").strip(), getattr(ctrl, "rect", None)
+    if not value or any("".join(t.split()).startswith("".join(value.split())[:200]) for t in session.desktop_typed):
+        return False
+    return (rect is not None and rect.height >= PAGE_HIGH) or (text in session.drafts.values() and ("\n" in value or len(value) > 60 or len(text) > 120))

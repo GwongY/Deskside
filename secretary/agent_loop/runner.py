@@ -57,6 +57,7 @@ from secretary.agent_loop.schemas import (
     LedgerEntry,
     OpenArgs,
     PlannerCall,
+    PressKeyArgs,
     TaskLedger,
     UnknownToolError,
     parse_planner_output,
@@ -907,6 +908,8 @@ def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
     if not sess.asked_first:
         sess.asked_first = True
         sess.wish, sess.his_words = first_in_app(state.owner_request, state.app, ctx.llm)
+        if sess.his_words and not text_to_paste(state.owner_request) and long_text.wanted(state.owner_request, sess, ctx.llm):
+            sess.wish = sess.his_words = ""  # words that say what to write are not the text
         sess.only_his_words = bool(sess.wish)
     if not sess.his_words:
         return None
@@ -1069,6 +1072,17 @@ def _numbers_not_seen(text: str, state: AgentTaskState) -> list[str]:
     seen = state.owner_request + "\n" + "\n".join(str(m.get("content") or "") for m in state.messages if m.get("role") == "user")
     known = {x.lstrip("0") for x in _NUMBER_RE.findall(re.sub(r"\[\d+\]", " ", seen))}  # [12] only counts the buttons
     return [x for x in dict.fromkeys(_NUMBER_RE.findall(text)) if x.lstrip("0") not in known and x not in state.session.asked_unseen]
+
+
+def _typed_here(sess: ComputerUseSession) -> bool:
+    return bool(sess.drafts_typed or sess.desktop_typed or sess.web_typed)
+
+
+def _would_send(args: Any, sess: ComputerUseSession) -> bool:
+    if isinstance(args, PressKeyArgs):
+        return "enter" in args.key.casefold()
+    obs = sess.last_desktop_obs if getattr(args, "target", "") == "desktop" else sess.last_browser_obs
+    return any(c.n == getattr(args, "n", None) and SENDS_RE.search(c.label) for c in getattr(obs, "controls", ()) or ())
 
 
 def _whole_text(args: Any, state: AgentTaskState, ctx: ToolContext) -> tuple[Any, str]:
@@ -2017,6 +2031,13 @@ def _run_steps(
                 f"Not typed: {', '.join(made_up)} was in no step so far and not in the owner's words. Look it up first where it is shown, "
                 "then type the text with the right fact. If it is right all the same, do the same step again.")})
             continue
+        if tool_name in ("click", "press_key") and _typed_here(state.session) and _would_send(valid_args, state.session) and long_text.stays(
+                state.owner_request, state.session, ctx.llm):
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": "Not pressed: the owner only wants the text written, he sends it himself. If something of "
+                                   "his request is still to do, do that. Otherwise call finish and say where the text is."})
+            continue
         if tool_name == "type":
             valid_args, problem = _whole_text(valid_args, state, ctx)
             if problem:
@@ -2081,7 +2102,9 @@ def _run_steps(
                     + "\nGo to the place each one is for, type it and do with it what the owner asked. If one of them is only a name and "
                       "not a text to type, call finish again.")})
                 continue
-            if state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
+            if _typed_here(state.session) and long_text.stays(state.owner_request, state.session, ctx.llm):
+                then = "wait"
+            elif state.session.desktop_typed and not state.session.asked_unsent and step_num < max_steps:
                 # Small models stop here and say that it was sent. What is in the box is a fact; what to do is theirs to read.
                 state.session.asked_unsent = True
                 then = sending(state.owner_request, text_to_paste(state.owner_request), ctx.llm) if len(texts_given(state.owner_request)) == 1 else ""

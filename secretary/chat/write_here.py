@@ -7,6 +7,7 @@ Never from Discord and never in unattended work: only the page's own chat asks t
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -69,6 +70,11 @@ def wanted(llm: Any, words: str, *, spoken: bool, kept: bool) -> Mode:
     return "put" if word == "KEPT" and kept else "write"
 
 
+_MARKDOWN_RE = re.compile(r"\*\*([^*\n]+)\*\*|^#{1,4} +(?=\S)", re.M)  # signs that a text box shows as they are
+_EMOJI_RE = re.compile(r" ?[\U0001F300-\U0001FAFF\u2600-\u27BF]\ufe0f?")
+_NO_NAME_RE = re.compile(r"\s*\n\[[^\]\n]*(?:name|姓名|名字)[^\]\n]*\]\s*$", re.I)
+
+
 class Written(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=every_field)
 
@@ -80,6 +86,7 @@ _WRITE = """You write the text that the owner wants in the text box where his cu
 - When he says the words himself ("type see you at six"), write exactly those words: no word more, no other wording, no emoji.
 - When he names a purpose ("draft an email asking for two more days"), write the whole text, ready to use, in his voice.
 - When words are marked in the box, your text takes the place of the marked words. Otherwise it is added at the cursor: never repeat what already stands there.
+- The words that say where to write ("in Notepad", "here", "in this box") are not part of the text.
 - In a box for one short thing (a subject, a title, a name, a search) write one short line.
 - An email gets no subject line unless he asks for one or the box is for the subject.
 - Use the language he asks for, else the language of the text in the box, else the language of his request.
@@ -101,16 +108,22 @@ def write(llm: Any, words: str, spot: Any, *, name: str = "", before: str = "", 
     if before.strip():
         parts.append("Your last reply in the chat:\n" + wrap_untrusted(before.strip()[:4000], "chat:last"))
     if draft.strip():
-        parts.append("A first short draft for this box, with the facts found so far. Write the finished text for this box from it, and keep "
-                     "its facts:\n" + wrap_untrusted(draft.strip(), "agent:draft"))
+        parts.append("A first sketch for this box, with the facts found so far. It is too short to use: write the finished text at the length "
+                     "the owner expects, and keep the facts:\n" + wrap_untrusted(draft.strip(), "agent:draft"))
     if name.strip():
         parts.append(f"The owner's name, for signing: {name.strip()[:80]}")
+    else:
+        parts.append("The owner's name is not known: write no name of his, also not at the end.")
     parts.append(f"The owner says: {words.strip()[:4000]}")
     out = llm.complete_json(system=_WRITE, user="\n\n".join(parts), schema=Written, step="write_here_text", private=True,
                             max_tokens=MAX_TOKENS)
-    text, there = out.text.strip("\r\n"), spot.text.strip()
+    text, there = _MARKDOWN_RE.sub(r"\1", out.text.strip("\r\n")), spot.text.strip()
     if there and not spot.marked and len(there) > 3 and text.startswith(there):
         text = text[len(there):].strip("\r\n ") or text  # it said again what stands in the box already
+    if not _EMOJI_RE.search(words + spot.text) and not re.search(r"emoji|表情", words, re.I):
+        text = _EMOJI_RE.sub("", text)  # small models like them, he did not ask
+    if not name.strip():  # nobody told the app his name: better no name than a gap where one belongs
+        text = _NO_NAME_RE.sub("", text)
     return text
 
 

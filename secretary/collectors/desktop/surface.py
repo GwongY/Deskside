@@ -416,6 +416,7 @@ class SafeDesktopSurface:
                 supports_background=node.supports_background,
                 options=tuple(node.options[:40]),
                 source=node.source or tree.backend,
+                value=node.value if tier == "T0" and app_id not in ALLOWED_APP_IDS and not node.is_password else "",
             ))
         return DesktopObservation(
             window_id=win.window_id,

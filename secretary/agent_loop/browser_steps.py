@@ -77,6 +77,8 @@ class ComputerUseSession:
     asked_send: bool = False  # whether the typed text is to be sent was asked once, right after typing
     desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card
     composes: bool | None = None  # the owner wants a text the AI words itself (long_text.py), asked once
+    draft_stays: bool | None = None  # that text only has to stand in its box: it is not sent, asked once
+    text_boxes: dict[tuple[str, ...], str] = field(default_factory=dict)  # boxes of a window -> the one for the text itself
     drafts: dict[str, str] = field(default_factory=dict)  # "draft:<name made from the text>" -> the whole text
     drafts_typed: list[tuple[str, tuple[str, str]]] = field(default_factory=list)  # such texts that are in a box, and in which window or page
     web_typed: list[str] = field(default_factory=list)  # what was typed on web pages in this task: shown before a press that may send it
