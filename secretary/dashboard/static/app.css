@@ -572,7 +572,7 @@ select.field option { background: var(--bg); color: var(--text); }
 .friends-invite-row, .friends-send-row, .friend-group-create-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .friends-invite-row .field, .friends-send-row .field, .friend-group-create-row .field { flex: 1 1 240px; max-width: 460px; }
 .friend-invite-box { margin-top: 12px; padding: 12px 16px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 10px; }
-.friend-invite-out { margin: 0; font-family: ui-monospace, Consolas, monospace; font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--text); }
+.friend-invite-out { margin: 0; font-family: ui-monospace, Consolas, monospace; font-size: 16px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all; color: var(--text); }
 .friends-list, .friend-groups-list { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
 .friend-pill { min-height: 44px; padding: 8px 16px; gap: 8px; }
 .friend-pill[aria-pressed="true"] { background: var(--user-bg); box-shadow: inset 0 0 0 1.5px var(--user-rim); color: var(--text); }
@@ -596,11 +596,14 @@ select.field option { background: var(--bg); color: var(--text); }
 .friend-rule-btns .btn.sm[aria-pressed="true"] { background: var(--action); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30); }
 .friend-held-row { padding: 14px; border-radius: var(--r); background: var(--glass-strong); box-shadow: inset 0 0 0 1px var(--line); margin-bottom: 10px; display: flex; flex-direction: column; gap: 10px; }
 .friend-held-row textarea.field { height: auto; min-height: 84px; padding: 10px 14px; resize: vertical; flex: none; width: 100%; }
+.friend-ask-title { font-weight: 600; }
+.fmsg .muted { margin-top: 2px; }
+.friends-chat-box .friend-held-row { margin-bottom: 0; flex: none; }
 .friend-plan-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; min-height: 48px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 16px; }
 .friend-plan-row:last-child { border-bottom: 0; }
 .friend-group-member-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.friend-group-member-picks label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font-size: 16px; cursor: pointer; }
-.friend-group-member-picks input { width: 18px; height: 18px; accent-color: var(--action); }
+.friend-group-member-picks label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; padding: 8px 14px; border-radius: var(--r); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font-size: 16px; cursor: pointer; }
+.friend-group-member-picks input { flex: none; width: 18px; height: 18px; accent-color: var(--action); }
 .friend-group-member-picks input:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
 .friends-summary-list { display: flex; flex-direction: column; gap: 6px; }
 .friends-ws-2:not(:has(.friends-main > :not([hidden]))) { grid-template-columns: minmax(0, 1fr); }  /* nothing chosen yet: no empty half */

@@ -227,29 +227,13 @@ function loadVaultLock(host) {
 function loadVault() {
   var host = $('p-vault'); clear(host);
   if (typeof loadHealthCard === 'function') loadHealthCard(host);
-  var fin = sec(host, 'Money', 'Read only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
-  getJSON('/api/finance').then(function (d) {
-    if (!d.configured) { empty(finBody, 'The finance vault is not set up on this PC.' + (d.reason ? ' ' + d.reason : '')); return; }
-    // plain words up front; the raw summary and vault fields go under "Show technical details"
-    var sm = d.summary || {}, bills = sm.bills_due_7d || {}, an = sm.anomalies || {}, plain = {};
-    if (sm.month) plain['Month'] = sm.month;
-    if (sm.total_spend_hkd !== undefined) plain['Spent so far'] = 'HK$' + sm.total_spend_hkd;
-    if (bills.count !== undefined) plain['Bills due in the next 7 days'] = bills.count + (bills.next_due_date ? ' (next on ' + bills.next_due_date + ')' : '');
-    if (an.total !== undefined) plain['Unusual payments'] = an.total;
-    plain['Last updated'] = sm.last_ingest_at ? fmtWhen(sm.last_ingest_at) : 'Not yet';
-    kvl(plain, finBody);
-    var raw = el('div'); kvl(sm, raw); if (d.vault) kvl(d.vault, raw);
-    finTech.appendChild(sec(el('div'), 'Finance details')).appendChild(raw);
-  }).catch(function (e) { loadError(finBody, e); });
-  var finTech = el('div');
-
   var warnHost = el('div'); warnHost.id = 'mail-warnings'; host.appendChild(warnHost); loadMailWarnings(warnHost);
   if (S.toWarnings) { S.toWarnings = false; setTimeout(function () { warnHost.scrollIntoView({block: 'start'}); }, 400); }
 
   var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
   loadVaultLock(host);
   var tech = moreBlock(host, 'Show technical details', 'Hide technical details', 'Messages held as suspicious, and developer info.');
-  host = tech; host.appendChild(finTech);
+  host = tech;
   var qs = sec(host, 'Held back', null), qBody = el('div'); qs.appendChild(qBody);
   getJSON('/api/quarantine').then(function (d) {
     qs.querySelector('.sec-head').appendChild(el('span', 'tag ' + (d.items.length ? 'danger' : 'ok'), d.items.length ? plural(d.items.length, 'held back', 'held back') : 'None held'));

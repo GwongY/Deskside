@@ -26,7 +26,7 @@ CONFIDENCE_FLOOR = 0.7
 REASONS = {
     "relative_date": "The date was worked out from words like \"next Friday\", it is not written as a date.",
     "no_time": "No time was given, so I assumed the end of the day.",
-    "low_authority": "The only source is a student society or an unknown sender.",
+    "low_authority": "The only source is a sender I do not know well.",
     "low_confidence": "I was not very confident when I read it.",
     "conflict": "Another source gives a different date.",
     "mail_warning": "The message it came from has a warning.",

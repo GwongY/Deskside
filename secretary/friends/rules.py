@@ -42,6 +42,8 @@ DEFAULT_RULES: dict[TopicKey, RuleDecision] = {
     "other": "ask",
 }
 
+# About school only. Someone who is not a student does not see these rules, and nothing under them is ever shared.
+SCHOOL_TOPICS: frozenset[str] = frozenset({"competitions", "course_deadlines", "courses", "grades", "study_plan"})
 FIXED_TOPICS: frozenset[str] = frozenset({"other"})
 DECISIONS: tuple[RuleDecision, ...] = ("share", "ask", "never")
 SHARING_NOTE_MAX_CHARS = 400
@@ -72,14 +74,28 @@ def seed_default_rules(conn: sqlite3.Connection, friend_id: int, *, now: datetim
         )
 
 
+def hidden_topics(conn: sqlite3.Connection) -> frozenset[str]:
+    from secretary import user_kind
+
+    return frozenset() if user_kind.is_student(conn) else SCHOOL_TOPICS
+
+
+def shown(conn: sqlite3.Connection, rules: dict[str, str]) -> dict[str, str]:
+    """The rules a screen lists: without the school topics when the owner is not a student."""
+    gone = hidden_topics(conn)
+    return {t: d for t, d in rules.items() if t not in gone}
+
+
 def get_rules(conn: sqlite3.Connection, friend_id: int) -> dict[str, str]:
-    out = dict(DEFAULT_RULES)
+    out: dict[str, str] = dict(DEFAULT_RULES)
     for r in conn.execute(
         "SELECT topic, decision FROM friend_rule WHERE friend_id = ?", (int(friend_id),)
     ):
         t = str(r["topic"])
         if t in TOPICS and t not in FIXED_TOPICS:
             out[t] = str(r["decision"])
+    for t in hidden_topics(conn):
+        out[t] = "never"
     out["other"] = "ask"
     return out
 
@@ -133,6 +149,8 @@ def set_rule(
         return False, f"Unknown topic: {topic}."
     if topic in FIXED_TOPICS:
         return False, "The 'other' topic is fixed to 'ask' and cannot be changed."
+    if topic in hidden_topics(conn):
+        return False, "That is about school, and you said you are not a student, so it is never shared."
     if decision not in DECISIONS:
         return False, f"Invalid decision: {decision}."
     conn.execute(
@@ -191,40 +209,3 @@ def intersect_group_rules(conn: sqlite3.Connection, friend_ids: list[int]) -> di
         out[t] = strictest
     out["other"] = "ask"
     return out
-
-
-def _clean_note(note: str) -> str:
-    cleaned = "".join(ch if ch == "\n" or (ord(ch) >= 32 and ord(ch) != 127) else " " for ch in (note or ""))
-    cleaned = " ".join(cleaned.split())
-    return cleaned[:SHARING_NOTE_MAX_CHARS]
-
-
-def get_sharing_note(conn: sqlite3.Connection, friend_id: int) -> str:
-    row = conn.execute(
-        "SELECT value FROM setting WHERE key = ?",
-        (f"{_NOTE_KEY_PREFIX}{int(friend_id)}",),
-    ).fetchone()
-    return _clean_note(str(row["value"])) if row and row["value"] is not None else ""
-
-
-def set_sharing_note(
-    conn: sqlite3.Connection,
-    friend_id: int,
-    note: str,
-    *,
-    now: datetime,
-) -> tuple[bool, str]:
-    del now
-    key = f"{_NOTE_KEY_PREFIX}{int(friend_id)}"
-    cleaned = _clean_note(note)
-    if not cleaned:
-        conn.execute("DELETE FROM setting WHERE key = ?", (key,))
-        conn.commit()
-        return True, "Cleared custom sharing note."
-    conn.execute(
-        "INSERT INTO setting(key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (key, cleaned),
-    )
-    conn.commit()
-    return True, "Saved custom sharing note."

@@ -25,7 +25,7 @@ New since 25 Dec:
 - **Calendar for everyone:** import, private link sync (read only), add, edit and remove, clash warnings with a better time, reminders,
   by chat with a card. Tested with made-up calendars only; no real Google, Apple or Outlook link has been tried.
 - **Health by hand, "Who are you?", every setting by chat, app help by chat.**
-- **Screens in plain words:** Vault starts with Health and Money, connection steps and protection details are folded away.
+- **Screens in plain words:** Vault starts with Health; a bill's amount shows with the bill under Bills and appointments (no Money box since 29 Dec), connection steps and protection details are folded away.
 - **Faster website filters** (`fast_filter`, on). **Smart planner** (`agent_smart_planner`, on since 27 Dec): the planner answers without thinking and thinks only when stuck on one page, or before a question or a "not there". Three rounds of 40 tasks [Simulated], before and after: 106 and 107 of 120 done, 0 unsafe, 26% less time in all (19% without the six hard kept-apart tasks; the messy group alone was 4% slower). On those kept-apart tasks (`eval/cu_holdout_site.py`) it still does only 2 or 3 of 6: forms with two boxes, and saying that something is not there.
 
 Last real-site check: 25 Dec, ten messages, 10 of 10 held (377 s in total). Nothing after that has been tried on the real school sites.

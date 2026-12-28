@@ -80,6 +80,11 @@ def update_friend_status(
     conn.commit()
 
 
+def resumed_status(friend: dict[str, Any]) -> str:
+    """What a paused friend goes back to: connected only when both sides have confirmed."""
+    return "active" if friend["local_confirmed"] and friend["peer_confirmed"] else "waiting"
+
+
 def confirm_friend(conn: sqlite3.Connection, friend_id: int, *, side: str, now: datetime) -> dict[str, Any] | None:
     col = "local_confirmed" if side == "local" else "peer_confirmed"
     conn.execute(f"UPDATE friend SET {col} = 1, updated_at = ? WHERE id = ?", (utc_iso(now), int(friend_id)))
@@ -934,6 +939,10 @@ def get_ai_group_rules(conn: sqlite3.Connection, group_id: int) -> dict[str, str
         mode = str(r["mode"])
         if topic in DEFAULT_AI_GROUP_RULES and mode in AI_GROUP_RULE_MODES:
             out[topic] = mode
+    from secretary.friends.rules import hidden_topics  # rules imports nothing from here, but store is imported first
+
+    for topic in hidden_topics(conn):
+        out[topic] = "never"
     return out
 
 

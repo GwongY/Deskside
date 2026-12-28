@@ -13,6 +13,7 @@ MAX_AI_PER_DAY = 40
 MAX_CONTEXT_MESSAGES = 12
 MAX_CONTEXT_CHARS = 600
 MAX_WINDOW_DAYS = 28
+CONFIRMED_TASK = "confirmed"  # the task of the status message that says "I have confirmed too"
 
 Author = Literal["human", "ai", "system"]
 MessageKind = Literal["chat", "plan", "status"]

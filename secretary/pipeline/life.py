@@ -14,7 +14,7 @@ Rules:
 - Done, snoozed, suspicious, and "not relevant" (dismissed) items are silent.
 - Moving an item's date starts its stages again (the key includes the due date).
 - Bill reminders never contain a link, amount, or account number; they say:
-  "The amount is in Vault. Pay in the company's own app or website."
+  "If the message gave an amount, it is in the app. Pay in the company's own app or website."
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ LifeKind = Literal["bill", "renewal", "appointment", "pickup"]
 LIFE_KINDS: tuple[LifeKind, ...] = ("bill", "renewal", "appointment", "pickup")
 
 DEFAULT_MORNING_TIME = time(9, 0)
-BILL_FOOTER = "The amount is in Vault. Pay in the company's own app or website."
+BILL_FOOTER = "If the message gave an amount, it is in the app. Pay in the company's own app or website."
 OPT_OUT_EN = 'To turn these off, say "stop bill reminders".'
 
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)

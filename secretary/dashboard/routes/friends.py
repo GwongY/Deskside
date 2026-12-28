@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 
 from secretary.dashboard.parts import DashboardParts
 from secretary.friends import invite as finvite
 from secretary.friends import rules as frules
 from secretary.friends import send as fsend
 from secretary.friends import store as fstore
+from secretary.friends.models import CONFIRMED_TASK
+from secretary.store import repo
 from secretary.store.db import connect
 
 
@@ -36,9 +39,11 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         _no_sandbox()
         conn = connect(db_path)
         try:
-            friends = fstore.list_friends(conn)
+            # an invite that was removed before anybody connected leaves nothing to show
+            friends = [f for f in fstore.list_friends(conn)
+                       if f["status"] != "disconnected" or fstore.resumed_status(f) == "active"]
             for f in friends:
-                f["rules"] = frules.get_rules(conn, int(f["id"]))
+                f["rules"] = frules.shown(conn, frules.get_rules(conn, int(f["id"])))
                 f["held_count"] = len(fstore.held_drafts(conn, int(f["id"])))
             return {"enabled": bool(settings.friends_enabled), "friends": friends}
         finally:
@@ -54,8 +59,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         enabled = bool(data.get("enabled", False))
         conn = connect(db_path)
         try:
-            from secretary.store import repo
-
             conn.execute(
                 "INSERT INTO setting(key, value) VALUES ('override.friends_enabled', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -92,7 +95,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 raise HTTPException(status_code=404, detail="Friend not found.")
             return {
                 "friend": f,
-                "rules": frules.get_rules(conn, friend_id),
+                "rules": frules.shown(conn, frules.get_rules(conn, friend_id)),
                 "sharing_note": frules.get_sharing_note(conn, friend_id),
                 "messages": fstore.list_messages(conn, friend_id),
                 "held": fstore.held_drafts(conn, friend_id),
@@ -113,7 +116,25 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         conn = connect(db_path)
         try:
             fid, line = finvite.make_invite(conn, address=addr, peer_name=peer_name, now=_now())
-            return {"ok": True, "friend_id": fid, "invite": line}
+            return {"ok": True, "friend_id": fid, "invite": line, "only_this_pc": finvite.works_only_here(addr)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            conn.close()
+
+    @app.post("/api/friends/accept", dependencies=[Depends(guard_mutation)])
+    def api_friend_accept(data: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """The other half of an invite: paste the friend's line here."""
+        _no_sandbox()
+        if not settings.friends_enabled:
+            raise HTTPException(status_code=400, detail="Turn Friends on first.")
+        addr = (settings.friends_address or f"http://127.0.0.1:{settings.friends_port}").strip()
+        conn = connect(db_path)
+        try:
+            fid = finvite.accept_invite(conn, db_key=str(db_path), line=str(data.get("invite") or ""), my_address=addr,
+                                        my_name=str(repo.get_profile(conn).get("name") or ""),
+                                        name=str(data.get("name") or ""), now=_now())
+            return {"ok": True, "friend_id": fid}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
@@ -124,9 +145,17 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         _no_sandbox()
         conn = connect(db_path)
         try:
-            row = fstore.confirm_friend(conn, friend_id, side="local", now=_now())
+            row = fstore.get_friend(conn, friend_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="Friend not found.")
+            if row["invite_hash"] and not row["invite_used_at"]:
+                raise HTTPException(status_code=400, detail="Your friend has not added the invite yet.")
+            was = row["status"]
+            row = fstore.confirm_friend(conn, friend_id, side="local", now=_now())
+            if row and was == "waiting" and row["status"] == "active":
+                # tells the friend's app; the outbox tries again while that app is closed
+                fstore.insert_message(conn, msg_id=str(uuid.uuid4()), friend_id=friend_id, direction="out", author="human",
+                                      text="Connected.", kind="status", task=CONFIRMED_TASK, status="queued", now=_now())
             return {"ok": True, "friend": row}
         finally:
             conn.close()
@@ -144,11 +173,15 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             f = fstore.get_friend(conn, friend_id)
             if f is None:
                 raise HTTPException(status_code=404, detail="Friend not found.")
+            if f["status"] == "disconnected":
+                raise HTTPException(status_code=400, detail="This friend is disconnected. Send a new invite to connect again.")
+            # resuming never skips the two confirmations
+            status = "paused" if paused else fstore.resumed_status(f)
             fstore.update_friend_status(
-                conn, friend_id, status="paused" if paused else "active",
+                conn, friend_id, status=status,
                 paused_reason="Paused by owner." if paused else None, now=_now(),
             )
-            return {"ok": True, "status": "paused" if paused else "active"}
+            return {"ok": True, "status": status}
         finally:
             conn.close()
 
@@ -278,6 +311,12 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     # ------------------------------------------------------------ Friend Groups
 
+    def _must_be_connected(friend: dict[str, Any]) -> None:
+        if friend["status"] == "disconnected" or (
+                friend["status"] != "active" and fstore.resumed_status(friend) == "waiting"):
+            raise HTTPException(status_code=400, detail=f"{friend['name']} is not connected yet. "
+                                "Both of you need to confirm the connection before a group.")
+
     @app.get("/api/friend-groups")
     async def api_friend_groups_list() -> dict[str, Any]:
         _no_sandbox()
@@ -292,7 +331,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 enriched.append({
                     **g,
                     "members": members,
-                    "rules": frules.intersect_group_rules(conn, mids),
+                    "held_count": len(fstore.group_held_drafts(conn, gid)),
+                    "rules": frules.shown(conn, frules.intersect_group_rules(conn, mids)),
                 })
             return {"groups": enriched, "enabled": bool(getattr(settings, "friends_enabled", False))}
         finally:
@@ -314,13 +354,16 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         member_ids = [int(x) for x in raw_ids if str(x).isdigit()]
         conn = connect(db_path)
         try:
-            valid_ids = [fid for fid in member_ids if fstore.get_friend(conn, fid) is not None]
+            chosen = [f for f in (fstore.get_friend(conn, fid) for fid in member_ids) if f is not None]
+            for f in chosen:
+                _must_be_connected(f)
+            valid_ids = [int(f["id"]) for f in chosen]
             if not valid_ids:
                 raise HTTPException(status_code=400, detail="Select at least one connected friend.")
             grp = fstore.create_group(conn, name=name, member_friend_ids=valid_ids, now=_now())
             gid = int(grp["id"])
             members = fstore.list_group_members(conn, gid)
-            rules = frules.intersect_group_rules(conn, [int(m["id"]) for m in members])
+            rules = frules.shown(conn, frules.intersect_group_rules(conn, [int(m["id"]) for m in members]))
             return {"ok": True, "group": grp, "members": members, "rules": rules}
         finally:
             conn.close()
@@ -338,7 +381,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {
                 "group": grp,
                 "members": members,
-                "rules": frules.intersect_group_rules(conn, mids),
+                "rules": frules.shown(conn, frules.intersect_group_rules(conn, mids)),
                 "messages": fstore.list_group_messages(conn, group_id),
                 "held": fstore.group_held_drafts(conn, group_id),
                 "plans": fstore.list_group_plans(conn, group_id),
@@ -356,6 +399,9 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         fid = int(data.get("friend_id") or 0)
         conn = connect(db_path)
         try:
+            friend = fstore.get_friend(conn, fid)
+            if friend is not None:
+                _must_be_connected(friend)
             ok = fstore.add_group_member(conn, group_id, fid, now=_now())
             if not ok:
                 raise HTTPException(status_code=404, detail="Group or friend not found.")
@@ -363,7 +409,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {
                 "ok": True,
                 "members": members,
-                "rules": frules.intersect_group_rules(conn, [int(m["id"]) for m in members]),
+                "rules": frules.shown(conn, frules.intersect_group_rules(conn, [int(m["id"]) for m in members])),
             }
         finally:
             conn.close()
@@ -378,7 +424,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return {
                 "ok": ok,
                 "members": members,
-                "rules": frules.intersect_group_rules(conn, [int(m["id"]) for m in members]),
+                "rules": frules.shown(conn, frules.intersect_group_rules(conn, [int(m["id"]) for m in members])),
             }
         finally:
             conn.close()
@@ -591,8 +637,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         enabled = bool(data.get("enabled", False))
         conn = connect(db_path)
         try:
-            from secretary.store import repo
-
             conn.execute(
                 "INSERT INTO setting(key, value) VALUES ('override.ai_room_enabled', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -706,7 +750,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "ais": ais,
                 "has_simulated": any(int(a.get("is_simulated") or 0) for a in ais),
                 "messages": fstore.list_group_messages(conn, group_id),
-                "rules": fstore.get_ai_group_rules(conn, group_id),
+                "rules": frules.shown(conn, fstore.get_ai_group_rules(conn, group_id)),
                 "held": held_rows,
                 "left_pc": left_pc,
                 "shareable_items": air_converse.list_shareable_items(conn),
@@ -1045,7 +1089,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         conn = connect(db_path)
         try:
             _get_ai_group_or_404(conn, group_id)
-            from secretary.store import repo
             rules = fstore.set_ai_group_rule(conn, group_id, topic, mode, now=_now())
             repo.audit(
                 conn,

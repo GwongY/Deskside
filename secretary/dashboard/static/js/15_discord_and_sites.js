@@ -234,8 +234,8 @@ function loadSites(host) {
   }
   var form = el('div'); body.appendChild(el('h3', null, 'Add a site')); body.appendChild(form); body.appendChild(msg);
   var preset = el('select', 'field'); preset.setAttribute('aria-label', 'Preset');
-  var name = el('input', 'field'); name.type = 'text'; name.maxLength = 40; name.placeholder = 'Name, e.g. eStudent'; name.setAttribute('aria-label', 'Site name');
-  var url = el('input', 'field'); url.type = 'url'; url.maxLength = 500; url.placeholder = 'Start address, e.g. canvas.ust.hk/courses'; url.setAttribute('aria-label', 'Start URL');
+  var name = el('input', 'field'); name.type = 'text'; name.maxLength = 40; name.placeholder = word('Name, e.g. eStudent', 'Name, e.g. Library'); name.setAttribute('aria-label', 'Site name');
+  var url = el('input', 'field'); url.type = 'url'; url.maxLength = 500; url.placeholder = word('Start address, e.g. canvas.ust.hk/courses', 'Start address, e.g. www.example.com/news'); url.setAttribute('aria-label', 'Start URL');
   var kind = el('select', 'field'); kind.setAttribute('aria-label', 'Kind');
   var add = btn('Add site', 'primary');
   [preset, name, url, kind, add].forEach(function (n) { var w = el('div', 'crow'); w.appendChild(n); form.appendChild(w); });
@@ -249,12 +249,12 @@ function loadSites(host) {
   function refresh() {
     getJSON('/api/sites').then(function (d) {
       clear(list); (d.sites || []).forEach(function (x) { list.appendChild(siteRow(x)); });
-      if (!(d.sites || []).length) empty(list, 'No school sites yet. Pick your school\u2019s site from the list below, or say \u201cadd my HKU Moodle\u201d in chat.');
+      if (!(d.sites || []).length) empty(list, word('No school sites yet. Pick your school\u2019s site from the list below, or say \u201cadd my HKU Moodle\u201d in chat.', 'No sites yet. Add one below.'));
       if (!preset.options.length) {
         var o = el('option', null, 'No preset (type the URL)'); o.value = ''; preset.appendChild(o);
-        (d.presets || []).forEach(function (p) { var op = el('option', null, p.label + ' (' + p.start_url.split('//').pop() + ')'); op.value = p.code; preset.appendChild(op); });
+        (d.presets || []).filter(function (p) { return isStudent() || p.kind === 'outlook'; }).forEach(function (p) { var op = el('option', null, p.label + ' (' + p.start_url.split('//').pop() + ')'); op.value = p.code; preset.appendChild(op); });
         var k0 = el('option', null, 'Kind: detect from the URL'); k0.value = ''; kind.appendChild(k0);
-        (d.kinds || []).forEach(function (k) { var op = el('option', null, cap(k)); op.value = k; kind.appendChild(op); });
+        (d.kinds || []).filter(function (k) { return isStudent() || k === 'generic' || k === 'outlook'; }).forEach(function (k) { var op = el('option', null, cap(k)); op.value = k; kind.appendChild(op); });
       }
     }).catch(function (e) { clear(list); loadError(list, e); });
   }
