@@ -10,7 +10,7 @@ BUTTON_NAMES = {"right ctrl": "Right Ctrl", "right alt": "Right Alt", "f8": "F8"
 BOX = {
     "listening": ("Listening... let go when you are done", "聽緊... 講完就放手"),
     "writing": ("Writing it down...", "寫緊低..."),
-    "nothing": ("I heard nothing. Check your microphone.", "聽唔到聲，睇下個咪有冇問題。"),
+    "nothing": ("I heard nothing. Is your microphone switched on?", "聽唔到聲，個咪開咗未？"),
     "no_mic": ("I cannot use the microphone. Check it in Windows Settings, Privacy, Microphone.",
                "用唔到個咪，去 Windows 設定、私隱、麥克風睇下。"),
     "locked": ("The app is locked. Unlock it first.", "個 app 鎖咗，解鎖先。"),

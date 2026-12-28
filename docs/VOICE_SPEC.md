@@ -5,7 +5,7 @@ Bosco, 28 Dec 2026: use the PC normally and tell the AI by voice to do something
 ## What the owner sees
 1. Hold **Right Ctrl** (or Right Alt, F8, F9) in any window, speak Cantonese or English, let go.
 2. A small box near the bottom of the screen shows the words. Pressing the key again cancels; holding it starts a new sentence.
-3. After 1.2 to 3 seconds the words go to the chat. A second request waits until the first is finished.
+3. After 1 to 2.5 seconds the words go to the chat. A second request waits until the first is finished.
 4. The box shows the answer, and a Windows voice says one fixed sentence ("Finished", "I need your yes").
 5. "Stop" / "停" stops the running job at once.
 

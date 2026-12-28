@@ -198,7 +198,7 @@ class VoiceService:
             return
         # the words stay on the screen for a moment: a wrong word is seen before anything happens
         p.box.show(text, words.box("again", self._zh, button=words.BUTTON_NAMES[self.button]))
-        until = self._clock() + min(3.0, 1.2 + 0.03 * len(text))
+        until = self._clock() + min(2.5, 0.9 + 0.02 * len(text))
         while self._clock() < until:
             if self._stop.is_set():
                 return

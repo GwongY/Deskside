@@ -102,7 +102,7 @@ def test_hold_speak_let_go_sends_the_words_after_they_were_shown():
     assert [s[:2] for s in r.sent] == [("ask", "開 Gemini")]
     shown = r.boxes.index(("開 Gemini", "撳 Right Ctrl 取消"))
     assert "Listening" in r.titles[0] and shown < r.boxes.index(("開 Gemini", words.box("working", True)))
-    assert r.sent[0][2] >= 4.2  # let go at 3.0, then time to read
+    assert r.sent[0][2] >= 3.9  # let go at 3.0, then time to read
     assert not r.mic_open and r.recorded == 1
 
 

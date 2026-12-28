@@ -173,7 +173,7 @@ class WinBox:
         self._hwnd = u.CreateWindowExW(self._STYLE_EX, self._CLASS, "", 0x80000000, 0, 0, 10, 10, None, None, self._inst, None)
         if not self._hwnd:
             raise OSError("no box")
-        u.SetLayeredWindowAttributes(self._hwnd, 0, 238, 2)
+        u.SetLayeredWindowAttributes(self._hwnd, 0, 250, 2)
         self._scale = 1.0
 
     def _run(self) -> None:
