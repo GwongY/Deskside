@@ -89,8 +89,15 @@ _SAME_BILL_SYSTEM = (
 )
 
 
+def clean_title(title: str) -> str:
+    """The AI's own title when it named no company: only amounts, account numbers and links are taken out."""
+    s = _ACCT_NUM_RE.sub("", _AMT_RE.sub("", _URL_RE.sub("", title or "")))
+    return " ".join(s.split()).strip(" -:,") or "Pay a bill"
+
+
 def _look_alike(payee_a: str, due_a: str | None, payee_b: str, due_b: str | None) -> bool:
-    """True when two bills are not exact matches but plausibly refer to the same bill."""
+    """Same due date and a similar company name. Two different dates are never joined: a wrong "same" would
+    lose a payment date, and a second reminder costs nothing."""
     na, nb = normalize_payee(payee_a), normalize_payee(payee_b)
     if not na or not nb:
         return False
@@ -98,13 +105,7 @@ def _look_alike(payee_a: str, due_a: str | None, payee_b: str, due_b: str | None
     name_close = na == nb or na in nb or nb in na or bool(tokens_a & tokens_b)
     if not name_close:
         return False
-    if due_a and due_b:
-        try:
-            delta = abs((date.fromisoformat(due_a) - date.fromisoformat(due_b)).days)
-            return delta <= 7
-        except ValueError:
-            return False
-    return False
+    return bool(due_a) and due_a == due_b
 
 
 def ask_same_bill(
@@ -158,13 +159,13 @@ def find_duplicate_bill(
     evidence_quote: str = "",
     llm: Any | None = None,
 ) -> int | None:
-    """Return existing active bill item ID if this bill matches or is confirmed the same; else None."""
+    """The saved bill this one repeats, or None. A bill already paid or marked wrong does not come back either."""
     norm_new = normalize_payee(payee or extract_payee_from_title(title))
     if not norm_new or not due_date:
         return None
     rows = conn.execute(
         "SELECT id, title, due_at, evidence_quote FROM item "
-        "WHERE life_kind = 'bill' AND status = 'active' AND suspicious = 0 "
+        "WHERE life_kind = 'bill' AND status IN ('active', 'done', 'dismissed') AND suspicious = 0 "
         "ORDER BY id ASC"
     ).fetchall()
     # Pass 1: exact payee + due_date match -> join by code
@@ -200,6 +201,7 @@ def ensure_bank_bill_items(
     sender: str = "",
     received_at: datetime | None = None,
     tz: ZoneInfo | None = None,
+    label: str = "real",
 ) -> list[int]:
     """Create main-DB `item` rows for bank bills using company and due date only (no AI, no amount, no account)."""
     if not bills:
@@ -215,7 +217,7 @@ def ensure_bank_bill_items(
         body_text="",
         url=None,
         fetched_at=now,
-        label="real",
+        label=label,
         received_at=now,
     )
     created: list[int] = []
@@ -260,9 +262,11 @@ def mark_paid_if_unique_match(
     *,
     payee: str,
     amount: float,
+    paid_on: str | None = None,
     now: datetime | None = None,
 ) -> int | None:
-    """Mark an open bill item done ONLY if payee and amount match exactly ONE open bill.
+    """Mark an open bill item done ONLY if payee and amount match exactly ONE open bill, and the payment is not
+    older than the bill itself (`paid_on`): last month's payment of the same amount does not pay this month's bill.
 
     Records a 7-day undo entry so the owner can reverse it.
     """
@@ -273,9 +277,12 @@ def mark_paid_if_unique_match(
 
     # Active bill items in main DB
     open_items = main_conn.execute(
-        "SELECT id, title, due_at, status FROM item "
-        "WHERE life_kind = 'bill' AND status = 'active' AND suspicious = 0"
+        "SELECT i.id, i.title, i.due_at, i.status, COALESCE(r.received_at, r.fetched_at, i.created_at) AS came "
+        "FROM item i LEFT JOIN raw_item r ON r.id = i.raw_item_id "
+        "WHERE i.life_kind = 'bill' AND i.status = 'active' AND i.suspicious = 0"
     ).fetchall()
+    if paid_on:
+        open_items = [it for it in open_items if paid_on >= (_row_due_date(it["came"]) or "9999")]
     if not open_items:
         return None
 

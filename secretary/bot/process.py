@@ -73,15 +73,21 @@ def status(settings: Any, *, alive: Callable[[int], bool] = _alive,
     if running and mine:
         msg = ("The Discord bot is running. It keeps running when you close the dashboard."
                if mode == "discord"
-               else "The background reminder worker is running (no Discord token needed).")
+               else "Running in the background. Reminders come as Windows notifications.")
     elif running:
-        msg = "A Discord bot or background worker is running outside the dashboard. Close it there."
+        msg = "A Discord bot is running, started outside the dashboard (for example in a terminal). Close it there."
     elif need:
-        msg = "The Discord bot is off. Press Start to run Windows reminders in the background without Discord."
+        msg = "The Discord bot is off. It needs a bot token (paste it below)."
     else:
         msg = "The Discord bot is off. Press Start to run it."
     return {"running": running, "started_here": mine, "can_start": not running, "missing": need,
             "mode": mode, "message": msg, "log": str(_state_path(settings).parent / LOG_NAME) if state else None}
+
+
+def discord_running(settings: Any) -> bool:
+    """A bot that can send Discord messages and run watches; the background part without Discord does neither."""
+    st = status(settings)
+    return bool(st["running"]) and st["mode"] == "discord"
 
 
 def _quiet_python(python: str | None = None) -> str:
@@ -149,7 +155,7 @@ def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive:
           lock_held: Callable[[Any], bool] = _lock_held, python: str | None = None) -> tuple[int, str]:
     st = status(settings, alive=alive, lock_held=lock_held)
     if st["running"]:
-        return 1, "The background worker is already running." if st["missing"] else "The Discord bot is already running."
+        return 1, "It is already running." if st["missing"] else "The Discord bot is already running."
     use_local = bool(st["missing"])
     path = _state_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -170,7 +176,7 @@ def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive:
                                 "started": datetime.now().astimezone().isoformat(timespec="seconds")}),
                     encoding="utf-8")
     if use_local:
-        return 0, "Starting the background reminder worker (Windows notifications, no Discord needed)."
+        return 0, "It is starting. Reminders come as Windows notifications."
     return 0, "Starting the Discord bot. It is ready when it answers a DM (about 10 seconds)."
 
 

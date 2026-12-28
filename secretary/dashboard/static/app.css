@@ -701,6 +701,8 @@ button.cal-row:focus-visible { outline: 3px solid var(--action-text); outline-of
 
 /* Home and life (bills, renewals, appointments, to collect) */
 .life-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.life-group-head { margin-top: 18px; }
+.life-home-row { display: block; }
 .life-info { min-width: 0; flex: 1 1 220px; }
 .life-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .life-add-wrap { margin-top: 10px; }
@@ -708,5 +710,7 @@ button.cal-row:focus-visible { outline: 3px solid var(--action-text); outline-of
 .life-add-form input, .life-add-form select { min-width: 0; flex: 1 1 140px; }
 @media (max-width: 640px) {
   .life-row { flex-direction: column; }
+  .life-info { flex: none; width: 100%; }
+  .row > .row-act { grid-column: 2 / -1; justify-self: start; }
   .life-acts { width: 100%; }
 }

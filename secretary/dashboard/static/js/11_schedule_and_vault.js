@@ -45,7 +45,7 @@ function loadSchedule() {
       row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
       if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
       if (u.type === 'deadline' || u.type === 'event') {
-        var pb = btn('Prepare this'), pbox = el('div'); pb.onclick = function () { showPrepared(pbox, 'item_id=' + encodeURIComponent(u.id)); };
+        var pb = btn('Prepare this'), pbox = el('div'); pb.classList.add('row-act'); pbox.className = 'row-act'; pb.onclick = function () { showPrepared(pbox, 'item_id=' + encodeURIComponent(u.id)); };
         row.appendChild(pb); row.appendChild(pbox);
       }
       rows.appendChild(row);

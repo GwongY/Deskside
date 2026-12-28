@@ -36,7 +36,6 @@ LIFE_KINDS: tuple[LifeKind, ...] = ("bill", "renewal", "appointment", "pickup")
 DEFAULT_MORNING_TIME = time(9, 0)
 BILL_FOOTER = "The amount is in Vault. Pay in the company's own app or website."
 OPT_OUT_EN = 'To turn these off, say "stop bill reminders".'
-OPT_OUT_ZH = '唔想再收呢類提醒，可以講「唔使提我交費」。'
 
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 _AMT_RE = re.compile(r"(?:HK\$|HKD|\$|USD|CNY|RMB|GBP|EUR)\s*\d[\d,]*(?:\.\d{1,2})?", re.IGNORECASE)
@@ -248,7 +247,7 @@ def _locked_summary(pairs: list[tuple[LifeItem, LifeStage]], *, today: date) -> 
     if len(pairs) == 1:
         it, st = pairs[0]
         noun = _kind_noun(it.life_kind, 1)
-        when = "in 2 hours" if st.stage == "2h" else plain_due_words(it.due_date, today=today)
+        when = f"today at {it.due_at:%H:%M}" if st.stage == "2h" and it.due_at else plain_due_words(it.due_date, today=today)
         if it.life_kind == "bill":
             return "Bill reminder", f"1 {noun} is due {when}. {BILL_FOOTER}"
         return "Reminder", f"1 {noun} ({when}). Open the app to see it."
@@ -318,8 +317,9 @@ def build_life_reminders(
         clean_t = strip_sensitive(it.title)
         safe_t = _defang(it.title)
         time_str = it.due_at.astimezone(tz).strftime("%H:%M") if it.due_at else "soon"
-        plain_text = f"Coming up in 2 hours ({time_str}): {clean_t}"
-        disc_text = f"⏰ **Coming up in 2 hours** ({time_str})\n**{safe_t}**\n{OPT_OUT_EN}"
+        # the clock time, not "in 2 hours": quiet hours or a PC that was off can make this later than planned
+        plain_text = f"Today at {time_str}: {clean_t}"
+        disc_text = f"⏰ **Today at {time_str}**\n**{safe_t}**\n{OPT_OUT_EN}"
         win_title, win_body = _locked_summary([(it, st)], today=today)
         reminders.append(LifeReminder(
             key=st.key,
@@ -330,7 +330,7 @@ def build_life_reminders(
             win_title=win_title,
             win_body=win_body,
             win_full_title=clean_t,
-            win_full_body=f"In 2 hours ({time_str})",
+            win_full_body=f"Today at {time_str}",
             has_bill=False,
             is_urgent_2h=True,
         ))
@@ -339,6 +339,18 @@ def build_life_reminders(
 
 
 # ---------- SQLite loader & orchestration ----------
+
+OVERDUE_SHOWN_DAYS = 14
+
+
+def still_shown(item: LifeItem, *, now: datetime, tz: ZoneInfo) -> bool:
+    """Is it worth a line in the box? An appointment goes when its day is over; an unpaid bill, a renewal or a
+    parcel stays for two weeks. Something with no date stays until it is done."""
+    if not item.due_date:
+        return True
+    late = (now.astimezone(tz).date() - date.fromisoformat(item.due_date)).days
+    return late <= (0 if item.life_kind == "appointment" else OVERDUE_SHOWN_DAYS)
+
 
 def load_life_items(conn: sqlite3.Connection, *, tz: ZoneInfo, include_inactive: bool = False) -> list[LifeItem]:
     """Load bill/renewal/appointment/pickup items from SQLite."""
@@ -351,7 +363,7 @@ def load_life_items(conn: sqlite3.Connection, *, tz: ZoneInfo, include_inactive:
             LEFT JOIN raw_item r ON r.id = i.raw_item_id
             LEFT JOIN source s ON s.id = r.source_id
             WHERE i.life_kind IN ('bill', 'renewal', 'appointment', 'pickup')
-              AND i.suspicious = 0
+              AND i.suspicious = 0 AND COALESCE(s.kind, '') != 'decoy'
               {status_sql}
             ORDER BY COALESCE(i.due_at, '9999-12-31'), i.id"""
     ).fetchall()

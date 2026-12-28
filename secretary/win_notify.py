@@ -14,13 +14,17 @@ from __future__ import annotations
 import ctypes
 import os
 import sqlite3
+import subprocess
 import sys
 import threading
 import webbrowser
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
 APP_NAME = "Campus Secretary"
+APP_ID = "CampusSecretary.Reminders"  # so Windows shows the app's name and not "Command Prompt"
+DESKTOP_EXE = "campus-secretary-desktop.exe"
 REMINDER_GROUP = "campus_secretary_reminders"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -55,19 +59,52 @@ def is_app_window_foreground() -> bool:
         return False
 
 
+def open_command() -> list[str] | None:
+    """What opens the app's own window, or brings the open one to the front. None when there is no window app."""
+    from secretary.procutil import app_folder, frozen
+
+    if frozen():  # the installed app: its window program is in a folder above this one
+        exe = next((d / DESKTOP_EXE for d in list(Path(sys.executable).resolve().parents)[:4] if (d / DESKTOP_EXE).is_file()), None)
+        return [str(exe)] if exe else None
+    script = app_folder() / "scripts" / "open_app.py"
+    built = any((app_folder() / "desktop" / "src-tauri" / "target" / k / DESKTOP_EXE).is_file() for k in ("release", "debug"))
+    return [sys.executable, str(script)] if script.is_file() and built else None
+
+
 def open_app_window(url: str | None = None) -> None:
-    """Open or focus the local dashboard window when a notification is clicked."""
+    """Open or focus the app when a notification is clicked; without a window app, the page in the browser."""
+    from secretary.procutil import NO_WINDOW
+
     try:
-        webbrowser.open(url or default_app_url())
+        cmd = open_command() if sys.platform == "win32" else None
+        if cmd:
+            subprocess.Popen(cmd, **NO_WINDOW)
+        else:
+            webbrowser.open(url or default_app_url())
     except Exception:  # noqa: BLE001
         pass
+
+
+def register_app_id() -> str | None:
+    """Tell Windows the name to show for our notifications (one key of this user). None when it cannot be written."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{APP_ID}") as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
+        return APP_ID
+    except OSError:
+        return None
 
 
 class WindowsToaster:
     """Thin thread-safe wrapper around `windows_toasts.InteractableWindowsToaster`."""
 
-    def __init__(self, *, app_name: str = APP_NAME, group: str = REMINDER_GROUP) -> None:
+    def __init__(self, *, app_name: str = APP_NAME, group: str = REMINDER_GROUP, own_id: bool = False) -> None:
         self._app_name = app_name
+        self._own_id = own_id
         self._group = group
         self._lock = threading.Lock()
         self._toaster: Any = None
@@ -81,7 +118,9 @@ class WindowsToaster:
         try:
             from windows_toasts import InteractableWindowsToaster
 
-            self._toaster = InteractableWindowsToaster(self._app_name)
+            app_id = register_app_id() if self._own_id else None
+            self._toaster = (InteractableWindowsToaster(self._app_name, notifierAUMID=app_id) if app_id
+                             else InteractableWindowsToaster(self._app_name))
             return self._toaster
         except Exception:  # noqa: BLE001 - optional on non-Windows or headless environments
             return None
@@ -116,6 +155,9 @@ class WindowsToaster:
             with self._lock:
                 self._active_toasts[tag] = toast
             toaster.show_toast(toast)
+            state = getattr(toaster, "notification_setting", None)  # Windows takes a blocked one without an error
+            if str(getattr(state, "name", "enabled")).lower() != "enabled":
+                return False, BLOCKED_HINT
             return True, None
         except Exception:  # noqa: BLE001 - toast failure must never break reminders
             return False, BLOCKED_HINT
@@ -157,7 +199,7 @@ class WindowsReminderNotifier:
         on_open: Callable[[], None] | None = None,
         app_url: str | None = None,
     ) -> None:
-        self._toaster = toaster or WindowsToaster(app_name=APP_NAME, group=REMINDER_GROUP)
+        self._toaster = toaster or WindowsToaster(app_name=APP_NAME, group=REMINDER_GROUP, own_id=True)
         self._on_open = on_open or (lambda: open_app_window(app_url))
 
     def send(self, *, tag: str, title: str, body: str) -> tuple[bool, str | None]:

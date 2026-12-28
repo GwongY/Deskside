@@ -110,16 +110,25 @@ def test_duplicate_bill_exact_join_and_ai_near_match(tmp_path) -> None:
         # Near match: AI says "yes" -> joins
         llm_yes = _FakeSameBillLLM("yes")
         assert bills_mod.find_duplicate_bill(
-            conn, payee="CLP Power Hong Kong", title="Pay CLP Power Hong Kong bill", due_date="2026-12-17", llm=llm_yes
+            conn, payee="CLP Power Hong Kong", title="Pay CLP Power Hong Kong bill", due_date="2026-12-15", llm=llm_yes
         ) == item_id
         assert llm_yes.calls == 1
 
         # Near match: AI says "unsure" -> keeps both (returns None)
         llm_unsure = _FakeSameBillLLM("unsure")
         assert bills_mod.find_duplicate_bill(
-            conn, payee="CLP Power Hong Kong", title="Pay CLP Power Hong Kong bill", due_date="2026-12-17", llm=llm_unsure
+            conn, payee="CLP Power Hong Kong", title="Pay CLP Power Hong Kong bill", due_date="2026-12-15", llm=llm_unsure
         ) is None
         assert llm_unsure.calls == 1
+
+        # Another date is another bill, without asking: a wrong "same" would lose a payment date
+        assert bills_mod.find_duplicate_bill(
+            conn, payee="CLP Power Hong Kong", title="Pay CLP Power Hong Kong bill", due_date="2026-12-17", llm=llm_yes
+        ) is None
+        assert llm_yes.calls == 1
+        # A paid bill does not come back with a reminder mail
+        repo.mark_done(conn, item_id, now=now)
+        assert bills_mod.find_duplicate_bill(conn, payee="CLP Power", title="", due_date="2026-12-15") == item_id
     finally:
         conn.close()
 
@@ -218,3 +227,39 @@ def test_scam_bill_never_becomes_bill_renewal_or_appointment(tmp_path) -> None:
         assert row["life_kind"] == "none"
     finally:
         conn.close()
+
+
+def test_a_bank_mail_bill_reaches_the_list_and_a_payment_closes_it(tmp_path, monkeypatch) -> None:
+    """The whole way: the mail reader's sink, the vault, the item, then a card alert for the same amount."""
+    from types import SimpleNamespace
+
+    from secretary.collectors import gmail
+    from secretary.pipeline import finance
+
+    conn = connect(tmp_path / "secretary.db")
+    vault = tmp_path / "finance.db"
+    real_connect = finance_db.connect
+    monkeypatch.setattr(finance_db, "connect", lambda path=None: real_connect(vault))
+    fconn = real_connect(vault)
+    try:
+        now = datetime(2026, 12, 1, 9, 0, tzinfo=HKT)
+        page = SimpleNamespace(source_name="outlook:Bank <alerts@hsbc.com.hk>", title="Your bill", external_id="m1", received=now,
+                               body_text="Payment due date: 2026-12-15\nStatement balance HK$198.00")
+        gmail._default_finance_sink(page, conn)
+        row = conn.execute("SELECT id, title, life_kind FROM item").fetchone()
+        assert row is not None and row["life_kind"] == "bill" and "198" not in row["title"]
+
+        payee = bills_mod.extract_payee_from_title(row["title"])
+        old = bills_mod.mark_paid_if_unique_match(conn, fconn, payee=payee, amount=198.0, paid_on="2026-11-14", now=now)
+        assert old is None  # last month's payment of the same amount
+        doc = finance.finance_drop.ParsedDocument(sha256="s2", kind="email", status="parsed", text="", records=[
+            finance.TransactionRecord(tx_date="2099-12-03", merchant=payee, amount_hkd=198.0, evidence_quote="paid 198")])
+        finance.ingest_document(fconn, doc, main_conn=conn, now=now)
+        assert conn.execute("SELECT status FROM item").fetchone()["status"] == "done"
+    finally:
+        conn.close()
+        fconn.close()
+
+
+def test_a_bill_without_a_company_keeps_its_own_title() -> None:
+    assert bills_mod.clean_title("Pay the water bill HK$120.00 by 5 Jan") == "Pay the water bill by 5 Jan"

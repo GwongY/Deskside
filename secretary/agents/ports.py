@@ -358,7 +358,7 @@ class PipelineCommitPort:
                     else:
                         item_row = replace(
                             item_row,
-                            title=bills_mod.format_bill_title(bills_mod.extract_payee_from_title(item_row.title)),
+                            title=bills_mod.clean_title(item_row.title),
                         )
                     dup_id = bills_mod.find_duplicate_bill(
                         self.conn,

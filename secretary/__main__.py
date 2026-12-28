@@ -546,10 +546,6 @@ def main(argv: list[str] | None = None) -> int:
             code, msg = bot_process.start(settings)
         print(msg)
         return code
-    if args.command == "background-worker":
-        from secretary import background_worker
-
-        return background_worker.run_worker(settings)
     if args.command == "pairing":
         return run_pairing(settings, args.file or "list", args.value)
     if args.command == "doctor":
@@ -557,11 +553,15 @@ def main(argv: list[str] | None = None) -> int:
         print(format_doctor_report(rep))
         ok = rep["model_server"]["local_only"] and rep["env_safety"]["env_gitignored"] and rep["sqlite"]["schema_ok"]
         return 0 if ok else 1
-    if args.command in ("collect", "bot", "dashboard", "eval", "privacy-report"):
+    if args.command in ("collect", "bot", "background-worker", "dashboard", "eval", "privacy-report"):
         # Count every socket this process opens (and block unexpected destinations). Never installed on import.
         from secretary.safety import egress
 
-        egress.install(settings, process=args.command)
+        egress.install(settings, process="bot" if args.command == "background-worker" else args.command)
+    if args.command == "background-worker":  # the background part for an owner with no Discord bot
+        from secretary import background_worker
+
+        return background_worker.run_worker(settings)
     if args.command == "it-sheet":
         return run_it_sheet(settings, now=now, out=args.out)
     if args.command in ("portal-capture", "portal-check"):

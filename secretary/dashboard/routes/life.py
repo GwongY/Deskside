@@ -44,7 +44,7 @@ def _item_dict(it: life_mod.LifeItem, *, today: date) -> dict[str, Any]:
         "due_words_zh": life_mod.plain_due_words(it.due_date, today=today, zh=True),
         "source_label": it.source_label or "Mail",
         "is_bill": it.life_kind == "bill",
-        "bill_note": "The amount is in Vault." if it.life_kind == "bill" else None,
+        "bill_note": "If the message gave an amount, it is in Vault." if it.life_kind == "bill" and it.source_label != "Added by you" else None,
     }
 
 
@@ -66,7 +66,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         try:
             items = life_mod.load_life_items(conn, tz=settings.tz)
             # Hide currently snoozed items from the active list
-            active = [it for it in items if it.snoozed_until is None or it.snoozed_until <= now]
+            active = [it for it in items if (it.snoozed_until is None or it.snoozed_until <= now)
+                      and life_mod.still_shown(it, now=now, tz=settings.tz)]
             p_prefs = load_proactive_prefs(conn)
             serialized = [_item_dict(it, today=today) for it in active]
             groups = {
@@ -77,7 +78,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             }
             return {
                 "groups": groups,
-                "nearest": serialized[:3],
+                "nearest": sorted(serialized, key=lambda d: (d["due_date"] < today.isoformat(), d["due_date"] or "9999"))[:3],
                 "total": len(serialized),
                 "settings": {
                     "life_enabled": p_prefs.life_enabled,
@@ -95,8 +96,6 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         clean_title = life_mod.strip_sensitive(payload.title, 120)
         if not clean_title:
             raise HTTPException(status_code=400, detail="Enter a title.")
-        if payload.kind == "bill" and not clean_title.lower().startswith("pay "):
-            clean_title = f"Pay {clean_title} bill" if "bill" not in clean_title.lower() else clean_title
         conn = connect(db_path)
         try:
             src_id = repo.upsert_source(conn, kind="manual", name="Added by you")
@@ -133,6 +132,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 now=now,
             )
             repo.mark_extracted(conn, raw_id, now=now)
+            repo.audit(conn, "owner", "life_added", {"item_id": item_id, "kind": payload.kind}, now=now)
             return {"ok": True, "id": item_id, "title": clean_title}
         finally:
             conn.close()
@@ -201,7 +201,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 start=start,
                 end=end,
                 all_day=all_day,
-                notes="The amount is in Vault. Pay in the company's own app or website." if row["life_kind"] == "bill" else "",
+                notes="Pay in the company's own app or website." if row["life_kind"] == "bill" else "",
             )
             eid = calendar_book.apply_change(conn, "add", fields=fields, now=now, tz=settings.tz)
             return {"ok": True, "event_id": eid}
@@ -225,15 +225,18 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 value=None,
                 reply_language="en",
             )
+            last_undo = conn.execute("SELECT COALESCE(MAX(id), 0) FROM undo_entry").fetchone()[0]
             res = corrections.apply(
                 conn,
                 intent,
                 now=now,
                 own=corrections.own_addresses(settings, conn),
             )
+            made = conn.execute("SELECT MAX(id) FROM undo_entry WHERE id > ?", (last_undo,)).fetchone()[0]
             return {
                 "ok": bool(res.ok),
                 "id": item_id,
+                "undo_id": made,
                 "message": res.message,
                 "correction_id": res.correction_id,
             }

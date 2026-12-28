@@ -35,7 +35,7 @@ def test_life_api_crud_and_mydata_export_delete_restore(tmp_path) -> None:
     r = client.post("/api/life", json={"title": "Electricity", "kind": "bill", "due_date": "2026-12-13"}, headers=HEADERS)
     assert r.status_code == 200
     bill_id = r.json()["id"]
-    assert r.json()["title"] == "Pay Electricity bill"
+    assert r.json()["title"] == "Electricity"  # the owner's own words
 
     # Read back grouped + nearest 3
     r = client.get("/api/life")
@@ -109,27 +109,42 @@ def test_life_api_crud_and_mydata_export_delete_restore(tmp_path) -> None:
         fresh_conn.close()
 
 
-def test_background_worker_and_no_discord_process_start(tmp_path) -> None:
+def test_the_worker_collects_reads_and_reminds_like_the_bot(tmp_path, monkeypatch) -> None:
+    """With the real call shapes: `collect_all(settings, llm, now=..., live=True)`, not a stand-in's."""
+    import asyncio
+    import inspect
+
+    from secretary import win_notify
+    from secretary.bot import discord_bot
+    from secretary.pipeline import collect as collect_mod
+
     settings = Settings(db_path=tmp_path / "secretary.db", discord_bot_token="")
-    called = {"collect": 0, "notify": 0}
+    connect(settings.db_path).close()
+    did: list[str] = []
 
-    def fake_collect(conn, s, *, now, defer_ai=False):
-        assert defer_ai is True
-        called["collect"] += 1
+    def fake_collect(*a, **k):
+        bound = inspect.signature(collect_mod.collect_all).bind(*a, **k).arguments
+        assert bound["settings"] is settings and bound["live"] is True
+        did.append("collect")
+        return {}
 
-    def fake_notify(conn, s, *, now):
-        called["notify"] += 1
-        return []
+    monkeypatch.setattr(discord_bot, "collect_all", fake_collect)
+    monkeypatch.setattr(discord_bot, "read_waiting", lambda s, llm, *, now: did.append("read") or {})
+    monkeypatch.setattr(discord_bot.on_demand, "available", lambda s: True)
+    monkeypatch.setattr(discord_bot, "server_status", lambda url: {"up": True})
+    monkeypatch.setattr(discord_bot.on_demand, "tick", lambda s, hold=False: did.append(f"hold={hold}"))
+    monkeypatch.setattr(win_notify, "dispatch_windows_reminders", lambda conn, s, *, now: did.append("remind") or [])
+    worker = background_worker.LocalWorker(settings, llm=object())
+    monkeypatch.setattr(worker, "_waiting", lambda: 1)
+    asyncio.run(worker.tick())
+    assert did == ["collect", "hold=False", "read", "remind"]
+    did.clear()
+    asyncio.run(worker.tick())  # a minute later: not another collect, and nothing new to read
+    assert "collect" not in did and "read" not in did and "remind" in did
 
-    background_worker.run_once(
-        settings,
-        now=datetime(2026, 12, 10, 9, 0, tzinfo=HKT),
-        collect_fn=fake_collect,
-        notify_fn=fake_notify,
-        do_collect=True,
-    )
-    assert called == {"collect": 1, "notify": 1}
 
+def test_without_a_discord_token_the_background_part_starts(tmp_path) -> None:
+    settings = Settings(db_path=tmp_path / "secretary.db", discord_bot_token="")
     # bot/process.py starts local background-worker when no Discord token is set
     spawned: list[list[str]] = []
 
@@ -148,4 +163,5 @@ def test_background_worker_and_no_discord_process_start(tmp_path) -> None:
     )
     assert code == 0
     assert "background-worker" in spawned[0]
-    assert "no Discord" in msg
+    assert "Windows notifications" in msg
+    assert bot_process.discord_running(settings) is False

@@ -51,12 +51,12 @@ function _lifeRow(it, onChanged) {
   info.appendChild(sub);
   var acts = el('div', 'life-acts');
   var status = el('span', 'muted small');
-  function act(label, path, body) {
+  function act(label, path, body, said) {
     var b = btn(label);
     b.onclick = function () {
       acts.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
       postJSON(path, body || {}).then(function (r) {
-        if (r && r.ok) onChanged();
+        if (r && r.ok) onChanged(said, r.undo_id);
         else { status.textContent = (r && (r.message || r.detail)) || 'Could not do that.'; acts.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }
       }).catch(function (e) {
         status.textContent = 'Error: ' + e.message;
@@ -65,10 +65,10 @@ function _lifeRow(it, onChanged) {
     };
     acts.appendChild(b);
   }
-  act('Done', '/api/life/' + encodeURIComponent(it.id) + '/done');
-  act('Add to calendar', '/api/life/' + encodeURIComponent(it.id) + '/calendar');
-  act('Remind me later', '/api/life/' + encodeURIComponent(it.id) + '/snooze', {hours: 24});
-  act('This is wrong', '/api/life/' + encodeURIComponent(it.id) + '/wrong');
+  act('Done', '/api/life/' + encodeURIComponent(it.id) + '/done', {}, 'Marked as done.');
+  act('Add to calendar', '/api/life/' + encodeURIComponent(it.id) + '/calendar', {}, 'Added to your calendar.');
+  act('Remind me later', '/api/life/' + encodeURIComponent(it.id) + '/snooze', {hours: 24}, 'Hidden until tomorrow.');
+  act('This is wrong', '/api/life/' + encodeURIComponent(it.id) + '/wrong', {}, 'Taken off the list.');
   acts.appendChild(status);
   row.appendChild(info); row.appendChild(acts);
   return row;
@@ -77,14 +77,31 @@ function _lifeRow(it, onChanged) {
 function loadLife(host) {
   var box = sec(host, 'Home and life'), body = el('div');
   box.appendChild(body);
-  function refresh() {
+  function said(note, undoId) {
+    if (!note) return;
+    var line = el('div', 'crow'), text = el('span', null, note); text.setAttribute('role', 'status');
+    line.appendChild(text);
+    if (undoId) {
+      var ub = btn('Undo');
+      ub.onclick = function () {
+        ub.disabled = true;
+        postJSON('/api/timeline/undo/' + encodeURIComponent(undoId), {confirm: true}).then(function (r) {
+          refresh(r.message || (r.ok ? 'Undone.' : 'Not undone.'));
+        }).catch(function (e) { text.textContent = 'Could not undo: ' + e.message; });
+      };
+      line.appendChild(ub);
+    }
+    body.appendChild(line);
+  }
+  function refresh(note, undoId) {
     clear(body);
+    said(note, undoId);
     getJSON('/api/life').then(function (d) {
       var groups = d.groups || {};
       var total = d.total || 0;
       if (!total) {
         empty(body, 'Bills, renewals, appointments, and things to collect will appear here automatically.');
-        _lifeAddForm(body, refresh);
+        _lifeAddForm(body, function () { refresh('Added.'); });
         return;
       }
       LIFE_GROUPS.forEach(function (pair) {
@@ -97,7 +114,7 @@ function loadLife(host) {
         g.appendChild(rows);
         body.appendChild(g);
       });
-      _lifeAddForm(body, refresh);
+      _lifeAddForm(body, function () { refresh('Added.'); });
     }).catch(function (e) { loadError(body, e); });
   }
   refresh();
@@ -138,22 +155,26 @@ function loadHomeLife() {
 }
 
 function loadWinNotifySettings(host) {
-  var s = sec(host, 'Windows notifications'), body = el('div');
+  var s = sec(host, 'Reminders'), body = el('div');
   s.appendChild(body);
   getJSON('/api/life').then(function (d) {
     var cfg = (d && d.settings) || {};
-    var row1 = el('div', 'crow'), row2 = el('div', 'crow'), msg = el('div', 'muted small');
+    var row0 = el('div', 'crow'), row1 = el('div', 'crow'), row2 = el('div', 'crow'), msg = el('div', 'muted small');
+    msg.setAttribute('role', 'status');
+    var cb0 = document.createElement('input'); cb0.type = 'checkbox'; cb0.checked = cfg.life_enabled !== false;
+    var lb0 = el('label'); lb0.appendChild(cb0); lb0.appendChild(document.createTextNode(' Remind me about bills, renewals, appointments and things to collect'));
+    row0.appendChild(lb0);
     var cb1 = document.createElement('input'); cb1.type = 'checkbox'; cb1.checked = cfg.win_notify_enabled !== false;
     var cb2 = document.createElement('input'); cb2.type = 'checkbox'; cb2.checked = !!cfg.win_notify_show_titles;
-    var lb1 = el('label'); lb1.appendChild(cb1); lb1.appendChild(document.createTextNode(' Windows notifications (bills, renewals, appointments, calendar clashes)'));
-    var lb2 = el('label'); lb2.appendChild(cb2); lb2.appendChild(document.createTextNode(' Show full titles on Windows notifications (off keeps your lock screen private)'));
+    var lb1 = el('label'); lb1.appendChild(cb1); lb1.appendChild(document.createTextNode(' Show reminders as Windows notifications'));
+    var lb2 = el('label'); lb2.appendChild(cb2); lb2.appendChild(document.createTextNode(' Show the details in them (when off, the lock screen shows only how many)'));
     row1.appendChild(lb1); row2.appendChild(lb2);
     function save() {
-      postJSON('/api/life/settings', {win_notify_enabled: cb1.checked, win_notify_show_titles: cb2.checked}).then(function (r) {
+      postJSON('/api/life/settings', {life_enabled: cb0.checked, win_notify_enabled: cb1.checked, win_notify_show_titles: cb2.checked}).then(function (r) {
         msg.textContent = r && r.ok ? 'Saved.' : 'Could not save.';
       }).catch(function (e) { msg.textContent = 'Could not save: ' + e.message; });
     }
-    cb1.onchange = save; cb2.onchange = save;
+    cb0.onchange = save; cb1.onchange = save; cb2.onchange = save;
     var testBtn = btn('Send a test');
     testBtn.onclick = function () {
       testBtn.disabled = true; msg.textContent = 'Sending...';
@@ -162,6 +183,6 @@ function loadWinNotifySettings(host) {
         msg.textContent = (r && r.message) || 'Done.';
       }).catch(function (e) { testBtn.disabled = false; msg.textContent = 'Error: ' + e.message; });
     };
-    body.appendChild(row1); body.appendChild(row2); body.appendChild(testBtn); body.appendChild(msg);
+    body.appendChild(row0); body.appendChild(row1); body.appendChild(row2); body.appendChild(testBtn); body.appendChild(msg);
   }).catch(function (e) { loadError(body, e); });
 }

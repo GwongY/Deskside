@@ -215,3 +215,109 @@ def test_settings_chat_and_edit_include_life_and_cantonese() -> None:
     assert "proactive_life" in settings_chat.WORDS
     assert "win_notify_enabled" in settings_chat.WORDS
     assert "win_notify_show_titles" in settings_chat.WORDS
+
+
+def test_late_and_old_things_in_the_box() -> None:
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=HKT)
+
+    def shown(kind: str, day: str) -> bool:
+        return life_mod.still_shown(_item(1, kind, "x", day), now=now, tz=HKT)
+
+    assert shown("appointment", "2026-12-10") and not shown("appointment", "2026-12-09")
+    assert shown("bill", "2026-12-01") and not shown("bill", "2026-11-20")
+
+
+def test_an_appointment_reminder_gives_the_clock_time_not_a_guess() -> None:
+    """At 08:00, when quiet hours end, an 08:30 appointment is not "in 2 hours"."""
+    at = datetime(2026, 12, 10, 8, 30, tzinfo=HKT)
+    it = _item(1, "appointment", "Dentist", "2026-12-10", due_at=at, time_known=True)
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=HKT)
+    rem = life_mod.build_life_reminders(life_mod.due_stages([it], now=now, tz=HKT), now=now, tz=HKT)[0]
+    for text in (rem.text, rem.plain_text, rem.win_body, rem.win_full_body):
+        assert "2 hours" not in text and "08:30" in text
+
+
+def _bill_due_today(settings) -> datetime:
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=HKT)
+    conn = connect(settings.db_path)
+    try:
+        src = repo.upsert_source(conn, kind="outlook", name="outlook:b@example.com")
+        raw, _ = repo.insert_raw_item(conn, source_id=src, external_id="m", title="Bill", body_text="", url=None,
+                                      fetched_at=now, label="simulated", received_at=now)
+        repo.insert_item(conn, raw, ItemRow(type="deadline", title="Pay CLP bill", evidence_quote="q",
+                                            due_at=now + timedelta(hours=9), time_known=False, life_kind="bill"), now=now)
+    finally:
+        conn.close()
+    return now
+
+
+def test_the_discord_bot_sends_it_once_and_not_a_second_urgent_alert(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from secretary.bot import commands
+    from secretary.bot.discord_bot import SecretaryBot
+
+    settings = Settings(db_path=tmp_path / "secretary.db")
+    now = _bill_due_today(settings)
+    sent: list[str] = []
+
+    async def dm(text, view=None, **_kw):
+        sent.append(text)
+
+    async def full() -> bool:
+        return False
+
+    async def counts() -> bool:
+        return True
+
+    bot = SimpleNamespace(settings=settings, _owner_chatting=lambda: False, _is_minimal=full, _dm_owner=dm)
+    asyncio.run(SecretaryBot._send_life_reminders(bot, now))
+    asyncio.run(SecretaryBot._send_life_reminders(bot, now))
+    assert len(sent) == 1 and "CLP" in sent[0]
+    conn = connect(settings.db_path)
+    try:
+        assert commands.urgent_alert_text(conn, now=now, tz=HKT) == []
+        update_proactive_prefs(conn, life_enabled=False)
+        assert commands.urgent_alert_text(conn, now=now, tz=HKT)  # reminders off: the ordinary alert still comes
+        update_proactive_prefs(conn, life_enabled=True)
+        conn.execute("DELETE FROM proactive_sent")
+        conn.commit()
+    finally:
+        conn.close()
+    sent.clear()
+    bot._is_minimal = counts
+    asyncio.run(SecretaryBot._send_life_reminders(bot, now))
+    assert len(sent) == 1 and "CLP" not in sent[0]
+
+
+def test_blocked_by_windows_is_said() -> None:
+    from types import SimpleNamespace
+
+    from secretary import win_notify
+
+    toaster = win_notify.WindowsToaster()
+    for name, ok in (("Enabled", True), ("DisabledForUser", False)):
+        toaster._toaster = SimpleNamespace(show_toast=lambda t: None, notification_setting=SimpleNamespace(name=name))
+        got = toaster.show_toast(tag="t", lines=["a", "b"])
+        if got == (False, None):  # not Windows
+            return
+        assert got[0] is ok and (ok or "Campus Secretary" in got[1])
+
+
+def test_a_dentist_visit_gets_no_study_hours(tmp_path) -> None:
+    from secretary.pipeline import proactive, study_flow
+
+    settings = Settings(db_path=tmp_path / "secretary.db")
+    now = _bill_due_today(settings)
+    conn = connect(settings.db_path)
+    try:
+        conn.execute("UPDATE item SET life_kind = 'appointment', time_known = 1")
+        conn.commit()
+        assert proactive._load_deadline_tasks(conn, settings, now=now) == []
+        assert study_flow.load_inputs(conn, settings, start=now, end=now + timedelta(days=7)).tasks == []
+        conn.execute("UPDATE item SET effort_hours = 2")  # the owner asked for time for it
+        conn.commit()
+        assert len(study_flow.load_inputs(conn, settings, start=now, end=now + timedelta(days=7)).tasks) == 1
+    finally:
+        conn.close()

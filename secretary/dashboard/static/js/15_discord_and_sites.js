@@ -44,7 +44,7 @@ function loadDiscordBot(host) {
       clearTok.disabled = t.source !== 'app';
       var row = el('div', 'crow'); row.appendChild(el('span', null, d.message || ''));
       row.appendChild(el('span', 'tag ' + (d.running ? 'ok' : 'quiet'), d.running ? 'Running' : 'Off')); line.appendChild(row);
-      start.disabled = !d.can_start; stop.disabled = !d.started_here;
+      start.disabled = !d.can_start || !t.set; stop.disabled = !d.started_here;
     }).catch(function (e) { clear(line); loadError(line, e); });
   }
   function act(path, b) {

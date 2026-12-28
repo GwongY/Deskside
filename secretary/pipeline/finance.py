@@ -266,6 +266,13 @@ def ingest_document(conn: sqlite3.Connection, doc: finance_drop.ParsedDocument, 
     extra = refresh_analysis(conn, now=now)
     counts["anomalies"] = extra["anomalies_added"]
     log_audit(main_conn, conn, "finance_ingest", counts["tx"] + counts["bills"], now=now)
+    if main_conn is not None:
+        from secretary.pipeline import bills as bills_mod
+
+        for t in recs:  # a payment on the statement closes its bill (undoable); nothing else is touched
+            if t.amount_hkd > 0:
+                bills_mod.mark_paid_if_unique_match(main_conn, conn, payee=normalize_merchant(t.merchant),
+                                                    amount=t.amount_hkd, paid_on=t.tx_date, now=now)
     return counts
 
 
