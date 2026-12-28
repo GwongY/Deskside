@@ -130,6 +130,26 @@ class AdaptionTeacherClient:
             pass
         return self._client
 
+    async def complete_with_model(
+        self,
+        *,
+        model: str,
+        instructions: str,
+        user_input: str,
+        max_output_tokens: int = 800,
+    ) -> tuple[str, dict[str, int]]:
+        """Call Adaption Responses API with an explicit model name (e.g. default then fallback)."""
+        prev = self.model
+        self.model = model
+        try:
+            return await self.complete(
+                instructions=instructions,
+                user_input=user_input,
+                max_output_tokens=max_output_tokens,
+            )
+        finally:
+            self.model = prev
+
     async def complete(
         self,
         *,
