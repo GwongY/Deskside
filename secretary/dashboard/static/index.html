@@ -98,10 +98,17 @@
             </div>
           </div>
         </div>
+        <div class="talk-bar" id="talk-bar" hidden>
+          <span class="talk-dot" aria-hidden="true"></span><span id="talk-says" role="status" aria-live="polite"></span>
+          <button type="button" class="btn small" id="talk-cut" hidden>Done</button>
+          <button type="button" class="btn small" id="talk-end">End call</button>
+        </div>
         <form class="composer" id="chat-form" autocomplete="off">
           <button type="button" class="btn icon" id="chat-attach" aria-label="Attach a PDF form to fill in"><span data-icon="paperclip"></span></button>
           <input type="file" id="chat-file" accept="application/pdf" hidden>
           <input class="field" id="chat-input" maxlength="2000" placeholder="Ask in English, 中文 or 廣東話" aria-label="Ask">
+          <button type="button" class="btn icon" id="chat-mic" aria-label="Speak a message" title="Speak a message" aria-pressed="false" hidden><span data-icon="mic"></span></button>
+          <button type="button" class="btn icon" id="chat-call" aria-label="Start a live call" title="Start a live call" aria-pressed="false" hidden><span data-icon="phone"></span></button>
           <button type="submit" class="btn primary icon" id="chat-send" aria-label="Send"><span data-icon="arrow-up"></span></button>
         </form>
       </div>

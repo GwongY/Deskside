@@ -83,8 +83,8 @@ function voiceStepInApp(summary) {
   if (!m) return '';
   return m[1] + ' in ' + m[2] + '?' + (m[3] && m[3] !== 'nothing' ? '\nPressed before: ' + m[3] : '') + (m[4] ? '\n\n' + m[4] : '');
 }
-/* A step that needs a yes: everything it covers is written in the bubble. What cannot be shown whole there gets its card in the app. */
-function voiceShow(d, out, inApp) {
+/* Everything one step covers, for the bubble; '' when it cannot be shown whole there. */
+function voiceText(d) {
   var text = '', pv = d.preview && typeof d.preview === 'object' ? d.preview : {}, m = d.email && typeof d.email === 'object' ? d.email : null;
   function list(v) { return Array.isArray(v) ? v.join(', ') : String(v || ''); }
   if (m) {
@@ -96,11 +96,13 @@ function voiceShow(d, out, inApp) {
   if (pv.leaves_device && pv.destination && !app) text += '\nGoes to: ' + pv.destination;
   if (d.arguments && d.arguments.bound_url) text += '\nLink: ' + d.arguments.bound_url;
   for (var i = 0; i < text.length; i++) room += text.charCodeAt(i) > 0x2e7f ? 2 : text[i] === '\n' ? 40 : 1;
-  if (!text || room > 1300 || /\.\.\.$/.test(text) || d.action_type === 'fill_form' || d.action_type === 'save_skill') {
-    out.outcome = 'look'; out.reply = ''; inApp.push(approvalCard(d));
-    return;
-  }
-  if (app) text = text.replace(d.diff_summary, function () { return app; });
+  if (!text || room > 1300 || /\.\.\.$/.test(text) || d.action_type === 'fill_form' || d.action_type === 'save_skill') return '';
+  return app ? text.replace(d.diff_summary, function () { return app; }) : text;
+}
+/* A step that needs a yes: everything it covers is written in the bubble. What cannot be shown whole there gets its card in the app. */
+function voiceShow(d, out, inApp) {
+  var text = voiceText(d);
+  if (!text) { out.outcome = 'look'; out.reply = ''; inApp.push(approvalCard(d)); return; }
   d.heard = out.heard;
   voiceStep = d; out.outcome = 'approval'; out.reply = text; out.step = String(d.token_id);
 }
@@ -132,6 +134,7 @@ function voiceYes(d) {
   };
 }
 function voiceGot(d) {
+  if (String(d.type).indexOf('talk_') === 0) { talkGot(d); return; }
   var step = voiceStep;
   if (d.type === 'yes' || d.type === 'no') {
     if (!step || String(step.token_id) !== d.text) return;  // not the step that was on the screen
@@ -149,12 +152,12 @@ function voiceGot(d) {
   }
 }
 function startVoiceLine() {
-  var ws;
+  var ws; loadTalkButtons();
   try { ws = new WebSocket(wsUrl('/ws/voice')); } catch (e) { return; }
   var opened = false;
   ws.onopen = function () { opened = true; voiceSocket = ws; };
   ws.onmessage = function (m) { try { voiceGot(JSON.parse(m.data)); } catch (e) { /* skip */ } };
-  ws.onclose = function (e) { if (voiceSocket === ws) voiceSocket = null; if (opened || e.code !== 1008) setTimeout(startVoiceLine, 3000); };
+  ws.onclose = function (e) { if (voiceSocket === ws) { voiceSocket = null; talkGone(); } if (opened || e.code !== 1008) setTimeout(startVoiceLine, 3000); };
 }
 
 /* Settings, "Talk to the AI": one switch for the AI itself, the talk key and using the owner's apps. */
@@ -192,7 +195,7 @@ function loadTalk(host) {
     body.appendChild(el('div', 'muted small', 'The AI works on this PC, in the background, also in your apps when you name them. Small steps just happen. '
       + 'It asks you first before it sends something to people, deletes, shares or uploads files, books or signs up. Paying and signing in stay with you.'));
     if (talks && on) {
-      body.appendChild(el('div', 'muted small', 'When it asks, say yes or no, or type it in the bubble. Say \u201cstop\u201d to stop a job. The microphone is on only while you hold the key, and your voice is not saved.'));
+      body.appendChild(el('div', 'muted small', 'When it asks, say yes or no, or type it in the bubble. Say \u201cstop\u201d to stop a job. The microphone is on only while you hold the key or use the microphone or call button in Ask, and your voice is not saved.'));
       var row = el('div', 'crow'), pick = el('button', 'btn', 'Change'); pick.type = 'button'; pick.id = 'voice-key';
       row.appendChild(el('span', null, 'Key or button to hold: ' + name)); row.appendChild(pick); body.appendChild(row);
       if (v.caution) body.appendChild(el('div', 'muted small', v.caution));
