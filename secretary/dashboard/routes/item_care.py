@@ -10,7 +10,7 @@ from secretary import requestlog, undo
 from secretary.bot import commands
 from secretary.dashboard.parts import DashboardParts
 from secretary.dashboard.payloads import ConfirmPayload, _one_line
-from secretary.pipeline import item_care
+from secretary.pipeline import item_care, reminders
 from secretary.store import repo
 from secretary.store.db import connect
 
@@ -21,6 +21,7 @@ class ItemEditPayload(BaseModel):
     note: str | None = Field(default=None, max_length=item_care.NOTE_MAX)
     date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     time: str = Field(default="", pattern=r"^(\d{2}:\d{2})?$")
+    remind: int | None = Field(default=None, ge=-1, le=reminders.LONGEST)  # minutes before, -1 never
 
 
 def register(app: FastAPI, parts: DashboardParts) -> None:
@@ -76,6 +77,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             note = None if body.note is None else body.note.strip()
             changed = item_care.edit(conn, item_id, title=title, note=note, now=now())
             undos += [changed] if changed else []
+            ring = reminders.set_item(conn, item_id, body.remind, now=now()) if body.remind is not None else None
+            undos += [ring] if ring else []
             return {"ok": True, "undo_ids": undos, "message": "Saved." if undos else "Nothing changed."}
         finally:
             conn.close()

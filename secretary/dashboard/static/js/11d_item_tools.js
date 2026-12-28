@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------- item tools: skip, edit, note
-   One quiet "Edit or skip" button under each found item on Home and Schedule. Notes are the owner's own words, titles and
+   "Skip" and "Edit" under each found item on Home and Schedule: Skip works at once, with Undo. Notes are the owner's own words, titles and
    reasons come from mail or from the AI: textContent only. An open form is kept while the page refreshes itself. */
 var openTools = {id: null, node: null};
 function toolsBusy() { return !!(openTools.node && openTools.node.isConnected); }
@@ -10,7 +10,7 @@ function itemNote(rec) {
   if (n) out.push(el('div', 'srcline muted small', 'Also in ' + plural(n, 'other message', 'other messages')));
   return out;
 }
-function saidWithUndo(host, text, undoIds) {
+function saidWithUndo(host, text, undoIds, again) {
   clear(host); host.appendChild(el('span', null, text + ' '));
   var ids = (undoIds || []).filter(Boolean);
   if (!ids.length) return;
@@ -18,17 +18,32 @@ function saidWithUndo(host, text, undoIds) {
   u.onclick = function () {
     u.disabled = true;
     ids.reduce(function (p, id) { return p.then(function () { return sendJSON('POST', '/api/timeline/undo/' + encodeURIComponent(id), {confirm: true}); }); }, Promise.resolve())
-      .then(function (r) { if (r && r.httpOk && r.ok !== false) refreshDeadlineViews(); else host.textContent = (r && r.message) || 'Could not undo it.'; });
+      .then(function (r) { if (r && r.httpOk && r.ok !== false) (again || refreshDeadlineViews)(); else host.textContent = (r && r.message) || 'Could not undo it.'; });
   };
   host.appendChild(u);
+}
+/* When to remind: minutes before, -1 = never. A choice made by chat (say 45 minutes) is added to the list. */
+function remindSelect(minutes) {
+  var s = el('select', 'field'), all = [[-1, 'No reminder'], [0, 'At that time'], [10, '10 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [120, '2 hours before'],
+    [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']];
+  if (typeof minutes !== 'number') minutes = -1;
+  if (!all.some(function (o) { return o[0] === minutes; })) {
+    all.push([minutes, minutes % 1440 === 0 ? minutes / 1440 + ' days before' : minutes % 60 === 0 ? minutes / 60 + ' hours before' : minutes + ' minutes before']);
+    all.sort(function (a, b) { return a[0] - b[0]; });
+  }
+  all.forEach(function (o) { var op = el('option', null, o[1]); op.value = String(o[0]); s.appendChild(op); });
+  s.value = String(minutes); s.title = 'Something without a time counts from 9:00 that morning.';
+  return s;
 }
 function itemTools(rec) {
   var id = rec && (rec.item_id || rec.id);
   if (!id) return [];
   var when = rec.start || rec.due_at, out = itemNote(rec);
-  var line = el('div', 'item-tools'), b = el('button', 'srcbtn', 'Edit or skip'), box = el('div');
-  b.type = 'button'; b.setAttribute('aria-expanded', 'false'); b.setAttribute('aria-label', 'Edit or skip: ' + (rec.title || 'this item'));
-  line.appendChild(b); line.appendChild(box);
+  var line = el('div', 'item-tools'), acts = el('div', 'item-acts'), skip = btn('Skip', 'sm'), b = btn('Edit', 'sm'), said = el('span', 'muted small'), box = el('div');
+  skip.setAttribute('aria-label', 'Skip: ' + (rec.title || 'this item')); skip.title = 'Take it off your lists'; said.setAttribute('role', 'status');
+  b.setAttribute('aria-expanded', 'false'); b.setAttribute('aria-label', 'Edit: ' + (rec.title || 'this item')); b.title = 'Change it, add a note or set a reminder';
+  skip.onclick = function () { skip.disabled = b.disabled = true; said.textContent = ''; post('skip', {confirm: true}, function (t) { said.textContent = t; skip.disabled = b.disabled = false; }); };
+  [skip, b, said].forEach(function (k) { acts.appendChild(k); }); line.appendChild(acts); line.appendChild(box);
   function post(path, body, done) {
     return sendJSON('POST', '/api/items/' + encodeURIComponent(id) + '/' + path, body).then(function (r) {
       if (!r.httpOk) { done(r.message || 'Not done.'); return; }
@@ -48,17 +63,18 @@ function itemTools(rec) {
     }
     var was = d.value + ' ' + h.value;
     var n = field('Your note', el('textarea', 'field')); n.maxLength = 500; n.rows = 2; n.value = rec.note || '';
-    var row = el('div', 'pd-btns'), save = btn('Save', 'primary'), no = btn('Skip this'), x = btn('Close');
-    save.type = 'submit'; [save, no, x].forEach(function (k) { row.appendChild(k); }); f.appendChild(row); f.appendChild(msg);
-    function fail(text) { msg.textContent = text; save.disabled = no.disabled = false; }
+    var ring = field('Remind me', remindSelect(rec.remind)), rang = ring.value;
+    var row = el('div', 'pd-btns'), save = btn('Save', 'primary'), x = btn('Close');
+    save.type = 'submit'; [save, x].forEach(function (k) { row.appendChild(k); }); f.appendChild(row); f.appendChild(msg);
+    function fail(text) { msg.textContent = text; save.disabled = false; }
     f.onsubmit = function (e) {
-      e.preventDefault(); save.disabled = no.disabled = true;
+      e.preventDefault(); save.disabled = true;
       var body = {note: n.value};
       if (t.value.trim() !== (rec.title || '')) body.title = t.value.trim();
       if (d.value && d.value + ' ' + h.value !== was) { body.date = d.value; body.time = h.value; }
+      if (ring.value !== rang) body.remind = Number(ring.value);
       post('edit', body, fail);
     };
-    no.onclick = function () { save.disabled = no.disabled = true; post('skip', {confirm: true}, fail); };
     x.onclick = function () { clear(box); openTools = {id: null, node: null}; b.setAttribute('aria-expanded', 'false'); b.focus(); };
     return f;
   }

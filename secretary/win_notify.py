@@ -272,7 +272,7 @@ def dispatch_windows_reminders(
             if ev.key in win_sent:
                 continue
             title = "Coming up"
-            body = ev.plain_text if show_titles else "1 event starts within 30 minutes."
+            body = ev.plain_text if show_titles else "Something in your calendar is coming up. Open the app to see it."
             ok, _hint = win.send(tag=ev.key, title=title, body=body)
             if ok:
                 wk = f"win:{ev.key}"

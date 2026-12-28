@@ -22,13 +22,25 @@ function oppCard(o, onChanged) {
   if (typeof o.fit_score === 'number') {
     var fit = el('span', 'tag quiet', Math.round(o.fit_score * 100) + '% match'); fit.title = 'How well it matches what you told me about yourself'; facts.appendChild(fit);
   }
+  if (o.is_new) facts.appendChild(el('span', 'tag ok', 'New'));
+  if ((o.also_in || []).length) facts.appendChild(el('span', null, 'Also in ' + plural(o.also_in.length, 'other message', 'other messages')));
   if (o.status && o.status !== 'new') facts.appendChild(el('span', 'tag quiet', cap(o.status)));
   if (o.link_host) facts.appendChild(oppLink(o, said));
   card.appendChild(facts);
   var row = el('div', 'pd-btns'), prep = btn('Help me prepare');
   prep.setAttribute('aria-label', 'Help me prepare: ' + (o.name || 'this opportunity'));
   prep.onclick = function () { if (prepared.firstChild) clear(prepared); else showPrepared(prepared, 'opp_id=' + encodeURIComponent(o.id)); };
-  row.appendChild(prep); card.appendChild(row); card.appendChild(said); card.appendChild(prepared);
+  var no = btn('Skip');
+  no.setAttribute('aria-label', 'Skip: ' + (o.name || 'this opportunity')); no.title = 'Take it off your lists';
+  no.onclick = function () {
+    no.disabled = true; said.textContent = '';
+    sendJSON('POST', '/api/opportunities/' + encodeURIComponent(o.id) + '/skip', {confirm: true}).then(function (r) {
+      if (!r.httpOk) { said.textContent = r.message || 'Not done.'; no.disabled = false; return; }
+      clear(card); card.classList.add('item-said'); var text = el('div', 'item-said-text'); text.setAttribute('role', 'status'); card.appendChild(text);
+      saidWithUndo(text, r.message, [r.undo_id], onChanged); loadHome();
+    }).catch(function (e) { said.textContent = 'Could not do that: ' + e.message; no.disabled = false; });
+  };
+  row.appendChild(no); row.appendChild(prep); card.appendChild(row); card.appendChild(said); card.appendChild(prepared);
   return card;
 }
 function loadOpportunities(host) {

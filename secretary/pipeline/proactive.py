@@ -534,19 +534,22 @@ def check_clash(conn: sqlite3.Connection, settings: Settings, now: datetime) -> 
 
 
 def event_reminders(conn: sqlite3.Connection, settings: Settings, *, now: datetime, minimal: bool = False) -> list[ProactiveMessage]:
-    """Half an hour before an event the owner made in this app. A calendar read from Google, Apple or Outlook reminds
-    them by itself. These are asked for, so they are outside the daily limit and the quiet hours."""
+    """Half an hour before an event the owner made in this app, or when he chose it (pipeline/reminders.py). A calendar
+    read from Google, Apple or Outlook reminds them by itself. These are asked for, so they are outside the daily limit
+    and the quiet hours."""
+    from secretary.pipeline import reminders
+
     if repo.is_paused(conn) or not load_proactive_prefs(conn).event_enabled:
         return []
     local, sent, out = now.astimezone(settings.tz), repo.proactive_sent_keys(conn), []
-    for o in calendar_book.expand(conn, start=local, end=local + timedelta(minutes=30)):
-        key = f"event:{o.event_id}:{o.start.isoformat()}"
-        if o.calendar != calendar_book.OWN or o.all_day or o.start < local or key in sent:
+    for o in reminders.due_now(conn, now=local):
+        if o.key in sent:
             continue
         where = f" ({o.place})" if o.place else ""
-        msg = ProactiveMessage(key=key, kind="event", text=f"📅 {o.start:%H:%M} {_defang(o.title + where)}",
-                               plain_text=f"{o.start:%H:%M} {_plain_one_line(o.title + where)}", title="Coming up")
-        out.append(ProactiveMessage(key, "event", messages.build_minimal_alert("event", 1), msg.plain_text) if minimal else msg)
+        day = "" if o.start.date() == local.date() else f"{o.start:%a} {o.start.day} {o.start:%b}"
+        when = " ".join(filter(None, (day, f"{o.start:%H:%M}" if o.timed else ""))) or "Today"
+        out.append(ProactiveMessage(key=o.key, kind="event", title="Coming up", plain_text=f"{when} {_plain_one_line(o.title + where)}",
+                                    text=messages.build_minimal_alert("event", 1) if minimal else f"\U0001f4c5 {when} {_defang(o.title + where)}"))
     return out
 
 

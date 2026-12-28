@@ -14,10 +14,10 @@ from secretary.compliance import build_compliance_report
 from secretary.dashboard.parts import DashboardParts
 from secretary.dashboard import source_link
 from secretary.dashboard.payloads import (
-    EffortPayload, ResolveConflictPayload, SnoozePayload, StudyPrefsPayload,
+    ConfirmPayload, EffortPayload, ResolveConflictPayload, SnoozePayload, StudyPrefsPayload,
 )
 from secretary.dashboard.setup_status import setup_status
-from secretary.pipeline import deadlines, form_fill, model_input, study_flow, uncertainty
+from secretary.pipeline import deadlines, form_fill, model_input, open_opportunities, study_flow, uncertainty
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.store import repo
 from secretary.store.db import connect
@@ -79,17 +79,32 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         """Open opportunity cards, read-only (same fields as the chat's opportunities card)."""
         conn = connect(db_path)
         try:
-            opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
-            links = {o.id: source_link.opportunity_url(conn, o) for o in opps[:30]}
+            shown = open_opportunities.open_list(conn, now=_now().astimezone(settings.tz))[:30]
+            links = {s.opp.id: source_link.opportunity_url(conn, s.opp) for s in shown}
             return {"opportunities": [
                 {"id": o.id, "item_id": o.item_id, "time_known": o.deadline_time_known,
                  "link_host": links[o.id][1] if links[o.id] else None, "name": o.name, "organiser": o.organiser,
                  "deadline": o.deadline.isoformat() if o.deadline else None,
-                 "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url}
-                for o in opps[:30]
+                 "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url,
+                 "is_new": s.is_new, "also_in": s.also_in}
+                for s in shown for o in [s.opp]
             ]}
         finally:
             conn.close()
+
+    @app.post("/api/opportunities/{opp_id}/skip", dependencies=[Depends(guard_mutation)])
+    def api_skip_opportunity(opp_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """Not for me: it and its copies leave every list, with undo."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "item_skip", now=_now())
+            undo_id = open_opportunities.skip(conn, opp_id, now=_now(), tz=settings.tz)
+        finally:
+            conn.close()
+        if undo_id is None:
+            raise HTTPException(status_code=404, detail="That is not on your list any more.")
+        return {"ok": True, "undo_id": undo_id, "message": "Hidden. If the same one comes again, it stays hidden."}
 
     @app.post("/api/opportunities/{opp_id}/open", dependencies=[Depends(guard_mutation)])
     def api_open_opportunity(opp_id: int) -> dict[str, Any]:

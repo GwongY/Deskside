@@ -79,7 +79,7 @@ from secretary.collectors.desktop.policy import (
 from secretary.collectors.desktop.surface import StaleDesktopSnapshotError
 from secretary.collectors.portal.agent_actions import render_controls
 from secretary.collectors.portal.browser_surface import ActionRefused
-from secretary.pipeline import form_fill
+from secretary.pipeline import form_fill, reminders
 from secretary.llm.client import every_field
 from secretary.pipeline.deadlines import resolve_relative_date
 from secretary.safety import outbound, personal_detail
@@ -830,6 +830,7 @@ def run_schedule(args: ScheduleArgs, ctx: ToolContext, *, approved: bool = False
                         due_at=due, time_known=time_known),
                 now=now,
             )
+            reminders.ring_then(conn, iid)
             tr = undo.Tracker("reminder_add", {"item_id": iid, "raw_item_id": raw_id},
                               {"item_id": iid, "exists": False, "raw_item_id": raw_id})
             repo.audit(conn, "owner", "reminder_added", {"item_id": iid}, now=now)

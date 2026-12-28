@@ -80,15 +80,17 @@ function loadMailRead(host) {
    for that one message: POST with X-Secretary-Request, audited on the server. */
 function loadMailWarnings(host) {
   var ws = sec(host, 'Message warnings', null), body = el('div'); ws.appendChild(body);
-  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   function held(m) { return m.severity === 'high' || m.warnings.some(function (w) { return w.code === 'asks_to_email'; }); }
   function draw(d) {
-    clear(body); body.appendChild(status);
-    var mails = d.mails || [];
-    var head = ws.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
-    var high = mails.filter(function (m) { return m.severity === 'high'; }).length;
-    head.appendChild(el('span', 'tag ' + (high ? 'danger' : mails.length ? 'notice' : 'ok'),
-      mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
+    clear(body);
+    var mails = (d.mails || []).slice();
+    function count() {
+      var head = ws.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
+      var high = mails.filter(function (m) { return m.severity === 'high'; }).length;
+      head.appendChild(el('span', 'tag ' + (high ? 'danger' : mails.length ? 'notice' : 'ok'),
+        mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
+    }
+    count();
     if (!mails.length) { empty(body, 'No message has a warning.'); return; }
     body.appendChild(el('div', 'muted small', 'I never open links or attachments. Host names below are plain text, not links.'));
     /* what is held back first and open; the lighter notes wait in one fold */
@@ -107,27 +109,28 @@ function loadMailWarnings(host) {
       });
       if (m.link_hosts && m.link_hosts.length) card.appendChild(el('div', 'muted small', 'Link hosts (not opened): ' + m.link_hosts.join(', ')));
       if (m.item_ids && m.item_ids.length && m.severity === 'high') card.appendChild(el('div', 'muted small', plural(m.item_ids.length, 'item', 'items') + ' from it are held back.'));
-      var row = el('div', 'pd-btns'), fine = btn('This is fine');
+      var row = el('div', 'pd-btns'), fine = btn('This is fine'), said = el('div', 'muted small'); said.setAttribute('role', 'status');
+      function press() { row.querySelectorAll('button').forEach(function (b) { b.disabled = true; }); said.textContent = 'Saving\u2026'; }
+      function settle(r, done) {
+        if (r.httpOk === false) { said.textContent = r.message || 'Not done.'; row.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); return; }
+        clear(card); card.className = 'mw-card'; said.textContent = r.message || done; card.appendChild(said);
+        mails.splice(mails.indexOf(m), 1); count(); loadHome();
+      }
       fine.setAttribute('aria-label', 'This is fine: ' + (m.title || 'this message'));
       fine.onclick = function () {
-        fine.disabled = true; status.textContent = '';
-        sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/dismiss', {confirm: true}).then(function (r) {
-          if (r.httpOk === false) { status.textContent = r.message || 'Not done.'; fine.disabled = false; return; }
-          status.textContent = r.message || 'Marked as fine.'; refresh();
-        }).catch(function (e) { status.textContent = 'Could not do that: ' + e.message; fine.disabled = false; });
+        press();
+        sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/dismiss', {confirm: true}).then(function (r) { settle(r, 'Marked as fine.'); }).catch(function (e) { settle({httpOk: false, message: 'Could not do that: ' + e.message}); });
       };
       row.appendChild(fine);
       if (held(m)) {
         var keep = btn('Keep it hidden');
         keep.onclick = function () {
-          fine.disabled = keep.disabled = true; status.textContent = '';
-          sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/keep', {confirm: true}).then(function (r) {
-            status.textContent = r.message || (r.httpOk ? 'It stays hidden.' : 'Not done.'); refresh();
-          }).catch(function (e) { status.textContent = 'Could not do that: ' + e.message; fine.disabled = keep.disabled = false; });
+          press();
+          sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/keep', {confirm: true}).then(function (r) { settle(r, 'It stays hidden.'); }).catch(function (e) { settle({httpOk: false, message: 'Could not do that: ' + e.message}); });
         };
         row.appendChild(keep);
       }
-      card.appendChild(row); (held(m) ? body : fold).appendChild(card);
+      card.appendChild(row); card.appendChild(said); (held(m) ? body : fold).appendChild(card);
     });
     if (fold) body.appendChild(fold);
   }

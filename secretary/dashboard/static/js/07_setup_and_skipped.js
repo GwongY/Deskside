@@ -224,7 +224,8 @@ var RENDER = {
     var c = card('Opportunities');
     list(c, d.opportunities, function (o) {
       var row = item(o.name + (o.organiser ? ' (' + o.organiser + ')' : ''),
-        (o.deadline || 'no deadline') + ', fit ' + (o.fit_score === null || o.fit_score === undefined ? '-' : o.fit_score) + ', ' + o.status,
+        [o.deadline ? 'Closes ' + fmtDay(o.deadline) : 'No closing date given', typeof o.fit_score === 'number' ? Math.round(o.fit_score * 100) + '% match' : '',
+          o.status && o.status !== 'new' ? cap(o.status) : o.is_new ? 'New' : ''].filter(Boolean).join(', '),
         o.official_url ? 'link (not opened): ' + o.official_url : null);
       return row;
     });
