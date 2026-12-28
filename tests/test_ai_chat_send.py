@@ -233,6 +233,7 @@ def test_words_for_a_person_stay_the_owners():
     ask = "In my pingo app, send see you at seven to Joe."
     assert his_own_words(ask, "pingo", Reads("to Joe: see you at seven")) == ("send", "joe", "see you at seven")
     assert his_own_words(ask, "pingo", Reads("other"))[2] == "" and his_own_words(ask, "pingo", Reads("to Joe: see you soon"))[2] == ""
+    assert his_own_words("tell Joe on pingo when the game is", "pingo", Reads("to Joe: when the game is", sure=0.7)) == ("", "", "")  # to look up
     assert _in_his_words("Hi Joe, are you coming tonight?", ask, "see you at seven") == "see you at seven"  # read off the screen
     assert _in_his_words("Joe", ask, "see you at seven") == "Joe" and _in_his_words("See you at seven!", ask, "see you at seven") == "see you at seven"
     assert _in_his_words("The game is at 8", "tell Joe when the game is", "") == "The game is at 8"

@@ -20,6 +20,7 @@ from secretary.store.db import connect
 MAX_APPS = 4
 _KEY = "app_about"
 _MAX_LINE = 120
+_SURE_THEIRS = 0.85  # for a person: "tell Ben when the game is" names something to look up, and there the model is less sure
 _SURE_FIRST = 0.4
 
 _SYSTEM = (
@@ -253,7 +254,7 @@ def his_own_words(request: str, app: str, llm: Any) -> tuple[str, str, str]:
     kind, _, words = str(reply).partition(":")
     kind, words = " ".join(kind.casefold().split()), words.strip()
     who = app.casefold() if kind == "box" else kind[3:].strip() if kind.startswith("to ") else ""
-    if sure < _SURE_FIRST or not words or not who:
+    if not words or not who or sure < (_SURE_FIRST if who == app.casefold() else _SURE_THEIRS):
         return "", "", ""
     if given:
         words = given if words.strip('"“”') == "[text]" else ""
