@@ -28,7 +28,7 @@ from secretary.voice import buttons, consent, words
 from secretary.voice.service import Parts, VoiceService
 
 SUPPORTED = sys.platform == "win32"
-_KNOWN = ("Gemini", "Muse", "Spotify", "WhatsApp", "Canvas", "Discord", "Gmail", "Outlook")
+_KNOWN = ("hi", "Gemini", "Muse", "Spotify", "WhatsApp", "Canvas", "Discord", "Gmail", "Outlook")
 
 
 class VoicePayload(BaseModel):

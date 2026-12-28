@@ -169,7 +169,7 @@ class RoutingMixin:
 
         if not auto_yes.is_on(self.settings, self._last_via):
             return
-        how = app_requests.how_to_allow(user_text, self.settings, False)
+        how = app_requests.how_to_allow(user_text, self.settings, False, anywhere=True)
         if how is None or how[0] != "allow":
             return
         conn = connect(self.db_path)

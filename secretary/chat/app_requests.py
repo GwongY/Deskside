@@ -39,13 +39,41 @@ def list_with(text: str, settings: Any) -> str | None:
     return ",".join(dict.fromkeys([*_current(settings), app])) if app else None
 
 
-def how_to_allow(text: str, settings: Any, zh: bool) -> tuple[str, str] | None:
+# "send hi to Gemini", "喺 WhatsApp 覆 Ben": the words that go before the app a task is for ("an email from Spotify" is none)
+_FOR = r"\b(?:in|into|on|to|with|using|via|through|use|open)\s+(?:the\s+|my\s+)?"
+_FOR_ZH = r"(?:喺|在|用|去|俾|畀|同|開|入|叫)\s*(?:個\s*)?"
+_SOME_APP_RE = re.compile(_FOR + r"(?P<app>[\w+][\w+\-]*(?:\s+[\w+\-]+){0,3}?)\s+app\b", re.I)
+# Windows apps whose names are everyday words that mean this app's own parts or things: only with "app" behind them
+_PLAIN_WORDS = frozenset({"calendar", "mail", "clock", "photos", "maps", "weather", "news", "people", "files", "camera", "steps recorder",
+                          "vortex", "run", "uninstall", "services", "access", "word", "paint"})
+
+
+def app_for_the_task(text: str) -> str:
+    """The app on this PC that a request is for, though it does not begin with "open ...", or ""."""
+    said = words_about_the_task(text or "")
+    if os.name != "nt" or not re.search(rf"{_FOR}|{_FOR_ZH}", said, re.I):
+        return ""
+    known = [*(n for n, _ in start_apps.installed_apps())]
+    for name in sorted({" ".join(n.split()) for n in known}, key=len, reverse=True):
+        if not is_app_name_allowed(name)[0]:
+            continue
+        end = r"(?:\s+app\b|\s*(?:程式|app))" if name.casefold() in _PLAIN_WORDS else r"(?![\w'’])"
+        if re.search(rf"(?:{_FOR}|{_FOR_ZH}){re.escape(name)}{end}", said, re.I):
+            return name
+    m = _SOME_APP_RE.search(said)  # an app the owner built may only have a window
+    return " ".join(m["app"].split()) if m else ""
+
+
+def how_to_allow(text: str, settings: Any, zh: bool, *, anywhere: bool = False) -> tuple[str, str] | None:
     """"open Gemini", "use my Flash Deck to ..." while that app is on this PC but may not be used yet: what to tell the owner,
-    or, when only the app itself is missing from the list, the new list for the signed settings card."""
+    or, when only the app itself is missing from the list, the new list for the signed settings card. `anywhere`: the app may
+    be named later in the request ("send hi to Gemini")."""
     m = _OPEN_RE.match(words_about_the_task(text or ""))
-    if m is None or os.name != "nt":
+    if os.name != "nt":
         return None
-    app = " ".join(m["app"].split())
+    app = " ".join(m["app"].split()) if m else app_for_the_task(text) if anywhere else ""
+    if not app:
+        return None
     found = start_apps.find_app(app, start_apps.installed_apps())
     if app.casefold() in ALLOWED_APP_IDS:
         return None
