@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # General agent loop (docs/AGENT_LOOP_DESIGN.md): planner runs thinking on with preserve_thinking.
     agent_loop_enabled: bool = True
     llm_planner_thinking: bool = True
+    # When False (default), thinking planner turns run the plain base model (all LoRA scales 0.0) while
+    # non-thinking planner turns (`agent_plan_*`) use any configured planner expert.
+    llm_planner_thinking_expert: bool = False
     agent_fast_pick: bool = True  # pick the next link with a few words when the model is sure (agent_loop/fast_pick.py)
     agent_multi_step: bool = False  # code-triggered non-thinking batch fill on multi-filter pages (agent_loop/fast_filter.py)
     agent_fast_filter: bool = True  # fill the search and filter boxes of a page in one short step (agent_loop/fast_filter.py)

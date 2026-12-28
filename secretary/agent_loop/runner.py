@@ -410,7 +410,21 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
         # that has something to do is not done because the page shows it.
         form = FinishCall if quick is not None and smart_planner and _is_question(ctx.owner_request) else PlannerCall
         if hasattr(llm, "complete_planner_turn"):
+            thinking_expert = bool(getattr(ctx.settings, "llm_planner_thinking_expert", False))
+            try:
+                import inspect as _inspect
+                _params = _inspect.signature(llm.complete_planner_turn).parameters
+                _supports_use_expert = (
+                    "use_expert" in _params
+                    or any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in _params.values())
+                )
+            except (TypeError, ValueError):
+                _supports_use_expert = False
+
             def _turn(think: bool, **more: Any) -> tuple[PlannerCall, dict[str, Any]]:
+                extra = dict(more)
+                if _supports_use_expert:
+                    extra["use_expert"] = True if not think else thinking_expert
                 return llm.complete_planner_turn(
                     messages=messages,
                     schema=PlannerCall if think else form,
@@ -423,7 +437,7 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
                     thinking_stop=thinking_stop if think else 0,
                     model_override=model_override,
                     base_url_override=base_url_override,
-                    **more,
+                    **extra,
                 )
 
             if not think:
