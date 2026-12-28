@@ -264,14 +264,13 @@ class PointArgs(BaseModel):
 
 
 def _finish_form() -> dict[str, Any]:
-    """The form of a finish when the page is known to state the answer. It has only the parts that are used: the note
-    beside each piece of evidence and the reason are never read."""
+    """The form of a finish when the page is known to state the answer. It has only the parts that are used: the
+    sources come from the steps, and the reason is never read."""
     text = {"type": "string"}
     item = {"type": "object", "properties": {"requirement": {"type": "string", "maxLength": 240}, "step": {"type": "integer"}},
             "required": ["requirement", "step"], "additionalProperties": False}
-    args = {"type": "object", "properties": {"answer": text, "sources": {"type": "array", "items": text, "maxItems": 3},
-                                             "evidence": {"type": "array", "items": item, "maxItems": 3}},
-            "required": ["answer", "sources", "evidence"], "additionalProperties": False}
+    args = {"type": "object", "properties": {"answer": text, "evidence": {"type": "array", "items": item, "maxItems": 3}},
+            "required": ["answer", "evidence"], "additionalProperties": False}
     return {"type": "object", "properties": {"tool": {"const": "finish"}, "args": args}, "required": ["tool", "args"],
             "additionalProperties": False}
 
@@ -450,6 +449,12 @@ def validate_planner_call(call: PlannerCall) -> tuple[str, BaseModel]:
 _LEDGER_NOISE = frozenset({"snapshot_hash", "allow_foreground", "target", "limit"})
 
 
+# Code knows these: which window or page the newest look was of, and its hash. The planner writing them took time only.
+FILLED_BY_CODE = {t: frozenset({"target", "snapshot_hash", "allow_foreground"}) for t in ("click", "type", "choose", "press_key")}
+FILLED_BY_CODE |= {t: frozenset({"target", "app", "snapshot_hash", "allow_foreground"}) for t in ("scroll", "point")}
+FILLED_BY_CODE["finish"] = frozenset({"sources"})  # taken from the steps
+
+
 def tools_prompt_block(computer_use: bool = False) -> str:
     """Concise tool list + JSON schemas sent to the planner (no vault values ever)."""
     lines = ["Available tools (return ONE PlannerCall JSON object: {\"tool\": ..., \"args\": {...}, \"reason\": ...}):"]
@@ -468,30 +473,31 @@ def tools_prompt_block(computer_use: bool = False) -> str:
         req = set(schema.get("required", ()))
         arg_parts = []
         for k, v in props.items():
+            if computer_use and k in FILLED_BY_CODE.get(name, ()):
+                continue
             if "enum" in v:
                 t = "|".join(json.dumps(x) for x in v["enum"])
             else:
                 t = v.get("type") or "any"
             mark = "*" if k in req else ""
             arg_parts.append(f"{k}{mark}:{t}")
+        if computer_use:
+            desc = desc.replace(" (must pass snapshot_hash; tier comes from that look)", "").replace(" (must pass snapshot_hash)", "").replace("final answer, sources, and evidence", "final answer and evidence")
         lines.append(f"- {name}({', '.join(arg_parts)}): {desc}")
     lines.append("Never output raw personal details (HKID, passport, bank). Use placeholder \"vault:<key>\" in fill_form or type.")
     if computer_use:
-        lines.append("Always pass snapshot_hash from the latest look on click/type/choose/press_key. If stale or uncertain, call look again — never repeat an uncertain click.")
-        lines.append("For desktop look/click/type/scroll/point, target MUST be \"desktop\" and app MUST be an allowed app ID (e.g. \"explorer\", \"outlook\", \"pdf\", \"word\") or a window_id from Workspace context.")
+        lines.append("Numbers always mean the newest look. If stale or uncertain, call look again — never repeat an uncertain click.")
+        lines.append("For a desktop look, target MUST be \"desktop\" and app MUST be an allowed app ID (e.g. \"explorer\", \"outlook\", \"pdf\", \"word\") or a window_id from Workspace context. The other steps go to the window or page of the newest look.")
         lines.append(
             'In finish, pass 1-3 concrete positive requirements the user asked for in evidence: '
-            '[{"requirement": "...", "step": <ok ledger step int>, "note": "..."}]. '
+            '[{"requirement": "...", "step": <ok ledger step int>}]. '
             'Each requirement states one fact the owner asked for, in the words of the step that shows it. '
             'Do not add checks nobody asked for (such as "verify completeness"), conditions that did not happen, '
             'or negative assertions like "did not send/click".'
         )
         lines.append(
             "If the pages you can reach do not show what the owner asked, finish and say plainly that it is not shown there, "
-            "citing the page you read. Keep reason under 20 words."
-        )
-        lines.append(
-            "Never set allow_foreground=true unless a desktop step explicitly failed saying background input was refused."
+            "citing the page you read. Keep reason under 8 words."
         )
         lines.append(
             "For read/find/check tasks, once look already shows the requested file, notice, or blank field, call finish directly — do not click unnecessarily or call tell_user first."

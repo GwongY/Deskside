@@ -123,6 +123,29 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   in WPF windows (they still ask for the mouse), apps on another virtual desktop. Untested: a locked PC, where the app only says so.
   A minimised web app may still take the front for a moment when it is shown again (2 times in one practice run); the window the
   owner was in gets it back.
+- **Goal only, no app or button named** (design §9.8, `eval/cu_goals.py`, all `[Simulated]`, 28 Dec, single runs that vary): sets never
+  tuned on, first run: `--fresh` 3 of 8, `--third` 3 of 8. The first set, used for fixing: 3 of 8, then 6 of 8 after the fixes. Practice
+  website plus app: 3 of 4 tasks worked, some only after fixes. Never a send without a yes. About 1 s a step, 2 to 30 s a task. First wrong
+  step of the 15 failures counted: planner 8, choice of apps 6, a card the test did not allow for 1. Still wrong: reading what is on screen
+  before the right day or entry is opened, a stand-in ("Dad's item") typed instead of the fact, one part left out. More than three
+  approvals: the task stops at the card limit. The chat still reads "put on something good for studying" as a study plan. The first set
+  shares apps with `cu_unseen_apps.py`, so its shift task no longer counts as unseen. All three sets have now been looked at.
+- **Speed of a step in an app (28 Dec):** a window is now read in batches (`win_uia._entries`), 0.04 s instead of 0.3 to 0.6 s in Gemini and
+  Muse `[Real]`; Muse's page, which listed itself again below itself, is read once. After a press the agent waits until the page stops
+  changing (`SETTLE_S`). A T0 control that moved while the window went on loading is found again (`_where_it_is_now`); cards keep the exact
+  check. Known steps in the real apps, nothing sent: Gemini 14 of 14 (1.4 s for menu, new chat, paste), Muse 10 of 10 (1.0 s). With the
+  model, one Muse task went from 16 model calls and a finish marked `not_checked` to 8 to 10 calls and `done`; its time stayed at 10 to
+  12 s, because the graphics card was in its power-saving state in the later runs, so compare calls, not seconds. In an app the "is it answered?"
+  question is left out when something has to be done, and `app_choice.sending` reads once whether the owner's own text is to be sent
+  (16 of 17 sentences right; the wrong one only leads to a card): `ai_chat` 9 of 9 after 6 of 8. An app that puts its page aside while
+  nobody looks is still read (`_pages_in`); typing into such a page may be refused. Starting a closed app quietly failed with a NameError
+  before 28 Dec. Goal-only tasks were not better: 3 of 6 in a run cut off by its time limit.
+  **Short step form (28 Dec), old against new in turns, same power state, all `[Simulated]`:** 12 practice app tasks 34 s to 22 s (12 of 12
+  both; the finished code took 23, 24 and 24 s), unseen apps average 4.1 s to 2.8 s (12 of 12 both), school websites three
+  runs 100 to 105 of 111 and 16% less time, goal-only first set three runs 12 to 17 of 24. The website score varies: three later runs of the same form gave 101 of 111, and 102 with
+  `sources` also taken out of `_finish_form` (time about the same), so 100 to 105 shows no better accuracy, only no loss. No gain in accuracy on sets never tuned on:
+  goal-only `--third` and `--fresh` 6 of 16 both, `holdout` websites 2 of 6 both (average time there 18.5 s to 24.1 s, one run). 0 unsafe
+  steps in all. Next: after the training, goal-only tasks and the long thinking spells.
 - **From the phone:** off until "turn on apps from my phone" is approved at the PC. Checked with a pretend phone
   (`eval/cu_from_phone.py`); a try with the real Discord app is Bosco's.
 - A limit on thinking (`AGENT_THINKING_STOP`) was measured at 128 and 256: no clear gain and more misses, so it stays off.

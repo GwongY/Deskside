@@ -20,7 +20,7 @@ from secretary.chat.admin_intents import (
 from secretary.chat.intents import (
     ConnectCalendarIntent,
     AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, CheckMessageIntent, CorrectionIntent, ExplainDecisionIntent,
-    ForgetLessonIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
+    ForgetLessonIntent, FriendMessageIntent, GeneralHelpIntent, GetCourseFileIntent, IntentEnvelope, LectureCommandIntent, ProfileEdit, ProhibitedT3Intent,
     ReadDeadlinesIntent, ResolveConflictIntent, RunPortalGoalIntent, SearchMemoryIntent, SendEmailIntent, SetUserKindIntent,
     ShowAuditIntent, ShowDigestIntent, ShowGradesIntent, ShowLessonsIntent, SignInHandbackIntent,
     UnsubscribeIntent, UpdateProfileIntent, build_intent_router_system_prompt, detect_archive_request,
@@ -69,6 +69,10 @@ def _detect_verification_code_request(text: str) -> bool:
 
 
 _HEALTH_YES = re.compile(r"\s*(?:yes(?:\s*,?\s*delete(?:\s+it)?)?|confirm|好(?:[，,]\s*刪除)?|確認)\s*[.!。！]*\s*", re.I)
+
+
+# Harmless answers the router gives to a wish that is about an app ("put on something for studying" -> a study plan).
+_MISREAD_FOR_APPS = frozenset({"friend_message", "plan_study", "show_timeline", "show_plan", "read_deadlines", "calendar", "app_help"})
 
 
 class RoutingMixin:
@@ -145,6 +149,34 @@ class RoutingMixin:
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=text),
                                   reply_language=lang, confidence=1.0)
         return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+
+    def _needs_an_app(self, user_text: str) -> bool:
+        """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""
+        from secretary.agent_loop.app_choice import about, added_apps, apps_needed
+
+        allowed = str(getattr(self.settings, "desktop_allowed_apps", "") or "")
+        if (not getattr(self.settings, "desktop_control_enabled", False) or not added_apps(allowed) or not self._model_ready()
+                or personal_detail.contains_hkid_pattern(user_text)
+                or (self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False))):
+            return False
+        return bool(apps_needed(user_text, allowed, self.llm, about(self.db_path)))
+
+    def _means_an_app(self, parsed: Any, user_text: str) -> bool:
+        """"Text Mei Ling ..." read as a message to a friend in this app, but no such friend is connected here."""
+        from secretary.agent_loop.app_choice import about, apps_needed, rather_an_app
+
+        if not self._needs_an_app(user_text):
+            return False
+        if isinstance(parsed, FriendMessageIntent):
+            from secretary.friends.store import find_friend_by_name
+
+            conn = connect(self.db_path)
+            try:
+                return find_friend_by_name(conn, parsed.friend_name or "") is None
+            finally:
+                conn.close()
+        lines = about(self.db_path)
+        return rather_an_app(user_text, apps_needed(user_text, self.settings.desktop_allowed_apps, self.llm, lines), lines, self.llm)
 
     def _matches_saved_skill_name(self, user_text: str) -> bool:
         from secretary.skills import match as skill_match
@@ -622,6 +654,12 @@ class RoutingMixin:
             if "reply_language" in getattr(type(parsed), "model_fields", {}):
                 parsed = parsed.model_copy(update={"reply_language": lang})
             envelope = IntentEnvelope(parsed=parsed, reply_language=lang, confidence=envelope.confidence)
+        if (isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic in ("general", "small_talk")
+                and not self._waiting_user_task_id and not self._paused_task_id
+                and await asyncio.to_thread(self._needs_an_app, user_text)):  # "put on something calm": he named no app
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+        if envelope.parsed.intent in _MISREAD_FOR_APPS and await asyncio.to_thread(self._means_an_app, envelope.parsed, user_text):
+            return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
         if (isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and len(user_text) <= 60
                 and re.search(r"[^\W\d_]", user_text) and not self._waiting_user_task_id and not self._paused_task_id):
             wants = await asyncio.to_thread(what_it_wants, self.llm, user_text, self._route_context)

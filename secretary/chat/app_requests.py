@@ -26,10 +26,10 @@ def _current(settings: Any) -> list[str]:
 
 
 def added_app_named(text: str, settings: Any) -> str:
-    """The one added app this message names outside its pasted text, or ""."""
+    """The first added app this message names outside its pasted text, or ""."""
     said = words_about_the_task(text)
     named = [a for a in _current(settings) if a not in ALLOWED_APP_IDS and names_app(a, said)]
-    return named[0] if len(named) == 1 else ""
+    return named[0] if named else ""
 
 
 def list_with(text: str, settings: Any) -> str | None:

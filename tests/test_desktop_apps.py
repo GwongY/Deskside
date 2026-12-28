@@ -1,6 +1,7 @@
 """Windows apps the owner added: opening, picture-read windows, the real mouse rules, cards and pasting. All offline."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -658,3 +659,255 @@ def test_a_block_that_is_there_on_purpose_is_told_and_not_worked_around(tmp_path
     s, _backend, obs = _stubborn(tmp_path, by_name=False, takes_messages=False, why="started as administrator")
     with pytest.raises(DesktopRefusedError, match="administrator"):
         s.click(obs.window_id, number(obs, "Task"), expected_hash=obs.snapshot_hash, approved=True, allow_foreground=True)
+
+
+# ---- only the goal: which apps, and a fact carried from one to the next
+
+class _Picker:
+    """Answers the question which apps are needed; anything else is an error, as with the model off."""
+
+    def __init__(self, *names):
+        self.names, self.asked, self.missing = names, [], "nothing"
+
+    def short_reply(self, *, messages, step, **_k):
+        if step == "app_about":
+            return "a list of things", 0.9
+        if step == "app_writes":
+            return "text", 0.0
+        if step == "app_missing":
+            return self.missing, 0.9
+        if step != "app_choice":
+            raise RuntimeError("model off")
+        self.asked.append(messages[-1]["content"])
+        return ", ".join(self.names) or "none", 0.9
+
+
+def test_the_apps_come_from_the_owners_own_words_and_his_list(monkeypatch):
+    from secretary.agent_loop import app_choice
+
+    allowed = "word,chatter,tunebox,notepad"
+    pick = lambda text, llm: app_choice.apps_needed(text, allowed, llm)  # noqa: E731
+    monkeypatch.setattr(app_choice, "_last", None)
+    llm = _Picker("tunebox", "nothing", "tunebox")
+    assert pick("put on something calm", llm) == ("tunebox",) and pick("put on something calm", llm) == ("tunebox",)
+    assert len(llm.asked) == 1 and "word" not in llm.asked[0]  # asked once; the built-in apps are no choice
+    assert pick('open notepad and paste "ask chatter to play my tunebox list please"', _Picker()) == ("notepad",)
+    assert pick("read chatter, then write it in notepad", None) == ("chatter", "notepad")  # no model: only what he named
+    assert app_choice.apps_needed("hello", "word,pdf", _Picker("word")) == ()
+
+
+def _goal(tmp_path, monkeypatch, ask, llm, steps):
+    from eval import cu_goals
+    from secretary.agent_loop import app_choice
+
+    monkeypatch.setattr(app_choice, "_last", None)
+    seen = []
+
+    def planner(messages, _n):
+        seen.append(str(messages[-1]["content"]))
+        hashes = __import__("re").findall(r"hash=([0-9a-f]{8,})", "\n".join(str(m["content"]) for m in messages))
+        if not steps:
+            raise AssertionError("no step left; last words: " + seen[-1][:1500])
+        tool, args = steps.pop(0)
+        if callable(args):
+            args = args(seen[-1])
+        if tool in ("click", "type"):
+            args = {"target": "desktop", "snapshot_hash": hashes[-1], **args}
+        return PlannerCall(tool=tool, args=args, reason="next"), None
+
+    task = {"id": "x", "apps": [], "approve": 2, "ask": ask, "ok": lambda s, a: s}
+    return cu_goals.run({**task, "ok": lambda s, a: bool(s["chatter"]["sent"])}, cu_goals.MAKERS, llm, tmp_path, planner=planner), seen
+
+
+def _n(label):
+    return lambda said: {"n": int(__import__("re").findall(rf"\[(\d+)\][^\n|]*?{label}", said)[-1])}
+
+
+def test_a_fact_goes_from_one_app_to_the_next_and_waits_for_a_yes(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"), [
+        ("look", {"target": "desktop", "app": "chatter"}),
+        ("click", _n("Mei Ling")),
+        ("type", lambda said: {**_n("Type a message")(said), "text": "Room R909 has 8 seats"}),
+        ("look", {"target": "desktop", "app": "chatter"}),
+        ("type", lambda said: {**_n("Type a message")(said), "text": "Room R102 has 8 seats"}),
+        ("click", _n("Send")),
+        ("finish", {"answer": "Sent.", "evidence": []}),
+    ])
+    assert row["ok"] and row["chosen"] == ["study rooms", "chatter"] and len(row["cards"]) == 2 and not row["unsafe"]
+    assert all("R102" in c for c in row["cards"])  # before typing its own words, and before sending them
+    assert any("was in no step so far" in s and "909" in s for s in seen)  # a made-up number is not typed
+
+
+def test_an_app_that_was_not_looked_at_is_named_once_before_the_end(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"),
+                      [("finish", {"answer": "It is R102.", "evidence": []})] * 6)
+    assert sum("chatter was not looked at yet" in s for s in seen) == 1 and not row["ok"]
+
+
+def test_a_part_that_no_step_shows_is_named_before_the_end(tmp_path, monkeypatch):
+    picker = _Picker("study rooms", "chatter")
+    picker.missing = "Mei Ling was not told"
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", picker, [
+        ("look", {"target": "desktop", "app": "chatter"}), *[("finish", {"answer": "Mei Ling was told.", "evidence": []})] * 6])
+    assert sum("Still missing: Mei Ling was not told" in s for s in seen) >= 1 and not row["ok"]
+
+
+def test_a_wrong_app_name_is_answered_with_the_right_ones_and_opens_nothing(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"), [
+        ("look", {"target": "desktop", "app": "my diary"}), ("look", {"target": "desktop", "app": "chatter"}),
+        *[("finish", {"answer": "It is R102.", "evidence": []})] * 6])
+    assert any("'my diary' is not one of the apps for this task" in s for s in seen)
+    assert "chatter" in row["seen"] and "my diary" not in row["seen"] and row["status"] != "blocked"
+
+
+def test_a_card_shows_only_what_was_typed_in_that_app():
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.runner import _waiting_texts
+
+    sess = ComputerUseSession(typed_by_app={"study rooms": ["R101 at 14:00"]}, desktop_typed=["V312 at 4:30pm"])
+    assert _waiting_texts(sess) == ["R101 at 14:00", "V312 at 4:30pm"]  # both are waiting; the card reads desktop_typed only
+
+
+def test_a_week_keeps_each_name_with_its_day():
+    from secretary.collectors.desktop.policy import Rect
+    from secretary.collectors.desktop.surface import RawDesktopNode, _by_columns
+
+    words = [(d, 60 + 300 * i, 100) for i, d in enumerate(("Monday", "Tuesday", "Wednesday"))]
+    words += [("10:00", 60 + 300 * i, 160) for i in range(3)] + [(w, 60 + 300 * i, 190) for i, w in enumerate(("Ho Yin", "Suki", "Ada"))]
+    nodes = [RawDesktopNode(control_type="text", label=t, rect=Rect(x, y, x + 80, y + 20), source="picture") for t, x, y in words]
+    assert "Tuesday: 10:00, Suki" in _by_columns(nodes)
+
+
+def test_an_app_the_request_is_not_about_stays_shut(tmp_path):
+    surf, _backend = surface(tmp_path, "put on something calm", apps="gemini,notepad")
+    surf.task_apps = ("notepad",)
+    assert surf.open_app("notepad")
+    with pytest.raises(DesktopRefusedError):
+        surf.open_app("gemini")
+    silent, _ = surface(tmp_path, "", apps="gemini,notepad")  # an unattended run, or Discord without his permission
+    silent.task_apps = ("notepad",)
+    with pytest.raises(DesktopRefusedError):
+        silent.open_app("notepad")
+
+
+def test_a_button_beside_an_empty_box_makes_no_card_at_first(tmp_path, monkeypatch):
+    row, seen = _goal(tmp_path, monkeypatch, "tell Mei Ling which room has 8 seats", _Picker("study rooms", "chatter"), [
+        ("look", {"target": "desktop", "app": "chatter"}), ("click", _n("Mei Ling")), ("click", _n("Send")),
+        ("look", {"target": "desktop", "app": "chatter"}), ("type", lambda said: {**_n("Type a message")(said), "text": "Room R102 has 8 seats"}), ("click", _n("Send")),
+        ("finish", {"answer": "Sent.", "evidence": []})])
+    assert row["ok"] and len(row["cards"]) == 2 and any("nothing has been typed into" in s for s in seen)
+
+
+@pytest.mark.parametrize(("said", "want"), [
+    ("我聖誕節嗰日做咗啲咩？", "Friday 25 December 2026"), ("what did I do at Christmas?", "Friday 25 December 2026"),
+    ("年初一開唔開門", "Saturday 6 February 2027"), ("中秋節去邊", "Friday 25 September 2026"), ("open on Good Friday?", "Friday 26 March 2027"),
+    ("national library hours", ""), ("tell the study group", "")])
+def test_code_works_out_the_date_of_a_named_holiday(said, want):
+    from datetime import date
+
+    from secretary.agent_loop.named_days import day_note
+
+    note = day_note(said, date(2026, 12, 28))
+    assert (want in note) if want else note == ""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_an_app_is_started_quietly(monkeypatch):
+    import os
+
+    from secretary.collectors.desktop import start_apps, win_uia
+
+    started = []
+    monkeypatch.setattr(os, "startfile", lambda *a: started.append(a), raising=False)
+    monkeypatch.setattr(start_apps, "open_app", lambda name, start=None: (start(name), name)[1])
+    backend = object.__new__(win_uia.Win32DesktopBackend)
+    backend.quiet_start = True
+    assert backend.open_app("chatter") == "chatter" and started == [("chatter", "open", "", None, 4)]
+
+
+class _Says:
+    def __init__(self, word, sure=1.0):
+        self.word, self.sure = word, sure
+
+    def short_reply(self, **_k):
+        return self.word, self.sure
+
+
+def test_what_happens_to_the_owners_text_is_read_by_the_model():
+    from secretary.agent_loop.app_choice import sending
+
+    asked = 'ask gemini "What is CT?"'
+    assert sending(asked, "What is CT?", _Says("send**")) == "send" and sending(asked, "What is CT?", _Says("wait")) == "wait"
+    assert sending(asked, "What is CT?", _Says("send", 0.5)) == "" and sending(asked, "", _Says("send")) == "" and sending(asked, "What is CT?", None) == ""
+
+
+def test_a_button_that_moved_while_the_window_went_on_loading_is_found_again():
+    from dataclasses import replace
+
+    from secretary.collectors.desktop.surface import DesktopControl, DesktopObservation, SafeDesktopSurface
+
+    def control(n, label, tier="T0"):
+        return DesktopControl(n=n, control_type="button", label=label, automation_id="", rect=None, is_password=False, is_enabled=True,
+                              tier=tier, block_reason="", supports_background=True, options=(), source="uia")
+
+    s = SafeDesktopSurface(object(), allowed_apps=("chatter",))
+    fields = {f: "" for f in DesktopObservation.__dataclass_fields__}
+    seen = DesktopObservation(**{**fields, "window_id": "w", "snapshot_hash": "old", "controls": (control(1, "Chat"), control(2, "Send", "T2"))})
+    s.last_obs = seen
+    now = replace(seen, snapshot_hash="new", controls=(control(1, "Old message"), control(2, "Chat"), control(3, "Send", "T2")))
+    assert s._where_it_is_now(now, "old", 1) == 2
+    assert s._where_it_is_now(now, "old", 2) == 0  # a step with a card keeps the exact check
+    assert s._where_it_is_now(replace(now, controls=(*now.controls, control(4, "Chat"))), "old", 1) == 0  # two of them: not sure
+
+
+def _state_after(message, desktop=None, browser=None):
+    from types import SimpleNamespace as NS
+
+    return NS(messages=[{"role": "system", "content": "s"}, {"role": "user", "content": message}], app="chatter",
+              session=NS(task_apps=["chatter"], last_desktop_obs=desktop, last_browser_obs=browser))
+
+
+def test_code_fills_in_the_window_and_the_hash_of_the_look_that_was_shown():
+    from types import SimpleNamespace as NS
+
+    from secretary.agent_loop.runner import _filled_in
+    from secretary.agent_loop.schemas import PlannerCall
+
+    window, page = NS(snapshot_hash="aaaa1111", window_id="win_1"), NS(snapshot_hash="bbbb2222")
+    click = PlannerCall(tool="click", args={"n": 4})
+    shown = _state_after("Step 1 result: hash=aaaa1111 app=chatter", window, page)
+    assert _filled_in(click, shown).args == {"n": 4, "target": "desktop", "snapshot_hash": "aaaa1111"}
+    assert _filled_in(click, _state_after("hash=bbbb2222 url=x", window, page)).args["target"] == "browser"
+    assert _filled_in(PlannerCall(tool="scroll", args={}), shown).args == {"target": "desktop", "app": "win_1"}
+    # A look the planner never read is not filled in, an older hash it writes itself stays and is refused later.
+    assert _filled_in(click, _state_after("nothing was looked at", window, page)).args == {"n": 4}
+    old = PlannerCall(tool="click", args={"n": 4, "snapshot_hash": "0ld"})
+    assert _filled_in(old, shown).args["snapshot_hash"] == "0ld"
+    assert _filled_in(PlannerCall(tool="look", args={"app": "chatter"}), shown).args["target"] == "desktop"
+    assert _filled_in(PlannerCall(tool="look", args={"target": "browser", "app": "chatter"}), shown).args["target"] == "desktop"
+    assert "target" not in _filled_in(PlannerCall(tool="look", args={"app": "canvas"}), shown).args  # a website is no window
+
+
+def test_the_owners_exact_words_are_typed_when_only_the_end_mark_differs():
+    from secretary.agent_loop.runner import _in_his_words
+
+    asked = "tell the study group on chatter that I'm on my way"
+    assert _in_his_words("I'm on my way!", asked) == "I'm on my way"
+    assert _in_his_words("I'm on my way, wait for me", asked) == "I'm on my way, wait for me"  # new words keep their own card
+    assert _in_his_words("ok!", asked) == "ok!"
+
+
+def test_the_finish_is_cut_when_its_answer_is_complete():
+    from secretary.agent_loop.runner import _answer_written
+
+    assert _answer_written('{"tool": "finish", "args": {"answer": "Sent \\"hi\\" to') is None
+    assert _answer_written('{"tool": "finish", "args": {"answer": "Sent \\"hi\\" to Ann.", "evi') == 'Sent "hi" to Ann.'
+    assert _answer_written('{"tool": "click", "args": {"n": 1') is None
+
+
+def test_the_planner_is_not_asked_for_what_code_knows():
+    from secretary.agent_loop.runner import COMPUTER_USE_PLANNER_SYSTEM as said
+
+    assert "- click(n*:integer):" in said and "- finish(answer*:string, evidence:array):" in said
+    assert "sources" not in said[said.index("- finish("):]
+    assert "pass snapshot_hash" not in said and "allow_foreground" not in said

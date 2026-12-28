@@ -127,8 +127,33 @@ def _still_shown(seen: DesktopObservation, live: DesktopObservation, control_n: 
     return len(before & {c.label for c in live.controls}) >= 0.8 * len(before)
 
 
+def _under_headings(nodes: Iterable[RawDesktopNode]) -> str:
+    """A grid of three or more columns and lines, such as a week: what stands under each heading. Read line by line, the names and
+    the days come apart. Only cells that stand exactly below each other count."""
+    lines: list[list[RawDesktopNode]] = []
+    for node in sorted((n for n in nodes if n.source == PICTURE and n.rect), key=lambda n: (n.rect.top, n.rect.left)):  # type: ignore[union-attr]
+        if lines and abs(lines[-1][0].rect.top - node.rect.top) <= 8:  # type: ignore[union-attr]
+            lines[-1].append(node)
+        else:
+            lines.append([node])
+    best: list[list[RawDesktopNode]] = []
+    grid: list[list[RawDesktopNode]] = []
+    for line in lines:
+        same = bool(grid) and len(line) == len(grid[0]) and all(
+            abs(a.rect.left - b.rect.left) <= 12 for a, b in zip(sorted(line, key=lambda n: n.rect.left), grid[0], strict=True))  # type: ignore[union-attr]
+        line = sorted(line, key=lambda n: n.rect.left)  # type: ignore[union-attr]
+        grid = [*grid, line] if same else [line]
+        if len(grid) > len(best):
+            best = grid
+    if len(best) < 3 or len(best[0]) < 3:
+        return ""
+    return "\nUnder each heading: " + "; ".join(
+        f"{col[0].label}: {', '.join(n.label for n in col[1:])}" for col in zip(*best, strict=True))
+
+
 def _by_columns(nodes: Iterable[RawDesktopNode]) -> str:
     """The words of a drawn window as a person reads them: the list at the side first, then what is open beside it."""
+    nodes = list(nodes)
     columns: list[list[RawDesktopNode]] = []
     last = 0
     for node in sorted((n for n in nodes if n.source == PICTURE and n.rect), key=lambda n: n.rect.left):  # type: ignore[union-attr]
@@ -151,11 +176,14 @@ def _by_columns(nodes: Iterable[RawDesktopNode]) -> str:
         if table:
             rows.append(" / ".join(", ".join(n.label for n in ln) for ln in table))
         table = lines
-    return "\n".join(f"Part {i} from the left: {r}" for i, r in enumerate(rows, 1)) if len(rows) > 1 else "".join(rows)
+    return "\n".join(f"Part {i} from the left: {r}" for i, r in enumerate(rows, 1)) + _under_headings(nodes) if len(rows) > 1 else "".join(rows) + _under_headings(nodes)
 
 
 OWNER_PAUSE_S = 3.0  # he stopped typing or clicking for this long
 OWNER_WAIT_S = 25.0
+
+
+SETTLE_S = 0.8  # the longest wait for a page that keeps changing after a press
 
 
 class SafeDesktopSurface:
@@ -172,6 +200,7 @@ class SafeDesktopSurface:
     ) -> None:
         self.backend = backend
         self.owner_words = words_about_the_task(owner_request)
+        self.task_apps: tuple[str, ...] = ()  # chosen from his allowed apps for his request (agent_loop/app_choice.py)
         self.mouse_ok = False  # the owner said yes to his real mouse and keyboard for this task
         self.typed_texts: list[str] = []  # what this task put into boxes: there a box shows the text, not its grey words
         self.allowed_apps: tuple[str, ...] = (
@@ -180,6 +209,7 @@ class SafeDesktopSurface:
         self.notes_dir = Path(notes_dir) if notes_dir else None
         self.extra_danger = tuple(extra_danger)
         self.last_obs: DesktopObservation | None = None
+        self._now_at = 0  # the number of this step's control, when the window has gone on loading since it was seen
         self._did_nothing: set[tuple[str, str, str, str]] = set()  # presses the app took without any effect
         self.focus_disturbances = 0
         self.cursor_disturbances = 0
@@ -190,8 +220,9 @@ class SafeDesktopSurface:
 
     def may_use_front(self, app_id: str) -> bool:
         """Ordinary steps without a card, and the one question about his mouse and keyboard: only in an app the owner added
-        to the list and named for this task. The four built-in apps ask before every step that comes to the front."""
-        return app_id not in ALLOWED_APP_IDS and app_id in self.allowed_apps and names_app(app_id, self.owner_words)
+        to the list and that his request is about: he named it, or it was chosen from his own words. The four built-in apps ask before every step that comes to the front."""
+        return (app_id not in ALLOWED_APP_IDS and app_id in self.allowed_apps
+                and (names_app(app_id, self.owner_words) or (bool(self.owner_words) and app_id in self.task_apps)))
 
     def app_for_task(self) -> str:
         """The added app this task is about: the only one the owner named, or none."""
@@ -210,8 +241,8 @@ class SafeDesktopSurface:
         app_id = " ".join((app or "").casefold().split())
         if app_id not in self.allowed_apps or app_id in ALLOWED_APP_IDS:
             raise DesktopRefusedError(f"'{app}' is not one of the apps you let me open.")
-        if not names_app(app_id, self.owner_words):
-            raise DesktopRefusedError(f"You did not name {app}, so I did not open it.")
+        if not self.may_use_front(app_id):
+            raise DesktopRefusedError(f"Your request is not about {app}, so I did not open it.")
         win = self._window_of(app_id)
         if win is not None:
             return win
@@ -385,6 +416,23 @@ class SafeDesktopSurface:
         ctrl = next((c for c in live.controls if c.n == control_n), None)
         return ctrl is not None and ctrl.tier == "T0" and [key(c) for c in seen.controls] == [key(c) for c in live.controls]
 
+    def _where_it_is_now(self, live: DesktopObservation, expected_hash: str, control_n: int) -> int:
+        """The number of the same T0 control in a window that went on loading (a chat adding old messages), 0 when that is not
+        sure: its name, kind and id must stand there exactly once, before and now. Anything needing a card keeps the exact check."""
+        seen = self.last_obs
+        if not control_n or seen is None or seen.snapshot_hash != expected_hash or (
+                (seen.window_id, seen.title, seen.folder_path) != (live.window_id, live.title, live.folder_path)):
+            return 0
+
+        def key(c: DesktopControl) -> tuple:
+            return (c.control_type, c.automation_id, c.tier, c.is_password, c.label)
+
+        ctrl = next((c for c in seen.controls if c.n == control_n), None)
+        if ctrl is None or ctrl.tier != "T0" or not ctrl.label or sum(key(c) == key(ctrl) for c in seen.controls) != 1:
+            return 0
+        now = [c.n for c in live.controls if key(c) == key(ctrl)]
+        return now[0] if len(now) == 1 else 0
+
     def _wait_for_the_owner(self, window_id: str) -> None:
         """The owner is typing or clicking in this very window: the step waits until he pauses or goes elsewhere."""
         idle = getattr(self.backend, "owner_idle_s", None)
@@ -399,6 +447,7 @@ class SafeDesktopSurface:
 
     def _require_fresh(self, window_id: str, expected_hash: str, *, control_n: int = 0) -> DesktopObservation:
         self._wait_for_the_owner(window_id)
+        self._now_at = control_n
         tree = self.backend.observe_window(window_id)
         live = self._build_observation(tree)
         seen = self.last_obs
@@ -406,6 +455,9 @@ class SafeDesktopSurface:
                 and seen.window_id == live.window_id and _still_shown(seen, live, control_n)):
             return seen  # the numbers of this step belong to what was shown before
         if live.snapshot_hash != expected_hash and not self._same_harmless_control(live, expected_hash, control_n):
+            if there := self._where_it_is_now(live, expected_hash, control_n):
+                self._now_at = there
+                return live
             self.last_obs = live
             raise StaleDesktopSnapshotError("The desktop window changed since you last looked. Call look again.")
         return live
@@ -444,11 +496,17 @@ class SafeDesktopSurface:
                 self.cursor_disturbances += 1
         after_obs = self._build_observation(self.backend.observe_window(window_id))
         if not used_foreground and before_obs.front_ok:
-            for _ in range(3):  # the app draws the result a moment later
+            for _ in range(7):  # the app draws the result a moment later
                 if after_obs.snapshot_hash != before_obs.snapshot_hash:
                     break
-                time.sleep(0.12)
+                time.sleep(0.05)
                 after_obs = self._build_observation(self.backend.observe_window(window_id))
+            end = time.monotonic() + SETTLE_S
+            while after_obs.source_backend != PICTURE and after_obs.snapshot_hash != before_obs.snapshot_hash and time.monotonic() < end:
+                time.sleep(0.05)  # and often in parts: a half-drawn page has none of its buttons yet
+                shown, after_obs = after_obs, self._build_observation(self.backend.observe_window(window_id))
+                if shown.snapshot_hash == after_obs.snapshot_hash and len(shown.controls) == len(after_obs.controls):
+                    break
         self.last_obs = after_obs
         changed = after_obs.snapshot_hash != before_obs.snapshot_hash
         summary = (
@@ -514,7 +572,7 @@ class SafeDesktopSurface:
         allow_foreground: bool = False,
     ) -> DesktopActionResult:
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
-        ctrl = self._require_control(obs, control_n)
+        ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
 
         before_fg = self.backend.foreground_window_id()
@@ -582,7 +640,7 @@ class SafeDesktopSurface:
     ) -> DesktopActionResult:
         """Set text in a desktop input box without ever pressing Enter."""
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
-        ctrl = self._require_control(obs, control_n)
+        ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
 
         before_fg = self.backend.foreground_window_id()
