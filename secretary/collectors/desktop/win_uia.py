@@ -1014,6 +1014,8 @@ class Win32DesktopBackend:
                 for message in (0x0006, 0x0008):  # not active, no keyboard
                     self._user32.PostMessageW(hwnd, message, 0, 0)
         self._awake.let_go()
+        if self._real is not None:
+            self._real.give_back()
 
     # Windows messages to one window: the owner's mouse and keyboard are not touched. Tried on our own windows (27 Dec): web apps
     # (Chromium) take them for every kind of button, also where the accessibility press says "done" and nothing opens.
@@ -1304,21 +1306,24 @@ class Win32DesktopBackend:
 
     def invoke_foreground(self, window_id: str, node_index: int, automation_id: str, label: str) -> bool:
         hwnd = self._hwnd_from_id(window_id)
-        self._input().click(hwnd, *self._place_of(hwnd, node_index, automation_id, label))
+        self._input().click(hwnd, lambda: self._place_of(hwnd, node_index, automation_id, label))
         return True
 
     def set_value_foreground(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool:
         hwnd = self._hwnd_from_id(window_id)
-        place = self._place_of(hwnd, node_index, automation_id, label)
-        self._input().paste(hwnd, *place, text)
-        self._typed_at[hwnd] = place
+
+        def place() -> tuple[int, int]:
+            self._typed_at[hwnd] = at = self._place_of(hwnd, node_index, automation_id, label)
+            return at
+
+        self._input().paste(hwnd, place, text)
         return True
 
     def send_key_foreground(self, window_id: str, key: str) -> bool:
         self._on_this_thread()
         hwnd = self._hwnd_from_id(window_id)
         if normalize_shortcut(key) in ("enter", "ctrl+enter") and hwnd in self._typed_at:
-            self._input().click(hwnd, *self._typed_at[hwnd])  # after a card the keyboard is somewhere else
+            self._input().click(hwnd, lambda: self._typed_at[hwnd])  # after a card the keyboard is somewhere else
         self._input().press(hwnd, key)
         return True
 

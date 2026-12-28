@@ -330,6 +330,7 @@ class AgentLoopMixin:
                     owner_request="" if unattended or (str(via).startswith("discord")
                                                        and not getattr(self.settings, "apps_from_phone", False)) else user_text,
                 )
+                desktop_surface.mouse_lent = via == "chat" and not unattended and bool(getattr(self.settings, "use_owner_cursor", False))
             except Exception:  # noqa: BLE001 - UIA unavailable on non-Windows or headless session
                 desktop_surface = None
 

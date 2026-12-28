@@ -69,7 +69,7 @@ from secretary.agent_loop.facts import NOT_SEEN, WRONG_TODAY, right_today
 from secretary.agent_loop.repeats import asks_about_repeats, asks_if_they_agree, compare_repeats, with_comparison
 from secretary.agent_loop.owner_only import owner_only_request
 from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
-from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, named_and_waiting, texts_to_come, upcoming_lines
+from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, ignored_click, named_and_waiting, texts_to_come, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
 from secretary.agent_loop.named_days import day_note
@@ -2322,7 +2322,8 @@ def _run_steps(
             continue
 
         # The same call twice in a row (or the same search again later) is never run again: remind the planner, and stop if it keeps repeating
-        if sig == state.last_call_sig and tool_name not in _REPEATABLE_TOOLS:
+        in_vain = ignored_click(valid_args, state.session) if state.mode == "live" and not ctx.unattended else ""
+        if sig == state.last_call_sig and tool_name not in _REPEATABLE_TOOLS and not in_vain:
             if state.repeat_reminders < MAX_REPEAT_REMINDERS:
                 state.repeat_reminders += 1
                 state.messages.append({"role": "user", "content": (
@@ -2355,6 +2356,15 @@ def _run_steps(
         gate_t0 = clock()
         verdict = evaluate_call(tool_name, valid_args, ctx.gate_ctx())
         timing_ms["gate_ms"] = round((clock() - gate_t0) * 1000.0, 2)
+        if in_vain and not verdict.stale_snapshot and (verdict.decision == "needs_approval" or (verdict.decision, verdict.tier) == ("allow", "T0")):
+            # The app took this very press in the background and did nothing: only the owner's own cursor is left.
+            valid_args = valid_args.model_copy(update={"allow_foreground": True})
+            if verdict.decision == "allow" and (state.session.mouse_ok or getattr(ctx.desktop_surface, "mouse_lent", False)):
+                verdict = replace(verdict, standing_yes=True)
+            else:
+                before = verdict.diff_summary if verdict.decision == "needs_approval" else ""
+                verdict = replace(verdict, decision="needs_approval", tier="T2", reason="Can I use your cursor?",
+                                  diff_summary=f"{in_vain} {before}".strip())
 
         # Recoverable stale snapshot: tell planner to look again (do NOT kill the task)
         if verdict.stale_snapshot:
@@ -2463,7 +2473,7 @@ def _run_steps(
             continue
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
-                and not state.asked_if_step_needed and not state.session.desktop_typed and len(state.session.task_apps) < 2
+                and not in_vain and not state.asked_if_step_needed and not state.session.desktop_typed and len(state.session.task_apps) < 2
                 and _only_looking(words_about_the_task(state.owner_request) if state.app else state.owner_request)
                 and (state.app or not _shares_a_word(verdict.target, state.owner_request)) and verdict.reason != SSO_REASON
                 and not (state.app and wants_writing(state.owner_request, ctx.llm))):  # "tell the group I'm on my way" is no question

@@ -53,13 +53,19 @@ class OwnerWatch:
                 self._sleep(0.1)
                 waited += 0.1
             return
+        if not self.untouched():
+            raise OwnerTookOverError
+
+    def untouched(self) -> bool:
+        """Nobody but us used the mouse or keyboard since our last step."""
+        if self._seen is None:
+            return False
         tick, (x, y) = self._seen
         if self._last_input() == tick:
-            return
+            return True
         nx, ny = self._cursor()
         moved = max(abs(nx - x), abs(ny - y))
-        if moved == 0 or moved > _JITTER_PX:  # a key or a click without a move, or a real move
-            raise OwnerTookOverError
+        return 0 < moved <= _JITTER_PX  # else a key or a click without a move, or a real move
 
     def after_step(self) -> None:
         self._seen = (self._last_input(), self._cursor())
@@ -80,6 +86,7 @@ class RealInput:
             (self._u, "OpenClipboard", wintypes.BOOL, [ptr]), (self._u, "GetForegroundWindow", ptr, []),
             (self._u, "SetForegroundWindow", wintypes.BOOL, [ptr]), (self._u, "WindowFromPoint", ptr, [wintypes.POINT]),
             (self._u, "GetAncestor", ptr, [ptr, wintypes.UINT]), (self._u, "IsIconic", wintypes.BOOL, [ptr]),
+            (self._u, "IsWindow", wintypes.BOOL, [ptr]),
             (self._u, "ShowWindow", wintypes.BOOL, [ptr, ctypes.c_int]),
             (self._u, "GetWindowThreadProcessId", wintypes.DWORD, [ptr, ptr]),
         ):
@@ -105,6 +112,7 @@ class RealInput:
 
         self._Input, self._Last = _Input, _Last
         self.watch = OwnerWatch(self._last_tick, self._idle_s, self.cursor)
+        self._was: tuple[tuple[int, int], int] | None = None  # the owner's pointer and window before our first step
 
     # ---- the owner's own input
 
@@ -170,6 +178,8 @@ class RealInput:
 
     def _step(self, hwnd: int, act: Callable[[], None]) -> None:
         self.watch.before_step()
+        if self._was is None:
+            self._was = (self.cursor(), int(self._u.GetForegroundWindow() or 0))
         self.bring_forward(hwnd)
         try:
             act()
@@ -177,15 +187,26 @@ class RealInput:
         finally:
             self.watch.after_step()
 
-    def _click_now(self, hwnd: int, x: int, y: int) -> None:
+    def give_back(self) -> None:
+        """The task stops or waits: pointer and front window are where the owner had them, unless he has moved on himself."""
+        was, self._was = self._was, None
+        if was is None or not self.watch.untouched():
+            return
+        self._u.SetCursorPos(*was[0])
+        if was[1] and self._u.IsWindow(was[1]) and not self._u.IsIconic(was[1]):
+            self._u.SetForegroundWindow(was[1])
+        self.watch.after_step()
+
+    def _click_now(self, hwnd: int, place: Callable[[], tuple[int, int]]) -> None:
+        x, y = place()  # looked up now that the window is in front: it may have been minimised or have moved
         if not self.shows_at(hwnd, x, y):
             raise DesktopError("Another window covers that place, so I did not click.")
         self._u.SetCursorPos(int(x), int(y))
         time.sleep(0.04)  # lets the app show its hover state first, as with a hand
         self._send([self._mouse(0x0002), self._mouse(0x0004)])
 
-    def click(self, hwnd: int, x: int, y: int) -> None:
-        self._step(hwnd, lambda: self._click_now(hwnd, x, y))
+    def click(self, hwnd: int, place: Callable[[], tuple[int, int]]) -> None:
+        self._step(hwnd, lambda: self._click_now(hwnd, place))
 
     def _chord_now(self, hwnd: int, key: str) -> None:
         parts = normalize_shortcut(key).split("+")
@@ -199,11 +220,11 @@ class RealInput:
     def press(self, hwnd: int, key: str) -> None:
         self._step(hwnd, lambda: self._chord_now(hwnd, key))
 
-    def paste(self, hwnd: int, x: int, y: int, text: str) -> None:
+    def paste(self, hwnd: int, place: Callable[[], tuple[int, int]], text: str) -> None:
         """Click the box, paste, and give the owner's clipboard back. Never presses Enter."""
 
         def act() -> None:
-            self._click_now(hwnd, x, y)
+            self._click_now(hwnd, place)
             time.sleep(0.08)
             before = self.clipboard()
             self.set_clipboard(text)

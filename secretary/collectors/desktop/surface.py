@@ -232,7 +232,9 @@ class SafeDesktopSurface:
         self.extra_danger = tuple(extra_danger)
         self.last_obs: DesktopObservation | None = None
         self._now_at = 0  # the number of this step's control, when the window has gone on loading since it was seen
-        self._did_nothing: set[tuple[str, str, str, str]] = set()  # presses the app took without any effect
+        self.pressed_in_vain: set[tuple[str, str, str, str]] = set()  # presses the app took without any effect
+        self.mouse_lent = False  # Settings, "use my cursor": where the background fails, without asking first
+        self._mouse_last = False
         self.focus_disturbances = 0
         self.cursor_disturbances = 0
 
@@ -334,9 +336,12 @@ class SafeDesktopSurface:
 
     def _may_take_the_mouse(self, obs: DesktopObservation, asked: bool, approved: bool) -> bool:
         """Never by itself: everything is done in the background, and the real mouse needs the owner's yes, once a task."""
-        yes = (obs.front_ok and self.mouse_ok) or (asked and approved)
+        yes = (obs.front_ok and (self.mouse_ok or self.mouse_lent)) or (asked and approved)
         if yes and obs.front_ok:
-            self.let_go()
+            if self.mouse_lent and not self._mouse_last:
+                self.backend.owner_approved()  # between steps in the background he may use his mouse: that is no "stop"
+            if not getattr(self.backend, "uses_the_mouse", False):
+                self.let_go()
             self.backend.uses_the_mouse = True  # type: ignore[attr-defined]
         return yes
 
@@ -521,6 +526,7 @@ class SafeDesktopSurface:
         *,
         used_foreground: bool,
     ) -> DesktopActionResult:
+        self._mouse_last = used_foreground
         if used_foreground:
             self.backend.settle(window_id)
         after_fg = self.backend.foreground_window_id()
@@ -628,15 +634,18 @@ class SafeDesktopSurface:
             return self.backend.post_click(obs.window_id, idx, ctrl.automation_id, ctrl.label)
 
         this = (obs.window_id, ctrl.label, ctrl.automation_id, obs.snapshot_hash)
+        shows = ctrl.tier == "T0" and ctrl.control_type not in ("checkbox", "radiobutton")
         ways = [by_name]
-        if obs.front_ok and not self.mouse_ok:
+        if obs.front_ok and approved and (allow_foreground or self.mouse_ok):
+            ways = []  # the yes was for the owner's own cursor: one press, the one that works
+        elif obs.front_ok and not self.mouse_ok:
             # Web apps often answer "pressed" to a press by name while their window is not the active one, and open nothing. What
             # needs a card is pressed by name first: the name cannot move away under the click.
             web = getattr(self.backend, "is_web", lambda _w: False)(obs.window_id)
-            click_first = (web and ctrl.tier == "T0") or this in self._did_nothing
+            click_first = (web and ctrl.tier == "T0") or this in self.pressed_in_vain
             ways = [by_click, by_name] if click_first else [by_name, by_click]
         look = getattr(self.backend, "look_of", lambda _w: None)
-        looked, ok_bg, last = look(obs.window_id) if len(ways) > 1 else None, False, None
+        looked, ok_bg, last = look(obs.window_id) if len(ways) > 1 or (ways and self.mouse_ok) else None, False, None
         for i, way in enumerate(ways):
             try:
                 ok_bg = way()
@@ -651,12 +660,12 @@ class SafeDesktopSurface:
                 return last
             # The app said yes and nothing is different. Showing something may be tried the other way at once; what needs a card
             # may have worked unseen, so it is tried the other way only after a new card.
-            self._did_nothing.add(this)
-            if ctrl.tier != "T0" or ctrl.control_type in ("checkbox", "radiobutton") or looked is None or look(obs.window_id) != looked:
+            self.pressed_in_vain.add(this)
+            if not shows or looked is None or look(obs.window_id) != looked:
                 return last
-        if last is not None:
+        if last is not None and not (self.mouse_ok and shows):
             return last
-        if not ok_bg:
+        if not ok_bg or last is not None:
             self._not_blocked_on_purpose(obs)
             if not self._may_take_the_mouse(obs, allow_foreground, approved):
                 raise BackgroundInputRefusedError(
@@ -664,6 +673,7 @@ class SafeDesktopSurface:
                     "Ask before bringing it to the front."
                 )
             used_fg = True
+            self.pressed_in_vain.discard(this)
             self.backend.invoke_foreground(obs.window_id, idx, ctrl.automation_id, ctrl.label)
         return self._measure_after(obs.window_id, obs, before_fg, before_cursor, used_foreground=used_fg)
 

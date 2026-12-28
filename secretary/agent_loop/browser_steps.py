@@ -84,6 +84,7 @@ class ComputerUseSession:
     web_typed: list[str] = field(default_factory=list)  # what was typed on web pages in this task: shown before a press that may send it
     texts_sent: list[str] = field(default_factory=list)  # texts that went out after the owner's yes
     mouse_ok: bool = False  # the owner said yes to his real mouse and keyboard in the app of this task
+    pressed_in_vain: set[tuple[str, str, str, str]] = field(default_factory=set)  # an app took these presses and nothing happened
     judged_labels: dict[str, bool] = field(default_factory=dict)  # buttons in another language: named by the owner or not
     not_boxes: set[str] = field(default_factory=set)  # labels the planner was told once are not text boxes
     asked_named: set[str] = field(default_factory=set)  # named by the owner, on the screen, and pointed out to the planner once

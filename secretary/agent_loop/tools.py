@@ -1303,6 +1303,7 @@ def _remember_typed(ctx: ToolContext, sess: ComputerUseSession) -> None:
     if ctx.desktop_surface is not None:
         ctx.desktop_surface.typed_texts = sess.desktop_typed
         ctx.desktop_surface.mouse_ok = sess.mouse_ok
+        ctx.desktop_surface.pressed_in_vain = sess.pressed_in_vain
         ctx.desktop_surface.task_apps = sess.task_apps
 
 
@@ -1353,14 +1354,28 @@ def _note_sent(sess: ComputerUseSession, before: Any) -> None:
     sess.desktop_typed[:] = [t for t in sess.desktop_typed if t not in gone] if before.source_backend != "picture" else []
 
 
-def _mouse_card(tool: str, pending_args: dict[str, Any], obs: Any, step: str) -> StepNeedsApprovalError:
+def cursor_question(app_id: str, ignored: str) -> str:
+    """One yes covers this app for this task; what is sent to people still asks by itself."""
+    app = str(app_id).title()
+    return f"Can I use your cursor? {app} ignored {ignored}. I use it in {app} for this task and stop as soon as you touch the mouse or keyboard."
+
+
+def ignored_click(args: Any, sess: ComputerUseSession) -> str:
+    """The question to ask when the planner wants a button again that took a press in the background and did nothing."""
+    obs = sess.last_desktop_obs
+    if not isinstance(args, ClickArgs) or args.target != "desktop" or obs is None or not obs.front_ok or not sess.pressed_in_vain:
+        return ""
+    c = next((c for c in obs.controls if c.n == args.n), None)
+    if c is None or (obs.window_id, c.label, c.automation_id, obs.snapshot_hash) not in sess.pressed_in_vain:
+        return ""
+    return cursor_question(obs.app_id, f"my click on '{c.label[:60]}'")
+
+
+def _mouse_card(tool: str, pending_args: dict[str, Any], obs: Any, ignored: str) -> StepNeedsApprovalError:
     """The app takes nothing in the background, so its next steps would use the owner's own mouse and keyboard: he decides."""
-    app = str(obs.app_id).title()
-    text = (f"Use your mouse and keyboard in {app} for this task. {app} does not take clicks in the background. "
-            f"I stop as soon as you touch them. Next: {step}.")
+    text = cursor_question(obs.app_id, ignored)
     return StepNeedsApprovalError(
-        text, pending_approval={"tool": tool, "args": pending_args, "diff_summary": text,
-                                "question": f"May I use your mouse and keyboard in {app}?"}, tier="T2")
+        text, pending_approval={"tool": tool, "args": pending_args, "diff_summary": text, "question": "Can I use your cursor?"}, tier="T2")
 
 
 def _mouse_was_allowed(args: Any, sess: ComputerUseSession, ctx: ToolContext, obs: Any, approved: bool) -> None:
@@ -1378,7 +1393,7 @@ def _raise_foreground_card(tool: str, args_dict: dict[str, Any], obs: Any, ctrl:
         raise ToolExecutionError(f"[{ctrl.n}] '{ctrl.label[:60]}' is only text to read: nothing happens when it is pressed. "
                                  "Choose a button, link or box.")
     if obs.front_ok:
-        raise _mouse_card(tool, pending_args, obs, f"{'Type the text into' if tool == 'type' else 'Click'} '{ctrl.label}'") from None
+        raise _mouse_card(tool, pending_args, obs, f"{'the text I typed into' if tool == 'type' else 'my click on'} '{ctrl.label[:60]}'") from None
     raise StepNeedsApprovalError(
         msg,
         pending_approval={
@@ -1793,7 +1808,7 @@ def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = Fals
             pending = dict(args.model_dump())
             pending["allow_foreground"] = True
             if obs.front_ok:
-                raise _mouse_card("press_key", pending, obs, f"Press {args.key}") from exc
+                raise _mouse_card("press_key", pending, obs, f"the {args.key} key I pressed") from exc
             raise StepNeedsApprovalError(
                 str(exc),
                 pending_approval={
