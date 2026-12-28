@@ -478,6 +478,13 @@ SPECS: tuple[Spec, ...] = (
          ("quiet start", "quiet hours start", "no messages after", "messages after", "靜音開始時間")),
     Spec("proactive_quiet_end", "proactive quiet hours end", "clock", "proactive",
          ("quiet end", "quiet hours end", "no messages before", "messages before", "靜音結束時間")),
+    # --- hold-to-talk (secretary/voice/) ---
+    Spec("voice_enabled", "talking to me by holding a key", "bool", "override",
+         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制")),
+    Spec("voice_button", "talk button", "choice", "override",
+         ("talk button", "talk key", "voice button", "voice_button", "講嘢掣"), choices=("right ctrl", "right alt", "f8", "f9")),
+    Spec("voice_replies", "spoken replies", "bool", "override",
+         ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
 )
 _BY_KEY = {s.key: s for s in SPECS}
 _PROACTIVE_FIELD = {
@@ -769,7 +776,8 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
                               "study_skip_holidays")),
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
                                    "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
-                                   "proactive_quiet_end")))
+                                   "proactive_quiet_end")),
+           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies")))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:

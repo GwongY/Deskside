@@ -111,7 +111,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     app.state.ai_setup = ai_setup
 
     @app.get("/api/ai-setup")
-    def api_ai_setup(what: Literal["main", "vision", "speed"] = "main") -> dict[str, Any]:
+    def api_ai_setup(what: Literal["main", "vision", "speed", "voice"] = "main") -> dict[str, Any]:
         """What the one-button AI setup would download, or how far it is. No file paths."""
         _no_my_data_in_sandbox()
         st = ai_setup.status(what)
