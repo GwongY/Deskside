@@ -197,7 +197,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                         stats.update({k: v for k, v in read.items() if k not in ("pages", "new")}, waiting=0)
                 collect_state["message"] = _collect_message(stats)
             except Exception as exc:  # noqa: BLE001 - type only: a message may hold private text
-                collect_state["message"] = f"Collect stopped ({type(exc).__name__}). Check Settings -> Model and Mail account."
+                collect_state["message"] = f"Collect stopped ({type(exc).__name__}). Check AI and Mail account in Settings."
             finally:
                 collect_state.update(running=False, finished=_now().isoformat(timespec="seconds"))
 

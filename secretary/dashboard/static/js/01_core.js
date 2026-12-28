@@ -108,18 +108,51 @@ function fmtWhen(iso) {
   return fmtDay(iso) + ', ' + fmtTime(iso);
 }
 
-/* ---------------------------------------------------------------- settings: theme, moving background */
+/* ---------------------------------------------------------------- settings: the look */
 function storeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function storeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode: keep going */ } }
+function storeDrop(k) { try { localStorage.removeItem(k); } catch (e) { /* private mode */ } }
 var themeMQ = matchMedia('(prefers-color-scheme: light)');
-var theme = themeMQ.matches ? 'light' : 'dark';
-root.dataset.theme = theme;
-var motionOn = storeGet('cs.motion') !== 'off';
+/* A colour of the owner's own, made a little lighter or darker until the smallest text on it is easy to read. */
+function hexRgb(h) { return [1, 3, 5].map(function (i) { return parseInt(h.slice(i, i + 2), 16); }); }
+function brightness(c) {
+  var v = c.map(function (x) { x /= 255; return x <= .04045 ? x / 12.92 : Math.pow((x + .055) / 1.055, 2.4); });
+  return .2126 * v[0] + .7152 * v[1] + .0722 * v[2];
+}
+function ownColour(hex) {
+  var c = hexRgb(hex), light = brightness(c) > .18, to = light ? 255 : 0, words = brightness(hexRgb(light ? '#475569' : '#a9b4c8')), out = c;
+  for (var k = 0; k <= 1; k += .05) {
+    out = c.map(function (x) { return Math.round(x + (to - x) * k); });
+    var b = brightness(out), ratio = (Math.max(b, words) + .05) / (Math.min(b, words) + .05);
+    if (ratio >= 5) break;
+  }
+  return {theme: light ? 'light' : 'dark', rgb: out};
+}
+/* The look lives on the server (the chat can change it); the copy here only avoids a flash at the start. */
+var look = {theme: 'system', water: true}, theme = 'dark', tint = null, motionOn = true;
+function readLook(l) {
+  if (!l || !/^(system|dark|white|#[0-9a-f]{6})$/.test(l.theme)) return false;
+  look = {theme: l.theme, water: l.water !== false}; motionOn = look.water; tint = null;
+  if (look.theme.charAt(0) === '#') { var own = ownColour(look.theme); theme = own.theme; tint = own.rgb; }
+  else theme = look.theme === 'white' || (look.theme === 'system' && themeMQ.matches) ? 'light' : 'dark';
+  root.dataset.theme = theme; root.dataset.own = tint ? 'yes' : 'no';
+  if (tint) root.style.setProperty('--bg', 'rgb(' + tint.join(',') + ')'); else root.style.removeProperty('--bg');
+  return true;
+}
+function setLook(l) {  // everything is drawn by now: the water, the graph and the buttons follow
+  if (l && l.theme === look.theme && (l.water !== false) === look.water && l !== look) return;
+  if (!readLook(l)) return;
+  storeSet('cs.look', JSON.stringify(look)); if (look.theme.charAt(0) === '#') storeSet('cs.colour', look.theme);
+  Water.setTheme(theme, tint); Water.setEnabled(look.water); Graph.setTheme(); Water.redraw();
+  $$('#theme-seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.value === (tint ? 'own' : look.theme))); });
+  $$('#water-seg button').forEach(function (b) { b.setAttribute('aria-pressed', String((b.dataset.value === 'on') === look.water)); });
+}
+try { if (!readLook(JSON.parse(storeGet('cs.look') || 'null'))) readLook(look); } catch (e) { readLook(look); }
 /* Normal or Wide middle column. The setting lives on the server (chat can change it); the copy here only avoids a jump at start. */
 function setPageWidth(w) {
   if (root.dataset.width === w) return;
   root.dataset.width = w; storeSet('cs.width', w);
-  $$('#width-seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.width === w)); });
+  $$('#width-seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.value === w)); });
 }
 setPageWidth(storeGet('cs.width') === 'normal' ? 'normal' : 'wide');
 

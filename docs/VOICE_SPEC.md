@@ -11,7 +11,7 @@ out", a reply box only when it is needed, no approval cards in computer use, one
    asked for. The bubble can be dragged, closed with its X, and typed into.
 5. "Stop" / "停" stops the running job at once.
 
-Off by default. Settings, **Talk to the AI**: one switch for the AI itself, the talk key and using the owner's apps
+Off by default. Settings, **AI**, **Turn on talking**: the talk key and using the owner's apps; afterwards both go off and on with the one AI switch
 (`desktop_control_enabled` follows `voice_enabled`). While it is on, ordinary apps need no allowing one by one; the kinds that are
 never allowed (terminals, password managers, installers, settings, money) stay refused.
 

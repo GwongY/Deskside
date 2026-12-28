@@ -124,7 +124,10 @@ class OpenSitePayload(BaseModel):
 
 
 class LookPayload(BaseModel):
-    width: Literal["wide", "normal"]
+    model_config = ConfigDict(extra="forbid")
+    width: Literal["wide", "normal"] | None = None
+    theme: str | None = Field(None, pattern=r"^(?:system|dark|white|#[0-9a-f]{6})$")
+    water: bool | None = None
 
 
 class ConfirmPayload(BaseModel):

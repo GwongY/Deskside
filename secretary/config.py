@@ -61,12 +61,14 @@ class Settings(BaseSettings):
     ai_chat_apps: str = "gemini,muse"  # added apps where he only talks to an AI: his own words are sent there without a card
 
     # Hold a key and speak (docs/VOICE_SPEC.md); off until the owner turns it on
-    voice_enabled: bool = False  # "Talk to the AI": the talk key, the owner's apps, and basic steps without a card
+    voice_enabled: bool = False  # "Turn on talking" (Settings, AI): the talk key, the owner's apps, and basic steps without a card
     voice_button: str = "right ctrl"  # any key or up to three together: secretary/voice/buttons.py
     use_owner_cursor: bool = False  # when a click in the background fails, use the owner's own mouse without asking first
     voice_replies: bool = True  # out loud too, only when it matters: a question, a problem, or an answer that was asked for
 
     page_width: Literal["wide", "normal"] = "wide"  # the middle column of every screen
+    theme: str = "system"  # system | dark | white | a colour of the owner's own as #rrggbb
+    water: bool = True  # the moving water behind the panels
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
     llm_digest_summary: bool = True  # 2-3 sentence opening line on the digest, checked against facts

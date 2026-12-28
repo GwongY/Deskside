@@ -71,7 +71,7 @@ def parse(text: str) -> tuple[int, ...]:
         n = int(m.group(1)) if m else _NUMBER.get(part)
         if n is None or not 3 < n < 0xFF:
             raise ButtonError("I do not know that key. Say its name, such as F9, right alt or ctrl + alt + m, or press it "
-                              "yourself in Settings, Talk to the AI.")
+                              "yourself in Settings, AI.")
         keys.add(n)
     if len(keys) > MOST:
         raise ButtonError("Use at most three keys together.")

@@ -140,8 +140,8 @@ function loadHomeLife() {
   }).catch(function () { box.hidden = true; });
 }
 
-function loadWinNotifySettings(host) {
-  var s = sec(host, 'Reminders'), body = el('div');
+function loadWinNotifySettings(s) {  // the ticks under Reminders
+  var body = el('div');
   s.appendChild(body);
   getJSON('/api/life').then(function (d) {
     var cfg = (d && d.settings) || {};

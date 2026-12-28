@@ -768,6 +768,8 @@ class SecretaryBot(discord.Client):
         await asyncio.to_thread(vision.rest, s)
         if not await asyncio.to_thread(on_demand.available, s) or self._reading.locked():
             return
+        if await asyncio.to_thread(on_demand.turned_off, s):
+            return  # the owner turned the AI off: new mail waits until it is on again
         now = self._now()
         slot, hold = await asyncio.to_thread(self._read_slot, now)
         await asyncio.to_thread(on_demand.tick, s, hold=hold)

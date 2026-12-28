@@ -107,7 +107,7 @@ on the same Google page.
 
 **One click (Windows):** `.venv\Scripts\python scripts\open_app.py --shortcut` puts **Campus Secretary** on the desktop. It starts the model, opens the app window (built once, see `desktop/README.md`) and stops the model again when you quit from the tray.
 
-**In the background:** Settings, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
+**In the background:** Settings, Reminders, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
 
 **First time:** the app opens a setup guide: one button downloads the AI (about 4.0 GB with an NVIDIA card, 3.3 GB otherwise; checked, resumable), then you choose your university and sign in yourself. Open it again from Settings, **Open the setup guide** (`docs/FIRST_START_SPEC.md`).
 
@@ -256,7 +256,7 @@ only from the items in the digest and is dropped if it names any number that is 
 
 ## Your own routine and interests
 
-Mail topics can also be kept or skipped in the dashboard (Settings, **Show advanced settings**, Memory) or by asking in
+Mail topics can also be kept or skipped in the dashboard (Settings, Your data and privacy, Memory) or by asking in
 chat. Optional mail such as career talks is skipped unless you keep that topic.
 
 Everyone wants different mail, so the agent asks you instead of guessing. Changes apply at once
@@ -407,7 +407,7 @@ with the same code the pipeline uses (the model never saw your vault, contacts o
 The app counts every network connection it makes, whichever library opens it, and **blocks any
 destination it has no reason to use** (`EGRESS_ENFORCE=true`, the default). Allowed: this PC (the
 model, Chrome, the dashboard), Discord and Gmail only when set up, and a link you approved for a few
-minutes. The **Privacy report** (Settings, Advanced settings, Privacy, or `secretary privacy-report [--selftest]`) shows:
+minutes. The **Privacy report** (Settings, Your data and privacy, or `secretary privacy-report [--selftest]`) shows:
 
 - the ledger [Real]: connections per destination, and unexpected ones (should be 0);
 - every way data can leave this PC and whether it is on;

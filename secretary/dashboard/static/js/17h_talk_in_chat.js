@@ -32,8 +32,8 @@ function talkStart(mode) {
     if (!v.installed || !v.enabled || !voiceSocket) {
       Talk.mode = ''; talkDraw('');
       if (S.view !== 'ask') { location.hash = '#ask'; route(); }
-      talkNote(!v.installed ? 'The listening part is not on this PC yet. Get it in Settings, Talk to the AI.'
-        : !v.enabled ? 'Turn on \u201cTalk to the AI\u201d in Settings first.' : 'The app is still starting. Try again in a moment.', !v.installed || !v.enabled);
+      talkNote(!v.installed ? 'The listening part is not on this PC yet. Get it in Settings, AI, Talking and using apps.'
+        : !v.enabled ? 'Press \u201cTurn on talking\u201d in Settings, AI first.' : 'The app is still starting. Try again in a moment.', !v.installed || !v.enabled);
       return;
     }
     talkOrder(mode);

@@ -1,4 +1,4 @@
-"""Talk to the AI: the one switch in Settings, and the line between the listening part and the app page.
+"""The one AI switch in Settings, talking to it, and the line between the listening part and the app page.
 
 `/ws/voice` hands what was heard to the open page, which runs it as a quiet job (17g_voice.js) with the same rules as the
 chat. The page says back how it went, or which one step needs a yes. Nothing that was said is logged or stored here.
@@ -20,7 +20,7 @@ from secretary.dashboard.parts import DashboardParts
 from secretary.pipeline import health_words
 from secretary.pipeline.health import is_health_question
 from secretary.safety.cross_site import own_origin
-from secretary.store import vault_lock
+from secretary.store import repo, vault_lock
 from secretary.store.db import connect
 from secretary.llm import ear as ear_mod
 from secretary.llm import on_demand, server as model_server
@@ -28,11 +28,13 @@ from secretary.voice import buttons, consent, words
 from secretary.voice.service import Parts, Report, VoiceService
 
 SUPPORTED = sys.platform == "win32"
+TALK_AGAIN = "talk_again"  # talking was on when the AI was turned off, so turning it on brings talking back
 _KNOWN = ("hi", "see you", "Gemini", "Muse", "Spotify", "WhatsApp", "Canvas", "Discord", "Gmail", "Outlook")
 
 
 class VoicePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    ai: bool | None = None  # the one switch: the AI and everything that needs it
     enabled: bool | None = None
     button: str | None = Field(None, max_length=60)
     replies: bool | None = None
@@ -167,7 +169,21 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     @app.post("/api/voice", dependencies=[Depends(guard_mutation)])
     def api_voice_set(body: VoicePayload) -> dict[str, Any]:
         _no_my_data_in_sandbox()
-        wanted = {"voice_enabled": body.enabled, "voice_button": body.button, "voice_replies": body.replies,
+        talk_too = body.enabled
+        if body.ai is not None:  # off takes talking with it; on brings it back only when it was on before
+            conn = connect(db_path)
+            try:
+                if not body.ai:
+                    if service.enabled:
+                        repo.set_setting(conn, TALK_AGAIN, "1")
+                    talk_too = False if service.enabled else None
+                elif repo.get_setting(conn, TALK_AGAIN) == "1":
+                    talk_too = True
+                    repo.set_setting(conn, TALK_AGAIN, "")
+                conn.commit()
+            finally:
+                conn.close()
+        wanted = {"voice_enabled": talk_too, "voice_button": body.button, "voice_replies": body.replies,
                   "use_owner_cursor": body.cursor}
         conn = connect(db_path)
         try:
@@ -177,7 +193,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 planned = settings_edit.plan_change(conn, settings, key, str(value))
                 settings_edit.apply_change(conn, settings, planned.arguments(), now=parts._now())
             settings_edit.apply_overrides(settings, conn)
-            if body.enabled and not getattr(settings, "desktop_control_enabled", False):  # the switch was on already
+            if talk_too and not getattr(settings, "desktop_control_enabled", False):  # the switch was on already
                 planned = settings_edit.plan_change(conn, settings, "desktop_control_enabled", "True")
                 settings_edit.apply_change(conn, settings, planned.arguments(), now=parts._now())
             settings_edit.apply_overrides(settings, conn)  # also right after the very first start
@@ -185,7 +201,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
             conn.close()
-        message = _ai(body.enabled) if body.enabled is not None else ""
+        turn = body.ai if body.ai is not None else body.enabled
+        message = _ai(turn) if turn is not None else ""
         return {"ok": True, "message": message, **state()}
 
     def _ai(on: bool) -> str:

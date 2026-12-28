@@ -160,10 +160,12 @@ function startVoiceLine() {
   ws.onclose = function (e) { if (voiceSocket === ws) { voiceSocket = null; talkGone(); } if (opened || e.code !== 1008) setTimeout(startVoiceLine, 3000); };
 }
 
-/* Settings, "Talk to the AI": one switch for the AI itself, the talk key and using the owner's apps. */
+/* Settings, "AI": one switch for the AI and everything that uses it. Talking to it and letting it use apps is one button the
+   first time; after that it goes off and on with the same switch. */
+var talkFoldOpen = false;
 function loadTalk(host) {
-  var s = sec(host, 'Talk to the AI'), body = el('div'); s.appendChild(body);
-  var note = el('div', 'pl-msg'), extra = el('div'), speed = el('div'), timer = null, setupShown = false;
+  var s = sec(host, 'AI'), body = el('div'); s.appendChild(body);
+  var note = el('div', 'pl-msg'), extra = el('div'), speed = el('div'), ears = el('div'), timer = null, setupShown = false, earsShown = false;
   note.setAttribute('role', 'status'); note.setAttribute('aria-live', 'polite');
   s.appendChild(extra); speed.hidden = true; s.appendChild(speed); s.appendChild(note);
   aiSetupBox(speed, {what: 'speed', label: 'Make the AI faster', intro: 'Optional. A small extra file that lets the AI write faster. The answers stay the same.',
@@ -172,52 +174,71 @@ function loadTalk(host) {
   function render() {  // nothing is drawn before both answers are here, so it never shows "off" for a moment
     Promise.all([getJSON('/api/voice'), getJSON('/api/model-server')]).then(function (r) { draw(r[0], r[1]); }).catch(function (e) { loadError(body, e); });
   }
+  function tick(text, id, on, send) {
+    var row = el('div', 'crow'), lab = el('label'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = id; cb.checked = on;
+    cb.onchange = function () { send(cb.checked); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + text)); row.appendChild(lab); return row;
+  }
   function draw(v, m) {
     clearTimeout(timer); clear(body);
-    var aiSet = m.up || m.loading || m.can_start_base || m.crashed || m.on_demand, talks = v.supported && v.installed;
-    var on = v.supported ? v.enabled && !m.turned_off : m.up || m.loading;
-    var name = v.button_name || '', line = el('div', 'crow'), text = el('span'), seg = el('div', 'seg');
-    text.textContent = !on ? 'Off. The app still works, but answers are simpler.'
+    var aiSet = m.up || m.loading || m.can_start_base || m.crashed || m.on_demand, on = aiSet && !m.turned_off, name = v.button_name || '';
+    var line = el('div', 'crow'), text = el('span'), seg = el('div', 'seg');
+    text.textContent = !aiSet ? 'The AI is not on this PC yet. The app works without it, but answers are simpler.'
+      : !on ? 'Off. The app still works, but answers are simpler and new mail waits to be read.'
       : m.crashed ? 'The AI stopped unexpectedly.' + (m.crash_reason ? ' (' + m.crash_reason + ')' : '')
-      : (m.loading ? 'On. The AI is starting, this can take a minute.' : 'On.') + (talks ? ' Hold ' + name + ' anywhere, speak, then let go.' + (v.tap ? ' Or press it once, speak, and press it again.' : '') : '');
-    seg.id = 'voice-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Talk to the AI');
-    seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
-    ['On', 'Off'].forEach(function (lab) {
-      var b = el('button', null, lab); b.type = 'button'; b.setAttribute('aria-pressed', String((lab === 'On') === on));
-      b.onclick = function () { save({enabled: lab === 'On'}); }; seg.appendChild(b);
-    });
-    line.appendChild(text); line.appendChild(seg); body.appendChild(line);
+      : m.loading ? 'On. The AI is starting, this can take a minute.' : 'On.';
+    line.appendChild(text); body.appendChild(line);
+    if (aiSet) {
+      seg.id = 'voice-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'AI');
+      seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
+      ['On', 'Off'].forEach(function (lab) {
+        var b = el('button', null, lab); b.type = 'button'; b.setAttribute('aria-pressed', String((lab === 'On') === on));
+        b.onclick = function () { save({ai: lab === 'On'}); }; seg.appendChild(b);
+      });
+      line.appendChild(seg);
+    }
     if (on && m.crashed && m.can_restart) {
       var again = btn('Restart the AI', 'primary');
       again.onclick = function () { again.disabled = true; sendJSON('POST', '/api/model-server/restart', {}).then(function (x) { note.textContent = x.message || x.detail || ''; render(); }); };
       body.appendChild(again);
     }
-    body.appendChild(el('div', 'muted small', 'The AI works on this PC, in the background, also in your apps when you name them. Small steps just happen. '
-      + 'It asks you first before it sends something to people, deletes, shares or uploads files, books or signs up. Paying and signing in stay with you.'));
-    if (talks && on) {
-      body.appendChild(el('div', 'muted small', 'When it asks, say yes or no, or type it in the bubble. Say \u201cstop\u201d to stop a job. The microphone is on only while you hold the key or use the microphone or call button in Ask, and your voice is not saved.'));
-      var row = el('div', 'crow'), pick = el('button', 'btn', 'Change'); pick.type = 'button'; pick.id = 'voice-key';
-      row.appendChild(el('span', null, 'Key or button to hold: ' + name)); row.appendChild(pick); body.appendChild(row);
-      if (v.caution) body.appendChild(el('div', 'muted small', v.caution));
-      pick.onclick = function () { choose(pick); };
-      var row2 = el('div', 'crow'), lab2 = el('label'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = v.replies;
-      cb.onchange = function () { save({replies: cb.checked}); };
-      lab2.appendChild(cb); lab2.appendChild(document.createTextNode(' Speak out loud when it asks something, answers me or something went wrong')); row2.appendChild(lab2); body.appendChild(row2);
-    }
-    if (v.supported && on) {
-      var row3 = el('div', 'crow'), lab3 = el('label'), cb3 = document.createElement('input'); cb3.type = 'checkbox'; cb3.id = 'voice-cursor'; cb3.checked = v.cursor;
-      cb3.onchange = function () { save({cursor: cb3.checked}); };
-      lab3.appendChild(cb3); lab3.appendChild(document.createTextNode(' Use my cursor without asking when an app ignores its own clicks (touch the mouse to stop it)')); row3.appendChild(lab3); body.appendChild(row3);
-    }
+    if (on && v.supported) body.appendChild(talking(v, name));
     if (!setupShown && !aiSet) {
       setupShown = true; aiSetupBox(extra, {onChange: function (x) { if (x.installed && !x.running) { clear(extra); render(); } }});
-    } else if (!setupShown && v.supported && !v.installed) {
-      setupShown = true;
-      aiSetupBox(extra, {what: 'voice', label: 'Get the listening part', intro: 'Hold a key anywhere in Windows and tell the AI what to do, in Cantonese or English, while you go on with your own work.',
-        doneText: '', onChange: function (x) { if (x.installed && !x.running) { clear(extra); render(); } }});
     }
     placeLenses();
     if (m.loading || (m.started_here && !m.up && !m.crashed)) timer = setTimeout(render, 3000);
+  }
+  function talking(v, name) {
+    var box = el('div');
+    var rules = 'The AI works on this PC, in the background, also in your apps when you name them. Small steps just happen. '
+      + 'It asks you first before it sends something to people, deletes, shares or uploads files, books or signs up. Paying and signing in stay with you.';
+    if (!v.enabled) {
+      var turn = btn('Turn on talking'); turn.id = 'talk-on'; turn.onclick = function () { talkFoldOpen = true; save({enabled: true}); };
+      box.appendChild(el('div', 'muted small', 'You can also hold a key anywhere in Windows and tell the AI what to do. ' + rules)); box.appendChild(turn);
+      return box;
+    }
+    if (v.installed) box.appendChild(el('div', 'muted small', 'Hold ' + name + ' anywhere, speak, then let go.' + (v.tap ? ' Or press it once, speak, and press it again.' : '')));
+    var d = document.createElement('details'), more = el('div', 'fold-body'); d.className = 'fold'; d.id = 'talk-fold'; d.open = talkFoldOpen;
+    d.appendChild(el('summary', null, 'Talking and using apps')); d.appendChild(more); box.appendChild(d);
+    d.addEventListener('toggle', function () { talkFoldOpen = d.open; Water.redraw(); });
+    more.appendChild(el('div', 'muted small', rules));
+    if (v.installed) {
+      more.appendChild(el('div', 'muted small', 'When it asks, say yes or no, or type it in the bubble. Say \u201cstop\u201d to stop a job. The microphone is on only while you hold the key or use the microphone or call button in Ask, and your voice is not saved.'));
+      var row = el('div', 'crow'), pick = btn('Change'); pick.id = 'voice-key';
+      row.appendChild(el('span', null, 'Key or button to hold: ' + name)); row.appendChild(pick); more.appendChild(row);
+      if (v.caution) more.appendChild(el('div', 'muted small', v.caution));
+      pick.onclick = function () { choose(pick); };
+      more.appendChild(tick('Speak out loud when it asks something, answers me or something went wrong', 'voice-replies', v.replies, function (x) { save({replies: x}); }));
+    } else {
+      more.appendChild(ears); d.open = true;
+      if (!earsShown) {
+        earsShown = true;
+        aiSetupBox(ears, {what: 'voice', label: 'Get the listening part', intro: 'Hold a key anywhere in Windows and tell the AI what to do, in Cantonese or English, while you go on with your own work.',
+          doneText: '', onChange: function (x) { if (x.installed && !x.running) { clear(ears); render(); } }});
+      }
+    }
+    more.appendChild(tick('Use my cursor without asking when an app ignores its own clicks (touch the mouse to stop it)', 'voice-cursor', v.cursor, function (x) { save({cursor: x}); }));
+    return box;
   }
   function choose(b) {
     // Windows reads the key, so keys this page never sees work too; the page only keeps the key from doing its usual job here
@@ -238,7 +259,7 @@ function loadTalk(host) {
   function save(change) {
     note.textContent = '';
     sendJSON('POST', '/api/voice', change).then(function (x) {
-      note.textContent = x.httpOk ? (change.enabled == null ? '' : x.message || '') : x.message || x.detail || 'Not changed.'; render();
+      note.textContent = x.httpOk ? (change.ai == null ? '' : x.message || '') : x.message || x.detail || 'Not changed.'; render();
     }).catch(function (e) { note.textContent = 'Not changed: ' + e.message; });
   }
   render();

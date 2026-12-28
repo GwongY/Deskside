@@ -152,6 +152,12 @@ class Spec:
             if t not in self.choices:
                 raise SettingEditError(f"Choose one of: {', '.join(self.choices)}.")
             return t
+        if self.kind == "theme":
+            t = raw.casefold().rstrip(".!")
+            t = {"light": "white", "windows": "system", "same as windows": "system", "auto": "system", "black": "dark"}.get(t, t)
+            if t not in ("system", "dark", "white") and not re.fullmatch(r"#[0-9a-f]{6}", t):
+                raise SettingEditError("Choose system, dark, white, or a colour like #1e3a5f.")
+            return t
         if self.kind == "key":
             from secretary.voice import buttons
 
@@ -506,6 +512,10 @@ SPECS: tuple[Spec, ...] = (
          ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
     Spec("page_width", "page width", "choice", "override",
          ("page width", "column width", "middle column", "page_width", "版面闊度"), choices=("wide", "normal")),
+    Spec("theme", "the look", "theme", "override",
+         ("theme", "look", "colour", "color", "background colour", "background color", "dark mode", "外觀", "背景顏色")),
+    Spec("water", "moving water", "bool", "override",
+         ("water", "moving water", "moving background", "流水背景")),
 )
 _BY_KEY = {s.key: s for s in SPECS}
 _PROACTIVE_FIELD = {
@@ -798,8 +808,8 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
                                    "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
                                    "proactive_quiet_end")),
-           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")),
-           ("How it looks", ("page_width",)))
+           ("Talking and using apps", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")),
+           ("How it looks", ("theme", "water", "page_width")))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:

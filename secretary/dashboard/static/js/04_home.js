@@ -223,6 +223,7 @@ function renderHome(h) {
     $('nd-when').hidden = true;
   }
   if (h && h.page_width) setPageWidth(h.page_width);
+  if (h && h.look) lookFromServer(h.look);
   $('home-setup').hidden = !(h && h.connected === false);
   tick();
   if (toolsBusy()) return finish();  // an open "Edit" form stays as it is

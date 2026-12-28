@@ -90,6 +90,6 @@ def how_to_allow(text: str, settings: Any, zh: bool, *, anywhere: bool = False) 
             return None
         return "allow", ",".join(dict.fromkeys([*_current(settings), app.casefold()]))
     if zh:
-        return "say", f"{found[0]} 喺呢部電腦有裝。去設定開咗「Talk to the AI」，再叫我一次，之後唔使逐個 app 准。"
-    return "say", (f"{found[0]} is on this PC. Turn on \"Talk to the AI\" in Settings and ask me again. "
+        return "say", f"{found[0]} 喺呢部電腦有裝。去 Settings 嘅「AI」撳「Turn on talking」，再叫我一次，之後唔使逐個 app 准。"
+    return "say", (f"{found[0]} is on this PC. Open Settings, AI, press \"Turn on talking\" and ask me again. "
                    "After that I can use your apps without asking about each one.")

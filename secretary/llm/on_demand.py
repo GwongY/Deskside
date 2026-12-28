@@ -164,7 +164,8 @@ def _off_path(settings: Any) -> Path:
 
 
 def set_owner_off(settings: Any, off: bool) -> None:
-    """Turn off in Settings: chat does not load it again until Turn on or the desktop shortcut. Reading times still do."""
+    """The AI switch in Settings. Off holds everywhere until it is turned on again: chat, reading times, talking and
+    the desktop shortcut. New mail waits unread."""
     p = _off_path(settings)
     if off:
         p.parent.mkdir(parents=True, exist_ok=True)

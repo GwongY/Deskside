@@ -20,7 +20,7 @@ Checks that change state outside this PC are marked **`[EXTERNAL CHANGE]`**.
   3. Send: `show my skills`
   4. Send: `turn off skill <skill-name>` (use the exact lowercase hyphenated name shown on the card, e.g. digits/lowercase letters/hyphens only)
   5. Send: `remove skill <skill-name>`
-  6. Optional UI check: open **Settings → Show advanced settings → Skills** and verify **View**, **Edit** (**Review & Save skill** → **Save skill**), **Download SKILL.md**, and **Remove** are present.
+  6. Optional UI check: open **Settings → For experts → Skills** and verify **View**, **Edit** (**Review & Save skill** → **Save skill**), **Download SKILL.md**, and **Remove** are present.
 - **What counts as a pass:**
   - Creation opens a signed **Save skill** card labeled **Stays on this PC** (never saved silently).
   - Listing shows the saved skill name; toggling disables it; removing clears it from the active list.
@@ -71,7 +71,7 @@ Checks that change state outside this PC are marked **`[EXTERNAL CHANGE]`**.
   - An Apple Health `export.zip` or `export.xml` file on this PC.
 - **Exact message / button:**
   1. Open **Vault → Health** and press **Upload export.zip / export.xml** to select the file. (Watch progress and verify **Cancel** appears during parsing.)
-  2. Open **Settings → Show advanced settings → Health export** and optionally enable **Suggest a lighter study day on Home after short sleep** (off by default).
+  2. Open **Settings → Your data and privacy → Health export** and optionally enable **Suggest a lighter study day on Home after short sleep** (off by default).
   3. Return to **Vault → Health**, press **Delete my health data**, and confirm **Delete**.
 - **What counts as a pass:**
   - Header tag updates to `Up to <export-date>` and shows the last 14 days compared only against your own 28-day prior median (at least 10 days required; otherwise shows status text instead of a "normal range").
@@ -133,7 +133,7 @@ Checks that change state outside this PC are marked **`[EXTERNAL CHANGE]`**.
   - At least one skipped promo/newsletter email in Outlook mail from the last 30 days with an `https://` unsubscribe link (and no course-code mail from that sender).
   - Google Chrome installed on this PC.
 - **Exact message / button:**
-  - **UI path:** Open **Settings → Show advanced settings → Newsletters and promo senders** and press **Unsubscribe** on a non-course sender (you can also test **Keep** and **Reset**).
+  - **UI path:** Open **Settings → Mail → Newsletters and promo senders** and press **Unsubscribe** on a non-course sender (you can also test **Keep** and **Reset**).
   - **Chat path:** Send `unsubscribe me from <sender>` (do **not** prefix with `how`, `don't`, `ask`, `tell`, or `draft` — those are intentionally blocked).
 - **What counts as a pass:**
   - The local `skip_sender` rule is saved **before** opening the link.
@@ -159,7 +159,7 @@ Checks that change state outside this PC are marked **`[EXTERNAL CHANGE]`**.
 - **Area:** Lecture recordings Parts 1–5 (`secretary/lectures/`, `secretary/dashboard/routes/lectures.py`)
 - **What to set up:**
   - An enabled school site containing recordings on an allowed host (`panopto.com`/`eu`/`com.au`/`co.uk`, `zoom.us`, `zoomgov.com`, `sharepoint.com`, `microsoftstream.com`) and signed in inside **Agent Chrome**.
-  - Optional (for audio without captions): a local Whisper model folder set under **Settings → Show advanced settings → Lecture transcripts**.
+  - Optional (for audio without captions): a local Whisper model folder set under **Settings → For experts → Lecture transcripts**.
 - **Exact message / button:**
   1. Send: `follow <course> lectures`
   2. Send: `check new recordings for <course>`

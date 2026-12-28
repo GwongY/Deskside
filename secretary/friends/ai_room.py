@@ -1012,7 +1012,7 @@ class AIRoomManager:
             )
             if reply is None and air_converse.model_is_off(self.llm):
                 self._post_system_line(conn, group_id, "Local AI is not running, so it could not answer. "
-                                                       "Start it in Settings, Model.", now=now)
+                                                       "Turn it on in Settings, AI.", now=now)
             if reply is None:
                 with self._lock:
                     self._debates.pop(int(group_id), None)  # a debate cannot go on without it

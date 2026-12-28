@@ -42,19 +42,22 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     @app.put("/api/look", dependencies=[Depends(guard_mutation)])
     def api_look(body: LookPayload) -> dict[str, Any]:
-        """Normal or Wide middle column, the same setting the chat can change."""
+        """The look: dark, white or a colour, the moving water, and how wide the middle is. The chat can change the same settings."""
         _no_my_data_in_sandbox()
         conn = connect(db_path)
         try:
-            planned = settings_edit.plan_change(conn, settings, "page_width", body.width)
-            settings_edit.apply_change(conn, settings, planned.arguments(), now=_now())
+            settings_edit.apply_overrides(settings, conn)  # another window or the chat may have changed it
+            for key, value in (("page_width", body.width), ("theme", body.theme), ("water", body.water)):
+                if value is None or value == getattr(settings, key):
+                    continue
+                planned = settings_edit.plan_change(conn, settings, key, str(value))
+                settings_edit.apply_change(conn, settings, planned.arguments(), now=_now())
             settings_edit.apply_overrides(settings, conn)
         except settings_edit.SettingEditError as exc:
-            if settings.page_width != body.width:  # "already set" is fine
-                raise HTTPException(status_code=409, detail=str(exc)) from None
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:
             conn.close()
-        return {"ok": True, "width": settings.page_width}
+        return {"ok": True, "width": settings.page_width, "theme": settings.theme, "water": settings.water}
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:

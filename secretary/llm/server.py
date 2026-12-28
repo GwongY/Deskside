@@ -1,7 +1,7 @@
 """Start and stop the local model server (llama-server) from the dashboard, so nobody needs a command line.
 
-Settings -> Model shows whether a model server answers on LLM_BASE_URL, which model and which expert adapters it
-has, and offers Start (base model only, or with the campus experts) and Stop. It only ever runs the program named
+Settings, AI files shows whether a model server answers on LLM_BASE_URL, which model and which expert adapters it
+has; the one AI switch in Settings starts and stops it. It only ever runs the program named
 in LLAMA_SERVER_BIN (it must be llama-server), on 127.0.0.1, with the files the owner set. Stop only closes a
 server this dashboard started (its process id is kept in data/model-server.json); a server started elsewhere
 (LM Studio, a script) is left alone and the page says so.
@@ -284,12 +284,12 @@ def status(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_statu
         if not mine:
             out["message"] += " Started outside this window (for example from the launcher or another app), so Stop here is disabled."
             if not out["can_start_base"]:
-                out["message"] += " Set the file paths below if you want this window to start and stop it."
+                out["message"] += " Set the file paths in Settings, AI files, if you want this window to start and stop it."
     elif out["loading"] or (mine and not out["up"]):
         out["message"] = "The model server is starting and loading the model. This can take a minute."
     else:
         out["message"] = ("The local model is offline. Ask still works with keywords, but it understands less. "
-                          "Press Start to run it.")
+                          "Turn it on in Settings, AI.")
     return out
 
 
@@ -300,7 +300,7 @@ def start(settings: Any, *, experts: bool, popen: Callable[..., Any] = subproces
         return 1, "A model server is already running on this address. Stop it first to start another one."
     need = missing(settings, experts=experts)
     if need:
-        return 1, "Set " + ", ".join(need) + " first (Settings -> Model)."
+        return 1, "Set " + ", ".join(need) + " first (Settings, AI files)."
     exe = Path(_effective_path(settings, "llama_server_bin"))
     if exe.name.casefold() not in ("llama-server", "llama-server.exe"):
         return 1, "The model server program must be llama-server."
@@ -424,7 +424,7 @@ def start_vision(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen,
         return 1, "The screen-reading helper is already running."
     need = vision_missing(settings)
     if need:
-        return 1, "Set " + ", ".join(need) + " first (Settings -> Model)."
+        return 1, "Set " + ", ".join(need) + " first (Settings, AI files)."
     exe = Path(_effective_path(settings, "llama_server_bin"))
     if exe.name.casefold() not in ("llama-server", "llama-server.exe"):
         return 1, "The model server program must be llama-server."
@@ -484,6 +484,10 @@ def resume_after_restart(settings: Any, *, alive: Callable[[int], bool] = _alive
     pid = int(state.get("pid") or 0)
     if getattr(settings, "ai_on_demand", True) and not missing(settings, experts=False):
         state = {}  # the next chat loads it (secretary/llm/on_demand.py), and it can then unload when idle
+    from secretary.llm import on_demand  # it imports this module
+
+    if on_demand.turned_off(settings):
+        return done
     if state and not (pid and alive(pid)) and not probe(settings.llm_base_url).get("up"):
         code, _msg = start(settings, experts=bool(state.get("experts")), popen=popen, probe=probe)
         if code == 0:

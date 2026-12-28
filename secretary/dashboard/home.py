@@ -171,6 +171,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "now": now.astimezone(settings.tz).isoformat(timespec="seconds"),
         "data_label": settings.data_label,
         "page_width": settings.page_width,  # wide | normal: the middle column
+        "look": {"theme": settings.theme, "water": settings.water},
         "briefing": build_briefing(rows, deadline_row, now=now.astimezone(settings.tz), settings=settings),
         "next_deadline": next_deadline,
         "week": week,

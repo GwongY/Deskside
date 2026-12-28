@@ -22,13 +22,13 @@ noticed in the evening unless the app is opened.
 
 - `secretary/llm/on_demand.py`: `start`, `stop`, `wait_ready`, `tick` (idle unload), `wake_for_chat`. State in
   `data/ai-on-demand.json` (process id, reason `read` or `chat`), shared by the bot, the dashboard and
-  `scripts/open_app.py`. Starts llama-server with the files set in Settings, Model, and the campus experts when they are set up. A model started by hand is used and
+  `scripts/open_app.py`. Starts llama-server with the files set in Settings, AI files, and the campus experts when they are set up. A model started by hand is used and
   never stopped; a reused process id is recognised. `data/ai-turned-off`: the owner pressed Turn off, so chat does not
-  load it again (reading times still do).
+  load it again and reading times do not either: new mail is stored and waits.
 - `pipeline/collect.py`: `defer_ai=True` stores pages only; `read_waiting` reads them later. `raw_item.received_at`
   keeps the arrival time, so "due tomorrow" is still counted from the right day.
 - `bot/discord_bot.py`: `_read_tick` every minute; the last finished reading time is `setting.last_ai_read`.
 - `bot/process.py`: `set_autostart` writes `Campus Secretary background.cmd` to the Windows Startup folder, which runs
-  `secretary background`. Settings, **Work in the background** (`POST /api/background`) switches both.
+  `secretary background`. Settings, Reminders, **Work in the background** (`POST /api/background`) switches both.
 - `AI_ON_DEMAND=false` turns all of it off: every collect calls the model at once, as before.
 - `tests/test_ai_on_demand.py`; `tests/conftest.py` makes sure no test loads the real model.

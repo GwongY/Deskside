@@ -3,10 +3,18 @@ function helpCard(d) {
   if (d && d.same_as_reply === true) return null;  // "what can you do": the reply bubble already shows the list
   var sg = Array.isArray(d.suggestions) ? d.suggestions.filter(function (x) { return typeof x === 'string' && x; }) : [];
   if (!sg.length) return null;  // plain help / greeting / refusal is already shown in the chat bubble above
-  var c = card('Did you mean');
+  var starts = sg.length === 1 && sg[0] === 'Start the AI', c = card(starts ? 'The AI' : 'Did you mean');
   var row = el('div', 'plan-btns');
-  sg.forEach(function (t) { var b = btn(t); b.onclick = function () { ask(t); }; row.appendChild(b); });
+  sg.forEach(function (t) { var b = btn(t); b.onclick = function () { if (starts) startTheAi(b, c); else ask(t); }; row.appendChild(b); });
   c.appendChild(row); return c;
+}
+/* The words "Start the AI" would only reach an AI that is off: the button turns on the one switch, or shows how to get the AI. */
+function startTheAi(b, c) {
+  var said = el('div', 'muted small'); said.setAttribute('role', 'status'); c.appendChild(said); b.disabled = true;
+  getJSON('/api/model-server').then(function (m) {
+    if (!(m.up || m.loading || m.can_start_base || m.on_demand)) { openSettingsSection('AI'); return null; }
+    return sendJSON('POST', '/api/voice', {ai: true}).then(function (r) { said.textContent = r.message || 'Turning on.'; modelNoted = false; });
+  }).catch(function (e) { said.textContent = 'That did not work: ' + e.message; b.disabled = false; });
 }
 
 /* The sign-in hand-off: the agent paused because a site needs you to sign in. Open brings the page up in Agent
@@ -31,12 +39,14 @@ function signinCard(d) {
 }
 
 var CHECK_STATE = {ok: 'Ready', warn: 'Needs attention', off: 'Off'};
-function loadSetupChecklist(host) {
-  var s = sec(host, 'Setup checklist'), body = el('div'); s.appendChild(body);
+/* At the top of Settings only while something the app needs is missing; the whole list is always under For experts. */
+function loadSetupChecklist(host, always) {
+  var s = sec(host, 'Setup checklist'), body = el('div'); s.appendChild(body); s.hidden = !always;
   getJSON('/api/setup-status').then(function (d) {
     var cs = d.checks || []; if (!cs.length) { empty(body, 'No checks to show.'); return; }
     // the three things the app needs come first; extras and ready ones wait behind "Show all"
     var need = cs.filter(function (c) { return c.essential && c.state !== 'ok'; });
+    if (need.length) s.hidden = false; else if (!always) return;
     body.appendChild(el('div', 'muted', !need.length ? 'The essentials are set up.' : plural(need.length, 'thing', 'things') + ' left to set up:'));
     var g = btn('Open the setup guide', need.length ? 'primary' : ''); g.onclick = function () { Guide.open(0); };
     var gr = el('div', 'pd-btns'); gr.appendChild(g);
@@ -58,7 +68,7 @@ function loadSetupChecklist(host) {
       all.onclick = function () { hiddenOk.forEach(function (r) { r.hidden = false; }); all.remove(); };
       gr.appendChild(all);
     }
-  }).catch(function (e) { loadError(body, e); });
+  }).catch(function (e) { s.hidden = false; loadError(body, e); });
 }
 
 /* Promo cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1). Sender names, subjects and links are mail text:
@@ -586,7 +596,7 @@ function modelNote() {  // once per offline spell: say plainly that answers use 
       var r = btn('Restart the model', 'primary');
       r.onclick = function () { r.disabled = true; sendJSON('POST', '/api/model-server/restart', {}).then(function (x) { n.appendChild(el('div', 'muted small', x.message || '')); modelNoted = false; }); };
       n.appendChild(r);
-    } else if (d.crashed || d.turned_off || !d.on_demand) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
+    } else if (d.crashed || d.turned_off || !d.on_demand) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { openSettingsSection('AI'); }; n.appendChild(b); }
     add(n);
   }).catch(function () {});
 }

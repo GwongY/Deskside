@@ -358,7 +358,7 @@ def test_index_has_no_external_resources_and_escapes_data(client):
     assert "Local Owner Diagnostics" not in html
     for label in ("Campus Secretary", "On this PC", "Sending email", "Only after you approve", "To Outlook Drafts only", "Paying and transfers",
                   "Not built in", "Test injection attack", "Expand live graph", "This PC only, 127.0.0.1",
-                  "Quarantined", "Waiting for you", "Ask in English, 中文 or 廣東話", "Moving background", "tabindex"):
+                  "Quarantined", "Waiting for you", "Ask in English, 中文 or 廣東話", "Moving water", "tabindex"):
         assert label in html, label
     for gone in ("T3 LOCKED", "STANDING BY", "100% LOCALHOST", "DEV CORTEX", "MEMORY CORTEX"):
         assert gone not in html, gone

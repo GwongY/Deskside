@@ -89,7 +89,7 @@ def test_schedule_and_home_on_the_page():
 def test_page_width_by_button_and_by_chat(settings, conn):
     client = _client(settings)
     assert client.get("/api/home").json()["page_width"] == "wide"
-    assert client.put("/api/look", json={"width": "normal"}).json() == {"ok": True, "width": "normal"}
+    assert client.put("/api/look", json={"width": "normal"}).json()["width"] == "normal"
     assert client.put("/api/look", json={"width": "normal"}).status_code == 200
     assert client.get("/api/home").json()["page_width"] == "normal"
     assert client.put("/api/look", json={"width": "huge"}).status_code == 422

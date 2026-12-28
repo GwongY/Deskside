@@ -47,7 +47,7 @@ Nothing is deleted, and a school feature asked for by chat still works.
 | llama.cpp b13435, CUDA 13 build and its runtime files | GitHub releases | about 0.66 GB |
 | or the Vulkan build, for any other graphics card | GitHub releases | about 0.03 GB |
 | or the Metal build, on a Mac with an Apple chip | GitHub releases | about 0.02 GB |
-| Optional screen-reading helper (Fara1.5-4B and its projector) | Hugging Face | Settings, Model |
+| Optional screen-reading helper (Fara1.5-4B and its projector) | Hugging Face | Settings, AI files |
 
 - Each file has a fixed address, size and sha256 in the code. A file that does not match is deleted, never used.
 - Only `ALLOWED_HOSTS`, https only; redirects are followed by hand and checked each time.

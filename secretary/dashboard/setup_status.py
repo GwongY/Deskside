@@ -56,7 +56,9 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
     else:
         host, port = _parse_host_port(settings.llm_base_url, 8080)
         up = tcp_probe(host, port)
-        if not up and on_demand.available(settings):
+        if on_demand.turned_off(settings) and on_demand.available(settings):
+            checks.append(_check("model", "AI on this PC", "ok", "Set up. You turned it off, so new mail waits. Turn it on in Settings, AI"))
+        elif not up and on_demand.available(settings):
             checks.append(_check("model", "AI on this PC", "ok", "Resting. It loads when you chat or when mail waits"))
         else:
             checks.append(_check("model", "AI on this PC", "ok" if up else "warn",

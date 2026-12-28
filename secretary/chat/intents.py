@@ -1413,7 +1413,7 @@ _SETTINGS_GUIDE: tuple[tuple[str, str, str, str], ...] = (
      "Type the folder's full path and press Save; approve the card in Ask, then restart the app.",
      "set notes folder to C:\\Users\\you\\Notes"),
     (r"\bmodel\b|\bllama\b|\bexperts?\b|\blora\b|\bvision\b|\bfara\b|screen-?reading|模型", "Model",
-     "Set the program and model files, then press Start (base model) or Start with campus experts.", ""),
+     "The AI files are there. The AI itself is turned on and off under AI, at the top of Settings.", ""),
     (r"vaults?|encrypt", "Account vaults", "Preview the move, then Move old mail; Put back undoes it.", ""),
     (r"transcri|recording|lecture", "Lecture transcripts", "Choose the language and press Transcribe new recordings.",
      ""),

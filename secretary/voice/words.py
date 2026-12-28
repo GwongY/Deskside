@@ -13,7 +13,7 @@ BOX = {
                "用唔到個咪，去 Windows 設定、私隱、麥克風睇下。"),
     "locked": ("The app is locked. Unlock it first.", "個 app 鎖咗，解鎖先。"),
     "no_page": ("The app window is not ready yet. Try again in a moment.", "個 app 未準備好，等陣再試。"),
-    "not_ready": ("The listening part is not set up. Open Settings, Talk to the AI.", "未裝好聽聲嘅部分，去設定、同 AI 講嘢。"),
+    "not_ready": ("The listening part is not set up. Open Settings, AI, Talking and using apps.", "未裝好聽聲嘅部分，去 Settings 嘅「AI」裝返。"),
     "failed": ("I could not listen just now. Please try again.", "啱啱聽唔到，再試一次。"),
     "unclear": ("I did not catch that. Please say it again.", "聽唔清楚，再講一次。"),
     "cancelled": ("Cancelled", "取消咗"),
