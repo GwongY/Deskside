@@ -229,12 +229,18 @@ def _ascii(c: str) -> bool:
 def first_in_app(request: str, app: str, llm: Any) -> tuple[str, str]:
     """("send" or "wait", the owner's words to type) when an app that is open only needs them in its box; ("", "") when something
     else comes first, a person or group in the app is meant, or it is not sure. The words count only when he wrote them like that."""
+    wish, who, words = his_own_words(request, app, llm)
+    return (wish, words) if who == app.casefold() else ("", "")
+
+
+def his_own_words(request: str, app: str, llm: Any) -> tuple[str, str, str]:
+    """("send" or "wait", who gets them, the owner's words). In a box to write in, the app itself counts as the one who gets them."""
     ask, given = getattr(llm, "short_reply", None), text_to_paste(request)
     if not callable(ask) or not request.strip():
-        return "", ""
+        return "", "", ""
     said = " ".join((request.replace(given, "[text]") if given else request).split())
     if len(said) > 300:
-        return "", ""
+        return "", "", ""
     said = re.sub(re.escape(app), app.casefold(), said, flags=re.I)  # the same answer for Gemini and gemini
     turns = [{"role": "system", "content": _FIRST_SYSTEM}]
     for name, wish, answer in _FIRST_SHOTS:
@@ -243,16 +249,17 @@ def first_in_app(request: str, app: str, llm: Any) -> tuple[str, str]:
     try:
         reply, sure = ask(messages=turns, step="app_first", begin="First: **", max_tokens=60)
     except Exception:  # noqa: BLE001 - the planner decides then
-        return "", ""
+        return "", "", ""
     kind, _, words = str(reply).partition(":")
     kind, words = " ".join(kind.casefold().split()), words.strip()
-    if sure < _SURE_FIRST or not words or kind not in ("box", f"to {app.casefold()}"):
-        return "", ""
+    who = app.casefold() if kind == "box" else kind[3:].strip() if kind.startswith("to ") else ""
+    if sure < _SURE_FIRST or not words or not who:
+        return "", "", ""
     if given:
         words = given if words.strip('"“”') == "[text]" else ""
     elif not as_written(words, request):
         words = ""
-    return ("wait" if kind == "box" else "send", words) if words else ("", "")
+    return ("wait" if kind == "box" else "send", who, words) if words else ("", "", "")
 
 
 _DOOR_SYSTEM = ("An app is open on a page without a box to write in. Name the one button or link that leads to the place where one "

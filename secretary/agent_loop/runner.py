@@ -43,7 +43,7 @@ from secretary.agent_loop.browser_steps import (
     UncertainActionError,
 )
 from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there
-from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, first_in_app, sending, named_apps, wants_writing
+from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -906,7 +906,11 @@ def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
         return None
     if not sess.asked_first:
         sess.asked_first = True
-        sess.wish, sess.his_words = first_in_app(state.owner_request, state.app, ctx.llm)
+        wish, who, words = his_own_words(state.owner_request, state.app, ctx.llm)
+        if who == state.app.casefold():
+            sess.wish, sess.his_words = wish, words
+        else:  # for a person in the app: the planner finds the chat, but the words stay the owner's
+            sess.words_for_them = words
         sess.only_his_words = bool(sess.wish)
     if not sess.his_words:
         return None
@@ -1080,12 +1084,15 @@ def _texts_forgotten(state: AgentTaskState) -> list[str]:
     return [t for t in given if t not in done]
 
 
-def _in_his_words(text: str, request: str) -> str:
-    """The owner's own words when the planner only put another mark at the end or changed a capital ("I'm on my way!")."""
+def _in_his_words(text: str, request: str, for_them: str = "") -> str:
+    """The owner's own words when the planner only put another mark at the end or changed a capital ("I'm on my way!"), or wrote
+    something else where he said what to send ("send see you at seven to Ben"): it once typed the other person's own question."""
     bare = text.strip().rstrip("!.\u3002\uff01")
     at = request.casefold().find(bare.casefold()) if len(bare) >= 4 and text not in request else -1
     same = request[at:at + len(bare)] if at >= 0 else ""
-    return same if same and same.casefold() == bare.casefold() else text
+    if same and same.casefold() == bare.casefold():
+        return same
+    return for_them if for_them and not text.startswith(("owner:", "vault:")) and not as_written(text.strip() or " ", request) else text
 
 
 def _filled_in(call: PlannerCall, state: AgentTaskState) -> PlannerCall:
@@ -1932,7 +1939,7 @@ def _run_steps(
             if state.app and tool_name == "type" and "[a text for the app, not a request" in valid_args.text:
                 valid_args = valid_args.model_copy(update={"text": OWNER_TEXT})  # it copied our note about the text
             if state.app and tool_name == "type":
-                valid_args = valid_args.model_copy(update={"text": _in_his_words(valid_args.text, state.owner_request)})
+                valid_args = valid_args.model_copy(update={"text": _in_his_words(valid_args.text, state.owner_request, state.session.words_for_them)})
             meant = _link_meant(raw_call.reason, valid_args, state.session) if tool_name == "click" else None
             if meant is not None:  # judged by the gate below like any other open
                 tool_name = "open"

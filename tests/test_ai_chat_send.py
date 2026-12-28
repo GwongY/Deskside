@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from secretary import settings_edit
-from secretary.agent_loop.app_choice import as_written, door_to_the_box, first_in_app
+from secretary.agent_loop.app_choice import as_written, door_to_the_box, first_in_app, his_own_words
 from secretary.agent_loop.browser_steps import ComputerUseSession
 from secretary.agent_loop.gate import GateContext, evaluate_call
 from secretary.agent_loop.runner import resume_agent_loop, run_agent_loop
@@ -225,6 +225,17 @@ def test_only_words_he_wrote_and_only_for_the_app_itself():
     text = "What is the difference between CT and MRI?"
     assert first_in_app(f'ask pingo "{text}"', "pingo", Reads("to pingo: [text]")) == ("send", text)
     assert as_written("早晨", "同 muse 講早晨") and not as_written("hi", "send this to pingo")
+
+
+def test_words_for_a_person_stay_the_owners():
+    from secretary.agent_loop.runner import _in_his_words
+
+    ask = "In my pingo app, send see you at seven to Joe."
+    assert his_own_words(ask, "pingo", Reads("to Joe: see you at seven")) == ("send", "joe", "see you at seven")
+    assert his_own_words(ask, "pingo", Reads("other"))[2] == "" and his_own_words(ask, "pingo", Reads("to Joe: see you soon"))[2] == ""
+    assert _in_his_words("Hi Joe, are you coming tonight?", ask, "see you at seven") == "see you at seven"  # read off the screen
+    assert _in_his_words("Joe", ask, "see you at seven") == "Joe" and _in_his_words("See you at seven!", ask, "see you at seven") == "see you at seven"
+    assert _in_his_words("The game is at 8", "tell Joe when the game is", "") == "The game is at 8"
 
 
 def test_the_way_to_the_box_is_one_of_the_buttons():
