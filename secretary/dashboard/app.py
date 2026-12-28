@@ -31,7 +31,7 @@ from secretary.codes.clipboard import CodeClipboard
 from secretary.codes.notify import WindowsCodeNotifier
 from secretary.codes.store import CodeStore
 from secretary.codes.watcher import CodesWatcherManager
-from secretary.dashboard.routes import (calendar, codes, friends, health as health_routes, lectures as lecture_routes, life as life_routes, lock, memory,
+from secretary.dashboard.routes import (calendar, codes, friends, item_care as item_care_routes, health as health_routes, lectures as lecture_routes, life as life_routes, lock, memory,
                                         my_data, setup, sites, skills, status, student, voice, work)
 from secretary.pipeline import mail_warn
 from secretary.safety import egress
@@ -627,7 +627,7 @@ def create_dashboard_app(
         codes_notifier=notifier,
         ai_room_manager=ai_room_manager,
     )
-    for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes, voice):
+    for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, item_care_routes, status, codes, health_routes, lecture_routes, voice):
         group.register(app, parts)
 
     @app.exception_handler(Exception)

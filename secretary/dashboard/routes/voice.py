@@ -130,7 +130,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
 
     def start() -> None:
         """Talking was turned on before it was one switch with app control: the owner's apps join it once."""
-        if vault_lock.is_campus_locked(data_dir):  # the app must open to ask for the passphrase
+        if vault_lock.is_campus_locked(data_dir):  # nothing can be read before the PIN: the next unlocked start does it
             service.start()
             return
         conn = connect(db_path)

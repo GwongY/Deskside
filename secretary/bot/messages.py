@@ -152,6 +152,13 @@ def dedupe_reminder_clones(
     return kept
 
 
+def _one_each(conn: sqlite3.Connection, rows: list[sqlite3.Row], tz: Any) -> list[sqlite3.Row]:
+    """The same notice from several messages is one line."""
+    from secretary.pipeline import item_care
+
+    return item_care.one_each(conn, rows, tz=tz)[0]
+
+
 CHECK_FOOTER = "Lines marked (check) are guesses: say 'why' to see the source."
 
 
@@ -161,6 +168,7 @@ def build_week(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo, days: i
         visible(repo.items_due_between(conn, now, now + timedelta(days=days)), load_interests(conn)),
         tz=tz,
     )
+    rows = _one_each(conn, rows, tz)
     header = f"**Next {days} days**"
     if not rows:
         return f"{header}\nNothing due. 🎉"
@@ -186,6 +194,7 @@ def build_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -> str
         visible(repo.items_due_between(conn, now, midnight), load_interests(conn)),
         tz=tz,
     )
+    rows = _one_each(conn, rows, tz)
     if not rows:
         return "**Today**\nNothing else due today."
     return fit_message("\n".join(["**Today**", *(_line(r, tz, now, with_day=False) for r in rows)]))

@@ -118,7 +118,7 @@ def test_home_asks_and_takes_the_answer(world):
     assert c.get("/api/home").json()["questions"] == []
     assert c.post(f"/api/mail-warnings/{b}/keep", json={"confirm": True}, headers=HDR).status_code == 404
     page = c.get("/").text
-    assert "Is this message fine?" in page and "Keep it hidden" in page
+    assert "held back until you have a look" in page and "Keep it hidden" in page
 
 
 def test_the_discord_buttons_name_the_message():

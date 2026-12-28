@@ -691,6 +691,24 @@ CREATE TABLE IF NOT EXISTS scam_check (
   raised_by      TEXT NOT NULL DEFAULT '',
   checked_at     TEXT NOT NULL
 );
+
+-- What the owner did with a found item by hand (a note, "not for me"), and whether the AI thinks it is meant for him
+-- (pipeline/item_care.py). for_you: '' = shown, 'no' = set aside by the AI, 'owner' = he said it is for him.
+CREATE TABLE IF NOT EXISTS item_extra (
+  item_id    INTEGER PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
+  note       TEXT NOT NULL DEFAULT '',
+  skipped_at TEXT,
+  for_you    TEXT NOT NULL DEFAULT '',
+  why        TEXT NOT NULL DEFAULT '',
+  judged_key TEXT NOT NULL DEFAULT ''
+);
+-- Two items due on the same day that the AI compared once: about one thing or not.
+CREATE TABLE IF NOT EXISTS item_pair (
+  a_id INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  b_id INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  same INTEGER NOT NULL,
+  PRIMARY KEY (a_id, b_id)
+);
 """
 SCHEMA = SCHEMA + LECTURES_DDL
 

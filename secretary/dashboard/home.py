@@ -14,7 +14,7 @@ from typing import Any
 from secretary.bot.messages import visible
 from secretary.config import Settings
 from secretary.dashboard.setup_status import connected
-from secretary.pipeline import briefing, calendar_book, deadlines, mail_warn, proactive, uncertainty
+from secretary.pipeline import briefing, calendar_book, deadlines, item_care, mail_warn, proactive, uncertainty
 from secretary.prefs import load_interests
 from secretary.store import repo
 
@@ -127,7 +127,8 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
                quarantine_count: int,
                health_suggestion: dict[str, Any] | None = None) -> dict[str, Any]:
     interests = load_interests(conn)
-    rows = visible(repo.items_due_between(conn, now, now + timedelta(days=WEEK_DAYS)), interests)
+    rows, also = item_care.one_each(conn, visible(repo.items_due_between(conn, now, now + timedelta(days=WEEK_DAYS)), interests),
+                                    tz=settings.tz)
     upcoming = visible(repo.items_due_between(conn, now, now + timedelta(days=DEADLINE_LOOKAHEAD_DAYS)), interests)
     deadline_row = next((r for r in upcoming if r["type"] == "deadline"), None)
 
@@ -148,6 +149,7 @@ def build_home(conn: sqlite3.Connection, settings: Settings, *, now: datetime,
         "item_id": r["id"], "title": r["title"], "kind": _kind(r),
         "start": _local(r["due_at"], settings).isoformat(),
         "moved_from": _local(r["previous_due_at"], settings).isoformat() if r["previous_due_at"] else None,
+        "also_in": also.get(int(r["id"]), []), "note": item_care.extra(conn, int(r["id"]))["note"],
         **source_brief(conn, int(r["id"]), settings),
     } for r in rows]
     local = now.astimezone(settings.tz)
