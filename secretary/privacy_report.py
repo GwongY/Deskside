@@ -285,6 +285,8 @@ FEATURES: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("read_deadline", "Read a deadline from text", "local_model", "model", ""),
     ("chat", "Ask in plain words (chat)", "local_model", None,
      "Without the model it falls back to keywords."),
+    ("voice", "Hold a key and speak", "local_model", None,
+     "The sound is turned into text on this PC and is never saved."),
     ("form_fill", "Fill a PDF form", "local_model", "forms",
      "The probe reads the PDF fields only; the model step is not run."),
     ("digest", "Daily digest", "offline", "digest", ""),

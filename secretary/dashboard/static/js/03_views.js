@@ -37,6 +37,8 @@ function placeLenses() {
   if (mb) placeLens($('motion-seg'), mb, 'lens-motion');
   var bb = document.querySelector('#background-seg [aria-pressed="true"]');
   if (bb) placeLens($('background-seg'), bb, 'lens-background');
+  var vb = document.querySelector('#voice-seg [aria-pressed="true"]');
+  if (vb) placeLens($('voice-seg'), vb, 'lens-voice');
 }
 function showView(name) {
   var prev = S.view; S.view = name;

@@ -532,12 +532,13 @@ function handle(ev, st) {
     case 'TEXT_MESSAGE_START': st.text[ev.messageId] = add(el('div', 'msg-bot seq', '')); st.text[ev.messageId]._raw = ''; break;
     case 'TEXT_MESSAGE_CONTENT':
       var tn = st.text[ev.messageId]; if (!tn) break;
-      tn._raw += ev.delta; st.lastReply = tn._raw; rich(tn, tn._raw); log.scrollTop = log.scrollHeight; break;
+      tn._raw += ev.delta; st.lastReply = tn._raw; if (st.ended) st.ended.reply = tn._raw; rich(tn, tn._raw); log.scrollTop = log.scrollHeight; break;
     case 'TOOL_CALL_START': st.tools[ev.toolCallId] = {name: ev.toolCallName, args: '', parentId: ev.parentMessageId}; break;
     case 'TOOL_CALL_ARGS': if (st.tools[ev.toolCallId]) st.tools[ev.toolCallId].args += ev.delta; break;
     case 'TOOL_CALL_END':
       var t = st.tools[ev.toolCallId]; if (!t) break;
       var data = {}; try { data = JSON.parse(t.args || '{}'); } catch (e) { data = {raw: t.args}; }
+      if (st.ended) st.ended.outcome = data.token_id && data.signature ? 'approval' : t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card' ? 'yours' : st.ended.outcome;
       var node = (RENDER[t.name] || function (dd) { return genericCard(t.name, dd); })(data);
       if (node) {
         if ((t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card') && t.parentId && st.text[t.parentId]) {
@@ -553,7 +554,7 @@ function handle(ev, st) {
         if (S.chatHistory.length > 6) S.chatHistory = S.chatHistory.slice(-6);
       }
       break;
-    case 'RUN_ERROR': add(el('div', 'msg-err', 'Error: ' + (ev.message || 'unknown'))); break;
+    case 'RUN_ERROR': if (st.ended) st.ended.outcome = 'failed'; add(el('div', 'msg-err', 'Error: ' + (ev.message || 'unknown'))); break;
   }
 }
 var modelNoted = false, modelChecked = 0;
@@ -595,8 +596,10 @@ document.addEventListener('keydown', function (e) {
   }
 });
 function typingEl() { var t = el('div', 'typing seq'); t.setAttribute('aria-label', 'Working'); for (var i = 0; i < 3; i++) t.appendChild(el('i')); return t; }
+/* Resolves with how it went, for hold-to-talk (17g_voice.js): {outcome, reply}. */
 function ask(text) {
-  text = (text || '').trim(); if (!text) return;
+  text = (text || '').trim(); if (!text) return Promise.resolve(null);
+  var ended = {outcome: 'finished', reply: ''};
   add(el('div', 'msg-user seq', text));
   input.value = ''; sendBtn.disabled = true;
   modelNote();
@@ -617,13 +620,13 @@ function ask(text) {
   var liveShown = false;
   S.chatHistory.push({id: 'u_' + runId, role: 'user', content: text.slice(0, 500)});
   if (S.chatHistory.length > 6) S.chatHistory = S.chatHistory.slice(-6);
-  fetch('/api/ag-ui', {
+  return fetch('/api/ag-ui', {
     method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
     body: JSON.stringify({threadId: threadId, runId: runId, state: {}, tools: [], context: [], forwardedProps: {},
                           messages: S.chatHistory.slice(-6)})
   }).then(function (r) {
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}, liveSteps: liveSteps}, first = true;
+    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}, liveSteps: liveSteps, ended: ended}, first = true;
     function pump() {
       return reader.read().then(function (res) {
         if (res.done) return;
@@ -647,8 +650,8 @@ function ask(text) {
     }
     return pump();
   }).catch(function (e) {
-    thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
-  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); });
+    ended.outcome = 'failed'; thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
+  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); return ended; });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
 log.addEventListener('click', function (e) {

@@ -32,7 +32,7 @@ from secretary.codes.notify import WindowsCodeNotifier
 from secretary.codes.store import CodeStore
 from secretary.codes.watcher import CodesWatcherManager
 from secretary.dashboard.routes import (calendar, codes, friends, health as health_routes, lectures as lecture_routes, life as life_routes, lock, memory,
-                                        my_data, setup, sites, skills, status, student, work)
+                                        my_data, setup, sites, skills, status, student, voice, work)
 from secretary.pipeline import mail_warn
 from secretary.safety import egress
 from secretary.safety.approval_token import ApprovalBroker
@@ -456,11 +456,14 @@ def create_dashboard_app(
         idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
         locker = None if sandbox_public else asyncio.create_task(idle_lock_loop())
         codes_syncer = None if sandbox_public else asyncio.create_task(codes_sync_loop())
+        if not sandbox_public and voice.SUPPORTED:
+            _app.state.voice.start()  # does nothing until the owner turns it on
         try:
             yield
         finally:
             if codes_syncer is not None:
                 codes_syncer.cancel()
+            await asyncio.to_thread(_app.state.voice.stop)
             codes_watcher.stop_all(clear_store=True, shutdown=True)
             codes_clipboard.clear_now_if_matching()
             notifier.clear_all()
@@ -616,7 +619,7 @@ def create_dashboard_app(
         codes_notifier=notifier,
         ai_room_manager=ai_room_manager,
     )
-    for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes):
+    for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes, voice):
         group.register(app, parts)
 
     @app.exception_handler(Exception)
