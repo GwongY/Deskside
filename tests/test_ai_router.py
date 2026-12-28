@@ -465,6 +465,11 @@ def test_a_fee_is_no_mark_and_a_named_site_is_looked_at(tmp_path: Path, monkeypa
     monkeypatch.setattr(svc, "_ends_at_his_step", no_step)
     env = asyncio.run(svc.parse_intent("did I pay my electricity bill at Bright Power?"))
     assert isinstance(env.parsed, GeneralHelpIntent) and env.confidence < 1
+    # the same when the AI took it for a question about this PC (14) or about the app
+    for group in (14, 1 + [k for k, _ in ai_router.GROUPS].index("app_help")):
+        svc.llm = FakeRouterLLM([GroupPick(group_number=group)])
+        env = asyncio.run(svc.parse_intent("did I pay my electricity bill at Bright Power?"))
+        assert isinstance(env.parsed, GeneralHelpIntent) and env.confidence < 1
 
 
 def test_a_reminder_read_as_an_event_is_found_by_its_stored_title(tmp_path: Path):

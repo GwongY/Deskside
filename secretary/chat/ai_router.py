@@ -1095,9 +1095,13 @@ class ReminderWish(BaseModel):
 
 
 _REMINDER_SYSTEM = (
-    "The owner wrote one message about a reminder. Say what should happen to it.\n"
-    "add_new = make a reminder that does not exist yet. remove = delete or cancel one that exists. finished = what it was about is done. "
-    "change = give one that exists another day, time or text. see = only look at reminders.\n"
+    "The owner wrote one message about a reminder. Which one fits?\n"
+    "add_new = they want to be reminded of something: remind me, ping me, tell me on a day, do not let me forget, note this down.\n"
+    "remove = they no longer want a reminder they have: delete, cancel, clear or get rid of it.\n"
+    "finished = they say they have already done the thing.\n"
+    "change = a reminder they have should get another day, time or text.\n"
+    "see = they ask which reminders they have.\n"
+    "A message that names a thing and a day, and says nothing about an old reminder, is add_new.\n"
     "about: the few words of the message that name what the reminder is about, copied exactly, without the word reminder.\n"
     "Return JSON only."
 ) + "\n" + UNTRUSTED_RULES

@@ -297,8 +297,8 @@ class RoutingMixin:
             return not await asyncio.to_thread(self._explains_something, parsed)
         if isinstance(parsed, ShowAuditIntent):
             return bool(not parsed.item_id and self._route_context and not await asyncio.to_thread(self._audits_something, parsed))
-        if isinstance(parsed, (*_SAVED_VIEWS, FinanceSummaryIntent)) and not _LOCAL_DATA_RE.search(user_text):
-            # a saved list or the money summary cannot say what a site shows: when he names his own site, the task looks there
+        if isinstance(parsed, (*_SAVED_VIEWS, FinanceSummaryIntent, PcCommandIntent, AppHelpIntent)) and not _LOCAL_DATA_RE.search(user_text):
+            # a saved list, the money summary, this PC or the app's own help cannot say what a site shows: when he names his own site, the task looks there
             sites = await asyncio.to_thread(self._chat_sites)
             names = [s.name for s in sites if s.enabled]
             if any(_names_site(user_text, n) for n in names) or lead_there.named_site(user_text, names):
