@@ -3,7 +3,7 @@
     .venv\\Scripts\\python eval/pc_commands.py --server http://127.0.0.1:8080/v1 [--split holdout] [--apps]
 
 Two scores: the chat picks the group "this PC" (and does not pick it for its neighbours), and the small form picks the right
-action with the right name. Do not tune on `holdout`."""
+action with the right name. Do not tune on `holdout` or `holdout2`."""
 from __future__ import annotations
 
 import argparse
@@ -84,6 +84,30 @@ HOLDOUT: list[Case] = [
     ("is this email from the bank real?", "", {}),
 ]
 
+# Written after the first run and before the wording was changed, because HOLDOUT's misses had been read by then.
+HOLDOUT2: list[Case] = [
+    ("whats taking so much room on this laptop", "big_files", {}),
+    ("仲夠唔夠位裝多隻 game", "disk_space", {}),
+    ("where is the warranty for my fridge, i scanned it", "find", {"name": "warranty"}),
+    ("videos from last week", "find", {"kind": "video"}),
+    ("最新嗰張相", "find|list|open", {"kind": "photo"}),
+    ("pull up the recipe word doc", "open|find", {"name": "recipe"}),
+    ("whats in my music folder", "list", {"place": "music"}),
+    ("computer is lagging badly", "programs", {}),
+    ("係咪斷咗網", "network", {}),
+    ("how long has this pc been on", "pc_info", {}),
+    ("run netstat", "run_command", {"command": "netstat"}),
+    ("create a folder named Receipts in documents", "new_folder", {"new_name": "receipts"}),
+    ("change the name of IMG_2201.jpg to passport", "rename", {"name": "img_2201", "new_name": "passport"}),
+    ("搬 song.mp3 去 music", "move", {"name": "song.mp3", "to_place": "music"}),
+    ("quit vlc", "close_program", {"name": "vlc"}),
+    ("trash the old invoice pdf", "delete", {"name": "invoice"}),
+    # neighbours
+    ("my knees hurt", "", {}), ("move my dentist to 4pm", "", {}), ("any mail with an invoice", "", {}),
+    ("close the tab watch on canvas", "", {}), ("lecture 4 notes for BIOL2001", "", {}), ("im exhausted", "", {}),
+    ("我聽日有咩堂", "", {}), ("find me an internship", "", {}), ("delete the gym reminder", "", {}), ("lol nice", "", {}),
+]
+
 
 def _right(got: pc_chat.PcAsk, want: dict) -> bool:
     for keys, value in want.items():
@@ -127,9 +151,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", default="http://127.0.0.1:8080/v1")
     ap.add_argument("--model", default="nanbeige4.3-3b-q4_k_m")
-    ap.add_argument("--split", choices=("dev", "holdout"), default="dev")
+    ap.add_argument("--split", choices=("dev", "holdout", "holdout2"), default="dev")
     ap.add_argument("--apps", action="store_true")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     client = LLMClient(base_url=a.server, model=a.model, timeout_s=60.0, reasoning_effort="none")
-    asyncio.run(score(DEV if a.split == "dev" else HOLDOUT, client, a.apps))
+    asyncio.run(score({"dev": DEV, "holdout": HOLDOUT, "holdout2": HOLDOUT2}[a.split], client, a.apps))
