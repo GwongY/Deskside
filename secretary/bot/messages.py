@@ -681,6 +681,8 @@ def build_minimal_alert(kind: str, count: int) -> str:
         return f"📅 {_count(count, 'clash', 'clashes')} in your calendar. {OPEN_APP}"
     if kind == "event":
         return f"📅 {_count(count, 'event')} soon. {OPEN_APP}"
+    if kind == "life":
+        return f"📌 {_count(count, 'home and life reminder')}. {OPEN_APP}"
     if kind == "updates":
         return f"📄 {_count(count, 'new grade or document', 'new grades or documents')}. {OPEN_APP}"
     return f"{_count(count, 'update')}. {OPEN_APP}"

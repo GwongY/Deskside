@@ -384,6 +384,7 @@ var homeTimer = 0;
 function loadHome() {
   clearTimeout(homeTimer);
   getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); });
+  if (typeof loadHomeLife === 'function') loadHomeLife();
 }
 setInterval(tick, 30000);
 setInterval(function () { if (S.view === 'home' && !document.hidden) loadHome(); }, 60000);

@@ -337,7 +337,7 @@ def describe_study_prefs(p: StudyPrefs) -> str:
 
 # ---------- proactive messages ----------
 
-PROACTIVE_KINDS = ("start", "gap", "missed", "updates", "clash", "event")
+PROACTIVE_KINDS = ("start", "gap", "missed", "updates", "clash", "event", "life")
 PROACTIVE_SETTING = "proactive_prefs"
 
 
@@ -351,6 +351,9 @@ class ProactivePrefs:
     updates_enabled: bool = True
     clash_enabled: bool = True  # two things in the calendar overlap
     event_enabled: bool = True  # a reminder half an hour before an event made in this app
+    life_enabled: bool = True   # bill, renewal, appointment and pickup reminders
+    win_notify_enabled: bool = True  # Windows notifications without Discord
+    win_notify_show_titles: bool = False  # locked-screen safe: counts only by default
     daily_limit: int = 2
     quiet_start: time = time(22, 0)
     quiet_end: time = time(8, 0)
@@ -376,6 +379,9 @@ def _proactive_to_json(p: ProactivePrefs) -> str:
         "updates_enabled": bool(p.updates_enabled),
         "clash_enabled": bool(p.clash_enabled),
         "event_enabled": bool(p.event_enabled),
+        "life_enabled": bool(p.life_enabled),
+        "win_notify_enabled": bool(p.win_notify_enabled),
+        "win_notify_show_titles": bool(p.win_notify_show_titles),
         "daily_limit": int(p.daily_limit),
         "quiet_start": p.quiet_start.strftime("%H:%M"),
         "quiet_end": p.quiet_end.strftime("%H:%M"),
@@ -397,6 +403,9 @@ def load_proactive_prefs(conn: sqlite3.Connection) -> ProactivePrefs:
             updates_enabled=bool(data.get("updates_enabled", base.updates_enabled)),
             clash_enabled=bool(data.get("clash_enabled", base.clash_enabled)),
             event_enabled=bool(data.get("event_enabled", base.event_enabled)),
+            life_enabled=bool(data.get("life_enabled", base.life_enabled)),
+            win_notify_enabled=bool(data.get("win_notify_enabled", base.win_notify_enabled)),
+            win_notify_show_titles=bool(data.get("win_notify_show_titles", base.win_notify_show_titles)),
             daily_limit=int(data.get("daily_limit", base.daily_limit)),
             quiet_start=parse_clock(data["quiet_start"]) if "quiet_start" in data else base.quiet_start,
             quiet_end=parse_clock(data["quiet_end"]) if "quiet_end" in data else base.quiet_end,
@@ -411,6 +420,9 @@ def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = N
                            start_enabled: bool | None = None, gap_enabled: bool | None = None,
                            missed_enabled: bool | None = None, updates_enabled: bool | None = None,
                            clash_enabled: bool | None = None, event_enabled: bool | None = None,
+                           life_enabled: bool | None = None,
+                           win_notify_enabled: bool | None = None,
+                           win_notify_show_titles: bool | None = None,
                            daily_limit: int | None = None, quiet_start: str | None = None,
                            quiet_end: str | None = None) -> ProactivePrefs:
     if isinstance(daily_limit, bool):
@@ -424,6 +436,9 @@ def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = N
         updates_enabled=cur.updates_enabled if updates_enabled is None else bool(updates_enabled),
         clash_enabled=cur.clash_enabled if clash_enabled is None else bool(clash_enabled),
         event_enabled=cur.event_enabled if event_enabled is None else bool(event_enabled),
+        life_enabled=cur.life_enabled if life_enabled is None else bool(life_enabled),
+        win_notify_enabled=cur.win_notify_enabled if win_notify_enabled is None else bool(win_notify_enabled),
+        win_notify_show_titles=cur.win_notify_show_titles if win_notify_show_titles is None else bool(win_notify_show_titles),
         daily_limit=cur.daily_limit if daily_limit is None else int(daily_limit),
         quiet_start=parse_clock(quiet_start) if quiet_start else cur.quiet_start,
         quiet_end=parse_clock(quiet_end) if quiet_end else cur.quiet_end,

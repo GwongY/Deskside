@@ -46,7 +46,7 @@ function loadBackground(host) {
   seg.id = 'background-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Work in the background');
   seg.appendChild(el('span', 'lens')).setAttribute('aria-hidden', 'true');
   line.appendChild(text); line.appendChild(seg); body.appendChild(line);
-  body.appendChild(el('div', 'muted small', 'Checks your mail and websites and sends reminders on Discord, starting when you sign in to this computer. The AI is loaded only to read new messages: shortly before your morning summary and once in the evening. It waits while a game is using the graphics card.'));
+  body.appendChild(el('div', 'muted small', 'Checks your mail and websites and reminds you with Windows notifications (and on Discord, if you use it), starting when you sign in to this computer. The AI is loaded only to read new messages: shortly before your morning summary and once in the evening. It waits while a game is using the graphics card.'));
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); body.appendChild(status);
   ['On', 'Off'].forEach(function (lab) {
     var b = el('button', null, lab); b.type = 'button'; b.setAttribute('aria-pressed', 'false'); btns[lab] = b; seg.appendChild(b);
@@ -79,6 +79,7 @@ function loadSettings() {
   loadAboutYou(host);
   loadAiHelper(host);
   loadBackground(host);
+  if (typeof loadWinNotifySettings === 'function') loadWinNotifySettings(host);
   loadSetupChecklist(host);
   loadMailAccount(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');

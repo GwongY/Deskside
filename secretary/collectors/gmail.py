@@ -18,6 +18,7 @@ import hashlib
 import imaplib
 import io
 import re
+import sqlite3
 import zipfile
 from html.parser import HTMLParser
 from datetime import datetime, timezone
@@ -54,8 +55,9 @@ def is_finance_email(sender: str, subject: str) -> bool:
     return any(domain == d or domain.endswith("." + d) for d in FINANCE_SENDER_DOMAINS)
 
 
-def _default_finance_sink(page: "FetchedPage") -> None:
-    """Hand a finance mail to the local finance vault (data/finance.db). Errors never break collection."""
+def _default_finance_sink(page: "FetchedPage", main_conn: sqlite3.Connection | None = None) -> None:
+    """Hand a finance mail to the local finance vault (data/finance.db). Errors never break collection.
+    With `main_conn`, a bill in it also becomes an item (company and due date only)."""
     try:
         from secretary.pipeline import finance
         from secretary.store import finance_db
@@ -63,7 +65,7 @@ def _default_finance_sink(page: "FetchedPage") -> None:
         try:
             finance.handle_finance_email(
                 conn, sender=page.source_name.split(":", 1)[-1], subject=page.title, body=page.body_text,
-                external_id=page.external_id, today=page.received.date())
+                external_id=page.external_id, today=page.received.date(), main_conn=main_conn)
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - finance side must never break campus mail collection

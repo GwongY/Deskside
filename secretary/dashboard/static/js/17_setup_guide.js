@@ -264,8 +264,7 @@ var Guide = (function () {
     para(host, 'While the app is open, Home always shows what is due next.');
     getJSON('/api/discord-bot').then(function (d) {
       if (!host.isConnected) return;
-      if ((d.token || {}).set || (d.token || {}).saved || d.can_start) loadBackground(host);
-      else para(host, 'Reminders while the app is closed are sent through Discord, which needs its own setup. You can add it later: Settings, Show advanced settings, Discord bot.');
+      if (d.autostart !== null) loadBackground(host);
     }).catch(function () {});
   }
   return {open: open};

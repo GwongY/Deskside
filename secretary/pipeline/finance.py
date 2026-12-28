@@ -266,6 +266,13 @@ def ingest_document(conn: sqlite3.Connection, doc: finance_drop.ParsedDocument, 
     extra = refresh_analysis(conn, now=now)
     counts["anomalies"] = extra["anomalies_added"]
     log_audit(main_conn, conn, "finance_ingest", counts["tx"] + counts["bills"], now=now)
+    if main_conn is not None:
+        from secretary.pipeline import bills as bills_mod
+
+        for t in recs:  # a payment on the statement closes its bill (undoable); nothing else is touched
+            if t.amount_hkd > 0:
+                bills_mod.mark_paid_if_unique_match(main_conn, conn, payee=normalize_merchant(t.merchant),
+                                                    amount=t.amount_hkd, paid_on=t.tx_date, now=now)
     return counts
 
 
@@ -322,7 +329,18 @@ def handle_finance_email(conn: sqlite3.Connection, *, sender: str, subject: str,
                 amount_hkd=float(m.group("amt").replace(",", "")),
                 account_masked=finance_drop.detect_account(text), evidence_quote=m.group(0)[:300]))
             doc.status = "parsed"
-    return ingest_document(conn, doc, main_conn=main_conn, now=now)
+    res = ingest_document(conn, doc, main_conn=main_conn, now=now)
+    if main_conn is not None and doc.bills and res.get("quarantined", 0) == 0:
+        from secretary.pipeline import bills as bills_mod
+
+        bills_mod.ensure_bank_bill_items(
+            main_conn,
+            doc.bills,
+            external_id=external_id,
+            sender=sender,
+            received_at=now or datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc),
+        )
+    return res
 
 
 # --- dashboard-facing reads ---------------------------------------------------------------------

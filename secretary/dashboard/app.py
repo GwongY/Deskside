@@ -31,7 +31,7 @@ from secretary.codes.clipboard import CodeClipboard
 from secretary.codes.notify import WindowsCodeNotifier
 from secretary.codes.store import CodeStore
 from secretary.codes.watcher import CodesWatcherManager
-from secretary.dashboard.routes import (calendar, codes, friends, health as health_routes, lectures as lecture_routes, lock, memory,
+from secretary.dashboard.routes import (calendar, codes, friends, health as health_routes, lectures as lecture_routes, life as life_routes, lock, memory,
                                         my_data, setup, sites, skills, status, student, work)
 from secretary.pipeline import mail_warn
 from secretary.safety import egress
@@ -389,7 +389,7 @@ def create_dashboard_app(
             from secretary.bot import process as bot_process
 
             def work() -> None:
-                if vault_lock.is_campus_locked(data_dir) or bot_process.status(settings)["running"]:
+                if vault_lock.is_campus_locked(data_dir) or bot_process.discord_running(settings):
                     return
                 conn = connect(db_path)
                 try:
@@ -403,6 +403,27 @@ def create_dashboard_app(
                 try:
                     await asyncio.to_thread(work)
                 except Exception:  # noqa: BLE001 - a watch problem must not stop the dashboard
+                    pass
+
+        async def win_reminder_loop() -> None:
+            """Windows notifications while only the app is open (the background part sends them when it runs)."""
+            from secretary.bot import process as bot_process
+            from secretary.win_notify import dispatch_windows_reminders
+
+            def work() -> None:
+                if vault_lock.is_campus_locked(data_dir) or bot_process.status(settings)["running"]:
+                    return
+                conn = connect(db_path)
+                try:
+                    dispatch_windows_reminders(conn, settings, now=_now())
+                finally:
+                    conn.close()
+
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    await asyncio.to_thread(work)
+                except Exception:  # noqa: BLE001 - a notification problem must not stop the dashboard
                     pass
 
         async def friends_bg_loop() -> None:
@@ -431,6 +452,7 @@ def create_dashboard_app(
             await asyncio.to_thread(codes_watcher.sync_accounts)
         flusher = None if sandbox_public or not egress.is_installed() else asyncio.create_task(ledger_flush_loop())
         watcher = None if sandbox_public else asyncio.create_task(watch_loop())
+        reminder = None if sandbox_public else asyncio.create_task(win_reminder_loop())
         idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
         locker = None if sandbox_public else asyncio.create_task(idle_lock_loop())
         codes_syncer = None if sandbox_public else asyncio.create_task(codes_sync_loop())
@@ -455,6 +477,8 @@ def create_dashboard_app(
                 flusher.cancel()
             if watcher is not None:
                 watcher.cancel()
+            if reminder is not None:
+                reminder.cancel()
             if idler is not None:
                 idler.cancel()
             if locker is not None:
@@ -592,7 +616,7 @@ def create_dashboard_app(
         codes_notifier=notifier,
         ai_room_manager=ai_room_manager,
     )
-    for group in (calendar, lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes):
+    for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes):
         group.register(app, parts)
 
     @app.exception_handler(Exception)

@@ -69,16 +69,25 @@ def status(settings: Any, *, alive: Callable[[int], bool] = _alive,
     mine = bool(pid) and alive(pid)
     running = mine or lock_held(settings)
     need = missing(settings)
+    mode = str(state.get("mode") or ("discord" if not need else "local"))
     if running and mine:
-        msg = "The Discord bot is running. It keeps running when you close the dashboard."
+        msg = ("The Discord bot is running. It keeps running when you close the dashboard."
+               if mode == "discord"
+               else "Running in the background. Reminders come as Windows notifications.")
     elif running:
         msg = "A Discord bot is running, started outside the dashboard (for example in a terminal). Close it there."
     elif need:
-        msg = "The Discord bot is off. To start it here, add " + ", ".join(need) + "."
+        msg = "The Discord bot is off. It needs a bot token (paste it below)."
     else:
         msg = "The Discord bot is off. Press Start to run it."
-    return {"running": running, "started_here": mine, "can_start": not running and not need, "missing": need,
-            "message": msg, "log": str(_state_path(settings).parent / LOG_NAME) if state else None}
+    return {"running": running, "started_here": mine, "can_start": not running, "missing": need,
+            "mode": mode, "message": msg, "log": str(_state_path(settings).parent / LOG_NAME) if state else None}
+
+
+def discord_running(settings: Any) -> bool:
+    """A bot that can send Discord messages and run watches; the background part without Discord does neither."""
+    st = status(settings)
+    return bool(st["running"]) and st["mode"] == "discord"
 
 
 def _quiet_python(python: str | None = None) -> str:
@@ -146,16 +155,15 @@ def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive:
           lock_held: Callable[[Any], bool] = _lock_held, python: str | None = None) -> tuple[int, str]:
     st = status(settings, alive=alive, lock_held=lock_held)
     if st["running"]:
-        return 1, "The Discord bot is already running."
-    if st["missing"]:
-        return 1, "Add " + ", ".join(st["missing"]) + " first."
+        return 1, "It is already running." if st["missing"] else "The Discord bot is already running."
+    use_local = bool(st["missing"])
     path = _state_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
-    args = app_command("bot", python=_quiet_python(python))
+    args = app_command("background-worker" if use_local else "bot", python=_quiet_python(python))
     root = str(app_folder())
     log = open(path.parent / LOG_NAME, "ab")  # noqa: SIM115 - handed to the child process
     try:
-        try:  # its own process: closing the dashboard leaves the bot running (Stop closes it)
+        try:  # its own process: closing the dashboard leaves the worker running (Stop closes it)
             proc = popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=root,
                          close_fds=True, **own_copy_kwargs(), **detached_kwargs())
         except OSError:
@@ -164,8 +172,11 @@ def start(settings: Any, *, popen: Callable[..., Any] = subprocess.Popen, alive:
     finally:
         log.close()
     path.write_text(json.dumps({"pid": int(getattr(proc, "pid", 0) or 0),
+                                "mode": "local" if use_local else "discord",
                                 "started": datetime.now().astimezone().isoformat(timespec="seconds")}),
                     encoding="utf-8")
+    if use_local:
+        return 0, "It is starting. Reminders come as Windows notifications."
     return 0, "Starting the Discord bot. It is ready when it answers a DM (about 10 seconds)."
 
 

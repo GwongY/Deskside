@@ -70,6 +70,8 @@ def class_slots(conn: sqlite3.Connection, *, start: datetime, end: datetime) -> 
 
 
 def load_inputs(conn: sqlite3.Connection, settings: Settings, *, start: datetime, end: datetime) -> Inputs:
+    from secretary.pipeline.proactive import is_errand
+
     prefs = load_study_prefs(conn)
     done = repo.item_done_study_hours(conn)
     tasks: list[Task] = []
@@ -77,6 +79,8 @@ def load_inputs(conn: sqlite3.Connection, settings: Settings, *, start: datetime
         estimate, is_exam = estimate_effort(r["title"], r["weight"])
         if r["type"] == "event" and not is_exam:
             continue  # a lecture, lab or tutorial is not homework; only exam-like events get study time
+        if is_errand(r):
+            continue
         effort = float(r["effort_hours"]) if r["effort_hours"] is not None else estimate
         tasks.append(Task(
             item_id=int(r["id"]), title=r["title"], course=r["course"], due_at=_dt(r["due_at"], settings),

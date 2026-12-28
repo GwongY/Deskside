@@ -918,6 +918,7 @@ class SecretaryBot(discord.Client):
             await asyncio.to_thread(egress.flush_if_due, self.settings.db_path)
         except Exception as e:  # noqa: BLE001
             log.error("ledger flush failed: %s", type(e).__name__)
+        await self._guarded("windows reminders", lambda: self._send_windows_reminders(now))
         if commands.owner_id(self.settings) == 0:
             return
 
@@ -958,6 +959,48 @@ class SecretaryBot(discord.Client):
             await self._dm_owner(promo)
         await self._guarded("proactive", lambda: self._send_proactive(now))
         await self._guarded("event reminders", lambda: self._send_event_reminders(now))
+        await self._guarded("life reminders", lambda: self._send_life_reminders(now))
+
+    async def _send_windows_reminders(self, now: dt.datetime) -> None:
+        """The same reminders as Windows notifications; they have their own keys, so each place shows one once."""
+        def work() -> None:
+            from secretary.win_notify import dispatch_windows_reminders
+
+            conn = connect(self.settings.db_path)
+            try:
+                dispatch_windows_reminders(conn, self.settings, now=now)
+            finally:
+                conn.close()
+
+        await asyncio.to_thread(work)
+
+    async def _send_life_reminders(self, now: dt.datetime) -> None:
+        """Bills, renewals, appointments and things to collect (pipeline/life.py)."""
+        from secretary.pipeline import life, proactive
+
+        if self._owner_chatting():
+            return
+        minimal = await self._is_minimal()
+
+        def build() -> list[life.LifeReminder]:
+            conn = connect(self.settings.db_path)
+            try:
+                return life.collect_life_reminders(conn, self.settings, now=now)
+            finally:
+                conn.close()
+
+        def record(rem: life.LifeReminder) -> None:
+            conn = connect(self.settings.db_path)
+            try:
+                for key in rem.member_keys:
+                    proactive.record_sent(conn, key=key, kind="life", now=now)
+            finally:
+                conn.close()
+
+        for rem in await asyncio.to_thread(build):
+            text = messages.build_minimal_alert("life", len(rem.member_keys)) if minimal else fit_message(rem.text)
+            await self._dm_owner(text, allowed_mentions=NO_MENTIONS)
+            await asyncio.to_thread(record, rem)
 
     async def _send_event_reminders(self, now: dt.datetime) -> None:
         from secretary.pipeline import proactive
