@@ -1,10 +1,12 @@
-"""A2A HTTP client for sending one message to a connected friend.
+"""HTTP client for friends: one A2A message to a connected friend, and the answer to an invite.
 
 Uses the exact a2a-sdk 1.4.1 API. Never follows redirects, calls `egress.expect_host`
 for the stored host just before sending, and uses the stored RPC address (never an
 address from the fetched agent card).
 """
 from __future__ import annotations
+
+from typing import Any
 
 import httpx
 from a2a.client import ClientConfig, ClientFactory
@@ -21,6 +23,17 @@ from a2a.types import (
 from secretary.friends.invite import host_of, is_valid_friend_address
 from secretary.friends.models import WireDataPart
 from secretary.safety import egress
+
+
+def post_invite_answer(address: str, body: dict[str, str], *, post: Any | None = None) -> httpx.Response | None:
+    """Hand the one-time secret of an invite back to the friend's app. None when that app does not answer."""
+    if not is_valid_friend_address(address):
+        raise ValueError("Invite address is not allowed.")
+    egress.expect_host(host_of(address), minutes=2, category=egress.FRIEND)
+    try:
+        return (post or httpx.post)(f"{address}/invite/accept", json=body, timeout=10.0, follow_redirects=False)
+    except httpx.HTTPError:
+        return None
 
 
 async def send_a2a_message(

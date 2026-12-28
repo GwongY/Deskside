@@ -108,6 +108,14 @@ def test_an_invite_that_cannot_work_says_why_and_sends_nothing(tmp_path: Path, a
     conn.close()
 
 
+def test_an_invite_with_a_broken_date_says_so_in_plain_words(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "s.db")
+    line = "campus-friend://invite?addr=http://127.0.0.1:8811&secret=abc&exp=soon"
+    with pytest.raises(ValueError, match="copy it again"):
+        finvite.accept_invite(conn, db_key="x", line=line, my_address="http://127.0.0.1:8812", my_name="", name="", now=NOW)
+    conn.close()
+
+
 def test_a_closed_app_or_a_strange_answer_adds_no_friend(tmp_path: Path) -> None:
     conn = connect(tmp_path / "s.db")
     _fid, line = finvite.make_invite(conn, address="http://127.0.0.1:8811", peer_name="Ada", now=NOW)

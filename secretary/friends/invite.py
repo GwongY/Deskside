@@ -18,8 +18,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
-
 from secretary import secret_store
 from secretary.bot.pairing import LOCKOUT, MAX_FAILED
 from secretary.friends import store as fstore
@@ -127,24 +125,22 @@ def accept_invite(
     """
     addr, secret, exp = parse_invite(line)
     try:
-        if now > datetime.fromisoformat(exp.replace("Z", "+00:00")):
-            raise ValueError("This invite has run out. Ask your friend for a new one.")
-    except TypeError:
+        run_out = now > datetime.fromisoformat(exp.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
         raise ValueError("That invite is not complete. Ask your friend to copy it again.") from None
+    if run_out:
+        raise ValueError("This invite has run out. Ask your friend for a new one.")
     mine = my_address.strip().rstrip("/")
     if addr == mine:
         raise ValueError("This is your own invite. Send it to your friend, who pastes it in their app.")
     if not works_only_here(addr) and works_only_here(mine):
         raise ValueError("Your friend is on another computer, and your app has no address they can reach yet. "
                          "Turn on Tailscale first.")
-    from secretary.safety import egress
+    from secretary.friends.client import post_invite_answer  # client imports this module
 
-    egress.expect_host(host_of(addr), minutes=2, category=egress.FRIEND)
-    try:
-        r = (post or httpx.post)(f"{addr}/invite/accept", json={"secret": secret, "address": mine, "name": my_name},
-                                 timeout=10.0, follow_redirects=False)
-    except httpx.HTTPError:
-        raise ValueError("Your friend's app did not answer. It has to be open while you connect.") from None
+    r = post_invite_answer(addr, {"secret": secret, "address": mine, "name": my_name}, post=post)
+    if r is None:
+        raise ValueError("Your friend's app did not answer. It has to be open while you connect.")
     if r.status_code != 200:
         raise ValueError("Your friend's app did not take this invite. It may be used or too old. Ask for a new one.")
     try:
