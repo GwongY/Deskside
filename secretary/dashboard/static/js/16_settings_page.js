@@ -79,6 +79,7 @@ function loadSettings() {
   loadAboutYou(host);
   loadAiHelper(host);
   loadBackground(host);
+  if (typeof loadWinNotifySettings === 'function') loadWinNotifySettings(host);
   loadSetupChecklist(host);
   loadMailAccount(host);
   var bg = sec(host, 'Moving background'), crow = el('div', 'crow');

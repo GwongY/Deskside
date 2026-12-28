@@ -493,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
     parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
                                             "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing",
-                                            "portal-capture", "portal-check", "background"])
+                                            "portal-capture", "portal-check", "background", "background-worker"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
                         "restore; pairing: list | approve | revoke | clear; vaults: list, migrate, rollback or forget")
     parser.add_argument("value", nargs="?", help="pairing approve: the code; pairing revoke: the Discord user id")
@@ -546,6 +546,10 @@ def main(argv: list[str] | None = None) -> int:
             code, msg = bot_process.start(settings)
         print(msg)
         return code
+    if args.command == "background-worker":
+        from secretary import background_worker
+
+        return background_worker.run_worker(settings)
     if args.command == "pairing":
         return run_pairing(settings, args.file or "list", args.value)
     if args.command == "doctor":

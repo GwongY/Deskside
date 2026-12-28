@@ -554,7 +554,9 @@ def count_sent_today(conn: sqlite3.Connection, *, now: datetime, tz: ZoneInfo) -
     today = now.astimezone(tz).date()
     count = 0
     for r in repo.proactive_sent_rows(conn):
-        if r["kind"] == "event":  # a reminder the owner asked for by adding the event
+        if r["kind"] in ("event", "life"):  # reminders the owner expects are outside the daily limit
+            continue
+        if str(r["key"] or "").startswith("win:"):  # Windows copy never double-counts the daily limit
             continue
         try:
             if datetime.fromisoformat(r["sent_at"]).astimezone(tz).date() == today:

@@ -52,6 +52,7 @@ function loadSchedule() {
     });
     calBody.appendChild(rows);
   }).catch(function (e) { loadError(calBody, e); });
+  loadLife(host);
   var oppBody = el('div');  // scholarships and competitions: students only (the box stays off the page for others)
   if (isStudent()) sec(host, 'Opportunities').appendChild(oppBody);
   getJSON('/api/opportunities').then(function (d) {

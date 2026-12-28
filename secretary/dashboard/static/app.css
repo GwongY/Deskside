@@ -698,3 +698,15 @@ button.cal-row:focus-visible { outline: 3px solid var(--action-text); outline-of
 /* "Who are you?" (the setup guide and Settings) */
 .who { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 12px 0; }
 .who .btn { min-height: 56px; justify-content: center; font-size: 18px; }
+
+/* Home and life (bills, renewals, appointments, to collect) */
+.life-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.life-info { min-width: 0; flex: 1 1 220px; }
+.life-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.life-add-wrap { margin-top: 10px; }
+.life-add-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+.life-add-form input, .life-add-form select { min-width: 0; flex: 1 1 140px; }
+@media (max-width: 640px) {
+  .life-row { flex-direction: column; }
+  .life-acts { width: 100%; }
+}

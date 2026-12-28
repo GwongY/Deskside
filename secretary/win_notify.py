@@ -1,0 +1,252 @@
+"""General Windows toast notification helper (`windows-toasts`, Apache-2.0).
+
+Shared by verification codes (`secretary/codes/notify.py`) and reminders (Part 4:
+Home & life reminders, calendar reminders, and clash warnings).
+
+Privacy rules:
+- Clicking a reminder notification opens the app.
+- Reminder text passed here MUST already be scrubbed of amounts, account numbers, and links.
+- Locked-screen safe by default: callers pass count-only text unless `win_notify_show_titles` is on.
+- If Windows blocks notifications, `BLOCKED_HINT` tells the owner in one line where to allow them.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import sqlite3
+import sys
+import threading
+import webbrowser
+from datetime import datetime
+from typing import Any, Callable
+
+APP_NAME = "Campus Secretary"
+REMINDER_GROUP = "campus_secretary_reminders"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+BLOCKED_HINT = (
+    "Windows is blocking notifications. Turn them on in "
+    "Settings > System > Notifications > Campus Secretary."
+)
+
+
+def default_app_url(port: int = DEFAULT_PORT) -> str:
+    return f"http://{DEFAULT_HOST}:{port}"
+
+
+def is_app_window_foreground() -> bool:
+    """Return True if the foreground window on Windows belongs to this process or its parent (Tauri)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        fg_pid = int(pid.value)
+        if not fg_pid:
+            return False
+        my_pid = os.getpid()
+        parent_pid = os.getppid() if hasattr(os, "getppid") else 0
+        return fg_pid in (my_pid, parent_pid)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def open_app_window(url: str | None = None) -> None:
+    """Open or focus the local dashboard window when a notification is clicked."""
+    try:
+        webbrowser.open(url or default_app_url())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class WindowsToaster:
+    """Thin thread-safe wrapper around `windows_toasts.InteractableWindowsToaster`."""
+
+    def __init__(self, *, app_name: str = APP_NAME, group: str = REMINDER_GROUP) -> None:
+        self._app_name = app_name
+        self._group = group
+        self._lock = threading.Lock()
+        self._toaster: Any = None
+        self._active_toasts: dict[str, Any] = {}
+
+    def _get_toaster(self) -> Any:
+        if sys.platform != "win32":
+            return None
+        if self._toaster is not None:
+            return self._toaster
+        try:
+            from windows_toasts import InteractableWindowsToaster
+
+            self._toaster = InteractableWindowsToaster(self._app_name)
+            return self._toaster
+        except Exception:  # noqa: BLE001 - optional on non-Windows or headless environments
+            return None
+
+    def show_toast(
+        self,
+        *,
+        tag: str,
+        lines: list[str],
+        actions: tuple[Any, ...] = (),
+        expiration_time: datetime | None = None,
+        expires_on_reboot: bool = False,
+        on_activated: Callable[[Any], None] | None = None,
+        group: str | None = None,
+    ) -> tuple[bool, str | None]:
+        """Show one toast. Returns (ok, error_hint_if_failed)."""
+        toaster = self._get_toaster()
+        if toaster is None:
+            return False, None if sys.platform != "win32" else BLOCKED_HINT
+        try:
+            from windows_toasts import Toast
+
+            toast = Toast(
+                text_fields=lines,
+                actions=actions,
+                tag=tag,
+                group=group or self._group,
+                expiration_time=expiration_time,
+                expires_on_reboot=expires_on_reboot,
+                on_activated=on_activated,
+            )
+            with self._lock:
+                self._active_toasts[tag] = toast
+            toaster.show_toast(toast)
+            return True, None
+        except Exception:  # noqa: BLE001 - toast failure must never break reminders
+            return False, BLOCKED_HINT
+
+    def remove(self, tag: str) -> None:
+        with self._lock:
+            toast = self._active_toasts.pop(tag, None)
+        if toast is None:
+            return
+        toaster = self._get_toaster()
+        if toaster is None:
+            return
+        try:
+            toaster.remove_toast(toast)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def clear_all(self) -> None:
+        with self._lock:
+            toasts = list(self._active_toasts.values())
+            self._active_toasts.clear()
+        toaster = self._get_toaster()
+        if toaster is None:
+            return
+        for toast in toasts:
+            try:
+                toaster.remove_toast(toast)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class WindowsReminderNotifier:
+    """Delivers Part 2 life reminders, calendar reminders, and clash warnings on Windows."""
+
+    def __init__(
+        self,
+        *,
+        toaster: WindowsToaster | None = None,
+        on_open: Callable[[], None] | None = None,
+        app_url: str | None = None,
+    ) -> None:
+        self._toaster = toaster or WindowsToaster(app_name=APP_NAME, group=REMINDER_GROUP)
+        self._on_open = on_open or (lambda: open_app_window(app_url))
+
+    def send(self, *, tag: str, title: str, body: str) -> tuple[bool, str | None]:
+        def _clicked(_args: Any) -> None:
+            try:
+                self._on_open()
+            except Exception:  # noqa: BLE001
+                pass
+
+        return self._toaster.show_toast(
+            tag=tag[:64],
+            lines=[title, body],
+            on_activated=_clicked,
+        )
+
+    def send_test(self) -> tuple[bool, str | None]:
+        return self.send(
+            tag="life_test",
+            title=APP_NAME,
+            body="Test notification. Click to open the app.",
+        )
+
+
+def dispatch_windows_reminders(
+    conn: sqlite3.Connection,
+    settings: Any,
+    *,
+    now: datetime,
+    notifier: WindowsReminderNotifier | None = None,
+) -> list[str]:
+    """Send due life reminders, calendar event reminders, and clash warnings as Windows notifications.
+
+    Records each delivered item under its own `win:` key in `proactive_sent` so Windows and
+    Discord each deliver once and Windows never double-counts the daily limit.
+    Returns the list of `win:` keys recorded.
+    """
+    from secretary.pipeline import life as life_mod
+    from secretary.pipeline import proactive
+    from secretary.prefs import is_quiet_hours, load_proactive_prefs
+    from secretary.store import repo
+
+    if repo.is_paused(conn):
+        return []
+    p_prefs = load_proactive_prefs(conn)
+    if not p_prefs.enabled or not p_prefs.win_notify_enabled:
+        return []
+
+    win = notifier or WindowsReminderNotifier()
+    show_titles = bool(p_prefs.win_notify_show_titles)
+    local_now = now.astimezone(settings.tz)
+    raw_sent = repo.proactive_sent_keys(conn)
+    win_sent = {k[4:] for k in raw_sent if k.startswith("win:")}
+    recorded: list[str] = []
+
+    # 1. Life reminders (morning batch + 2h urgent appointment reminders)
+    if not is_quiet_hours(local_now.time(), p_prefs) and p_prefs.kind_enabled("life"):
+        for rem in life_mod.collect_life_reminders(conn, settings, now=now, channel_prefix="win:"):
+            title = rem.win_full_title if show_titles else rem.win_title
+            body = rem.win_full_body if show_titles else rem.win_body
+            ok, _hint = win.send(tag=rem.key, title=title, body=body)
+            if ok:
+                for mk in rem.member_keys:
+                    wk = f"win:{mk}"
+                    proactive.record_sent(conn, key=wk, kind="life", now=now)
+                    recorded.append(wk)
+
+    # 2. Calendar event reminders (30 min before own events; outside quiet hours / daily limit)
+    if p_prefs.event_enabled:
+        for ev in proactive.event_reminders(conn, settings, now=now, minimal=not show_titles):
+            if ev.key in win_sent:
+                continue
+            title = "Coming up"
+            body = ev.plain_text if show_titles else "1 event starts within 30 minutes."
+            ok, _hint = win.send(tag=ev.key, title=title, body=body)
+            if ok:
+                wk = f"win:{ev.key}"
+                proactive.record_sent(conn, key=wk, kind="event", now=now)
+                recorded.append(wk)
+
+    # 3. Clash warnings (respect quiet hours)
+    if not is_quiet_hours(local_now.time(), p_prefs) and p_prefs.kind_enabled("clash"):
+        clash = proactive.check_clash(conn, settings, now)
+        if clash is not None and clash.key not in win_sent:
+            title = "Two things at the same time"
+            body = clash.plain_text if show_titles else "2 calendar items overlap. Open the app to see them."
+            ok, _hint = win.send(tag=clash.key, title=title, body=body)
+            if ok:
+                wk = f"win:{clash.key}"
+                proactive.record_sent(conn, key=wk, kind="clash", now=now)
+                recorded.append(wk)
+
+    return recorded
