@@ -304,17 +304,20 @@ def test_this_pc_is_always_number_14_and_the_other_numbers_stay(apps):
     assert all(f"{n}. {what}" in listing for n, (_key, what) in enumerate(ai_router.GROUPS, 1))
 
 
-def test_an_unsure_pick_is_asked_again_with_this_pc_still_listed():
+def test_an_unsure_pick_is_asked_again_and_a_health_one_never_reaches_this_pc():
     from pydantic import ValidationError
 
     from secretary.chat import ai_router
     from tests.fake_router import FakeRouterLLM
 
-    for first in (11, 13):  # not listed without apps, and the last one listed
-        llm = FakeRouterLLM([ai_router.GroupPick(group_number=first), ai_router.PlainGroupPick(group_number=14)])
-        assert ai_router.route(llm, "why is it so slow").parsed.intent == "pc_command"
-        assert "\n14. " in llm.calls[1]["user"] and "\n13. " not in llm.calls[1]["user"]
-        assert llm.calls[1]["schema"] is ai_router.PlainGroupPick
+    llm = FakeRouterLLM([ai_router.GroupPick(group_number=11), ai_router.PlainGroupPick(group_number=14)])  # not listed without apps
+    assert ai_router.route(llm, "why is it so slow").parsed.intent == "pc_command"
+    assert "\n14. " in llm.calls[1]["user"] and "\n13. " not in llm.calls[1]["user"]
+    assert llm.calls[1]["schema"] is ai_router.PlainGroupPick
+    llm = FakeRouterLLM([ai_router.GroupPick(group_number=13), ai_router.NotHealthPick(group_number=9)])  # "my chest feels tight"
+    assert ai_router.route(llm, "my chest feels tight").parsed.topic == "health"
+    assert "\n14. " not in llm.calls[1]["user"] and "\n13. " not in llm.calls[1]["user"]
+    assert llm.calls[1]["schema"] is ai_router.NotHealthPick
     with pytest.raises(ValidationError):
         ai_router.PlainGroupPick(group_number=11)
 

@@ -104,12 +104,11 @@ _MINUTES_RE = re.compile(r"(\d{1,4})\s*(?:m|min|mins|minute|minutes|分鐘)", re
 PC_APPS, FRIENDS, HEALTH, THIS_PC = 11, 12, 13, 14
 # pc_chat.py asks its own small form after this group.
 _THIS_PC_LINE = (
-    "This PC itself and the files on it: free disk space, what takes up space, finding, listing or opening MY OWN files, photos "
-    "and folders by name, kind or date, why the PC is slow or what is running, whether the PC is online, PC/battery/network info, "
-    "running a typed command like ipconfig, making/renaming/moving/copying/deleting a file or folder, closing a program "
-    "(NOT course slides or what my notes say, which are 6; NOT doing something inside an app; NOT my own body). "
-    "Examples: 'C drive nearly full' / 'find my CV' / 'latest photos' / 'the contract pdf i saved on monday' / 'open my downloads' / "
-    "'is my wifi working' / 'close Chrome' / '部機好慢' / '搵返份報稅表' / 'ping google.com'")
+    "This PC itself: free disk space, what takes up space, finding, listing or opening MY OWN files and folders by name "
+    "or date, why the PC is slow or what is running, PC/battery/network info, running a typed command like ipconfig, "
+    "making/renaming/moving/copying/deleting a file or folder, closing a program "
+    "(NOT course slides or what my notes say, which are 6; NOT doing something inside an app). "
+    "Examples: 'C drive nearly full' / 'find my CV' / 'open my downloads' / '部機好慢' / '搵返份報稅表' / 'ping google.com'")
 
 GROUPS: tuple[tuple[str, str], ...] = (
     ("calendar_tasks",
@@ -293,6 +292,12 @@ class PlainGroupPick(GroupPick):
     """The second look, when only the groups that are always there are listed."""
 
     group_number: Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14]
+
+
+class NotHealthPick(GroupPick):
+    """The second look after health, without this PC."""
+
+    group_number: int = Field(ge=1, le=10)
 
 
 class ActionPick(BaseModel):
@@ -1138,11 +1143,14 @@ def route(
     if number == HEALTH or number not in active_groups:
         # A small model also falls back to the last number when it is unsure, or names one that is not listed. It looks again
         # without that choice: any other wish wins, and only what is left as mere chat is about his health.
+        # "My chest feels tight" went to this PC when that was still listed, and no request about the PC ever started at 13.
         del active_groups[HEALTH]
+        if number == HEALTH:
+            del active_groups[THIS_PC]
         listing = "\n".join(f"{i}. {desc}" for i, (_k, desc) in active_groups.items())
         again: GroupPick = llm.complete_json(
             system=sys1, user=_format_user_payload(listing, user_text, recent_context),
-            schema=GroupPick if apps or friends else PlainGroupPick,
+            schema=GroupPick if apps or friends else NotHealthPick if number == HEALTH else PlainGroupPick,
             step="chat_group", private=True, max_tokens=40)
         if detect_canary_leak(again.model_dump_json(), canary1):
             return _ask(lang, "Sorry, I couldn't process that safely. Could you rephrase in one short sentence?",
