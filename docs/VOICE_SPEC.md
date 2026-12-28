@@ -34,6 +34,8 @@ never allowed (terminals, password managers, installers, settings, money) stay r
 - When the place the AI works at is in view and the owner is watching (that window is in front, or the PC was not touched for 4 s),
   the bubble opens beside the AI's cursor. Otherwise it opens in the upper middle, or where the owner last dragged it
   (`data/bubble-place.json`).
+- In a fast move the cursor's tail and its "AI" tag swing to the side it comes from and swing back softly when it stops (`cursor.Lean`,
+  drawn with GDI+). When animations are off in Windows it stands at the place at once.
 - The cursor is a picture: clicks go through it, it never takes the front window or the owner's mouse, no step waits for it, and
   windows are read without it. It hides when another window covers the place.
 
