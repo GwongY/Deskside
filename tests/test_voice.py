@@ -195,7 +195,7 @@ def test_what_matters_is_shown_and_spoken():
     r.service.report("finished", "You slept 7 hours.", private=True)
     r.run(1)
     assert [a[0:2] for a in r.bubble.asked][0] == ("", "Lab report is due on Friday") and r.bubble.asked[2][2] is True
-    assert [t for t, _ in r.said] == ["Lab report is due on Friday", "The answer is on the screen.", "I have a question.",
+    assert [t for t, _ in r.said] == ["Lab report is due on Friday", "The answer is on the screen.", "Which file?",
                                       "That did not work.", "The answer is on the screen."]
     r.settings.voice_replies = False
     r.service.report("finished", "x")
@@ -409,7 +409,7 @@ def test_the_words_go_only_to_the_apps_own_page(client):
 def test_one_switch_for_the_ai_the_voice_and_the_apps(client, monkeypatch):
     from secretary.llm import on_demand
 
-    s = client.app.state.settings_for_test
+    s = client.app.state.voice.settings
     r = client.post("/api/voice", json={"enabled": True}).json()
     assert r["enabled"] and s.desktop_control_enabled and not on_demand.turned_off(s)
     r = client.post("/api/voice", json={"enabled": False}).json()

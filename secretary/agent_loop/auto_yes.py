@@ -36,9 +36,9 @@ def _button_ok(label: str, request: str, *, website: bool) -> bool:
     return bool(BASIC_RE.search(text)) or names_label(text, words_about_the_task(request))
 
 
-def basic_step(args: Any, session: Any, request: str) -> bool:
-    """May this step, which would need a card, run at once?"""
-    if getattr(args, "allow_foreground", False):  # the owner's own mouse and keyboard
+def basic_step(args: Any, session: Any, request: str, *, cursor_ok: bool = False) -> bool:
+    """May this step, which would need a card, run at once? `cursor_ok`: the owner allowed their own mouse in Settings."""
+    if getattr(args, "allow_foreground", False) and not cursor_ok:
         return False
     if isinstance(args, ScheduleArgs):
         return args.kind == "watch"  # it only reads

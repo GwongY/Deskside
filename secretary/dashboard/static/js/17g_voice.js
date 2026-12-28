@@ -68,6 +68,7 @@ function voiceCard(name, d, out, inApp) {
     if (st === 'waiting_user' || st === 'paused_user_input') out.outcome = 'question';
     else if (st === 'blocked') out.outcome = 'yours';
     else if (st.indexOf('stopped_') === 0) out.outcome = 'failed';
+    if (st === 'not_checked') out.did = false;  // it may not have worked: say so
     return;
   }
   var node = (RENDER[name] || function (x) { return genericCard(name, x); })(d);
@@ -91,6 +92,7 @@ function voiceShow(d, out, inApp) {
     out.outcome = 'look'; out.reply = ''; inApp.push(approvalCard(d));
     return;
   }
+  d.heard = out.heard;
   voiceStep = d; out.outcome = 'approval'; out.reply = text; out.step = String(d.token_id);
 }
 /* The owner said or typed yes to the step on the screen. The server checks the signature of that exact step once more. */
@@ -104,7 +106,7 @@ function voiceYes(d) {
   }
   return function (job) {
     return send(!!d.shown_again).then(function (r) {
-      var out = {outcome: 'finished', reply: '', did: true, private: false}, inApp = [], res = r.body.result || {};
+      var out = {outcome: 'finished', reply: '', heard: d.heard, did: true, private: false}, inApp = [], res = r.body.result || {};
       if (r.status === 428 && !d.shown_again) {  // approved too soon after another one: the same step is asked once more
         d.shown_again = true; voiceShow(d, out, inApp); return out;
       }
@@ -113,7 +115,8 @@ function voiceYes(d) {
       if (job.stopped) return null;
       if (res.next_card) voiceShow(res.next_card, out, inApp);
       else if (res.ics_base64 || res.pdf_base64 || res.draft) { var w = el('div', 'resolved seq'); showResult(w, res, false); inApp.push(w); }
-      else if (d.action_type === 'agent_loop_step') { out.did = false; out.reply = String(res.message || ''); }  // the task went on: what it found
+      if (res.status === 'waiting_user' || res.status === 'paused_user_input') out.outcome = 'question';
+      out.reply = out.reply || String(res.message || '');  // shown only when the owner had asked to be told something
       inApp.forEach(function (n) { add(n); });
       return out;
     });
@@ -188,6 +191,11 @@ function loadTalk(host) {
       var row2 = el('div', 'crow'), lab2 = el('label'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = v.replies;
       cb.onchange = function () { save({replies: cb.checked}); };
       lab2.appendChild(cb); lab2.appendChild(document.createTextNode(' Speak out loud when it asks something, answers me or something went wrong')); row2.appendChild(lab2); body.appendChild(row2);
+    }
+    if (v.supported && on) {
+      var row3 = el('div', 'crow'), lab3 = el('label'), cb3 = document.createElement('input'); cb3.type = 'checkbox'; cb3.id = 'voice-cursor'; cb3.checked = v.cursor;
+      cb3.onchange = function () { save({cursor: cb3.checked}); };
+      lab3.appendChild(cb3); lab3.appendChild(document.createTextNode(' Use my cursor without asking when an app ignores its own clicks (touch the mouse to stop it)')); row3.appendChild(lab3); body.appendChild(row3);
     }
     if (!setupShown && !aiSet) {
       setupShown = true; aiSetupBox(extra, {onChange: function (x) { if (x.installed && !x.running) { clear(extra); render(); } }});

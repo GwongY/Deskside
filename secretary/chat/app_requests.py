@@ -57,14 +57,11 @@ def how_to_allow(text: str, settings: Any, zh: bool) -> tuple[str, str] | None:
     if not is_app_name_allowed(found[0])[0] or not is_app_name_allowed(app)[0]:
         return "say", (f"我唔會開 {found[0]}：設定、終端機、瀏覽器、密碼同理財程式要你自己開。" if zh else
                 f"I don't open {found[0]}. Settings, terminals, browsers, password and money apps stay yours to open.")
-    needed = [] if app.casefold() in _current(settings) else [f'"allow the {app} app"']
-    if not getattr(settings, "desktop_control_enabled", False):
-        needed.append('"turn on desktop app control"')
-    if not needed:
-        return None
     if getattr(settings, "desktop_control_enabled", False):
+        if app.casefold() in _current(settings):
+            return None
         return "allow", ",".join(dict.fromkeys([*_current(settings), app.casefold()]))
     if zh:
-        return "say", f"{found[0]} 喺呢部電腦有裝，但你未准我用。請先話我知 {'，然後 '.join(needed)}，再叫我一次。每一步都會先出卡俾你批准。"
-    return "say", (f"{found[0]} is on this PC, but you have not allowed me to use it yet. Say {', then '.join(needed)}, "
-            "and ask me again. Each one shows a card for you to approve first.")
+        return "say", f"{found[0]} 喺呢部電腦有裝。去設定開咗「Talk to the AI」，再叫我一次，之後唔使逐個 app 准。"
+    return "say", (f"{found[0]} is on this PC. Turn on \"Talk to the AI\" in Settings and ask me again. "
+                   "After that I can use your apps without asking about each one.")

@@ -498,6 +498,10 @@ SPECS: tuple[Spec, ...] = (
               "Paying and signing in stay yours."),
     Spec("voice_button", "talk button", "key", "override",
          ("talk button", "talk key", "voice button", "voice_button", "講嘢掣")),
+    Spec("use_owner_cursor", "using your cursor", "bool", "override",
+         ("use my cursor", "use_owner_cursor", "用我個滑鼠"), safety=True, loosens=_bool_on,
+         warn="When an app ignores my clicks in the background, I take your mouse and keyboard for that step without asking. Touch "
+              "either one and I stop. Sending to people, deleting and sharing still ask."),
     Spec("voice_replies", "spoken replies", "bool", "override",
          ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
 )
@@ -792,7 +796,7 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
                                    "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
                                    "proactive_quiet_end")),
-           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies")))
+           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:

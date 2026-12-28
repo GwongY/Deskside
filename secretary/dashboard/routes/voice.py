@@ -36,6 +36,7 @@ class VoicePayload(BaseModel):
     enabled: bool | None = None
     button: str | None = Field(None, max_length=60)
     replies: bool | None = None
+    cursor: bool | None = None
 
 
 def names_to_expect(settings: Any, db_path: Any) -> tuple[str, ...]:
@@ -148,7 +149,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         return {"supported": SUPPORTED, "installed": ear_mod.files(settings) is not None, "enabled": service.enabled,
                 "button": service.button, "button_name": buttons.name_of(service.button), "tap": buttons.can_claim(service.keys) and not service.taken,
                 "caution": buttons.caution(service.button, taken=service.taken),
-                "replies": bool(getattr(settings, "voice_replies", False))}
+                "replies": bool(getattr(settings, "voice_replies", False)),
+                "cursor": bool(getattr(settings, "use_owner_cursor", False))}
 
     @app.get("/api/voice")
     def api_voice() -> dict[str, Any]:
@@ -158,7 +160,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     @app.post("/api/voice", dependencies=[Depends(guard_mutation)])
     def api_voice_set(body: VoicePayload) -> dict[str, Any]:
         _no_my_data_in_sandbox()
-        wanted = {"voice_enabled": body.enabled, "voice_button": body.button, "voice_replies": body.replies}
+        wanted = {"voice_enabled": body.enabled, "voice_button": body.button, "voice_replies": body.replies,
+                  "use_owner_cursor": body.cursor}
         conn = connect(db_path)
         try:
             for key, value in wanted.items():
@@ -166,6 +169,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                     continue
                 planned = settings_edit.plan_change(conn, settings, key, str(value))
                 settings_edit.apply_change(conn, settings, planned.arguments(), now=parts._now())
+            settings_edit.apply_overrides(settings, conn)
             if body.enabled and not getattr(settings, "desktop_control_enabled", False):  # the switch was on already
                 planned = settings_edit.plan_change(conn, settings, "desktop_control_enabled", "True")
                 settings_edit.apply_change(conn, settings, planned.arguments(), now=parts._now())

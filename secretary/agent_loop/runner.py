@@ -2427,7 +2427,8 @@ def _run_steps(
 
         if (verdict.decision == "needs_approval" and verdict.tier == "T2" and state.mode == "live" and not ctx.unattended
                 and not state.preview_first and auto_yes.is_on(ctx.settings, ctx.via) and not _is_question(state.owner_request)
-                and auto_yes.basic_step(valid_args, state.session, state.owner_request)):
+                and auto_yes.basic_step(valid_args, state.session, state.owner_request,
+                                            cursor_ok=bool(getattr(ctx.settings, "use_owner_cursor", False)))):
             verdict = replace(verdict, decision="allow", standing_yes=True)
 
         if verdict.decision == "needs_approval" and state.mode == "live":

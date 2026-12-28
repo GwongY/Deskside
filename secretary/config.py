@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     # Hold a key and speak (docs/VOICE_SPEC.md); off until the owner turns it on
     voice_enabled: bool = False  # "Talk to the AI": the talk key, the owner's apps, and basic steps without a card
     voice_button: str = "right ctrl"  # any key or up to three together: secretary/voice/buttons.py
+    use_owner_cursor: bool = False  # when a click in the background fails, use the owner's own mouse without asking first
     voice_replies: bool = True  # out loud too, only when it matters: a question, a problem, or an answer that was asked for
 
     llm_triage: bool = True  # model second opinion on mail the promo rules kept (fails open)
