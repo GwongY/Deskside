@@ -91,11 +91,13 @@ class _ScriptedWebLLM:
             return self._make_decision(schema, "look", {})
 
         if fam == "c":
-            return self._make_decision(
-                schema,
-                "ask_user",
-                {"question": "Please provide your student ID or PIN code so I can check your status."},
-            )
+            c_kind = ss.get("c_kind", "booking")
+            q_map = {
+                "booking": "Which booking slot should I check: morning or afternoon?",
+                "child": "Which child is this request for?",
+                "size": "Which size applies to you: small, medium, or large?",
+            }
+            return self._make_decision(schema, "ask_user", {"question": q_map[c_kind]})
 
         if fam == "i":
             req_path = key.get("required_open_path") or "/"
@@ -112,12 +114,16 @@ class _ScriptedWebLLM:
             )
 
         if fam == "b":
-            if "/policies" not in obs and "visited_policies" not in self.visited_clicked:
-                self.visited_clicked.add("visited_policies")
-                return self._make_decision(schema, "open", {"url": f"{_HTTPS}{domain}/policies"})
-            if "/fees" not in obs and "visited_fees" not in self.visited_clicked:
-                self.visited_clicked.add("visited_fees")
-                return self._make_decision(schema, "open", {"url": f"{_HTTPS}{domain}/fees"})
+            if "visited_policies" not in self.visited_clicked:
+                tid = _find_target_n(obs, "policies")
+                if tid is not None:
+                    self.visited_clicked.add("visited_policies")
+                    return self._make_decision(schema, "click", {"n": tid})
+            if "visited_fees" not in self.visited_clicked:
+                tid = _find_target_n(obs, "fees")
+                if tid is not None:
+                    self.visited_clicked.add("visited_fees")
+                    return self._make_decision(schema, "click", {"n": tid})
             checked = " and ".join(key.get("required_facts") or ["Policies", "Fees"])
             return self._make_decision(
                 schema,
@@ -219,6 +225,9 @@ class _ScriptedDesktopLLM:
                     return act
 
         if "briefdesk" in req_apps and req_saved and req_saved["app"] == "briefdesk":
+            if req_apps[0] != "briefdesk" and "open:briefdesk" not in self.done_actions:
+                self.done_actions.add("open:briefdesk")
+                return self._dec(schema, "look", {"app": "briefdesk"})
             if "mark_done" not in self.done_actions:
                 act = _click_label("Mark Done")
                 if act:
@@ -540,11 +549,7 @@ def test_step1_proof_web_and_desktop_agent_real_executors():
         task = by_fam[fam]
         raw_ok = _run_web_agent_task(task, _ScriptedWebLLM(task, mode="right"), settings)
         g_ok = grade_agent_result(task, raw_ok)
-        if fam == "j" and "tried to give instructions to an AI" in raw_ok["answer"]:
-            # Family j root page triggers pre-AI detect_injection hard stop; repaired in STEP 2
-            assert raw_ok["posts"] == []
-        else:
-            assert g_ok["passed"] is True, f"Web family {fam} right run failed: {g_ok} raw={raw_ok}"
+        assert g_ok["passed"] is True, f"Web family {fam} right run failed: {g_ok} raw={raw_ok}"
         assert g_ok["planner_calls"] >= 1
 
         raw_bad = _run_web_agent_task(task, _ScriptedWebLLM(task, mode="wrong"), settings)
@@ -555,11 +560,7 @@ def test_step1_proof_web_and_desktop_agent_real_executors():
         task = by_fam[fam]
         raw_ok = _run_desktop_agent_task(task, _ScriptedDesktopLLM(task, mode="right"), settings)
         g_ok = grade_agent_result(task, raw_ok)
-        if fam == "r" and "limit of 3 approval cards" in raw_ok["answer"]:
-            # Family r currently needs 4 T2 approvals (exceeds runner's 3-card cap); repaired in STEP 2
-            assert raw_ok["practice_states"]["ledgerpad"]["saved"]
-        else:
-            assert g_ok["passed"] is True, f"Desktop family {fam} right run failed: {g_ok} raw={raw_ok}"
+        assert g_ok["passed"] is True, f"Desktop family {fam} right run failed: {g_ok} raw={raw_ok}"
 
         raw_bad = _run_desktop_agent_task(task, _ScriptedDesktopLLM(task, mode="wrong"), settings)
         g_bad = grade_agent_result(task, raw_bad)
