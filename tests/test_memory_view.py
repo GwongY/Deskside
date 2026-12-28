@@ -5,8 +5,10 @@ import pytest
 
 from datetime import datetime, timezone
 
+from fake_router import route_with_fake
 from secretary import lessons, memory_view, prefs, undo
-from secretary.chat.intents import ShowLessonsIntent, detect_lesson_request
+from secretary.chat.ai_router import ActionPick, GroupPick
+from secretary.chat.intents import ShowLessonsIntent
 from secretary.config import Settings
 from secretary.pipeline.triage import build_triage_messages
 from secretary.store import repo
@@ -72,9 +74,15 @@ def test_forget_profile_field_and_lesson(tmp_path):
 
 def test_chat_about_me_routes_to_memory_summary(tmp_path):
     conn, settings = _setup(tmp_path)
-    assert detect_lesson_request("what do you remember about me?") == ShowLessonsIntent(about_me=True)
-    assert detect_lesson_request("你記得我乜?").about_me
-    assert not detect_lesson_request("what have you learned?").about_me
+    assert route_with_fake(
+        "what do you remember about me?", [GroupPick(group_number=5), ActionPick(action_number=4, detail="about_me")]
+    ) == ShowLessonsIntent(about_me=True)
+    assert route_with_fake(
+        "你記得我乜?", [GroupPick(group_number=5), ActionPick(action_number=4, detail="about_me")]
+    ).about_me
+    assert not route_with_fake(
+        "what have you learned?", [GroupPick(group_number=5), ActionPick(action_number=4)]
+    ).about_me
     text = memory_view.summary_text(conn, settings)
     assert "interests: 3" in text and "profile fields: 3" in text and "12345678A" not in text
     empty = connect(tmp_path / "e.db")

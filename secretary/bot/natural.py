@@ -27,6 +27,7 @@ from secretary.agent_loop.runner import OWNER_STOP, CancellationToken
 from secretary.bot import commands, messages
 from secretary.bot import send as out
 from secretary.bot.buttons import item_view
+from secretary.chat.ai_router import asks_about_pasted
 from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.chat.intents import (
     AskNotesIntent,
@@ -413,7 +414,7 @@ class NaturalChat:
             return Reply("Please don't send calendar links in Discord. Delete that message, then paste the link in the desktop app.")
         if health_pipe.is_health_question(user_text):
             return Reply(health_pipe.DISCORD_HEALTH_REPLY)
-        envelope = detect_explicit_t3_request(user_text)
+        envelope = None if asks_about_pasted(user_text) else detect_explicit_t3_request(user_text)
         if envelope is None:
             envelope = await self.chat.parse_intent(user_text, via="discord_dm")
         parsed, lang = envelope.parsed, envelope.reply_language

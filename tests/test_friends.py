@@ -870,7 +870,7 @@ def test_llm_friend_rule_intent_routes_to_t2_card_and_flat_schema(tmp_path: Path
             )
 
     db = _db(tmp_path, "llm_rule.db")
-    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "fin.db")
+    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "fin.db", chat_ai_first=False)
     conn = connect(db)
     try:
         fid = fstore.create_friend(
@@ -989,7 +989,7 @@ def test_opt_in_topics_default_never_and_sharing_note_roundtrip(tmp_path: Path):
                 confidence=0.95,
             )
 
-    svc = UnifiedChatService(db, settings, llm=_NoteLLM(), allow_network=False)
+    svc = UnifiedChatService(db, settings.model_copy(update={"chat_ai_first": False}), llm=_NoteLLM(), allow_network=False)
     env = asyncio.run(svc.parse_intent("Only share COMP2011 grades with Ben"))
     assert env.parsed.intent == "set_friend_rule"
     res = asyncio.run(svc.execute_safe_intent(env.parsed))
@@ -1222,7 +1222,7 @@ def test_friend_message_check_e_phrase_and_llm_intent(tmp_path: Path):
             )
 
     db = _db(tmp_path, "check_e.db")
-    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "fin.db")
+    settings = Settings(_env_file=None, db_path=db, finance_db_path=tmp_path / "fin.db", chat_ai_first=False)
     conn = connect(db)
     try:
         fid = fstore.create_friend(

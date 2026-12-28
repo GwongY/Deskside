@@ -81,7 +81,7 @@ from secretary.chat.portal_answers import (  # noqa: F401
     _page_end_summary, _portal_findings, _portal_model_note, _portal_reply, _table_preview, browser_step_offer,
 )
 from secretary.chat.routing import (  # noqa: F401
-    FlatIntentCall, _COURSE_RE, _answers_pending_question, _heuristic_route, _hint_tokens, _off_topic_route,
+    FlatIntentCall, _COURSE_RE, _answers_pending_question, _heuristic_route, _hint_tokens,
 )
 from secretary.collectors.cdp import CDPConnectionError  # noqa: F401
 
@@ -129,6 +129,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._health_reply: str | None = None  # the last reply naming a typed number: never kept as chat context
         self._route_context = ""
         self._grade_context = False
+        self._grade_unclear = False  # the last marks question named no stored mark
         self._last_open: tuple[str, ...] = ()
         self._last_view: dict[str, Any] | None = None  # the saved list the previous message was answered with
         self._grade_offer: tuple[datetime, str, str] | None = None

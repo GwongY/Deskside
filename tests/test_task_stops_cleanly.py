@@ -328,58 +328,48 @@ def test_a_new_question_is_not_the_answer_to_a_waiting_task(text, new):
     assert (svc._waiting_user_task_id is None) is new
 
 
-@pytest.mark.parametrize(("text", "help_"), [
-    ("anything new on Moodle about the field trip?", True), ("does moodle say who marks it?", True),
-    ("show my deadlines on Moodle", False), ("what are my grades?", False), ("the moodlesque theme", False),
+@pytest.mark.parametrize(("text", "expected"), [
+    ("anything new on Moodle about the field trip?", (svc_mod.RunPortalGoalIntent, svc_mod.GeneralHelpIntent)),
+    ("does moodle say who marks it?", (svc_mod.RunPortalGoalIntent, svc_mod.GeneralHelpIntent)),
+    ("show my deadlines on Moodle", (svc_mod.ReadDeadlinesIntent,)),
+    ("what are my grades?", (svc_mod.ShowGradesIntent,)),
+    ("the moodlesque theme", (svc_mod.GeneralHelpIntent,)),
 ])
-def test_a_question_about_a_named_site_is_looked_up_there(text, help_, monkeypatch):
-    svc = svc_mod.UnifiedChatService(":memory:", SimpleNamespace(), llm=SimpleNamespace(offline=lambda: False))
-    monkeypatch.setattr(svc, "_named_site_goal", lambda *_a: None)
-    monkeypatch.setattr(svc, "_grade_followup", lambda *_a: None)
-    monkeypatch.setattr(svc, "_chat_sites", lambda: [SimpleNamespace(name="Moodle", enabled=True)])
-    model = svc_mod.IntentEnvelope(parsed=svc_mod.ShowGradesIntent(), reply_language="en", confidence=1.0)
-    out = asyncio.run(svc._live_site_after_model(model, text, "en"))
-    assert isinstance(out.parsed, svc_mod.GeneralHelpIntent) is help_
+def test_a_question_about_a_named_site_is_looked_up_there(text, expected):
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
+    out = ai_router.route(SimRouterLLM(), text, site_names=["Moodle"])
+    assert isinstance(out.parsed, expected)
 
 
 def test_the_activity_log_only_answers_what_the_assistant_did():
-    log = svc_mod.ShowTimelineIntent()
-    assert svc_mod._off_topic_route(log, "are these the same dates you have saved?")
-    assert not svc_mod._off_topic_route(log, "what have you been doing since Monday?")
-
-
-def _chat(monkeypatch, tmp_path):
-    db = tmp_path / "c.db"
-    connect(db).close()
-    svc = svc_mod.UnifiedChatService(db, SimpleNamespace(tz=HK), llm=SimpleNamespace(offline=lambda: False))
-    monkeypatch.setattr(svc, "_named_site_goal", lambda *_a: None)
-    monkeypatch.setattr(svc, "_chat_sites", lambda: [])
-    return svc
-
-
-def _env(parsed):
-    return svc_mod.IntentEnvelope(parsed=parsed, reply_language="en", confidence=1.0)
-
-
-def test_the_same_saved_list_is_not_shown_twice_for_different_words(monkeypatch, tmp_path):
-    svc = _chat(monkeypatch, tmp_path)
-    digest = svc_mod.ShowDigestIntent()
-    first = asyncio.run(svc._live_site_after_model(_env(digest), "what's on?", "en"))
-    assert first.parsed is digest
-    svc._last_view = digest.model_dump(exclude={"reply_language"})
-    svc.note_chat_turn("what's on?", "Two things.")
-    again = asyncio.run(svc._live_site_after_model(_env(digest), "What's on?", "en"))
-    more = asyncio.run(svc._live_site_after_model(_env(digest), "is there nothing else?", "en"))
-    assert again.parsed is digest and isinstance(more.parsed, svc_mod.GeneralHelpIntent)
-
-
-def test_why_without_a_stored_message_goes_back_to_the_conversation(monkeypatch, tmp_path):
-    svc = _chat(monkeypatch, tmp_path)
-    why = svc_mod.ExplainDecisionIntent(title_hint="all of those")
-    assert isinstance(asyncio.run(svc._live_site_after_model(_env(why), "and the reasons for all of those?", "en")).parsed,
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
+    assert isinstance(ai_router.route(SimRouterLLM(), "are these the same dates you have saved?").parsed,
                       svc_mod.GeneralHelpIntent)
-    monkeypatch.setattr(svc_mod.explain, "find_candidates", lambda *_a, **_k: [("item", 1, "Lab")])
-    assert asyncio.run(svc._live_site_after_model(_env(why), "why is the lab urgent", "en")).parsed is why
+    assert isinstance(ai_router.route(SimRouterLLM(), "what did you do today?").parsed,
+                      svc_mod.ShowTimelineIntent)
+
+
+def test_the_same_saved_list_is_not_shown_twice_for_different_words():
+    from fake_router import FakeRouterLLM
+    from secretary.chat import ai_router
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    first = ai_router.route(FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=1)]), "show my digest")
+    more = ai_router.route(FakeRouterLLM([GroupPick(group_number=9)]), "is there nothing else?")
+    assert isinstance(first.parsed, svc_mod.ShowDigestIntent)
+    assert isinstance(more.parsed, svc_mod.GeneralHelpIntent)
+
+
+def test_why_without_a_stored_message_goes_back_to_the_conversation():
+    from fake_router import FakeRouterLLM
+    from secretary.chat import ai_router
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    conv = ai_router.route(FakeRouterLLM([GroupPick(group_number=9)]), "and the reasons for all of those?")
+    item_why = ai_router.route(FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=6, words=["lab"])]),
+                               "why is the lab urgent")
+    assert isinstance(conv.parsed, svc_mod.GeneralHelpIntent)
+    assert isinstance(item_why.parsed, svc_mod.ExplainDecisionIntent)
 
 
 def test_a_reply_lost_in_thinking_is_asked_for_again_without_it():
@@ -398,13 +388,12 @@ def test_a_reply_lost_in_thinking_is_asked_for_again_without_it():
     assert call([{"role": "user", "content": "x"}], 1)[0] is FINISH and asked == [True, False]
 
 
-def test_a_check_that_names_no_item_is_about_the_conversation(monkeypatch, tmp_path):
-    svc = _chat(monkeypatch, tmp_path)
-    audit = svc_mod.ShowAuditIntent()
-    svc._route_context = ""
-    assert asyncio.run(svc._live_site_after_model(_env(audit), "audit it", "en")).parsed is audit
-    svc._route_context = "User: what's on?\nAssistant: The lab and the quiz."
-    out = asyncio.run(svc._live_site_after_model(_env(audit), "do both places say the same?", "en"))
-    assert isinstance(out.parsed, svc_mod.GeneralHelpIntent)
-    monkeypatch.setattr(svc, "_lead_item", lambda *_a: 3)
-    assert asyncio.run(svc._live_site_after_model(_env(audit), "check the lab's source", "en")).parsed is audit
+def test_a_check_that_names_no_item_is_about_the_conversation():
+    from fake_router import FakeRouterLLM
+    from secretary.chat import ai_router
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    conv = ai_router.route(FakeRouterLLM([GroupPick(group_number=9)]), "do both places say the same?")
+    audit = ai_router.route(FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=8, words=["lab"])]),
+                            "check the lab's source")
+    assert isinstance(conv.parsed, svc_mod.GeneralHelpIntent)
+    assert isinstance(audit.parsed, svc_mod.ShowAuditIntent)

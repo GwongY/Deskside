@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fake_router import SimRouterLLM
 from helpers import NOW, make_adder
 from secretary.bot import natural
 from secretary.bot.discord_bot import SecretaryBot
@@ -17,9 +18,7 @@ OWNER = 4242
 BOT_ID = 999
 
 
-class FakeLLM:
-    def complete_json(self, **kwargs):
-        raise RuntimeError("no model in tests")  # the service falls back to the keyword router
+FakeLLM = SimRouterLLM
 
 
 class Sink:

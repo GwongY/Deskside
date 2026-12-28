@@ -57,9 +57,15 @@ def test_opportunity_bundle_has_each_step_and_quotes(tmp_path):
 
 
 def test_commands_open_the_existing_flows():
-    assert _heuristic_route("add #7 to calendar").parsed.intent == "export_calendar"
-    assert _heuristic_route("plan my study for the next 14 days").parsed.intent == "plan_study"
-    assert _heuristic_route("draft an email about #7 asking for the exact due time").parsed.intent == "stage_draft"
+    from fake_router import FakeRouterLLM
+    from secretary.chat import ai_router
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    assert ai_router.route(FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=9, words=["#7"])]),
+                           "add #7 to calendar").parsed.intent == "export_calendar"
+    assert ai_router.route(FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=4)]),
+                           "plan my study for the next 14 days").parsed.intent == "plan_study"
+    assert ai_router.route(FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=11, words=["#7"])]),
+                           "draft an email about #7 asking for the exact due time").parsed.intent == "stage_draft"
 
 
 def test_deadline_bundle_plans_study_and_asks_for_time_only_when_missing(tmp_path):

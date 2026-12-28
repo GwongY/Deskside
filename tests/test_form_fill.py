@@ -678,6 +678,16 @@ def test_a_bare_hkid_never_reaches_the_model(env):
 
 
 def test_profile_edits_for_the_new_fields_use_the_plain_address_check(env):
+    from secretary.chat.ai_router import ActionPick, GroupPick
+    from secretary.chat.intents import UpdateProfileIntent
+    from fake_router import FakeRouterLLM
+
+    env.svc.llm = FakeRouterLLM([
+        GroupPick(group_number=4), ActionPick(action_number=4, detail="student_id", words=["21012345D"]),
+        GroupPick(group_number=4), ActionPick(action_number=4, detail="email", words=["chan.tm@example.test"]),
+        GroupPick(group_number=4), ActionPick(action_number=4, detail="email", words=["chan@@bad"]),
+        GroupPick(group_number=4), ActionPick(action_number=4, detail="name_chinese", words=["陳大文"]),
+    ])
     reply, _ = _chat(env.client, "my student id is 21012345D")
     assert "student_id = 21012345D" in reply
     reply, _ = _chat(env.client, "my email is chan.tm@example.test")

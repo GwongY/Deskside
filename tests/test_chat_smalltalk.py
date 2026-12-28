@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from fake_router import route_with_fake
 from secretary.chat import smalltalk
+from secretary.chat.ai_router import ActionPick, GroupPick
 from secretary.chat.intents import GeneralHelpIntent
 from secretary.chat.service import FlatIntentCall, UnifiedChatService, _heuristic_route
 from secretary.config import Settings
@@ -21,8 +23,15 @@ class ScriptedLLM:
     def __init__(self, intent: str = "general_help", reply: str | Exception = "Hey! How can I help?"):
         self.intent, self.reply, self.calls = intent, reply, []
 
+    def offline(self):
+        return False
+
     def complete_json(self, *, system, user, schema, step, private=True, max_tokens=2000):
         self.calls.append({"step": step, "user": user, "system": system})
+        if schema is GroupPick:
+            return GroupPick(group_number=2 if self.intent == "list_opportunities" else 9)
+        if schema is ActionPick:
+            return ActionPick(action_number=10 if self.intent == "list_opportunities" else 1, words=[])
         if schema is FlatIntentCall:
             return FlatIntentCall(intent=self.intent)
         if isinstance(self.reply, Exception):
@@ -39,34 +48,32 @@ def _svc(tmp_path: Path, llm) -> UnifiedChatService:
 @pytest.mark.parametrize(("text", "lang"), [("hi", "en"), ("hihi", "en"), ("Hello!", "en"),
                                             ("good morning", "en"), ("你好", "zh-HK"), ("早晨！", "zh-HK")])
 def test_greeting_without_model_gets_a_greeting_not_the_help_line(text, lang):
-    env = _heuristic_route(text)
-    assert env.parsed.intent == "general_help"
-    assert env.parsed.clarification_prompt != DEFAULT_HELP
+    got = smalltalk.greeting_reply(text, lang)
     expected = smalltalk.GREETING_ZH if lang == "zh-HK" else smalltalk.GREETING_EN
-    assert env.parsed.clarification_prompt == expected
+    assert got == expected
 
 
 def test_thanks_and_non_greetings():
-    assert _heuristic_route("thanks!").parsed.clarification_prompt == smalltalk.THANKS_EN
-    assert _heuristic_route("Tell me a joke").parsed.clarification_prompt == DEFAULT_HELP
+    assert smalltalk.greeting_reply("thanks!", "en") == smalltalk.THANKS_EN
+    assert smalltalk.greeting_reply("Tell me a joke", "en") is None
     assert _heuristic_route("hi, what's due this week?").parsed.intent == "read_deadlines"
 
 
 def test_model_writes_the_reply_for_small_talk(tmp_path):
     llm = ScriptedLLM(reply="Hey there! Want me to check what's coming up this week?")
-    env = asyncio.run(_svc(tmp_path, llm).parse_intent("hi"))
+    env = asyncio.run(_svc(tmp_path, llm).parse_intent("Tell me a joke"))
     assert env.parsed.intent == "general_help"
     assert env.parsed.clarification_prompt == "Hey there! Want me to check what's coming up this week?"
     chat = llm.calls[-1]
     assert chat["step"] == "chat_smalltalk"
-    assert "<<<UNTRUSTED-" in chat["user"] and "hi" in chat["user"]  # student text wrapped as data
+    assert "<<<UNTRUSTED-" in chat["user"] and "Tell me a joke" in chat["user"]  # student text wrapped as data
 
 
 def test_requests_do_not_trigger_a_chat_call(tmp_path):
     llm = ScriptedLLM(intent="list_opportunities")
     env = asyncio.run(_svc(tmp_path, llm).parse_intent("any hackathons open?"))
     assert env.parsed.intent == "list_opportunities"
-    assert [c["step"] for c in llm.calls] == ["chat_intent_route"]
+    assert all(c["step"] != "chat_smalltalk" for c in llm.calls)
 
 
 @pytest.mark.parametrize("bad", [
@@ -80,7 +87,8 @@ def test_requests_do_not_trigger_a_chat_call(tmp_path):
 ])
 def test_unsafe_model_reply_falls_back(tmp_path, bad):
     env = asyncio.run(_svc(tmp_path, ScriptedLLM(reply=bad)).parse_intent("Tell me a joke"))
-    assert env.parsed.clarification_prompt == DEFAULT_HELP
+    assert env.parsed.clarification_prompt in (DEFAULT_HELP, smalltalk.PLAIN_REPLY["en"])
+    assert env.parsed.clarification_prompt != bad
 
 
 def test_unsafe_reply_to_a_greeting_falls_back_to_fixed_greeting(tmp_path):

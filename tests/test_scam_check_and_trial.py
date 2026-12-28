@@ -15,7 +15,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from secretary import mydata
-from secretary.chat.intents import detect_check_message_request
+from fake_router import route_with_fake
+from secretary.chat.ai_router import GroupPick
+from secretary.chat.intents import CheckMessageIntent
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
 from secretary.dashboard.home import build_home
@@ -258,7 +260,7 @@ def test_pasted_edge_cases_injection_long_link_only_chinese_only():
     ])
     res_link = scam_check.check_pasted_text(llm_link, only_link)
     assert res_link.verdict == "careful"
-    assert detect_check_message_request("Is this a scam?\n" + only_link) is not None
+    assert isinstance(route_with_fake("Is this a scam?\n" + only_link, [GroupPick(group_number=7)]), CheckMessageIntent)
 
     # 4. Only Chinese (Cantonese)
     zh_msg = "媽，我換咗電話，急住用錢，過 $8000 去呢個戶口先"
@@ -269,7 +271,7 @@ def test_pasted_edge_cases_injection_long_link_only_chinese_only():
     assert res_zh.verdict == "scam"
     reply_zh = scam_check.format_chat_reply(res_zh, lang="zh-HK")
     assert "似係詐騙" in reply_zh and "18222" in reply_zh
-    assert detect_check_message_request("呢個係咪詐騙？\n" + zh_msg).reply_language == "zh-HK"
+    assert route_with_fake("呢個係咪詐騙？\n" + zh_msg, [GroupPick(group_number=7)]).reply_language == "zh-HK"
 
 
 # --------------------------------------------------------------------------- Part 1.6, 2, 4: ingest, Home, API, My data

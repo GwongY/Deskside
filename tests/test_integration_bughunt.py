@@ -86,8 +86,9 @@ def test_non_health_phrases_do_not_trigger_health_detector(phrase: str) -> None:
 
 
 def test_cross_feature_routing_does_not_get_stolen_by_health(tmp_path: Path) -> None:
+    from fake_router import SimRouterLLM
     s = _settings(tmp_path)
-    svc = UnifiedChatService(db_path=s.db_path, settings=s, llm=None, allow_network=False)
+    svc = UnifiedChatService(db_path=s.db_path, settings=s, llm=SimRouterLLM(), allow_network=False)
 
     # 1. "the rest of my deadlines" must NOT become topic="health" or redact request_log
     env_rest = asyncio.run(svc.parse_intent("the rest of my deadlines"))
@@ -160,8 +161,9 @@ def test_lecture_get_transcript_not_confused_with_follow() -> None:
 
 
 def test_lecture_cantonese_transcript_not_stolen_by_course_files(tmp_path: Path) -> None:
+    from fake_router import SimRouterLLM
     s = _settings(tmp_path)
-    svc = UnifiedChatService(db_path=s.db_path, settings=s, llm=None, allow_network=False)
+    svc = UnifiedChatService(db_path=s.db_path, settings=s, llm=SimRouterLLM(), allow_network=False)
     env = asyncio.run(svc.parse_intent("幫我攞 BIO101 第三週嘅逐字稿"))
     assert isinstance(env.parsed, LectureCommandIntent)
     assert env.parsed.action == "get_transcript"

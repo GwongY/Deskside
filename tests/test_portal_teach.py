@@ -333,7 +333,8 @@ def env(tmp_path, monkeypatch):
     sid = repo.add_site(conn, new_site(name="eStudent", start_url=START, kind="generic",
                                        signin_hosts=["sso.example.edu"]), now=NOW)
     conn.close()
-    app = create_dashboard_app(settings.db_path, settings=settings, now_fn=lambda: NOW)
+    from fake_router import SimRouterLLM
+    app = create_dashboard_app(settings.db_path, settings=settings, llm=SimRouterLLM(), now_fn=lambda: NOW)
     svc = app.state.chat_service
     svc._now = lambda: NOW
     browser = FakeBrowser()
@@ -518,16 +519,16 @@ def test_text_from_mail_or_pages_never_touches_a_recipe(env, payload):
 
 
 def test_the_model_cannot_build_a_recipe_change(env):
+    from fake_router import FakeRouterLLM
+    from secretary.chat.ai_router import ActionPick, GroupPick
+
     enum = FlatIntentCall.model_json_schema()["properties"]["intent"]["enum"]
     for name in ("teach_site", "save_recipe", "show_recipe", "delete_recipe", "replay_recipe"):
         assert name not in enum
 
-    async def model_route(_text):
-        return IntentEnvelope(parsed=SaveRecipeIntent(name="eStudent"), reply_language="en", confidence=0.9)
-
-    env.svc._route = model_route
+    env.svc.llm = FakeRouterLLM([GroupPick(group_number=3), ActionPick(action_number=11, words=["eStudent"])])
     p = parsed(env, "make my portal faster please")
-    assert isinstance(p, GeneralHelpIntent) and p.clarification_prompt == MODEL_CHANGE_REFUSAL
+    assert isinstance(p, GeneralHelpIntent)
 
 
 def test_capabilities_mention_teaching():

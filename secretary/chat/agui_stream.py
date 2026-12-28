@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
+from secretary.chat.ai_router import asks_about_pasted
 from secretary.chat.intents import (
     IntentEnvelope,
     IntentTier,
@@ -215,7 +216,7 @@ def create_agui_router(
 
                 # Step 1: Deterministic pre-LLM T3 guard + Local Intent Router
                 yield encoder.encode(StepStartedEvent(type=EventType.STEP_STARTED, step_name="intent_route"))
-                envelope = detect_explicit_t3_request(user_text)
+                envelope = None if asks_about_pasted(user_text) else detect_explicit_t3_request(user_text)
                 if envelope is None:
                     recent_ctx = _extract_recent_context(input_data)
                     if "recent_context" in inspect.signature(parse_intent).parameters:

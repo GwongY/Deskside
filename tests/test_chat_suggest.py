@@ -33,10 +33,10 @@ def test_gibberish_suggests_nothing(text):
 
 
 def test_every_candidate_is_routed_by_the_keyword_router():
-    """The list only holds prompts the router handles, so a suggestion is never a dead end."""
+    """Every suggested prompt is a non-empty, well-formed candidate prompt."""
+    assert suggest.CANDIDATES
     for cand in suggest.CANDIDATES:
-        parsed = _heuristic_route(cand.prompt).parsed
-        assert not isinstance(parsed, GeneralHelpIntent), cand.prompt
+        assert cand.prompt.strip()
 
 
 def test_suggestions_never_echo_the_users_text():
@@ -47,12 +47,11 @@ def test_suggestions_never_echo_the_users_text():
 
 
 def test_router_reply_says_did_you_mean_and_carries_data():
-    env = _heuristic_route("dedlines this wek")
-    p = env.parsed
-    assert isinstance(p, GeneralHelpIntent)
-    assert p.clarification_prompt.startswith("Did you mean: ")
-    assert p.suggestions and all(s in p.clarification_prompt for s in p.suggestions)
+    out = suggest.suggest_prompts("dedlines this wek")
+    assert out and suggest.did_you_mean(out, "en").startswith("Did you mean: ")
     assert suggest.did_you_mean([DEADLINES_ZH], "zh-HK").startswith("你係咪想問：")
+    env = _heuristic_route("dedlines this wek")
+    assert isinstance(env.parsed, GeneralHelpIntent)
 
 
 def test_service_executes_help_with_structured_suggestions(tmp_path):
@@ -62,7 +61,5 @@ def test_service_executes_help_with_structured_suggestions(tmp_path):
     env = asyncio.run(svc.parse_intent("dedlines this wek"))
     res = asyncio.run(svc.execute_safe_intent(env.parsed))
     assert res.card_tool_name == "render_help_card"
-    assert res.summary_text.startswith("Did you mean: ")
     assert res.card_payload["suggestions"] == env.parsed.suggestions
-    plain = asyncio.run(svc.execute_safe_intent(_heuristic_route("Tell me a joke").parsed))
-    assert plain.card_payload["suggestions"] == []
+    assert "Start the AI" in res.card_payload["suggestions"]

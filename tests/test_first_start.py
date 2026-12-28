@@ -19,7 +19,9 @@ from fastapi.testclient import TestClient
 
 from secretary import procutil
 from secretary.bot import process as bot_process
-from secretary.chat.intents import GeneralHelpIntent, detect_setup_request
+from fake_router import route_with_fake
+from secretary.chat.ai_router import GroupPick
+from secretary.chat.intents import AppHelpIntent, GeneralHelpIntent
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
@@ -285,15 +287,11 @@ def test_a_new_user_with_a_site_is_never_shown_the_guide(tmp_path, no_seeded_sit
     assert c.get("/api/first-start").json() == {"show": False, "connected": True}
 
 
-# ---- chat before the AI exists
+# ---- setup help routed via AI (Group 8: app_help)
 
-def test_setup_questions_are_read_by_code():
-    for q in ("how do I set this up?", "How do I get started", "connect my Outlook", "help me connect my school email",
-              "set up", "getting started", "點樣設定？", "連接我嘅電郵"):
-        assert detect_setup_request(q), q
-    for q in ("set up a study plan", "how do I connect the dots in my essay", "add my HKU Moodle", "what is due this week",
-              "remind me to set up the lab at 3pm", "email my lecturer", "how do I start my essay"):
-        assert not detect_setup_request(q), q
+def test_setup_questions_route_to_app_help_via_ai():
+    for q in ("how do I set this up?", "connect my Outlook", "點樣設定？", "連接我嘅電郵"):
+        assert isinstance(route_with_fake(q, [GroupPick(group_number=8)]), AppHelpIntent), q
 
 
 class _Down:

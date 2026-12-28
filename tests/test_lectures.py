@@ -567,7 +567,8 @@ def test_chat_follow_unfollow_list_and_transcript_delivery(tmp_path: Path):
     finally:
         conn.close()
 
-    svc = UnifiedChatService(settings.db_path, settings)
+    from fake_router import SimRouterLLM
+    svc = UnifiedChatService(settings.db_path, settings, llm=SimRouterLLM())
     svc._now = lambda: NOW  # type: ignore[method-assign]
 
     # Follow
@@ -714,7 +715,8 @@ def test_host_policy_known_student_site_unknown_and_lookalikes(tmp_path: Path):
             assert lecture_hosts.check_recording_link(bad_url, site_hosts=site_hosts).verdict == "refused", bad_url
 
         # Request with unknown host offers approval card, and approving it allows future links on that host
-        svc = UnifiedChatService(settings.db_path, settings)
+        from fake_router import SimRouterLLM
+        svc = UnifiedChatService(settings.db_path, settings, llm=SimRouterLLM())
         svc._now = lambda: NOW  # type: ignore[method-assign]
         env = asyncio.run(svc.parse_intent("get transcript from https://videos.other-platform.org/watch/42"))
         res = asyncio.run(svc.execute_safe_intent(env.parsed))

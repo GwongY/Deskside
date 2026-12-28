@@ -196,7 +196,9 @@ def test_wipe_overwrites_whole_file_and_sqlite_sidecars(tmp_path: Path):
     ],
 )
 def test_keyword_router_matches_whole_words(text: str, intent: str):
-    assert _heuristic_route(text).parsed.intent == intent
+    from fake_router import SimRouterLLM
+    from secretary.chat import ai_router
+    assert ai_router.route(SimRouterLLM(), text).parsed.intent == intent
 
 
 def test_item_resolution_is_strict(tmp_path: Path):
@@ -219,7 +221,8 @@ def test_t2_card_names_the_item_and_executes_only_the_signed_id(tmp_path: Path):
     lab = _add_item(conn, "Lab report 2", "ABCT2326", NOW + timedelta(days=3))
     conn.close()
     settings = Settings(db_path=db, finance_db_path=tmp_path / "f.db", data_label="simulated")
-    client = TestClient(create_dashboard_app(db, settings=settings, llm=None))
+    from fake_router import SimRouterLLM
+    client = TestClient(create_dashboard_app(db, settings=settings, llm=SimRouterLLM()))
 
     r = client.post("/api/ag-ui", json=_body("Add ABCT2326 lab report to my calendar"))
     card = json.loads(next(e for e in _events(r.text) if e["type"] == "TOOL_CALL_ARGS")["delta"])
@@ -402,8 +405,12 @@ def _scout_card(tmp_path: Path, url: str):
     conn = connect(db)
     oid = repo.insert_opportunity(conn, Opportunity(name="Robotics Hackathon", official_url=url))
     conn.close()
-    settings = Settings(db_path=db, finance_db_path=tmp_path / "f.db", data_label="simulated")
-    client = TestClient(create_dashboard_app(db, settings=settings, llm=None))
+    class _ScoutLLM:
+        def offline(self): return False
+        def complete_json(self, **kw):
+            return FlatIntentCall(intent="scout_opportunity", opp_id=str(oid))
+    settings = Settings(db_path=db, finance_db_path=tmp_path / "f.db", data_label="simulated", chat_ai_first=False)
+    client = TestClient(create_dashboard_app(db, settings=settings, llm=_ScoutLLM()))
     r = client.post("/api/ag-ui", json=_body(f"scout opportunity #{oid}"))
     card = json.loads(next(e for e in _events(r.text) if e["type"] == "TOOL_CALL_ARGS")["delta"])
     return db, oid, client, card

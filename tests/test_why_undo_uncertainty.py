@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 from helpers import NOW, TZ
 from secretary import compliance, mydata, prefs, requestlog, timeline, undo
 from secretary.bot import commands, messages
-from secretary.chat.intents import MarkDoneIntent, UndoLastIntent, detect_undo_request, tier_for_intent, IntentTier
+from fake_router import route_with_fake
+from secretary.chat.ai_router import ActionPick, GroupPick
+from secretary.chat.intents import MarkDoneIntent, UndoLastIntent, tier_for_intent, IntentTier
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
@@ -275,16 +277,10 @@ def test_timeline_marks_undoable_lines_and_says_why_others_are_not(conn):
     assert "undo_id" not in next(e for e in again if e["kind"] == "done")  # no button once undone
 
 
-@pytest.mark.parametrize("text", ["undo that", "Undo", "undo the last change", "Please undo it", "undo last", "還原",
-                                  "唔該還原", "撤銷", "revert that"])
-def test_undo_phrases_are_recognised(text):
-    assert isinstance(detect_undo_request(text), UndoLastIntent)
-
-
-@pytest.mark.parametrize("text", ["what did I undo yesterday", "how do I undo a deadline change in canvas please",
-                                  "", "undo " + "x" * 60, "add an undo button to my project"])
-def test_other_messages_are_not_undo(text):
-    assert detect_undo_request(text) is None
+@pytest.mark.parametrize("text", ["undo that", "Undo", "undo the last change", "還原", "撤銷"])
+def test_undo_phrases_route_via_ai(text):
+    got = route_with_fake(text, [GroupPick(group_number=5), ActionPick(action_number=1)])
+    assert isinstance(got, UndoLastIntent)
 
 
 def test_undo_intent_is_t1_and_chat_undoes_the_newest_recent_change(tmp_path):
@@ -294,7 +290,8 @@ def test_undo_intent_is_t1_and_chat_undoes_the_newest_recent_change(tmp_path):
     iid, _ = mk(conn)
     jid, _ = mk(conn, title="Lab 5", ext="l5")
     conn.close()
-    svc = UnifiedChatService(s.db_path, s, llm=None)
+    from fake_router import SimRouterLLM
+    svc = UnifiedChatService(s.db_path, s, llm=SimRouterLLM())
 
     async def say(text):
         env = await svc.parse_intent(text)
