@@ -20,6 +20,7 @@ from secretary.store.db import connect
 MAX_APPS = 4
 _KEY = "app_about"
 _MAX_LINE = 120
+_SURE_FIRST = 0.4
 
 _SYSTEM = (
     "The owner says what he wants. You name the apps on his PC that have to be opened for it, in the order they are used, or none.\n"
@@ -168,7 +169,7 @@ def wants_writing(request: str, llm: Any) -> bool:
 
 
 _SEND_SHOTS = (
-    ("start a new note in scribble and paste this: [text]", "wait"), ("ask pingo: [text]", "send"), ("tell Joe on pingo [text]", "send"),
+    ("start a new note in scribble and paste this: [text]", "wait"), ("ask pingo: [text]", "send"), ("Open pingo and say [text]", "send"), ("tell Joe on pingo [text]", "send"),
     ("put this in the box in pingo, I will check it first: [text]", "wait"), ("paste this in pingo and send it: [text]", "send"),
     ("用 pingo 問：[text]", "send"), ("貼喺 pingo 個格度先，唔好送出：[text]", "wait"), ("open a new chat in pingo and paste [text] but don't send it", "wait"))
 
@@ -190,6 +191,90 @@ def sending(request: str, given: str, llm: Any) -> str:
         return ""
     word = str(reply).casefold().strip("*. ")
     return word if word in ("send", "wait") and sure >= 0.9 else ""
+
+
+_FIRST_SYSTEM = (
+    "An owner wants something in one app on his PC. Say what comes first.\n"
+    "to NAME: WORDS - his words are to be sent. NAME is who gets them: the app itself, or the person or group he names.\n"
+    "box: WORDS - his words only have to stand in the box, not sent.\n"
+    "open - a new chat, a page, a list or a button comes before.\n"
+    "other - he asks what is there, his own words are not given, or something of his has to be looked up first, such as his mail, a file or a date.\n"
+    "Copy WORDS exactly as he wrote them.")
+_FIRST_SHOTS = (
+    ("buddy", "send hello to buddy", "to buddy: hello"), ("pingo", "tell Joe on pingo I am late", "to Joe: I am late"),
+    ("buddy", "ask buddy what a black hole is", "to buddy: what a black hole is"), ("buddy", "open buddy, start a new chat and ask: [text]", "open"),
+    ("buddy", "paste this in buddy but do not send it: [text]", "box: [text]"), ("buddy", "what did buddy say about my essay?", "other"),
+    ("pingo", "message Ann: [text]", "to Ann: [text]"), ("buddy", "open buddy and say good night", "to buddy: good night"),
+    ("pingo", "text the hiking team on pingo see you at 6", "to the hiking team: see you at 6"), ("buddy", "write a poem about rain and give it to buddy", "other"),
+    ("buddy", "用 buddy 問點樣整麵包", "to buddy: 點樣整麵包"), ("buddy", "ask buddy: [text]", "to buddy: [text]"), ("buddy", "switch buddy to dark mode", "open"),
+    ("scribble", "note down milk and eggs in scribble", "box: milk and eggs"), ("pingo", "pingo 覆 Joe 我遲到", "to Joe: 我遲到"),
+    ("buddy", "buddy, how far is the moon?", "to buddy: how far is the moon?"), ("pingo", "用 pingo 話俾阿媽知今晚唔返", "to 阿媽: 今晚唔返"),
+    ("buddy", "say hi to buddy and to pingo", "to buddy and pingo: hi"), ("buddy", "choose the folder trips in buddy, then ask [text]", "open"),
+    ("buddy", "ask buddy to sum up my newest message", "other"), ("scribble", "write a story about a cat in scribble", "other"),
+    ("tutor", "Open Tutor and say thank you", "to tutor: thank you"), ("scribble", "open scribble and write bread", "box: bread"), ("pingo", "open pingo and say hi to Joe", "to Joe: hi"),
+    ("buddy", "喺 buddy 講聲早晨", "to buddy: 早晨"), ("buddy", "open buddy and ask it to check my last letter", "other"))
+
+
+def as_written(words: str, request: str) -> bool:
+    """These words stand in his request, and not as a part of a longer English word."""
+    return any(not (m.start() and _ascii(request[m.start() - 1]) and _ascii(words[0]))
+               and not (m.end() < len(request) and _ascii(request[m.end()]) and _ascii(words[-1]))
+               for m in re.finditer(re.escape(words), request))
+
+
+def _ascii(c: str) -> bool:
+    return c.isascii() and c.isalnum()
+
+
+def first_in_app(request: str, app: str, llm: Any) -> tuple[str, str]:
+    """("send" or "wait", the owner's words to type) when an app that is open only needs them in its box; ("", "") when something
+    else comes first, a person or group in the app is meant, or it is not sure. The words count only when he wrote them like that."""
+    ask, given = getattr(llm, "short_reply", None), text_to_paste(request)
+    if not callable(ask) or not request.strip():
+        return "", ""
+    said = " ".join((request.replace(given, "[text]") if given else request).split())
+    if len(said) > 300:
+        return "", ""
+    said = re.sub(re.escape(app), app.casefold(), said, flags=re.I)  # the same answer for Gemini and gemini
+    turns = [{"role": "system", "content": _FIRST_SYSTEM}]
+    for name, wish, answer in _FIRST_SHOTS:
+        turns += [{"role": "user", "content": f"The app: {name}\nThe owner: {wish}"}, {"role": "assistant", "content": f"First: **{answer}**"}]
+    turns.append({"role": "user", "content": f"The app: {app}\nThe owner: {said}"})
+    try:
+        reply, sure = ask(messages=turns, step="app_first", begin="First: **", max_tokens=60)
+    except Exception:  # noqa: BLE001 - the planner decides then
+        return "", ""
+    kind, _, words = str(reply).partition(":")
+    kind, words = " ".join(kind.casefold().split()), words.strip()
+    if sure < _SURE_FIRST or not words or kind not in ("box", f"to {app.casefold()}"):
+        return "", ""
+    if given:
+        words = given if words.strip('"“”') == "[text]" else ""
+    elif not as_written(words, request):
+        words = ""
+    return ("wait" if kind == "box" else "send", words) if words else ("", "")
+
+
+_DOOR_SYSTEM = ("An app is open on a page without a box to write in. Name the one button or link that leads to the place where one "
+                "writes to the app. Copy its name exactly. Say none when there is no such button.")
+_DOOR_SHOTS = (("New group, Contacts, Chat, New chat", "Chat"), ("Home, Songs, Chat, Settings", "Chat"), ("Search, Library, New conversation, Archive", "New conversation"),
+               ("Profile, Billing, Log out", "none"), ("Back, Older messages, Main conversation, Groups", "Main conversation"))
+
+
+def door_to_the_box(labels: list[str], llm: Any) -> str:
+    """The name of the button that leads to where one writes, "" when there is none or it is not sure."""
+    ask, names = getattr(llm, "short_reply", None), {" ".join(x.split()): x for x in labels if 1 < len(x.strip()) <= 40}
+    if not callable(ask) or not names:
+        return ""
+    turns = [{"role": "system", "content": _DOOR_SYSTEM}]
+    for shown, answer in _DOOR_SHOTS:
+        turns += [{"role": "user", "content": f"Buttons: {shown}"}, {"role": "assistant", "content": f"Press: **{answer}**"}]
+    turns.append({"role": "user", "content": f"Buttons: {wrap_untrusted(', '.join(list(names)[:40]), 'app-buttons')}"})
+    try:
+        reply, sure = ask(messages=turns, step="app_door", begin="Press: **", max_tokens=20)
+    except Exception:  # noqa: BLE001 - the planner decides then
+        return ""
+    return names.get(" ".join(str(reply).strip("* ").split()), "") if sure >= _SURE_FIRST else ""
 
 
 _MISSING_SYSTEM = (

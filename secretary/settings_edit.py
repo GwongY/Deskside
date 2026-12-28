@@ -413,16 +413,22 @@ SPECS: tuple[Spec, ...] = (
          ("apps from my phone", "control apps from phone", "phone control", "control my pc from my phone", "apps_from_phone"),
          safety=True, loosens=_bool_on,
          warn="With this on, a message you send the bot on Discord may open and use the Windows apps you added, also when you "
-              "are away from the PC. Sending or changing something still waits for your Approve on the phone. What I tell you "
+              "are away from the PC. Sending or changing something still waits for your Approve on the phone, except your own words to "
+              "an AI chat app. What I tell you "
               "about the app goes through Discord, which is a cloud service. Anyone who can use your Discord account could ask too."),
     Spec("desktop_allowed_apps", "allowed desktop apps", "desktop_apps", "override",
          ("allowed desktop apps", "desktop allowed apps", "desktop_allowed_apps"), safety=True,
          loosens=_desktop_apps_loosens,
          warn="Built in: explorer (notes folder), outlook (read-only), pdf and word. You can add other apps by name, such as "
               "gemini. In an app you add, and only when you name it in a request, I may open it and work in it in the "
-              "background; sending or changing something there still asks first. If it only reacts to your own mouse and "
+              "background; sending or changing something there still asks first, except your own words to an AI chat app. If it only reacts to your own mouse and "
               "keyboard, I ask before using them, once per task. Settings, terminals, browsers, "
               "code editors, installers, password and money apps stay blocked."),
+    Spec("ai_chat_apps", "AI chat apps", "desktop_apps", "override",
+         ("ai chat apps", "ai apps", "ai_chat_apps"), safety=True, loosens=_desktop_apps_loosens,
+         warn="In these apps you talk to an AI and not to a person. When you ask me to send your own words there, I send them "
+              "without asking again. Words I wrote, files, and anything I took from your mail or notes still wait for your yes. "
+              "Do not list an app where you write to people."),
     # --- study planner ---
     Spec("study_window_start", "study window start", "clock", "study", ("study start", "study window start")),
     Spec("study_window_end", "study window end", "clock", "study", ("study end", "study window end")),
@@ -745,7 +751,7 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Protections", ("offline_mode", "egress_enforce", "account_vaults", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
                             "outlook_send_account")),
            ("Computer use", ("computer_use_enabled", "computer_use_mode", "desktop_control_enabled",
-                             "desktop_allowed_apps", "apps_from_phone")),
+                             "desktop_allowed_apps", "ai_chat_apps", "apps_from_phone")),
            ("Study planner", ("study_window_start", "study_window_end", "study_days", "study_max_hours",
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
                               "study_skip_holidays")),

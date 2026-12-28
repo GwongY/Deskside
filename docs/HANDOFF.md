@@ -129,6 +129,14 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
   before the right day or entry is opened, a stand-in ("Dad's item") typed instead of the fact, one part left out. More than three
   approvals: the task stops at the card limit. The chat still reads "put on something good for studying" as a study plan. The first set
   shares apps with `cu_unseen_apps.py`, so its shift task no longer counts as unseen. All three sets have now been looked at.
+- **"Send this to that app" (28 Dec):** `[Real]`, whole chat, from the typed request to "Sent", sent for real: Muse 10 of 10, median
+  1.4 s, slowest 1.8 s; Gemini 10 of 10, median 1.8 s, slowest 4.4 s (waits while Gemini still answers). An earlier Gemini run in
+  the same hour had 9 of 10: Send was pressed while its window still moved. The first request after the AI was unloaded needs
+  about 5 s more. What was wrong: numbers above 200 (`surface._numbers`), old messages far above the window read as orders
+  (`_out_of_view`), a chat link pushed off the list by repeated buttons, no Send button while the AI answers
+  (`_send_button_soon`), a press that came too early (`_send_once_more`, AI chats only). One short question
+  (`app_choice.first_in_app`) replaces the planner when his words go to the app itself; a person, a new chat or his own data
+  goes to the planner as before. Known weak spot: "ask Gemini to explain my last email" sends those words, not the email.
 - **Speed of a step in an app (28 Dec):** a window is now read in batches (`win_uia._entries`), 0.04 s instead of 0.3 to 0.6 s in Gemini and
   Muse `[Real]`; Muse's page, which listed itself again below itself, is read once. After a press the agent waits until the page stops
   changing (`SETTLE_S`). A T0 control that moved while the window went on loading is found again (`_where_it_is_now`); cards keep the exact

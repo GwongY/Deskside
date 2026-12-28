@@ -123,6 +123,7 @@ class GateVerdict:
     stale_snapshot: bool = False
     guide_hint: str = ""
     off_host_skip: bool = False
+    standing_yes: bool = False  # a T2 step the owner allowed once and for all (`_to_an_ai_chat`)
 
 
 @dataclass(frozen=True)
@@ -726,6 +727,9 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             else:
                 assert isinstance(args, ChooseArgs)
                 summary = f"Choose '{args.option}' in '{ctrl.label}'."
+            if target_kind == "desktop" and tool == "click" and not allow_fg and _to_an_ai_chat(obs, ctrl, ctx):
+                return GateVerdict(tier="T2", decision="allow", standing_yes=True, target=ctrl.label[:80],
+                                   reason="The owner's own words, to an AI chat app he listed.")
             card_target = ctrl.label[:80]
             if target_kind == "desktop" and obs.front_ok:
                 summary, card_target = _app_card(obs, ctx.session, summary.split(" in ")[0].rstrip("."))
@@ -869,6 +873,29 @@ def _app_card(obs: Any, sess: Any, step: str) -> tuple[str, str]:
     if typed:
         text += f" Text typed there ({len(typed)} characters): {typed[:1200]}{' ...' if len(typed) > 1200 else ''}"
     return text, f"{app} app"
+
+
+_SEND_ONLY_RE = re.compile(r"\W*(?:send(?: (?:message|prompt|now))?|(?:傳送|發送)(?:訊息|提示)?)\W*", re.I)
+
+
+def _to_an_ai_chat(obs: Any, ctrl: Any, ctx: GateContext) -> bool:
+    """Bosco, 28 Dec 2026: sending to an AI chat such as Gemini needs no yes, sending to people does. Only for an app in
+    `ai_chat_apps`, only its plain Send button, only when he wants it sent, and only when exactly his own words stand in the
+    box: no words the model wrote, nothing it took from his data, no file or other change approved before."""
+    sess = ctx.session
+    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend == "picture" or ctrl.control_type != "button":
+        return False
+    try:
+        listed = parse_allowed_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
+    except ValueError:
+        return False
+    typed = list(getattr(sess, "desktop_typed", ()) or ())
+    if (str(obs.app_id).casefold() not in listed or not _SEND_ONLY_RE.fullmatch(ctrl.label or "") or len(typed) != 1
+            or getattr(sess, "wish", "") != "send" or getattr(sess, "changed_in_app", True)):
+        return False
+    in_box = [b for b in (" ".join(x.split()) for x in re.split(r"\n\d+: ", obs.boxes or "")) if b]
+    words = " ".join(typed[0].split())
+    return (in_box == [words] and words in " ".join((ctx.owner_request or "").split()) and not contains_hkid_pattern(words))
 
 
 def is_owners_text(text: str, request: str) -> bool:

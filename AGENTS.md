@@ -80,6 +80,9 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      an AI group, **Let the local AI speak** (lets the local AI reply in normal chat of that one group using only the
      last 12 group messages and member names; it **never** covers a private fact — private facts always require a signed
      T2 card via Share from my app or a Held draft).
+     For **AI chat apps** (setting `ai_chat_apps`, default `gemini,muse`; Bosco, 28 Dec: no yes needed for an AI, still needed for
+     people): the plain Send button is pressed without a card when exactly the owner's own words stand in the box
+     (`gate._to_an_ai_chat`). Words the model wrote, files, other apps and unattended runs keep the card.
    - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
      classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
      single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the

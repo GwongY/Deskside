@@ -858,6 +858,20 @@ class AgentLoopMixin:
         finally:
             conn.close()
 
+    def _is_an_app_and_no_friend(self, name: str) -> bool:
+        """"Tell Muse thanks": an app the owner added has that name, and nobody connected here."""
+        from secretary.agent_loop.app_choice import added_apps
+        from secretary.friends.store import find_friend_by_name
+
+        if not getattr(self.settings, "desktop_control_enabled", False) or " ".join((name or "").casefold().split()) not in added_apps(
+                str(getattr(self.settings, "desktop_allowed_apps", "") or "")):
+            return False
+        conn = connect(self.db_path)
+        try:
+            return find_friend_by_name(conn, name) is None
+        finally:
+            conn.close()
+
     def _handle_friend_phrase(self, phrase: Any, user_text: str) -> IntentExecutionResult:
         from secretary.friends import send as fsend, service as fservice, store as fstore
 
@@ -957,7 +971,7 @@ class AgentLoopMixin:
         if skill_cmd is not None:
             return await asyncio.to_thread(self._handle_skill_command, skill_cmd, clean_text, via=via)
         friend_phrase = detect_friend_phrase(clean_text) if via != "discord" else None
-        if friend_phrase is not None:
+        if friend_phrase is not None and not self._is_an_app_and_no_friend(friend_phrase.friend_name):
             return await asyncio.to_thread(self._handle_friend_phrase, friend_phrase, clean_text)
 
         matched_skill: dict[str, Any] | None = None

@@ -488,3 +488,11 @@ and sending each still need his yes. Facts travel in the steps: a number that no
 means the box, a wrong app name is answered with the right names (three times, then the gate ends the task), and `missing_part` names the
 part of the wish that no recorded step shows (sent back twice, then said in the answer). A website and an app can be used in one task. The
 system prompt, the tool list and the step format are unchanged; only the note of the task is new.
+
+**His own words to an app (28 Dec).** When the wish is only "send X to that app", code does the steps: `first_in_app` (one short
+question, the words must stand in his request) says whether the app itself is meant; `door_to_the_box` finds the way when the page has
+no box; the text is typed, Send is pressed, and code writes the end. Each step passes the gate. In an app listed in `ai_chat_apps`
+the press needs no card (`gate._to_an_ai_chat`: his exact words alone in the box, a plain Send button, nothing else approved in the
+app before). In every other app the card comes as before. Only in an AI chat may code press Send again, at most twice, and only when
+the window is still and the words still stand in the box. A card is bound to what stands in the boxes (`DesktopObservation.boxes`).
+Windows with more than 200 parts are numbered boxes first, then buttons and links, because a step takes numbers up to 200.
