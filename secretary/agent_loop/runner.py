@@ -42,7 +42,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import fast_filter, fast_pick, lead_there
+from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there
 from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, first_in_app, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
@@ -74,6 +74,7 @@ from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadE
 from secretary.agent_loop.named_days import day_note
 from secretary.collectors.desktop.policy import SENDS_RE, DesktopError, DesktopRefusedError, first_words, is_search_box, only_opens, text_to_paste, texts_given, words_about_the_task
 from secretary.llm.client import LLMOutputError, ReplyCutShort, server_failure
+from secretary.collectors import pointer
 from secretary.safety.untrusted import wrap_untrusted
 from secretary.store import repo
 from secretary.store.db import connect
@@ -1478,6 +1479,31 @@ def _emit(on_event: EventFn | None, payload: dict[str, Any]) -> None:
             pass
 
 
+def _typed_on_page(session: ComputerUseSession, args: Any) -> str:
+    """What was typed on the page before this step: a press may send it, so the owner sees it whole."""
+    if not session.web_typed or getattr(args, "target", "") != "browser" or isinstance(args, TypeArgs):
+        return ""
+    return " Typed before: " + "\n".join(session.web_typed)
+
+
+def _point_at(args: Any, ctx: Any, session: ComputerUseSession) -> None:
+    """The drawn cursor goes to the button the owner is asked about."""
+    n, target = getattr(args, "n", None), getattr(args, "target", "")
+    if not pointer.wanted() or n is None or target not in ("browser", "desktop"):
+        return
+    obs = session.last_desktop_obs if target == "desktop" else session.last_browser_obs
+    ctrl = next((c for c in getattr(obs, "controls", ()) or () if c.n == n), None)
+    if ctrl is None:
+        return
+    if target == "desktop":
+        pointer.at_control(obs.window_id, ctrl)
+        return
+    try:
+        ctx.browser_steps.point(ctrl)
+    except Exception:  # noqa: BLE001 - only a picture
+        pass
+
+
 def _pause_for_approval(
     state: AgentTaskState,
     *,
@@ -2399,11 +2425,18 @@ def _run_steps(
                 "Make the same call again only if nothing else can answer it.")})
             continue
 
+        if (verdict.decision == "needs_approval" and verdict.tier == "T2" and state.mode == "live" and not ctx.unattended
+                and not state.preview_first and auto_yes.is_on(ctx.settings, ctx.via) and not _is_question(state.owner_request)
+                and auto_yes.basic_step(valid_args, state.session, state.owner_request,
+                                            cursor_ok=bool(getattr(ctx.settings, "use_owner_cursor", False)))):
+            verdict = replace(verdict, decision="allow", standing_yes=True)
+
         if verdict.decision == "needs_approval" and state.mode == "live":
             if is_planned_step or state.planned:
                 _record_plan_stop(state, "needs_approval")
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
+            _point_at(valid_args, ctx, state.session)
             return _pause_for_approval(
                 state,
                 step_num=step_num,
@@ -2411,7 +2444,7 @@ def _run_steps(
                 raw_args=valid_args.model_dump(),
                 tier=verdict.tier,
                 target=verdict.target,
-                diff_summary=verdict.diff_summary or verdict.reason,
+                diff_summary=(verdict.diff_summary or verdict.reason) + _typed_on_page(state.session, valid_args),
                 question=verdict.reason,
                 max_cards=max_cards,
                 unattended=ctx.unattended,
@@ -2429,6 +2462,8 @@ def _run_steps(
         try:
             browser_offline = False
             res = execute_tool(tool_name, valid_args, ctx, approved=verdict.standing_yes)
+            if tool_name == "type" and getattr(valid_args, "target", "") == "browser":
+                state.session.web_typed.append(f"{verdict.target}: {valid_args.text}")
             state.session.note_page(state.session.last_browser_obs)
             raw_text = res.text
             sources = res.sources

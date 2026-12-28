@@ -491,9 +491,17 @@ SPECS: tuple[Spec, ...] = (
          ("quiet end", "quiet hours end", "no messages before", "messages before", "靜音結束時間")),
     # --- hold-to-talk (secretary/voice/) ---
     Spec("voice_enabled", "talking to me by holding a key", "bool", "override",
-         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制")),
+         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制"),
+         safety=True, loosens=_bool_on,
+         warn="With this on, I may use your ordinary apps when you name them, and small steps such as saving, opening or typing run "
+              "without asking. I still ask before I send something to people, delete, share or upload files, book or sign up. "
+              "Paying and signing in stay yours."),
     Spec("voice_button", "talk button", "key", "override",
          ("talk button", "talk key", "voice button", "voice_button", "講嘢掣")),
+    Spec("use_owner_cursor", "using your cursor", "bool", "override",
+         ("use my cursor", "use_owner_cursor", "用我個滑鼠"), safety=True, loosens=_bool_on,
+         warn="When an app ignores my clicks in the background, I take your mouse and keyboard for that step without asking. Touch "
+              "either one and I stop. Sending to people, deleting and sharing still ask."),
     Spec("voice_replies", "spoken replies", "bool", "override",
          ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
 )
@@ -788,7 +796,7 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
                                    "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
                                    "proactive_quiet_end")),
-           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies")))
+           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:
@@ -946,6 +954,8 @@ def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, A
                                f"(it is now {spec.show(old)}). Nothing changed; ask again.")
     tr = undo.begin(conn, "setting_change", _undo_ref(spec))
     _write(conn, settings, spec, new)
+    if key == "voice_enabled":  # one switch: talking to the AI and letting it use the owner's apps belong together
+        _write(conn, settings, _BY_KEY["desktop_control_enabled"], new)
     detail: dict[str, Any] = {"key": spec.key, "safety": bool(arguments.get("safety"))}
     if not spec.private_value:
         detail.update({"old": spec.show(old), "new": spec.show(new)})

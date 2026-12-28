@@ -233,6 +233,11 @@ var RENDER = {
   render_plan_card: planCard,
   render_help_card: helpCard,
   render_status_pill: function () { return null; },       // already shown in the chat bubble above
+  render_done_card: function (d) {  // a basic change that ran without a card; its words are in the bubble above
+    refreshHomeSoon();
+    if (!d.ics_base64 && !d.pdf_base64) return null;
+    var w = el('div', 'resolved seq'); showResult(w, d, true); return w;
+  },
   render_preferences_diff: function () { return null; },  // already shown in the chat bubble above
   render_signin_card: signinCard,
   render_settings_link: function (d) {  // "how do I ...?": a button that opens that Settings section
@@ -562,16 +567,16 @@ function modelNote() {  // once per offline spell: say plainly that answers use 
   if (Date.now() - modelChecked < 20000) return;
   modelChecked = Date.now();
   getJSON('/api/model-server').then(function (d) {
-    if (d.up && !d.crashed) { modelNoted = false; return; }
+    if ((d.up || d.loading) && !d.crashed) { modelNoted = false; return; }
     if (modelNoted) return;
     modelNoted = true;
     // plain words: the student does not need to know what a "local model" is, only that answers are simpler for now
-    var n = el('div', 'msg-bot notice-note seq', d.crashed ? ('The AI helper stopped' + (d.crash_reason ? ' (' + d.crash_reason + ')' : '') + '. Until it runs again I understand you by keywords only, so short questions work best.') : d.loading ? 'The AI helper is still starting, so for now I understand you by keywords only.' : 'The AI helper is turned off, so I understand you by keywords only. Short questions like \u201cwhat\u2019s due this week\u201d still work.');
+    var n = el('div', 'msg-bot notice-note seq', d.crashed ? ('The AI helper stopped' + (d.crash_reason ? ' (' + d.crash_reason + ')' : '') + '. Until it runs again I understand you by keywords only, so short questions work best.') : d.turned_off || !d.on_demand ? 'The AI is turned off, so I understand you by keywords only. Short questions like \u201cwhat\u2019s due this week\u201d still work.' : 'The AI could not start just now, so I understood you by keywords only. A game or another program may be using the graphics card. I try again with your next message.');
     if (d.crashed && d.can_restart) {
       var r = btn('Restart the model', 'primary');
       r.onclick = function () { r.disabled = true; sendJSON('POST', '/api/model-server/restart', {}).then(function (x) { n.appendChild(el('div', 'muted small', x.message || '')); modelNoted = false; }); };
       n.appendChild(r);
-    } else if (!d.loading) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
+    } else if (d.crashed || d.turned_off || !d.on_demand) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
     add(n);
   }).catch(function () {});
 }
@@ -596,13 +601,41 @@ document.addEventListener('keydown', function (e) {
   }
 });
 function typingEl() { var t = el('div', 'typing seq'); t.setAttribute('aria-label', 'Working'); for (var i = 0; i < 3; i++) t.appendChild(el('i')); return t; }
-/* Resolves with how it went, for hold-to-talk (17g_voice.js): {outcome, reply}. */
+/* One question to the AI: every event of its answer goes to onEvent. Used by the chat and by hold-to-talk (17g_voice.js). */
+function streamChat(thread, runId, messages, onEvent) {
+  return fetch('/api/ag-ui', {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
+    body: JSON.stringify({threadId: thread, runId: runId, state: {}, tools: [], context: [], forwardedProps: {}, messages: messages})
+  }).then(function (r) {
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '';
+    function pump() {
+      return reader.read().then(function (res) {
+        if (res.done) return;
+        buf += dec.decode(res.value, {stream: true});
+        var parts = buf.split('\n\n'); buf = parts.pop();
+        parts.forEach(function (block) {
+          var data = block.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })
+                          .map(function (l) { return l.slice(5).trim(); }).join('\n');
+          if (!data) return;
+          try { onEvent(JSON.parse(data)); } catch (e) { /* skip a malformed frame */ }
+        });
+        return pump();
+      });
+    }
+    return pump();
+  });
+}
+/* Resolves with how it went: {outcome, reply}. */
 function ask(text) {
   text = (text || '').trim(); if (!text) return Promise.resolve(null);
+  if (voiceJob) {  // one job at a time: a spoken job finishes first
+    sendBtn.disabled = true;
+    return new Promise(function (go) { var t = setInterval(function () { if (!voiceJob) { clearInterval(t); go(ask(text)); } }, 400); });
+  }
   var ended = {outcome: 'finished', reply: ''};
   add(el('div', 'msg-user seq', text));
   input.value = ''; sendBtn.disabled = true;
-  modelNote();
   var thinking = add(typingEl());
   S.chatBusy = true; updateEnergy();
   var runId = 'run_' + Math.random().toString(36).slice(2, 10);
@@ -620,38 +653,16 @@ function ask(text) {
   var liveShown = false;
   S.chatHistory.push({id: 'u_' + runId, role: 'user', content: text.slice(0, 500)});
   if (S.chatHistory.length > 6) S.chatHistory = S.chatHistory.slice(-6);
-  return fetch('/api/ag-ui', {
-    method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
-    body: JSON.stringify({threadId: threadId, runId: runId, state: {}, tools: [], context: [], forwardedProps: {},
-                          messages: S.chatHistory.slice(-6)})
-  }).then(function (r) {
-    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}, liveSteps: liveSteps, ended: ended}, first = true;
-    function pump() {
-      return reader.read().then(function (res) {
-        if (res.done) return;
-        buf += dec.decode(res.value, {stream: true});
-        var parts = buf.split('\n\n'); buf = parts.pop();
-        parts.forEach(function (block) {
-          var data = block.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })
-                          .map(function (l) { return l.slice(5).trim(); }).join('\n');
-          if (!data) return;
-          if (first) { thinking.remove(); first = false; }
-          try {
-            var parsedEv = JSON.parse(data);
-            if (!liveShown && parsedEv.type === 'STEP_STARTED' && parsedEv.stepName && parsedEv.stepName.indexOf('step_') === 0) {
-              add(liveWrap); liveShown = true;
-            }
-            handle(parsedEv, st);
-          } catch (e) { /* skip a malformed frame */ }
-        });
-        return pump();
-      });
+  var st = {text: {}, tools: {}, liveSteps: liveSteps, ended: ended};
+  return streamChat(threadId, runId, S.chatHistory.slice(-6), function (parsedEv) {
+    thinking.remove();
+    if (!liveShown && parsedEv.type === 'STEP_STARTED' && parsedEv.stepName && parsedEv.stepName.indexOf('step_') === 0) {
+      add(liveWrap); liveShown = true;
     }
-    return pump();
+    handle(parsedEv, st);
   }).catch(function (e) {
     ended.outcome = 'failed'; thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
-  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); return ended; });
+  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); modelNote(); return ended; });
 }
 form.addEventListener('submit', function (e) { e.preventDefault(); if (input.value.trim()) openAsk(input.value); });
 log.addEventListener('click', function (e) {

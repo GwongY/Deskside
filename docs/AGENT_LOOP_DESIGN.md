@@ -414,7 +414,8 @@ What it does:
 5. **Act in the background.** The owner's mouse, keyboard and front window stay his. If an app takes nothing in the background,
    one card per task asks "May I use your mouse and keyboard in X?"; only after a yes is the real mouse used, and then the task
    stops when the owner touches either. Copied text is given back afterwards (a copied picture or file is not).
-6. **Ask.** Opening and showing things needs no card. Anything that sends, changes, buys or agrees does, also when the owner
+6. **Ask.** (While "Talk to the AI" is on, basic steps need no card either: `auto_yes.py`, docs/VOICE_SPEC.md.) Opening and showing
+   things needs no card. Anything that sends, changes, buys or agrees does, also when the owner
    named the button; the card shows the buttons pressed before and the whole text. T3 words stay the owner's step.
 
 How the background works (`win_uia.py`, `stay_awake.py`), found by trying it on our own windows:

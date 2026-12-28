@@ -20,7 +20,7 @@ from secretary.llm.client import every_field
 # files, addresses and model details are set on the Settings page: nobody says them in a sentence
 _BY_WORDS = {"bool", "int", "float", "clock", "days", "choice", "key"}
 _TECHNICAL = {"llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort", "llm_planner_thinking", "computer_use_mode",
-              "discord_minimal"}
+              "discord_minimal", "use_owner_cursor"}
 _FORM = {"bool": "on or off", "int": "a number", "float": "a number", "clock": "HH:MM, 24 hours",
          "days": "days like mon-fri, mon,thu, daily, weekends or none",
          "key": "a key name like f9, right alt, mouse 4 or ctrl + alt + m"}

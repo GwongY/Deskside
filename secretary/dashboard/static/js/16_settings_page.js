@@ -1,44 +1,3 @@
-/* The AI helper in plain words: is it on, and one button to turn it on or off. File paths, experts and the
-   screen-reading helper stay in Advanced settings, Model. */
-function loadAiHelper(host) {
-  var s = sec(host, 'AI helper'), body = el('div'); s.appendChild(body);
-  var line = el('div', 'crow'), text = el('span'), tg = el('span', 'tag quiet', '...');
-  line.appendChild(text); line.appendChild(tg); body.appendChild(line);
-  var note = el('div', 'muted small'), btns = el('div', 'pd-btns'), go = btn('Turn on', 'primary'), off = btn('Turn off');
-  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  btns.appendChild(go); btns.appendChild(off); body.appendChild(note); body.appendChild(btns); body.appendChild(status);
-  var timer = null, setup = el('div'); body.appendChild(setup);
-  var speed = el('div'); speed.hidden = true; body.appendChild(speed);  // offered only when the AI is set up without its speed-up file
-  aiSetupBox(speed, {what: 'speed', label: 'Make the AI faster', intro: 'Optional. A small extra file that lets the AI write faster. The answers stay the same.',
-    doneText: 'The speed-up file is on this PC. It is used the next time the AI starts.',
-    onChange: function (x) { if (!x.installed) getJSON('/api/ai-setup').then(function (m) { speed.hidden = !m.installed || !x.supported; }).catch(function () {}); }});
-  function render() {
-    getJSON('/api/model-server').then(function (d) {
-      var on = d.up && !d.crashed;
-      text.textContent = on ? 'On. It reads your mail and answers your questions, all on this PC.'
-        : d.loading ? 'Starting... this can take a minute.'
-        : d.crashed ? 'It stopped unexpectedly.'
-        : d.on_demand ? 'Resting. It loads again when you chat, unless you turned it off.'
-        : 'Off. The app still works, but answers are simpler.';
-      tg.className = 'tag ' + (on ? 'ok' : d.loading || d.crashed ? 'notice' : 'quiet');
-      tg.textContent = on ? 'On' : d.loading ? 'Starting' : d.crashed ? 'Stopped' : d.on_demand ? 'Resting' : 'Off';
-      var canStart = d.crashed ? d.can_restart : d.can_start_base;
-      go.textContent = d.crashed ? 'Restart' : 'Turn on';
-      go.hidden = on || d.loading || !canStart; go.disabled = false;
-      off.hidden = !d.started_here || (!on && !d.loading);
-      if (!on && !d.loading && !canStart && !setup.childNodes.length) aiSetupBox(setup, {onChange: function (x) { if (x.installed && !x.running) { clear(setup); render(); } }});
-      if (d.loading || (d.started_here && !d.up && !d.crashed)) { clearTimeout(timer); timer = setTimeout(render, 3000); }
-    }).catch(function (e) { text.textContent = ''; loadError(body, e); });
-  }
-  go.onclick = function () {
-    go.disabled = true; status.textContent = 'Turning on...';
-    var crashed = go.textContent === 'Restart';
-    sendJSON('POST', crashed ? '/api/model-server/restart' : '/api/model-server/start', crashed ? {} : {experts: false}).then(function (x) { status.textContent = x.message || ''; render(); });
-  };
-  off.onclick = function () { off.disabled = true; status.textContent = 'Turning off...'; sendJSON('POST', '/api/model-server/stop', {}).then(function (x) { status.textContent = x.message || ''; off.disabled = false; render(); }); };
-  render();
-}
-
 /* The background switch: light checks all day, the AI only at reading times (docs/BACKGROUND_SPEC.md). */
 function loadBackground(host) {
   var s = sec(host, 'Work in the background'), body = el('div'); s.appendChild(body);
@@ -76,9 +35,8 @@ var settingsAdvancedOpen = false, openAdvancedSettings = function () {};
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   host.appendChild(el('p', 'muted set-intro', 'Just the basics. Most people never need anything else; the rest is under Advanced settings at the bottom.'));
-  loadAiHelper(host);
+  loadTalk(host);
   loadBackground(host);
-  loadVoice(host);
   if (typeof loadWinNotifySettings === 'function') loadWinNotifySettings(host);
   loadSetupChecklist(host);
   loadMailAccount(host);

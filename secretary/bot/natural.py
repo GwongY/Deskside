@@ -53,7 +53,7 @@ log = logging.getLogger("secretary.bot")
 MAX_INPUT_CHARS = 2000
 RATE_LIMIT_MESSAGES = 10
 RATE_LIMIT_WINDOW_S = 60.0
-PC_ONLY_SETTINGS = frozenset({"apps_from_phone", "desktop_control_enabled", "desktop_allowed_apps", "ai_chat_apps"})
+PC_ONLY_SETTINGS = frozenset({"apps_from_phone", "desktop_control_enabled", "desktop_allowed_apps", "ai_chat_apps", "voice_enabled", "use_owner_cursor"})
 
 _TEXT = {
     "clarify": ("Which item do you mean? Give me the course code or the exact title, and I'll stage it for your approval.",

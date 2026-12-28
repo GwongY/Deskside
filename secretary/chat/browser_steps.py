@@ -64,6 +64,11 @@ class _LazyBrowserStepController:
             raise ToolExecutionError("The page stopped answering and was let go. Call open with its address first.")
         return self._run(self._checked, lambda: getattr(self._ensure(), name)(*args, **kwargs))
 
+    def point(self, ctrl: Any) -> None:
+        """Only for the drawn cursor, before a question about this control."""
+        if self._inner is not None and not self._lost_page:
+            self._run(lambda: self._inner.surface.point_at(ctrl), limit_s=self.TIDY_LIMIT_S)
+
     def suspend(self) -> None:
         """The task now waits for the owner: leave the tab as an ordinary tab until the next step."""
         inner = self._inner

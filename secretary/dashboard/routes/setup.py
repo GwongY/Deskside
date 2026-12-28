@@ -78,6 +78,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return st
         from secretary.llm import on_demand
 
+        st["turned_off"] = on_demand.turned_off(settings)
         if on_demand.available(settings):
             st.update(on_demand=True, can_start_base=True, idle_minutes=settings.ai_idle_minutes)
             if not st["started_here"] and on_demand.running_here(settings):

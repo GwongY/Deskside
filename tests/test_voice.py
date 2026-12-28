@@ -13,10 +13,28 @@ from fastapi.testclient import TestClient
 from secretary.config import Settings
 from secretary.dashboard.app import create_dashboard_app
 from secretary.llm import ear as ear_mod
-from secretary.voice import buttons, words
+from secretary.voice import buttons, consent, sound, words
 from secretary.voice.service import NoMicrophone, Parts, VoiceService
 
 VK = buttons.parse("right ctrl")
+
+
+class Bubble:
+    def __init__(self):
+        self.asked, self.back, self.shown = [], [], False
+
+    def ask(self, title, body, *, typing, seconds=0):
+        self.asked.append((title, body, typing))
+        self.shown = True
+
+    def hide(self):
+        self.shown = False
+
+    def got(self):
+        return self.back.pop(0) if self.back else None
+
+    def close(self):
+        pass
 
 
 class Rig:
@@ -26,12 +44,16 @@ class Rig:
         self.t, self.downs, self.others = 0.0, downs, others
         self.boxes, self.said, self.sent, self.hidden, self.mic_open, self.recorded = [], [], [], 0, False, 0
         self.heard, self.peak, self.mic_ok, self.deliver_ok = heard, peak, mic_ok, deliver_ok
+        self.bubble, self.woken = Bubble(), 0
         self.settings = SimpleNamespace(voice_enabled=True, voice_button="right ctrl", voice_replies=True, ai_idle_minutes=15)
         self.state = {"locked": False, "ready": True, "connected": True, **state}
         self.service = VoiceService(
-            self.settings, parts=lambda: Parts(self, self, self, self, self), deliver=self.deliver,
+            self.settings, parts=lambda: Parts(self, self, self, self, self, self.bubble), deliver=self.deliver,
             connected=lambda: self.state["connected"], locked=lambda: self.state["locked"], ready=lambda: self.state["ready"],
-            names=lambda: ("Gemini",), clock=lambda: self.t, sleep=self.sleep)
+            names=lambda: ("Gemini",), wake=self.wake, clock=lambda: self.t, sleep=self.sleep)
+
+    def wake(self):
+        self.woken += 1
 
     def sleep(self, s):
         self.t += s
@@ -114,7 +136,8 @@ def test_hold_speak_let_go_sends_the_words_after_they_were_shown():
     r = Rig([(1, 3)]).run()
     assert [s[:2] for s in r.sent] == [("ask", "開 Gemini")]
     shown = r.boxes.index(("開 Gemini", "撳 Right Ctrl 取消"))
-    assert "Listening" in r.titles[0] and shown < r.boxes.index(("開 Gemini", words.box("working", True)))
+    assert "Listening" in r.titles[0] and shown == len(r.boxes) - 1 and r.hidden == 1  # nothing stays on the screen
+    assert r.said == [] and r.woken == 1
     assert r.sent[0][2] >= 3.9  # let go at 3.0, then time to read
     assert not r.mic_open and r.recorded == 1
 
@@ -147,7 +170,7 @@ def test_stop_needs_no_waiting():
 @pytest.mark.parametrize(("kw", "title"), [
     ({"locked": True}, "The app is locked"), ({"ready": False}, "not set up"), ({"connected": False}, "not ready yet"),
     ({"mic_ok": False}, "cannot use the microphone"), ({"peak": 10}, "heard nothing"), ({"heard": "。"}, "heard nothing"),
-    ({"heard": ear_mod.EarError("x")}, "could not listen")])
+    ({"heard": ear_mod.EarError("x")}, "could not listen"), ({"heard": ear_mod.EarUnclear("x")}, "did not catch that")])
 def test_problems_are_said_in_plain_words_and_nothing_is_sent(kw, title):
     r = Rig([(1, 3)], **kw).run()
     assert title in r.titles[-1] and r.sent == [] and not r.mic_open
@@ -155,29 +178,127 @@ def test_problems_are_said_in_plain_words_and_nothing_is_sent(kw, title):
         assert r.recorded == 0
 
 
-def test_the_answer_is_shown_and_only_a_fixed_sentence_is_spoken():
-    r = Rig([(1, 3)])
-    r.run(6)
-    r.service.report("finished", "**Lab report** is due on Friday")
-    r.service.report("approval", "Send this email?")
+def test_a_job_that_is_simply_done_shows_and_says_nothing():
+    r = Rig([(1, 3)]).run(6)
+    boxes = len(r.boxes)
+    r.service.report("finished", "Saved.", silent=True)
     r.service.report("rm -rf", "unknown outcomes are ignored")
     r.run(8)
-    assert ("做完喇", "Lab report is due on Friday") in r.boxes
-    assert r.said == [("做完喇。", True), ("要你撳個掣。", True)]
+    assert (r.bubble.asked, r.said, len(r.boxes)) == ([], [], boxes)
+
+
+def test_what_matters_is_shown_and_spoken():
+    r = Rig([])
+    long = "Lab report is due on Friday. " * 20
+    for args in (("finished", "**Lab report** is due on Friday"), ("finished", long), ("question", "Which file?"), ("failed", "No page")):
+        r.service.report(*args)
+    r.service.report("finished", "You slept 7 hours.", private=True)
+    r.run(1)
+    assert [a[0:2] for a in r.bubble.asked][0] == ("", "Lab report is due on Friday") and r.bubble.asked[2][2] is True
+    assert [t for t, _ in r.said] == ["Lab report is due on Friday", "The answer is on the screen.", "Which file?",
+                                      "That did not work.", "The answer is on the screen."]
     r.settings.voice_replies = False
     r.service.report("finished", "x")
-    r.run(10)
-    assert len(r.said) == 2
+    r.run(2)
+    assert len(r.said) == 5
 
 
-def test_a_report_waits_while_the_owner_speaks():
-    r = Rig([(1, 3)])
-    r.service.report("finished", "earlier job")
+def _asks(heard, downs=((1, 3),), **kw):
+    r = Rig(downs, heard=heard, **kw)
+    r.service.report("approval", "Send to Ben: see you at 7", step="t1", zh=False)
+    r.run(0.5)
+    assert r.bubble.asked == [("May I do this?", "Send to Ben: see you at 7\n\nSay yes or no, or type it below.", True)]
+    return r
+
+
+@pytest.mark.parametrize(("heard", "sent"), [
+    ("Yes.", [("yes", "t1")]), ("好呀", [("yes", "t1")]), ("Go on", [("yes", "t1")]), ("no", [("no", "t1")]), ("唔好", [("no", "t1")]),
+    ("stop", [("stop", "stop")])])
+def test_a_spoken_answer_goes_to_the_step_on_the_screen(heard, sent):
+    r = _asks(heard).run()
+    assert [s[:2] for s in r.sent] == sent and not r.bubble.shown
+    r.service._take(r.service._parts, "yes")  # nothing is waiting now: it is an ordinary sentence
+    assert r.sent[-1][:2] == ("ask", "yes")
+
+
+def test_an_unclear_answer_is_asked_once_more_and_is_then_a_no():
+    r = _asks("hmm maybe", ((1, 3), (6, 8))).run()
+    assert "Was that a yes?" in r.bubble.asked[1][1] and "see you at 7" in r.bubble.asked[1][1]
+    assert [s[:2] for s in r.sent] == [("no", "t1")]
+
+
+def test_something_else_instead_of_an_answer_is_a_no_and_a_new_job():
+    r = _asks("open Spotify", ())
+    r.service._read_yes = lambda text: "other"
+    r.downs = ((1, 3),)
+    r.run()
+    assert [s[:2] for s in r.sent] == [("no", "t1"), ("ask", "open Spotify")]
+
+
+def test_silence_and_closing_are_a_no():
+    r = _asks("x", ()).run(279)
+    assert r.sent == []
+    r.run(285)
+    assert [s[:2] for s in r.sent] == [("no", "t1")] and "did not do it" in r.bubble.asked[-1][1]
+    r = _asks("x", ())
+    r.bubble.back.append(("closed", ""))
+    assert [s[:2] for s in r.run(2).sent] == [("no", "t1")]
+
+
+def test_typing_answers_too_but_not_while_the_app_is_locked():
+    r = _asks("x", ())
+    r.bubble.back.append(("text", "ok"))
+    assert [s[:2] for s in r.run(2).sent] == [("yes", "t1")]
+    r = _asks("x", (), locked=True)
+    r.bubble.back.append(("text", "ok"))
+    assert r.run(2).sent == []
+
+
+def test_words_said_before_the_question_was_shown_are_not_its_answer():
+    r = Rig([(1, 3)], heard="yes")
     r.t = 1.0
+    r.service.report("approval", "Delete a.txt", step="t2")
     r.service.tick()  # the whole hold happens inside this round
-    assert ("做完喇", "earlier job") not in r.boxes and ("Finished", "earlier job") not in r.boxes
-    r.service.tick()
-    assert r.boxes[-1][1] == "earlier job"
+    assert [s[:2] for s in r.sent] == [("ask", "yes")]
+
+
+def test_what_counts_as_a_yes():
+    class Llm:
+        def __init__(self, choice, sure=0.99, more="only agrees"):
+            self.choice, self.sure, self.more, self.seen = choice, sure, more, []
+
+        def short_reply(self, *, step, messages):
+            self.seen.append(messages)
+            return (self.more if "another task" in messages[0]["content"] else self.choice), self.sure
+
+    yes = Llm("permission given")
+    assert consent.read("yeah please do that", yes) == "yes" and consent.read("得啦冇問題", Llm("permission given")) != "no"
+    for said in ("yes but not to Ben", "ok wait", "yes if he is free", "唔係咁", "好但改一改", "y" * 90):
+        assert consent.read(said, yes) != "yes", said
+    assert consent.read("open Spotify", yes) != "yes"  # the model alone may not give one
+    assert consent.read("ok, now open Spotify for me", Llm("permission given", more="asks for another task")) != "yes"  # a longer one is looked at twice
+    assert consent.read("yeah please do that", Llm("permission given", 0.7)) == "unclear"
+    assert consent.read("yeah please do that") == "unclear" and consent.read("") == "unclear"
+    assert consent.read("what time is it", Llm("a different request")) == "other"
+
+
+# ---- only speech goes on
+
+def test_speech_is_told_from_noise_at_any_volume():
+    import random
+
+    rnd = random.Random(1)
+    noise = [rnd.gauss(0, 300) for _ in range(16000 * 2)]
+    assert not sound.speech_in(noise, 16000) and not sound.speech_in([0] * 16000, 16000)
+    for loud in (1.0, 0.05):
+        spoken = [(n + (3000 * ((i // 40) % 2 * 2 - 1) if 8000 < i < 20000 else 0)) * loud for i, n in enumerate(noise)]
+        assert sound.speech_in(spoken, 16000), loud
+
+
+def test_a_sentence_that_goes_round_is_not_a_sentence():
+    assert ear_mod.goes_round("我想開 Gemini。" * 30) and ear_mod.goes_round("open the file " * 20)
+    for fine in ("no no no", "開 Gemini 打 hello", "Tell Ben I will be there at seven and bring the report, then open the calendar"):
+        assert not ear_mod.goes_round(fine), fine
 
 
 # ---- the listening model
@@ -280,19 +401,36 @@ def test_the_words_go_only_to_the_apps_own_page(client):
             assert line.send("ask", "開 Gemini")
             assert json.loads(ws.receive_text()) == {"type": "ask", "text": "開 Gemini"}
             ws.send_text("not json")
-            ws.send_text(json.dumps({"outcome": "finished", "reply": "ok", "heard": "開"}))
-            assert service._reports.get(timeout=3) == ("finished", "ok", True)
+            ws.send_text(json.dumps({"outcome": "finished", "reply": "ok", "heard": "開 Spotify", "did": True}))
+            ws.send_text(json.dumps({"outcome": "finished", "reply": "7 hours", "heard": "how did I sleep last night?", "did": True}))
+            got = [service._reports.get(timeout=3) for _ in range(2)]
+            assert [(g.outcome, g.reply, g.zh, g.silent, g.private) for g in got] == [
+                ("finished", "ok", True, True, False), ("finished", "7 hours", False, False, True)]
 
 
-def test_changeable_by_chat_without_a_card(conn):
+def test_one_switch_for_the_ai_the_voice_and_the_apps(client, monkeypatch):
+    from secretary.llm import on_demand
+
+    s = client.app.state.voice.settings
+    r = client.post("/api/voice", json={"enabled": True}).json()
+    assert r["enabled"] and s.desktop_control_enabled and not on_demand.turned_off(s)
+    r = client.post("/api/voice", json={"enabled": False}).json()
+    assert not r["enabled"] and not s.desktop_control_enabled and on_demand.turned_off(s)
+    assert client.get("/api/model-server").json()["turned_off"] is True
+
+
+def test_changeable_by_chat(conn):
     from secretary import settings_edit
+    from secretary.bot.natural import PC_ONLY_SETTINGS
     from secretary.chat import settings_chat
 
     s = Settings(_env_file=None)
-    for key, value in (("voice_enabled", "on"), ("voice_button", "ctrl d"), ("voice_replies", "on")):
+    for key, value in (("voice_enabled", "on"), ("voice_button", "ctrl d"), ("voice_replies", "off")):
         assert key in settings_chat.WORDS and settings_edit._BY_KEY[key] in settings_chat.changeable()
-        assert settings_chat.is_everyday(settings_edit.plan_change(conn, s, key, value))
+        # the switch also lets the AI use the owner's apps, so it needs a yes and cannot be changed from a phone
+        assert settings_chat.is_everyday(settings_edit.plan_change(conn, s, key, value)) is (key != "voice_enabled")
         assert not settings_edit.is_secret_name(key)
+    assert "voice_enabled" in PC_ONLY_SETTINGS
 
 
 # ---- the owner's own key
@@ -373,7 +511,7 @@ def test_the_pressed_key_is_saved(client, monkeypatch):
     service = client.app.state.voice
     monkeypatch.setattr(service, "choose", lambda: "ctrl + d")
     r = client.post("/api/voice/key", json={}).json()
-    assert r["button"] == "ctrl + d" and r["button_name"] == "Ctrl + D" and r["replies"] is False
+    assert r["button"] == "ctrl + d" and r["button_name"] == "Ctrl + D" and r["replies"] is True
     monkeypatch.setattr(service, "choose", lambda: "")
     r = client.post("/api/voice/key", json={})
     assert r.status_code == 409 and "No key came through" in r.json()["detail"] and service.button == "ctrl + d"

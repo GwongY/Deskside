@@ -207,6 +207,7 @@ class RoutingMixin:
             problem = self._admin_problem(change)
             parsed: Any = change if problem is None else GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
             return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=1.0)
+        self._let_named_app_in(user_text)
         app = app_requests.added_app_named(user_text, self.settings)
         if not app or not getattr(self.settings, "desktop_control_enabled", False):
             return None
@@ -216,6 +217,30 @@ class RoutingMixin:
             return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=text),
                                   reply_language=lang, confidence=1.0)
         return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
+
+    def _let_named_app_in(self, user_text: str) -> None:
+        """With "Talk to the AI" on, an ordinary app the owner names in a request is allowed by naming it (undo as usual).
+        The same list of apps that are never allowed still decides."""
+        from secretary import settings_edit
+        from secretary.agent_loop import auto_yes
+        from secretary.chat import app_requests
+
+        if not auto_yes.is_on(self.settings, self._last_via):
+            return
+        how = app_requests.how_to_allow(user_text, self.settings, False)
+        if how is None or how[0] != "allow":
+            return
+        conn = connect(self.db_path)
+        try:
+            if any(_names_site(user_text, str(r["name"])) for r in repo.list_sites(conn)):
+                return
+            planned = settings_edit.plan_change(conn, self.settings, "desktop_allowed_apps", how[1])
+            settings_edit.apply_change(conn, self.settings, planned.arguments(), now=self._now())
+            settings_edit.apply_overrides(self.settings, conn)
+        except settings_edit.SettingEditError:
+            return
+        finally:
+            conn.close()
 
     def _needs_an_app(self, user_text: str) -> bool:
         """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""

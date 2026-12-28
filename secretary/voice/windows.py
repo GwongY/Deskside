@@ -5,16 +5,19 @@ from __future__ import annotations
 import array
 import ctypes
 import io
+import json
 import queue
 import threading
 import time
 import uuid
 import wave
+from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
 from secretary.voice import buttons
 from secretary.voice.service import NoMicrophone, Parts
+from secretary.voice.sound import speech_in
 
 RATE = 16000
 
@@ -126,6 +129,7 @@ class WinMic:
 
 
 def wav_of(raw: bytes) -> tuple[bytes, float, int]:
+    """(wav, seconds, loudest sample); the loudest is 0 when nobody spoke."""
     samples = array.array("h", raw)
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
@@ -133,7 +137,8 @@ def wav_of(raw: bytes) -> tuple[bytes, float, int]:
         w.setsampwidth(2)
         w.setframerate(RATE)
         w.writeframes(raw)
-    return out.getvalue(), len(samples) / RATE, max((abs(s) for s in samples), default=0)
+    loudest = max((abs(s) for s in samples), default=0)
+    return out.getvalue(), len(samples) / RATE, loudest if speech_in(samples, RATE) else 0
 
 
 _WNDPROC = ctypes.CFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t)
@@ -145,19 +150,21 @@ class WinBox:
 
     _CLASS = "CampusSecretaryVoiceBox"
     _STYLE_EX = 0x08000000 | 0x00000008 | 0x00000080 | 0x00000020 | 0x00080000  # no activate, on top, tool, click-through
+    _RIGHT = 0  # room kept free beside the text
+    _SOLID = True
 
     def __init__(self) -> None:
-        self._orders: queue.Queue[tuple[str, str, float] | None] = queue.Queue()
-        self._text = ("", "")
+        self._orders: queue.Queue[tuple[str, str, float, bool] | None] = queue.Queue()
+        self._text, self._asks = ("", ""), False
         self._closed = threading.Event()
         self._thread = threading.Thread(target=self._run, name="voice-box", daemon=True)
         self._thread.start()
 
     def show(self, title: str, body: str = "", seconds: float = 0) -> None:
-        self._orders.put((title, body, seconds))
+        self._orders.put((title, body, seconds, False))
 
     def hide(self) -> None:
-        self._orders.put(("", "", 0))
+        self._orders.put(("", "", 0, False))
 
     def close(self) -> None:
         self._closed.set()
@@ -180,11 +187,15 @@ class WinBox:
             (u, "UpdateWindow", i, [p]), (u, "BeginPaint", p, [p, p]), (u, "EndPaint", i, [p, p]),
             (u, "GetClientRect", i, [p, p]), (u, "FillRect", i, [p, p, p]), (u, "SetWindowRgn", i, [p, p, i]),
             (u, "DrawTextW", i, [p, ctypes.c_wchar_p, i, p, n]), (u, "GetDC", p, [p]), (u, "ReleaseDC", i, [p, p]),
+            (u, "TranslateMessage", i, [p]), (u, "SendMessageW", ctypes.c_ssize_t, [p, n, ctypes.c_size_t, p]),
+            (u, "MoveWindow", i, [p, i, i, i, i, i]), (u, "SetForegroundWindow", i, [p]), (u, "SetFocus", p, [p]),
+            (u, "GetWindowRect", i, [p, p]), (u, "SetWindowTextW", i, [p, ctypes.c_wchar_p]), (u, "ScreenToClient", i, [p, p]),
+            (u, "GetWindowTextW", i, [p, ctypes.c_wchar_p, i]), (u, "MonitorFromPoint", p, [wintypes.POINT, n]),
             (u, "PeekMessageW", i, [p, p, n, n, n]), (u, "DispatchMessageW", ctypes.c_ssize_t, [p]),
             (u, "GetForegroundWindow", p, []), (u, "MonitorFromWindow", p, [p, n]), (u, "GetMonitorInfoW", i, [p, p]),
             (u, "UnregisterClassW", i, [ctypes.c_wchar_p, p]),
             (g, "CreateSolidBrush", p, [n]), (g, "CreateRoundRectRgn", p, [i] * 6), (g, "SelectObject", p, [p, p]),
-            (g, "DeleteObject", i, [p]), (g, "SetTextColor", n, [p, n]), (g, "SetBkMode", i, [p, i]),
+            (g, "DeleteObject", i, [p]), (g, "SetTextColor", n, [p, n]), (g, "SetBkColor", n, [p, n]), (g, "SetBkMode", i, [p, i]),
             (g, "CreateFontW", p, [i, i, i, i, i, n, n, n, n, n, n, n, n, ctypes.c_wchar_p]),
         ):
             fn = getattr(lib, name)
@@ -209,7 +220,8 @@ class WinBox:
         self._hwnd = u.CreateWindowExW(self._STYLE_EX, self._CLASS, "", 0x80000000, 0, 0, 10, 10, None, None, self._inst, None)
         if not self._hwnd:
             raise OSError("no box")
-        u.SetLayeredWindowAttributes(self._hwnd, 0, 250, 2)
+        if self._SOLID:
+            u.SetLayeredWindowAttributes(self._hwnd, 0, 250, 2)
         self._scale = 1.0
 
     def _run(self) -> None:
@@ -221,7 +233,9 @@ class WinBox:
         try:
             while not self._closed.is_set():
                 while self._u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                    self._u.DispatchMessageW(ctypes.byref(msg))
+                    if not self._key(msg):
+                        self._u.TranslateMessage(ctypes.byref(msg))
+                        self._u.DispatchMessageW(ctypes.byref(msg))
                 try:
                     order = self._orders.get(timeout=0.05)
                 except queue.Empty:
@@ -231,15 +245,18 @@ class WinBox:
                     continue
                 if order is None:
                     break
-                title, body, seconds = order
+                title, body, seconds, self._asks = order
                 until = time.monotonic() + seconds if seconds else 0.0
-                if title:
+                if title or body:
                     self._place(title, body)
                 else:
                     self._u.ShowWindow(self._hwnd, 0)
         finally:
             self._u.DestroyWindow(self._hwnd)
             self._u.UnregisterClassW(self._CLASS, self._inst)
+
+    def _key(self, _msg: Any) -> bool:
+        return False
 
     def _font(self, px: int, weight: int) -> Any:
         return self._g.CreateFontW(-int(px * self._scale), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft JhengHei UI")
@@ -255,7 +272,7 @@ class WinBox:
             old = self._g.SelectObject(dc, font)
             self._g.SetTextColor(dc, colour)
             self._g.SetBkMode(dc, 1)
-            r = self._w.RECT(pad, top, rect.right - pad, 4000 if measure else rect.bottom)
+            r = self._w.RECT(pad, top, rect.right - pad - int(self._RIGHT * self._scale), 4000 if measure else rect.bottom)
             height = self._u.DrawTextW(dc, text, -1, ctypes.byref(r), 0x10 | 0x800 | (0x400 if measure else 0))  # wrap
             if measure:
                 height = r.bottom - r.top
@@ -264,16 +281,16 @@ class WinBox:
             top += height + gap
         return top - gap + pad
 
-    def _place(self, title: str, body: str) -> None:
-        self._text = (title, body)
+    def _screen(self, at: tuple[int, int] | None = None) -> Any:
+        """The free part of the screen the owner is working on (or of the one at a point), and its scale."""
 
         class _Monitor(ctypes.Structure):
             _fields_ = [("size", ctypes.c_uint), ("all", self._w.RECT), ("work", self._w.RECT), ("flags", ctypes.c_uint)]
 
         info = _Monitor(ctypes.sizeof(_Monitor))
-        monitor = self._u.MonitorFromWindow(self._u.GetForegroundWindow(), 1)  # the screen the owner is working on
+        monitor = (self._u.MonitorFromPoint(self._w.POINT(*at), 2) if at
+                   else self._u.MonitorFromWindow(self._u.GetForegroundWindow(), 1))
         self._u.GetMonitorInfoW(monitor, ctypes.byref(info))
-        work = info.work
         dpi_x, dpi_y = ctypes.c_uint(96), ctypes.c_uint(96)
         try:
             sh = ctypes.WinDLL("shcore")
@@ -282,17 +299,27 @@ class WinBox:
         except (OSError, AttributeError):
             pass
         self._scale = max(1.0, dpi_x.value / 96)
-        width = min(int(520 * self._scale), work.right - work.left - 40)
+        return info.work
+
+    def _height(self, width: int) -> int:
         dc = self._u.GetDC(self._hwnd)
         height = self._draw(dc, self._w.RECT(0, 0, width, 4000), measure=True)
         self._u.ReleaseDC(self._hwnd, dc)
-        x = work.left + (work.right - work.left - width) // 2
-        y = work.bottom - height - int(28 * self._scale)
+        return height
+
+    def _put(self, x: int, y: int, width: int, height: int) -> None:
         round_ = int(22 * self._scale)
         self._u.SetWindowRgn(self._hwnd, self._g.CreateRoundRectRgn(0, 0, width + 1, height + 1, round_, round_), 1)
         self._u.SetWindowPos(self._hwnd, ctypes.c_void_p(-1), x, y, width, height, 0x0010 | 0x0040)  # no activate, show
         self._u.InvalidateRect(self._hwnd, None, 1)
         self._u.UpdateWindow(self._hwnd)
+
+    def _place(self, title: str, body: str) -> None:
+        self._text = (title, body)
+        work = self._screen()
+        width = min(int(520 * self._scale), work.right - work.left - 40)
+        height = self._height(width)
+        self._put(work.left + (work.right - work.left - width) // 2, work.bottom - height - int(28 * self._scale), width, height)
 
     def _message(self, hwnd: Any, msg: int, wparam: int, lparam: int) -> int:
         if msg == 0x000F:  # WM_PAINT
@@ -309,6 +336,149 @@ class WinBox:
         if msg == 0x0021:  # WM_MOUSEACTIVATE
             return 3
         return int(self._u.DefWindowProcW(hwnd, msg, wparam, lparam))
+
+
+class WinBubble(WinBox):
+    """The question bubble: a box that can be moved, closed with its X and typed into. It appears without taking the front
+    window; only a click into its text line gives it the keyboard. It opens beside the AI's cursor when the owner can see that,
+    otherwise in the upper middle of the screen, or where the owner last dragged it."""
+
+    _CLASS = "CampusSecretaryBubble"
+    _STYLE_EX = 0x08000000 | 0x00000008 | 0x00000080 | 0x00080000 | 0x02000000  # as the box, but it can be clicked
+    _RIGHT = 26
+    _LINE = 34  # height of the text line
+
+    def __init__(self, place_file: Path | None = None, cursor: Any = None) -> None:
+        self._place_file, self._cursor = place_file, cursor
+        self._beside = False  # it stands beside the cursor now
+        self._said: queue.Queue[tuple[str, str]] = queue.Queue()
+        super().__init__()
+
+    def ask(self, title: str, body: str, *, typing: bool, seconds: float = 0) -> None:
+        self._orders.put((title, body, seconds, typing))
+
+    def hide(self) -> None:
+        if self._cursor is not None:
+            self._cursor.stay(False)
+        super().hide()
+
+    def got(self) -> tuple[str, str] | None:
+        """("text", what was typed) or ("closed", ""), once each."""
+        try:
+            return self._said.get_nowait()
+        except queue.Empty:
+            return None
+
+    # ---- on the bubble's own thread
+
+    def _setup(self) -> None:
+        super()._setup()
+        self._edit = self._u.CreateWindowExW(0, "EDIT", "", 0x40000000 | 0x00800000 | 0x80, 0, 0, 10, 10, self._hwnd, None,
+                                             self._inst, None)
+        self._edit_font: Any = None
+        self._line_brush = self._g.CreateSolidBrush(0x4A3F38)
+
+    def _saved(self) -> tuple[int, int] | None:
+        try:
+            x, y = json.loads(self._place_file.read_text(encoding="utf-8")) if self._place_file else (None, None)
+            return int(x), int(y)
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _place(self, title: str, body: str) -> None:
+        self._text = (title, body)
+        spot = self._cursor.spot() if self._cursor is not None else None
+        self._beside = spot is not None
+        if self._cursor is not None:
+            self._cursor.stay(self._beside and self._asks)
+        at = None if spot else self._saved()
+        work = self._screen(spot or at)
+        line = int((self._LINE + 14) * self._scale) if self._asks else 0
+        room = work.bottom - work.top - 20
+        for wide in (400, 640, 900):  # everything a yes covers must be readable, so a long text gets a wider bubble
+            width = min(int(wide * self._scale), work.right - work.left - 20)
+            height = self._height(width) + line
+            if height <= room * 0.7:
+                break
+        height, gap = min(height, room), int(24 * self._scale)
+        if spot:
+            right = spot[0] + int(62 * self._scale)
+            x = right if right + width <= work.right else spot[0] - width - gap
+            y = spot[1] - gap
+        else:
+            x, y = at or (work.left + (work.right - work.left - width) // 2, work.top + (work.bottom - work.top) // 10)
+        x = max(work.left, min(x, work.right - width))
+        y = max(work.top, min(y, work.bottom - height))
+        self._u.SetWindowTextW(self._edit, "")
+        if self._asks:
+            if self._edit_font:
+                self._g.DeleteObject(self._edit_font)
+            self._edit_font = self._font(16, 400)
+            self._u.SendMessageW(self._edit, 0x0030, self._edit_font, None)  # WM_SETFONT
+            pad, tall = int(18 * self._scale), int(self._LINE * self._scale)
+            self._u.MoveWindow(self._edit, pad, height - pad - tall, width - 2 * pad, tall, 1)
+        self._u.ShowWindow(self._edit, 5 if self._asks else 0)
+        self._put(x, y, width, height)
+
+    def _on_x(self, x: int, y: int, right: int) -> bool:
+        return x >= right - int(38 * self._scale) and y <= int(38 * self._scale)
+
+    def _key(self, msg: Any) -> bool:
+        if msg.message != 0x0100 or msg.hWnd != self._edit or msg.wParam not in (0x0D, 0x1B):  # Enter, Esc
+            return False
+        if msg.wParam == 0x1B:
+            self._leave()
+            return True
+        text = ctypes.create_unicode_buffer(500)
+        self._u.GetWindowTextW(self._edit, text, 500)
+        if text.value.strip():
+            self._said.put(("text", text.value.strip()))
+            self.hide()
+        return True
+
+    def _leave(self) -> None:
+        self._said.put(("closed", ""))
+        self.hide()
+
+    def _message(self, hwnd: Any, msg: int, wparam: int, lparam: int) -> int:
+        if msg == 0x0084:  # WM_NCHITTEST: the whole bubble moves it, only the X is a button
+            at = self._w.POINT(ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short(lparam >> 16 & 0xFFFF).value)
+            self._u.ScreenToClient(hwnd, ctypes.byref(at))
+            rect = self._w.RECT()
+            self._u.GetClientRect(hwnd, ctypes.byref(rect))
+            return 1 if self._on_x(at.x, at.y, rect.right) else 2
+        if msg == 0x0133:  # WM_CTLCOLOREDIT: the text line is dark too
+            self._g.SetTextColor(wparam, 0xFFFFFF)
+            self._g.SetBkColor(wparam, 0x4A3F38)
+            return self._line_brush
+        if msg == 0x0202:  # WM_LBUTTONUP
+            self._leave()
+            return 0
+        if msg == 0x0210 and wparam & 0xFFFF == 0x0201:  # a click into the text line
+            self._u.SetForegroundWindow(hwnd)
+            self._u.SetFocus(self._edit)
+            return 0
+        if msg == 0x0232 and self._place_file and not self._beside:  # WM_EXITSIZEMOVE: moved by hand
+            rect = self._w.RECT()
+            self._u.GetWindowRect(hwnd, ctypes.byref(rect))
+            try:
+                self._place_file.write_text(json.dumps([rect.left, rect.top]), encoding="utf-8")
+            except OSError:
+                pass
+            return 0
+        return super()._message(hwnd, msg, wparam, lparam)
+
+    def _draw(self, dc: Any, rect: Any, *, measure: bool) -> int:
+        if not measure:
+            font = self._font(15, 400)
+            old = self._g.SelectObject(dc, font)
+            self._g.SetTextColor(dc, 0xD0C8C0)
+            self._g.SetBkMode(dc, 1)
+            r = self._w.RECT(rect.right - int(38 * self._scale), 0, rect.right, int(38 * self._scale))
+            self._u.DrawTextW(dc, "\u2715", -1, ctypes.byref(r), 0x1 | 0x4 | 0x20)  # centred, one line
+            self._g.SelectObject(dc, old)
+            self._g.DeleteObject(font)
+        return super()._draw(dc, rect, measure=measure)
 
 
 class WinMouth:
@@ -353,5 +523,10 @@ class WinMouth:
             ole.CoUninitialize()
 
 
-def make_parts(ear: Any) -> Parts:
-    return Parts(WinKeys(), WinMic(), ear, WinBox(), WinMouth())
+def make_parts(ear: Any, place_file: Path | None = None) -> Parts:
+    from secretary.collectors import pointer
+    from secretary.voice.cursor import WinCursor
+
+    cursor = WinCursor()
+    pointer.listen(cursor.to)
+    return Parts(WinKeys(), WinMic(), ear, WinBox(), WinMouth(), WinBubble(place_file, cursor), cursor)

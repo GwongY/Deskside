@@ -537,7 +537,7 @@ def test_an_app_that_is_not_allowed_yet_gets_the_words_that_allow_it(tmp_path, m
     monkeypatch.setattr("os.name", "nt", raising=False)
     svc = _service(tmp_path, desktop_control_enabled=False)
     said = _routed(svc, "open Spotify and play my study list").parsed.clarification_prompt
-    assert '"allow the Spotify app"' in said and '"turn on desktop app control"' in said and len(said) < 280
+    assert '"Talk to the AI" in Settings' in said and len(said) < 280
     assert "don't open" in _routed(svc, "open Task Terminal").parsed.clarification_prompt
     ask = _routed(svc, "allow the Spotify app").parsed
     assert (ask.intent, ask.name, ask.value) == ("change_setting", "desktop_allowed_apps", "word,gemini,spotify")
