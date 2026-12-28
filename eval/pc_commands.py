@@ -53,6 +53,10 @@ DEV: list[Case] = [
     ("undo that", "", {}), ("remind me to back up my pc tomorrow 8pm", "", {}), ("are you running?", "", {}),
     ("delete saved contact", "", {}), ("how did i sleep", "", {}), ("im so slow today", "", {}), ("??", "", {}),
     ("what mail did you skip?", "", {}), ("where do i find my calendar", "", {}), ("今日有咩要交", "", {}),
+    # added after the first run, for what it got wrong
+    ("熄咗個 Chrome", "close_program", {"name": "chrome"}), ("那份 invoice pdf 擺咗喺邊", "find", {"name": "invoice"}),
+    ("the invoice i downloaded on friday", "find", {"name": "invoice"}), ("largest files in downloads", "big_files", {"place": "downloads"}),
+    ("my chest feels tight", "", {}), ("我個頭好暈", "", {}), ("my back is killing me", "", {}),
 ]
 HOLDOUT: list[Case] = [
     ("is my disk ok or nearly full", "disk_space", {}),
