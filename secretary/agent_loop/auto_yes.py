@@ -26,6 +26,18 @@ BASIC_RE = re.compile(
     r"increase|decrease|zoom|pin|unpin|star|mark)\b"
     r"|儲存|新增|建立|編輯|重新命名|複製|貼上|復原|播放|暫停|停止|開始|錄|開啟|關閉|啟用|停用|下載|匯出|列印|移動|封存|更新|完成|同步|靜音", re.I)
 
+# Only the two words "new/create/compose" + "post/message/mail": it opens an empty form. "Post" or "Create post and share" still ask.
+_BLANK_ONE_RE = re.compile(r"\W*(?:new|create|compose)(?: an?)? (?:post|message|e?mail)\W*", re.I)
+
+
+def _opens_a_blank_one(label: str, obs: Any, session: Any) -> bool:
+    """In some apps "Create post" is what publishes, so it runs by itself only while nothing is written anywhere in the window."""
+    if not _BLANK_ONE_RE.fullmatch(" ".join((label or "").split())):
+        return False
+    written = [c for c in getattr(obs, "controls", ()) or () if getattr(c, "control_type", "") in ("edit", "box", "combobox", "document")
+               and str(getattr(c, "value", "") or "").strip()]
+    return not (written or str(getattr(obs, "boxes", "") or "").strip() or getattr(session, "desktop_typed", None))
+
 
 def _button_ok(label: str, request: str, *, website: bool) -> bool:
     text = " ".join((label or "").split())
@@ -55,6 +67,8 @@ def basic_step(args: Any, session: Any, request: str, *, cursor_ok: bool = False
         return not args.text.startswith("vault:")  # it only stands in the box; what sends it asks, and shows it
     if isinstance(args, ChooseArgs):
         return not ASKS_RE.search(f"{args.option} {ctrl.label}")
+    if on_desktop and isinstance(args, ClickArgs) and _opens_a_blank_one(ctrl.label, obs, session):
+        return True
     return _button_ok(ctrl.label, request, website=not on_desktop)
 
 
