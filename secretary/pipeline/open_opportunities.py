@@ -135,6 +135,31 @@ def skip(conn: sqlite3.Connection, opp_id: int, *, now: datetime, tz: Any) -> in
     return undo.finish(tr, conn, now=now)
 
 
+_WISH_SYSTEM = ("A person wrote one message about one opportunity (a scholarship, job, competition or course). Say what they want: "
+                "keep, to follow it or show interest; drop, when they turn it down, are not interested or want it gone.")
+_WISH_SHOTS = (("track #2", "keep"), ("I like the marketing internship", "keep"), ("這個獎學金我有興趣", "keep"), ("save that job for me", "keep"),
+               ("no thanks to the dance course", "drop"), ("the bursary is not for me", "drop"), ("我唔想參加嗰個比賽", "drop"),
+               ("stop showing me the exchange programme", "drop"))
+
+
+def wish(llm: Any, text: str) -> str:
+    """"keep", "drop" or "" (not sure). The chat router only finds that a message is about tracking one; a small model there
+    once marked "I am not interested in ..." as interested, so this is asked before anything is marked."""
+    ask = getattr(llm, "short_reply", None)
+    if not callable(ask):
+        return "keep"
+    turns = [{"role": "system", "content": _WISH_SYSTEM}]
+    for said, word in _WISH_SHOTS:
+        turns += [{"role": "user", "content": f"The message: {said}"}, {"role": "assistant", "content": f"Wish: **{word}**"}]
+    turns.append({"role": "user", "content": f"The message: {' '.join(text.split())[:300]}"})
+    try:
+        reply, sure = ask(messages=turns, step="opp_wish", begin="Wish: **", max_tokens=4)
+    except Exception:  # noqa: BLE001 - then he is asked
+        return ""
+    word = str(reply).casefold().strip("*. ")
+    return word if word in ("keep", "drop") and sure >= 0.9 else ""
+
+
 SAME_SYSTEM = """Two notices in a person's list of opportunities (scholarships, jobs, competitions, courses). Are they about one and the same opportunity, only announced twice or worded differently? The same opportunity sent by another office, in another language, or as a reminder is one thing. Two different scholarships, jobs, projects or competitions are two things, also when one organiser offers both.
 a_is, b_is: what each notice offers and who offers it, in a few words.
 answer: one thing, two things or not sure.

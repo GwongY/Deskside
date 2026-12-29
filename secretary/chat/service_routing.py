@@ -15,13 +15,14 @@ from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
 from secretary.chat import ai_router, pc_chat, profile_edit, remind_chat
+from secretary.chat.local_answers import reminder_due
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
     CalendarIntent, ForgetDataIntent,
     AddReminderIntent, FinanceSummaryIntent,
-    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
+    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent, MarkInterestedIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
     IntentEnvelope, OpenSitesIntent, PcCommandIntent, ProfileEdit, WriteHereIntent, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
     SetFriendRuleIntent, SetUserKindIntent, ShowAuditIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
@@ -40,7 +41,7 @@ from secretary.chat.routing import (
 from secretary.chat.smalltalk import greeting_reply, mood_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
-from secretary.pipeline import mail_warn
+from secretary.pipeline import mail_warn, open_opportunities
 from secretary.pipeline.collect import MAIL_KINDS
 from secretary.safety import personal_detail, phishing
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -721,6 +722,11 @@ class RoutingMixin:
         # Calendar & tasks (non-passing on dev/holdout): reminder (before health questions so 'remind me to take medicine' works), study commands
         reminder = detect_reminder_request(user_text)
         if reminder is not None:
+            now = self._now()
+            if reminder_due(reminder.when_text, now=now, tz=self.settings.tz)[0] is None:  # "an hour before the dentist" names no day
+                ring = await asyncio.to_thread(self._remind_before, user_text, lang)
+                if ring is not None:
+                    return ring
             return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
         from secretary.pipeline import health as health_pipe
         from secretary.skills.intents import detect_skill_command
@@ -823,6 +829,14 @@ class RoutingMixin:
         if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health":
             self._skip_remember_turn = True
         parsed = envelope.parsed
+        if isinstance(parsed, MarkInterestedIntent) and not user_text.lstrip().startswith("/"):
+            wish = await asyncio.to_thread(open_opportunities.wish, self.llm, user_text)
+            if wish == "drop":
+                envelope = IntentEnvelope(parsed=parsed.model_copy(update={"not_for_me": True}), reply_language=lang, confidence=1.0)
+            elif not wish:
+                envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=(
+                    "你想我跟住呢個機會，定係喺清單度拎走佢？" if lang == "zh-HK" else "Shall I keep track of it, or take it off your list?")),
+                    reply_language=lang, confidence=1.0)
         if isinstance(parsed, UpdateProfileIntent):
             envelope = self._vet_profile_edit(envelope, user_text)
         elif isinstance(parsed, ArchiveMailIntent):

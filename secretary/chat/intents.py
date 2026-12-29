@@ -432,6 +432,7 @@ class MarkInterestedIntent(_StrictBase):
     intent: Literal["mark_interested"] = "mark_interested"
     opp_id: str | None = Field(default=None, max_length=64)
     title_hint: str | None = Field(default=None, max_length=120)
+    not_for_me: bool = False  # set by code: he turned it down, so it leaves the list instead
 
 
 class SetEffortIntent(_StrictBase):

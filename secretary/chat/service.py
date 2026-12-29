@@ -859,6 +859,11 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                         "opportunity")
                 if isinstance(intent_obj, ShowOpportunityIntent):
                     return self._text_result(commands.cmd_opp(conn, oid), "opportunity")
+                if intent_obj.not_for_me:
+                    opp = repo.get_opportunity(conn, oid)
+                    if open_opportunities.skip(conn, oid, now=now, tz=self.settings.tz) is None:
+                        return self._text_result("I could not take that one off your list.", "opportunity")
+                    return self._text_result(f"OK. I took {opp.name} off your list. Say undo to bring it back.", "opportunity")
                 return self._text_result(commands.cmd_interested(conn, oid, now=now), "interested")
 
             if isinstance(intent_obj, ShowProfileIntent):
