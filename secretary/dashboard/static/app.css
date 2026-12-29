@@ -779,3 +779,16 @@ button.cal-row:focus-visible { outline: 3px solid var(--action-text); outline-of
 .cal-clashes > summary { cursor: pointer; min-height: 32px; color: var(--notice); font-weight: 600; }
 .mail-row { display: block; padding: 12px 0; }
 #nx-more { margin-top: 8px; }
+
+/* Answers under a question, earlier messages, scheduled tasks, how the assistant behaves */
+.choices { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.choices .chip { max-width: 100%; overflow-wrap: anywhere; }
+.linkish { margin-top: 14px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--action-text); font: inherit; font-size: 16px; text-decoration: underline; cursor: pointer; }
+.linkish:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
+.chat-past { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.task-form, .about-ai { display: grid; gap: 12px; margin-top: 22px; max-width: 640px; }
+.about-ai .field { width: 100%; margin-top: 8px; }
+.about-ai textarea.field { height: auto; min-height: 96px; padding: 12px 14px; line-height: 1.5; resize: vertical; }
+.tab-body > .muted + div { margin-top: 14px; }
+.task-days { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.task-days label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }

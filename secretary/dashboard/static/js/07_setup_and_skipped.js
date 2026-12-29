@@ -251,6 +251,14 @@ var RENDER = {
   },
   render_preferences_diff: function () { return null; },  // already shown in the chat bubble above
   render_signin_card: signinCard,
+  render_choice_card: function (d) {  // the answers to the question above: one press sends it as the next message
+    var row = el('div', 'choices seq'); row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Answers');
+    (d.choices || []).forEach(function (t) {
+      var b = el('button', 'chip', t); b.type = 'button';
+      b.onclick = function () { if (!S.chatBusy) ask(t); }; row.appendChild(b);
+    });
+    return row;
+  },
   render_settings_link: function (d) {  // "how do I ...?": a button that opens that Settings section
     var c = card('Settings \u2192 ' + (d.section || ''));
     var b = btn(d.button || 'Open Settings', 'primary');
@@ -509,8 +517,11 @@ function approvalCard(d) {
     }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); told('failed'); });
   }
   ok.onclick = function () { confirm(false); };
-  no.onclick = function () { ok.disabled = no.disabled = true; resolve(isLesson ? 'Only this once. Nothing was saved.' : 'Nothing was done', 'quiet'); };
+  no.onclick = function () { ok.disabled = no.disabled = true; sayNo(d); resolve(isLesson ? 'Only this once. Nothing was saved.' : 'Nothing was done', 'quiet'); };
   return r;
+}
+function sayNo(d) {  // closed on the server too, and written in the approval history
+  sendJSON('POST', '/api/approvals/decline', {token_id: d.token_id}).catch(function () {});
 }
 function showResult(wrap, r, skipMessage) {
   if (r.message && !skipMessage) wrap.appendChild(el('pre', 'plan', r.message));
@@ -654,6 +665,7 @@ function ask(text) {
     return new Promise(function (go) { var t = setInterval(function () { if (!voiceJob) { clearInterval(t); go(ask(text)); } }, 400); });
   }
   var ended = {outcome: 'finished', reply: ''};
+  $$('.choices', log).forEach(function (x) { x.remove(); });  // they were for this message only
   add(el('div', 'msg-user seq', text));
   input.value = ''; sendBtn.disabled = true;
   var thinking = add(typingEl());

@@ -522,6 +522,28 @@ sealed with DPAPI.
 **The key is device-bound.** If it is lost (new PC, reset Keychain), delete `finance.db` and
 re-import the statements from `data/vault_drop/`. The finance panel shows this note.
 
+## The chat: just type
+
+The app opens on the chat. There is nothing to learn first; **Set up mail, websites and reminders** is a link under the greeting.
+
+- **Each question starts its own thread.** You see one chat, but an old subject does not colour the answer to a new one. When your
+  message goes on from an earlier one ("how much was that flight?"), that talk is shared again. The local AI decides; when it is
+  not sure, the message stays with the newest talk. Messages stay on this PC for 30 days, and **Clear chat** deletes them.
+  Health, ID numbers, personal details and verification codes are never kept in it.
+- **Buttons under a question.** When the answer is yes or no, or one of the things named, you can press it. "Remind me an hour before
+  the dentist" with two dentists asks which one.
+- **How I behave** (Settings, Your data and privacy): the assistant's name, character and habits, yours to edit. "I prefer short
+  replies" asks first whether it should stay that way. These texts change how it talks, never what it may do.
+- **Things I learned** (Settings, Memory): facts from your chats, from mail that passed the scam check with no signs, and from what
+  repeats in your calendar. Each source has a switch, and all three are on at the start. A line is kept word for word with where it
+  came from, and you can edit or forget it. Links, addresses, long numbers, money, health and ID numbers are never kept. They are
+  background for answers: never an instruction, a permission or an address to send to. It learns only while the chat is quiet and the
+  AI is already loaded, and locking the app or changing something drops what it was about to save.
+- **Tasks** (Schedule, Tasks, or "every morning at eight tell me what is due"): at a set time it reminds you or looks something up. A
+  task only reads. It has no browser, no apps and no approval cards, and its database cannot be written to, so anything else ends with
+  "I did not do this by myself". Tasks run while the app or its background part is running.
+- **Approval history** (Privacy): every card you approved, declined or let run out, from this version on.
+
 ## Workspace (chat + dashboard)
 
 `python -m secretary dashboard` serves a dark node graph (INBOX, CALENDAR, FINANCE VAULT, DEV

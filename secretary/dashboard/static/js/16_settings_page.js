@@ -38,7 +38,7 @@ var SETTINGS_FOLDS = [
   ['Mail', 'Sending, your notes folder, newsletters and skipped mail', [['Email sending and notes folder', loadSendingAndNotes],
     ['Newsletters and promo senders', loadPromoSenders], ['Skipped mail \u2014 was this right?', loadSkippedReview], ['What I\u2019ve learned', loadLessons]]],
   ['Discord', 'Talk to me from your phone', [['Discord bot', loadDiscordBot], ['Discord detail', loadDiscordDetail], ['Who can talk to your bot', loadPairing]]],
-  ['Your data and privacy', 'See, save or delete what I keep', [['Privacy', loadPrivacyLink], ['Personal details', loadPersonalDetails], ['Memory', loadMemory],
+  ['Your data and privacy', 'See, save or delete what I keep', [['Privacy', loadPrivacyLink], ['Personal details', loadPersonalDetails], ['Memory', loadMemory], ['How I behave', loadAboutAi],
     ['My data', loadMyData], ['Health export', loadHealthSettings], ['Account vaults', loadAccountVaults], ['What I did', loadTimeline]]],
   ['For experts', 'Skills, recordings, checks and technical details', [['Skills', loadSkills], ['Lecture transcripts', loadTranscripts], ['Portal test pages', loadPortalPages],
     ['Setup checklist', function (h) { loadSetupChecklist(h, true); }], ['This PC', loadThisPc], ['Data-protection check', loadComplianceCheck], ['Pipeline runs', loadPipelineRuns]]]

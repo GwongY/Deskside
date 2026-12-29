@@ -69,6 +69,15 @@ class LocalWorker:
 
         await asyncio.to_thread(work)
 
+    async def _scheduled(self) -> None:
+        from secretary import scheduled
+
+        def open_db() -> Any:
+            return connect(self.settings.db_path)
+
+        await asyncio.to_thread(scheduled.run_due, open_db, lambda text: scheduled.look_up(self.settings.db_path, self.settings, self.llm, text),
+                                scheduled.windows_tell(open_db), now=self._now())
+
     async def _flush(self) -> None:
         await asyncio.to_thread(egress.flush_if_due, self.settings.db_path)
 
@@ -78,6 +87,7 @@ class LocalWorker:
             await self._guarded("collect", self._collect_tick)
         await self._guarded("read", self._read_tick)
         await self._guarded("reminders", self._remind)
+        await self._guarded("scheduled", self._scheduled)
         await self._guarded("ledger", self._flush)
 
     async def run(self) -> None:

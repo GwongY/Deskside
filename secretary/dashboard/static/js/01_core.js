@@ -31,7 +31,7 @@ function el(tag, cls, text) {
   return n;
 }
 function $(id) { return document.getElementById(id); }
-function $$(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+function $$(sel, inside) { return Array.prototype.slice.call((inside || document).querySelectorAll(sel)); }
 function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
 function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 var onVaultLocked = null;

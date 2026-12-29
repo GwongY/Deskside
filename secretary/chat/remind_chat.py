@@ -5,6 +5,7 @@ time and sets it. It is the owner's own small setting: done at once, and "undo" 
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.chat.intents import RemindBeforeIntent
+from secretary.chat.said_time import said_time
 from secretary.llm.client import every_field
 from secretary.pipeline import calendar_book, item_care, reminders
 from secretary.pipeline.calendar_book import CalendarError
@@ -65,22 +67,53 @@ def understand(llm: Any, text: str, listed: list[dict[str, Any]], *, now: dateti
 
 def pick(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: datetime) -> RemindBeforeIntent | None:
     """What to set when the message is about a reminder for a thing in the list, else None. `now` is local."""
+    got = pick_all(conn, llm, text, zh=zh, now=now)
+    return got[0] if got else None
+
+
+def _said(text: str) -> set[str]:
+    out: set[str] = set()
+    for w in re.findall(r"[a-z0-9]{2,}|[㐀-鿿]{2,}", text.casefold()):
+        out |= {w[i:i + 2] for i in range(len(w) - 1)} if w[0] >= "㐀" else {w}
+    return out
+
+
+def _fits(x: dict[str, Any], said: set[str], text: str, now: datetime) -> set[str]:
+    """The owner's words that are about this one: in its name, or its day and time as he may say them."""
+    start, away = x["start"], (x["start"].date() - now.date()).days
+    day = "一二三四五六日"[start.weekday()]
+    near = {0: "today tonight 今日 今晚 今朝", 1: "tomorrow 聽日 聽晚 聽朝", 2: "後日"}.get(away, "")
+    names = f"{x['title']} {start:%A %a %d %B %b %Y} {start.day} 星期{day} 禮拜{day} 週{day} {start.month}月{start.day}日 {near}"
+    got = said & _said(names)
+    clock = said_time(text)
+    return got | {"the time"} if clock and x["timed"] and clock == start.time().replace(second=0, microsecond=0) else got
+
+
+def pick_all(conn: sqlite3.Connection, llm: Any, text: str, *, zh: bool, now: datetime) -> list[RemindBeforeIntent]:
+    """The thing the model chose, then every other thing in the list the owner's words fit just as well (two dentists)."""
     listed = _listed(conn, now)
     if not listed:
-        return None
+        return []
     try:
         ask = understand(llm, text, listed, now=now)
     except Exception:  # noqa: BLE001 - the message goes the usual way
-        return None
+        return []
     if ask.wants == "something else" or not 0 < ask.number <= len(listed):
-        return None
+        return []
     hit, off = listed[ask.number - 1], ask.wants.startswith("no reminder")
-    if not off and ask.unit == "not said":
-        minutes = reminders.USUAL if hit["timed"] else 1440
-    else:
-        minutes = reminders.NEVER if off else min(ask.how_many * _UNIT.get(ask.unit, 1), reminders.LONGEST)
-    return RemindBeforeIntent(event_id=hit.get("event"), item_id=hit.get("item"), minutes=minutes, title=hit["title"][:200],
-                              start=hit["start"].isoformat(), timed=hit["timed"], zh=zh)
+    said = _said(text)
+    fit = _fits(hit, said, text, now)
+    also = [x for x in listed if x is not hit and _said(x["title"]) & fit and _fits(x, said, text, now) >= fit]
+
+    def as_intent(x: dict[str, Any]) -> RemindBeforeIntent:
+        if not off and ask.unit == "not said":
+            minutes = reminders.USUAL if x["timed"] else 1440
+        else:
+            minutes = reminders.NEVER if off else min(ask.how_many * _UNIT.get(ask.unit, 1), reminders.LONGEST)
+        return RemindBeforeIntent(event_id=x.get("event"), item_id=x.get("item"), minutes=minutes, title=x["title"][:200],
+                                  start=x["start"].isoformat(), timed=x["timed"], zh=zh)
+
+    return [as_intent(x) for x in [hit, *also]]
 
 
 def apply(conn: sqlite3.Connection, want: RemindBeforeIntent, *, now: datetime) -> str:

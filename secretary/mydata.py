@@ -218,7 +218,8 @@ _CAMPUS_TABLES = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "request_log", "undo_entry", "correction", "lesson", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_ai", "friend_group_ai_rule", "friend_group_message", "friend_group_plan", "friend_group_summary", "claude_call_log", "muse_wake_log",
-                  "watch", "proactive_sent", "lecture_course", "lecture_recording")
+                  "watch", "proactive_sent", "lecture_course", "lecture_recording",
+                  "chat_turn", "approval_event", "memory_fact", "scheduled_task")
 _VAULT_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "finance_audit")
 _VAULT_HEALTH_TABLES = ("health_daily", "health_meta", "health_typed")
 
@@ -250,7 +251,8 @@ class ExportError(ValueError):
 # tables. A table that an older database does not have yet is skipped (`optional`).
 EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "preferences": {"label": "Preferences and settings",
-                    "tables": ("profile", "setting", "contact", "sender_feedback", "timetable", "calendar_source", "calendar_event")},
+                    "tables": ("profile", "setting", "contact", "sender_feedback", "timetable", "calendar_source", "calendar_event",
+                               "memory_fact", "scheduled_task")},
     "mail_items": {"label": "Collected mail and items",
                    "tables": ("source", "raw_item", "item", "opportunity", "portfolio_entry", "item_revision",
                               "form_upload", "triage_label", "mail_warning", "scam_check", "item_extra", "item_pair")},
@@ -267,7 +269,7 @@ EXPORT_CATEGORIES: dict[str, dict[str, Any]] = {
     "lectures": {"label": "Lecture recordings and courses", "tables": ("lecture_course", "lecture_recording")},
     "history": {"label": "Activity history and logs",
                 "tables": ("action", "run_log", "audit", "audit_chain", "egress_event", "request_log",
-                           "undo_entry", "proactive_sent")},
+                           "undo_entry", "proactive_sent", "chat_turn", "approval_event")},
 }
 ALL_CATEGORIES = tuple(EXPORT_CATEGORIES)
 
@@ -539,17 +541,18 @@ _RESTORE_ORDER = ("source", "raw_item", "item", "opportunity", "sender_feedback"
                   "request_log", "undo_entry", "egress_event", "site", "grade", "skill",
                   "friend", "friend_rule", "friend_message", "friend_plan",
                   "friend_group", "friend_group_member", "friend_group_ai", "friend_group_ai_rule", "friend_group_message", "friend_group_plan", "friend_group_summary", "claude_call_log", "muse_wake_log",
-                  "watch", "proactive_sent", "lecture_course", "lecture_recording")
+                  "watch", "proactive_sent", "lecture_course", "lecture_recording",
+                  "chat_turn", "approval_event", "memory_fact", "scheduled_task")
 # history: kept, the file's rows go first. A fresh install already has rows here (the request that asked for
 # the restore, the network ledger), so these never make a database "not fresh".
-_LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log")
+_LOG_TABLES = ("audit", "audit_chain", "run_log", "request_log", "chat_turn", "approval_event")
 _MERGE_TABLES = frozenset({"egress_event"})
 _DECOY_KIND = "decoy"  # safety/outbound.DECOY_KIND (the hidden privacy-canary message)  # hourly counters: the file's counts are added to this PC's
 _KEY_TABLES = frozenset({"profile", "setting", "contact", "sender_feedback", "site"})  # keyed rows: the file wins
 _VAULT_ROW_TABLES = ("transactions", "bills", "anomalies", "ingested_files", "health_daily", "health_meta",
                      "health_typed")  # must be empty before a restore
 _SEALED = ("transactions", "bills", "anomalies")
-_NO_ID_REINSERT = ("audit", "run_log", "request_log")
+_NO_ID_REINSERT = ("audit", "run_log", "request_log", "chat_turn", "approval_event")
 
 
 class RestoreError(ValueError):

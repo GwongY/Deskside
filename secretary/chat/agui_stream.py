@@ -496,6 +496,10 @@ def create_agui_router(
                 note = getattr(getattr(parse_intent, "__self__", None), "note_chat_turn", None)
                 if callable(note):
                     note(user_text, reply_text)
+                ask_next = getattr(getattr(parse_intent, "__self__", None), "next_choices", None)
+                if callable(ask_next) and not any(c[0] in ("render_t2_approval_card", "render_t3_blocked_card", "render_signin_card") for c in cards):
+                    if names := await ask_next(reply_text):
+                        cards.append(("render_choice_card", {"choices": names}))
                 for tool_name, payload in cards:
                     for chunk in _emit_tool_card(
                         encoder, tool_name=tool_name, payload=payload, parent_message_id=msg_id
@@ -525,6 +529,11 @@ def create_agui_router(
             media_type=encoder.get_content_type(),
             headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         )
+
+    @router.post("/approvals/decline")
+    async def decline_t2_approval(body: dict[str, Any]) -> dict[str, Any]:
+        """Cancel on a card: it is closed here too, so the same card cannot be approved afterwards."""
+        return {"ok": True, "declined": approval_broker.decline(str((body or {}).get("token_id") or ""))}
 
     @router.post("/approvals/confirm")
     async def confirm_t2_approval(body: ApproveT2Request) -> dict[str, Any]:

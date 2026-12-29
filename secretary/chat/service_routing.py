@@ -8,13 +8,13 @@ import asyncio
 import os
 import re
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
-from secretary.chat import ai_router, pc_chat, profile_edit, remind_chat
+from secretary.chat import ai_router, choices, pc_chat, profile_edit, remind_chat, smalltalk
 from secretary.chat.local_answers import reminder_due
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
@@ -98,31 +98,49 @@ class RoutingMixin:
         The row's id becomes the current request, so what this message changes is linked to the owner's words."""
         self._last_user_text = user_text
         self._last_via = via
+        from secretary.pipeline import health as health_pipe
         from secretary.pipeline.calendar_sync import LINK_RE, find_link
 
         if (link := find_link(user_text)) is not None:  # a private calendar link: like a password, so only code sees it
-            self._skip_remember_turn = True
+            self._skip_remember_turn, self._keep_turn = True, False
             requestlog.CURRENT.set(await asyncio.to_thread(self._write_request, via, "", "connect_calendar", True))
             lang = "zh-HK" if _ZH_RE.search(user_text) else "en"
             return IntentEnvelope(parsed=ConnectCalendarIntent(link=link), reply_language=lang, confidence=1.0)
+        buttons, self._offer = self._offer, None
+        pressed = buttons.taken(user_text, self._now()) if buttons else None
+        # this question comes before the guards, so what the AI may never see (health, ID numbers, details, codes) skips it
+        unseen = (health_pipe.is_health_question(user_text) or personal_detail.contains_hkid_pattern(user_text)
+                  or personal_detail.detect_personal_details(user_text) is not None or _detect_verification_code_request(user_text))
+        own = await asyncio.to_thread(lambda: self._join_talk(user_text, stay=pressed is not None or bool(unseen)))
+        smalltalk.ABOUT.set(await asyncio.to_thread(self._about_texts, via))
+        recent_context = recent_context if own is None else own  # the page's own history counts only when none is known here
         recent_context = LINK_RE.sub(lambda m: "[calendar link]" if find_link(m.group(0)) else m.group(0), recent_context or "")
         self._route_context = recent_context.strip()[-1200:] or self._recent_context_text()
         offer, self._grade_offer = self._grade_offer, None
         grade_context, self._grade_context = self._grade_context, False
-        envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
+        if pressed is not None and pressed.do is not None:
+            envelope = self._says(await asyncio.to_thread(pressed.do), "zh-HK" if _ZH_RE.search(user_text) else "en")
+        else:
+            self._read_by_ai = False
+            envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
+            if via == "chat" and self._read_by_ai:
+                envelope = await asyncio.to_thread(self._about_the_ai, envelope, user_text)
+        # "Could you say that again?" is code's own question and wants words, not a button
+        self._wants_words = isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and envelope.confidence >= 1.0
         self._last_view = (envelope.parsed.model_dump(exclude={"reply_language"})
                            if isinstance(envelope.parsed, _SAVED_VIEWS) else None)
         if isinstance(envelope.parsed, (ShowGradesIntent, RunPortalGoalIntent)):
             self._grade_context = True
         redact = personal_detail.contains_hkid_pattern(user_text)
-        from secretary.pipeline import health as health_pipe
-
         is_health = health_pipe.is_health_question(user_text) or (
             isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health"
         )
         is_pasted_scam = isinstance(envelope.parsed, CheckMessageIntent) and bool(envelope.parsed.text)
         if is_health or is_pasted_scam:
             self._skip_remember_turn = True
+        self._keep_turn = not (is_health or is_pasted_scam or redact or isinstance(envelope.parsed, FinanceSummaryIntent)
+                               or envelope.parsed.intent in requestlog._REDACTED_INTENTS or _detect_verification_code_request(user_text)
+                               or personal_detail.detect_personal_details(user_text) is not None)
         try:
             rid = await asyncio.to_thread(
                 self._write_request, via, "" if (is_health or is_pasted_scam) else user_text,
@@ -133,6 +151,62 @@ class RoutingMixin:
         except sqlite3.Error:
             requestlog.CURRENT.set(None)  # a log failure never blocks the owner's request
         return envelope
+
+    @staticmethod
+    def _says(text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope:
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=choices.label(text, 280)),
+                              reply_language=lang, confidence=1.0)
+
+    def _about_the_ai(self, envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
+        """"I prefer short replies": asked before anything about the assistant is changed for good (secretary/about_ai.py)."""
+        from secretary import about_ai
+
+        parsed = envelope.parsed
+        if (not isinstance(parsed, GeneralHelpIntent) or parsed.topic not in ("small_talk", "general") or self._waiting_user_task_id
+                or not self._model_ready() or (envelope.confidence >= 1.0 and parsed.topic == "general") or choices.asks(user_text)):
+            return envelope
+        what = about_ai.about(self.llm, user_text)
+        name = about_ai.name_in(self.llm, user_text) if what == "name" else ""
+        if not what or (what == "name" and not name):
+            return envelope
+        zh = envelope.reply_language == "zh-HK"
+
+        def change() -> str:
+            if name:
+                self._with_db(lambda c: about_ai.write(c, about_ai.NAME, name, now=self._now()))
+                return f"好，以後叫我{name}。喺「設定 → 記憶」可以改返。" if zh else f"Done. My name is {name} now. You can change it in Settings, Memory."
+            self._with_db(lambda c: about_ai.add_habit(c, user_text, now=self._now()))
+            return ("好，我記低咗，以後都會咁樣答你。喺「設定 → 記憶」可以改返。" if zh else
+                    "Done. I added that to how I behave. You can change it in Settings, Memory.")
+
+        said = choices.label(user_text, 120)
+        no = "唔好意思，我今次照做就得，冇改設定。" if zh else "OK. I changed nothing for later."
+        self._ask_which([choices.Choice("以後都係咁" if zh else "Yes, from now on", change), choices.Choice("今次就夠" if zh else "Just this time", lambda: no)])
+        return self._says((f"以後叫我「{name}」？" if zh else f"Shall I be called {name} from now on?") if name else
+                          (f"以後都係咁答你？「{said}」" if zh else f"Shall I always do this from now on? “{said}”"), envelope.reply_language)
+
+    def _wants_schedule(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
+        """"Every morning at eight tell me what is due": shown first, started with one press."""
+        from secretary import scheduled
+
+        ask = scheduled.asked_for(self.llm, user_text) if self._last_via == "chat" and self._model_ready() else None
+        if ask is None:
+            return None
+        zh = lang == "zh-HK"
+        when = scheduled.Task(0, ask["text"], ask["kind"], ask["at"], tuple(sorted(set(ask["days"]))), "active", None, None, "").when(zh=zh)
+
+        def start() -> str:
+            try:
+                self._with_db(lambda c: scheduled.save(c, **ask, now=self._now().astimezone(self.settings.tz)))
+            except ValueError as exc:
+                return str(exc)
+            return (f"好，{when}開始。喺「Schedule → 定時工作」可以暫停或者刪除。" if zh else
+                    f"Started: {when[0].lower()}{when[1:]}. You can pause or delete it in Schedule, Tasks.")
+
+        self._ask_which([choices.Choice("開始" if zh else "Yes, start it", start),
+                         choices.Choice("唔使喇" if zh else "No", lambda: "好，冇加到。" if zh else "OK. I added nothing.")])
+        what = (("我會幫你睇：" if zh else "I will look up: ") if ask["kind"] == "ask" else ("我會提你：" if zh else "I will remind you: ")) + choices.label(ask["text"], 120)
+        return self._says(f"{when}，{what}。開始？" if zh else f"{when}, {what}. Start it?", lang)
 
     async def route_write_here(self, user_text: str, *, thread_id: str = "", run_id: str = "") -> IntentEnvelope | None:
         """"Write ... here": the owner's words are for the box he clicked. None: the message is read as always.
@@ -747,10 +821,19 @@ class RoutingMixin:
         """A reminder some time before a thing he already has, not a new task."""
         conn = connect(self.db_path)
         try:
-            got = remind_chat.pick(conn, self.llm, user_text, zh=lang == "zh-HK", now=self._now().astimezone(self.settings.tz))
+            got = remind_chat.pick_all(conn, self.llm, user_text, zh=lang == "zh-HK", now=self._now().astimezone(self.settings.tz))
         finally:
             conn.close()
-        return None if got is None else IntentEnvelope(parsed=got, reply_language=lang, confidence=1.0)
+        if len(got) > 1 and self._last_via == "chat":
+            def button(want: Any) -> choices.Choice:
+                at = datetime.fromisoformat(want.start).astimezone(self.settings.tz)
+                when = f"{at:%a} {at.day} {at:%b}" + (f" {at:%H:%M}" if want.timed else "")
+                return choices.Choice(f"{choices.label(want.title, 50)}, {when}", lambda: self._with_db(
+                    lambda c: remind_chat.apply(c, want, now=self._now().astimezone(self.settings.tz))))
+            self._ask_which([button(w) for w in got])
+            if self._offer:
+                return self._says("你講緊邊一個？" if lang == "zh-HK" else "Which one do you mean?", lang)
+        return IntentEnvelope(parsed=got[0], reply_language=lang, confidence=1.0) if got else None
 
     async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
         """AI-first routing: the safety and control guards, then the 3 groups still read by code, then the local AI."""
@@ -759,6 +842,10 @@ class RoutingMixin:
         guard = await self._pre_ai_guards(user_text, lang, offer=offer)
         if guard is not None:
             return guard
+        self._read_by_ai = True  # code had no answer of its own ("stop", an ID number)
+        repeated = await asyncio.to_thread(self._wants_schedule, user_text, lang)
+        if repeated is not None:
+            return repeated
 
         sites = await asyncio.to_thread(self._chat_sites)
         site_names = [s.name for s in sites if s.enabled]
@@ -837,6 +924,9 @@ class RoutingMixin:
             if wish == "drop":
                 envelope = IntentEnvelope(parsed=parsed.model_copy(update={"not_for_me": True}), reply_language=lang, confidence=1.0)
             elif not wish:
+                run = {"keep": parsed, "drop": parsed.model_copy(update={"not_for_me": True})}
+                self._ask_which([choices.Choice(name, lambda key=key: self._execute_safe_sync(run[key]).summary_text) for key, name in
+                                 (("keep", "跟住佢" if lang == "zh-HK" else "Keep track of it"), ("drop", "拎走佢" if lang == "zh-HK" else "Take it off my list"))])
                 envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=(
                     "你想我跟住呢個機會，定係喺清單度拎走佢？" if lang == "zh-HK" else "Shall I keep track of it, or take it off your list?")),
                     reply_language=lang, confidence=1.0)

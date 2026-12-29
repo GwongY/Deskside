@@ -714,6 +714,64 @@ CREATE TABLE IF NOT EXISTS item_pair (
 """
 SCHEMA = SCHEMA + LECTURES_DDL
 
+# The chat, one row per question (chat/threads.py). `thread` groups the questions that go on from each other. Health,
+# personal details, money and pasted scam messages are never kept here. Purged after 30 days.
+# `learned` 1 = the memory job has read the owner's words (memory_learn.py).
+CHAT_DDL = """
+CREATE TABLE IF NOT EXISTS chat_turn (
+  id      INTEGER PRIMARY KEY,
+  thread  TEXT NOT NULL,
+  ts      TEXT NOT NULL,
+  via     TEXT NOT NULL DEFAULT 'chat',
+  said    TEXT NOT NULL,
+  reply   TEXT NOT NULL,
+  learned INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_chat_turn_ts ON chat_turn(ts);
+
+-- What the owner decided on approval cards, from the first build that has this table. Steps the app may do by itself
+-- are not decisions and are not written here (they are in "What I did").
+CREATE TABLE IF NOT EXISTS approval_event (
+  id          INTEGER PRIMARY KEY,
+  ts          TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  summary     TEXT NOT NULL,
+  decision    TEXT NOT NULL CHECK (decision IN ('approved', 'declined', 'expired')),
+  via         TEXT NOT NULL DEFAULT 'app'
+);
+
+-- Facts learned about the owner (memory_learn.py). `text` is always a copy of words that were really said or written.
+-- A forgotten fact keeps only its fingerprint, so it is not learned again.
+CREATE TABLE IF NOT EXISTS memory_fact (
+  id           INTEGER PRIMARY KEY,
+  text         TEXT NOT NULL,
+  origin       TEXT NOT NULL CHECK (origin IN ('you', 'chat', 'mail', 'calendar')),
+  source_label TEXT NOT NULL DEFAULT '',
+  source_id    INTEGER,
+  fingerprint  TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  seen         INTEGER NOT NULL DEFAULT 0,
+  forgotten    INTEGER NOT NULL DEFAULT 0
+);
+
+-- Things to read or say at set times (scheduled.py). They only read and remind: no approval card can come from them.
+CREATE TABLE IF NOT EXISTS scheduled_task (
+  id         INTEGER PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  text       TEXT NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('remind', 'ask')),
+  at         TEXT NOT NULL,
+  days       TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+  next_at    TEXT,
+  last_run   TEXT,
+  last_text  TEXT NOT NULL DEFAULT '',
+  runs       INTEGER NOT NULL DEFAULT 0
+);
+"""
+SCHEMA = SCHEMA + CHAT_DDL
+
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (

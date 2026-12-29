@@ -24,7 +24,7 @@ from secretary import (
     corrections, lessons, logs_view, settings_edit, site_admin, timeline, undo, user_kind, watch as watch_mod,
 )
 from secretary.bot import commands, messages
-from secretary.chat import app_guide, calendar_chat, pc_chat, remind_chat, settings_chat
+from secretary.chat import app_guide, calendar_chat, choices, pc_chat, remind_chat, settings_chat, threads
 from secretary.chat.admin_intents import capabilities_text
 from secretary.chat.agui_stream import IntentExecutionResult, SendPreparation
 from secretary.chat.intents import (
@@ -64,7 +64,7 @@ from secretary.pipeline.send_mail import (
     AutoOutlookClient, EmailValidationError, MAX_RECIPIENTS, MailClient, OutgoingEmail, deliver,
 )
 from secretary.prefs import describe_study_prefs, load_interests, update_study_prefs
-from secretary.safety import outbound, outbound_preview, phishing
+from secretary.safety import outbound, outbound_preview, personal_detail, phishing
 from secretary.safety.allowlist import normalize_url
 from secretary.safety.approval_token import ApprovalBroker
 from secretary.safety.untrusted import detect_injection
@@ -121,7 +121,15 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._waiting_since: dict[str, datetime] = {}
         self._session_skipped: list[str] = []
         self._session_waiting: list[str] = []
-        self._recent_turns: list[tuple[str, str]] = []
+        self._recent_turns: list[tuple[str, str]] = []  # of the talk the newest message belongs to
+        self._talks: list[threads.Talk] | None = None  # newest first; None = not read from the database yet
+        self._talk: threads.Talk | None = None  # the one the message being answered goes on from
+        self._talk_text: str | None = None  # its words for a task; None = the caller's own context counts
+        self._offer: choices.Offer | None = None  # the buttons under the last reply
+        self._read_by_ai = False
+        self._wants_words = False
+        self.keeps_chat = True  # False in the public sandbox, which strangers share
+        self._keep_turn = True  # False: this message or its answer is private and is not kept
         self._last_user_text = ""
         self._pc_memory = pc_chat.Memory()  # the numbered files of the last answer about this PC
         self._calendar_draft: tuple[datetime, dict[str, Any]] | None = None  # the new event on the last card
@@ -167,8 +175,125 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
     def note_chat_turn(self, user_text: str, reply_text: str) -> None:
         """Keep the latest owner message and reply so the next turn can follow the conversation."""
+        private = reply_text == self._health_reply or not self._keep_turn
         self._last_reply = "" if reply_text == self._health_reply else (reply_text or "")[:4000]
         self._remember_turn(user_text, reply_text)
+        self._keep_talk(user_text, reply_text, private=private)
+
+    # -- threads (chat/threads.py): every question starts its own, unless it goes on from an earlier one --
+
+    def _known_talks(self) -> list[threads.Talk]:
+        if not self.keeps_chat:
+            return []
+        if self._talks is None:
+            try:
+                conn = connect(self.db_path)
+                try:
+                    self._talks = threads.recent(conn, now=self._now())
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                return []
+        return [t for t in self._talks if t.turns and (t.at is None or self._now() - t.at <= threads.SHARED_FOR)]
+
+    # -- buttons under a question (chat/choices.py) --
+
+    def _ask_which(self, options: list[choices.Choice]) -> None:
+        """Buttons for a question code asks. They count for the very next message only."""
+        options = options[:choices.MOST]
+        fit = bool(options) and self._last_via == "chat" and self.keeps_chat and choices.apart([c.label for c in options])
+        self._offer = choices.Offer(options, self._now() + choices.OPEN_FOR) if fit else None
+
+    async def next_choices(self, reply_text: str) -> list[str]:
+        """The buttons for the reply that was just given; [] when it needs the owner's own words."""
+        if self._offer is None and self.keeps_chat and not self._wants_words and self._model_ready() and choices.asks(reply_text):
+            zh = any("一" <= c <= "鿿" for c in reply_text)
+            self._ask_which(await asyncio.to_thread(choices.for_question, self.llm, reply_text, zh=zh))
+        return [c.label for c in self._offer.choices] if self._offer else []
+
+    def _with_db(self, do: Any) -> Any:
+        conn = connect(self.db_path)
+        try:
+            return do(conn)
+        finally:
+            conn.close()
+
+    def _about_texts(self, via: str) -> tuple[str, str]:
+        """How the assistant is, and what the owner said about himself (that part stays on this PC)."""
+        from secretary import about_ai, memory_learn
+
+        try:
+            return self._with_db(lambda c: (about_ai.for_chat(c), memory_learn.for_chat(c) if via == "chat" else ""))
+        except sqlite3.Error:
+            return "", ""
+
+    def _about_owner_note(self, request: str, via: str) -> str:
+        """For a task: how he likes his answers, and the remembered facts that share words with the request."""
+        from secretary import about_ai, memory_learn
+
+        try:
+            return self._with_db(lambda c: "\n\n".join(x for x in (about_ai.for_task(c), memory_learn.note(c, request) if via == "chat" else "") if x))
+        except sqlite3.Error:
+            return ""
+
+    def _join_talk(self, user_text: str, *, stay: bool = False) -> str | None:
+        """The talk this message belongs to: its words, "" for a new one, None when no talk is known here."""
+        self._keep_turn, self._talk, self._talk_text = True, None, None
+        known = self._known_talks()
+        if not known:
+            return None
+        at = 0 if stay else threads.pick(self.llm if self._model_ready() else None, user_text, known)
+        if at != 0:  # what only the newest talk was about does not belong to this message
+            self._recent_turns, self._last_view, self._last_open, self._calendar_draft = [], None, (), None
+            self._grade_context, self._grade_offer = False, None
+            if self._waiting_user_task_id:
+                self._drop_waiting_question()  # it asked something, and he asks something else now
+        if at is None:
+            self._talk_text = ""
+            return ""
+        self._talk = known[at]
+        if at:
+            self._recent_turns = [(" ".join(u.split())[:400], " ".join(a.split())[:400]) for u, a in self._talk.turns[-3:]]
+        self._talk_text = self._talk.text()
+        return self._talk.text(turns=2, each=350, most=1200)
+
+    def _keep_talk(self, user_text: str, reply_text: str, *, private: bool) -> None:
+        talk, self._talk, self._talk_text = self._talk, None, None
+        if private or not self.keeps_chat or not (user_text or "").strip() or not (reply_text or "").strip():
+            return
+        from secretary.pipeline import health as health_pipe
+
+        if health_pipe.is_health_question(user_text) or personal_detail.contains_hkid_pattern(user_text + "\n" + reply_text):
+            return
+        talk = talk or threads.Talk(threads.new_key())
+        talk.turns, talk.at = [*talk.turns, (user_text, reply_text)][-threads.MAX_TURNS:], self._now()
+        self._talks = [talk, *(t for t in self._talks or [] if t.key != talk.key)][:threads.MAX_TALKS]
+        try:
+            conn = connect(self.db_path)
+            try:
+                threads.save(conn, talk.key, user_text, reply_text, now=self._now(), via=self._last_via)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass  # the answer is there; only the copy for later is missing
+
+    def _opportunity_choices(self, conn: sqlite3.Connection, intent: Any, now: datetime) -> list[choices.Choice]:
+        """The open ones his words fit; when they fit none, the newest."""
+        from secretary.chat.routing import _hint_tokens
+
+        shown = open_opportunities.open_list(conn, now=now.astimezone(self.settings.tz))
+        words = _hint_tokens(intent.title_hint or "", None)
+        fit = [x for x in shown if any(w in f"{x.opp.name} {x.opp.organiser or ''}".lower() for w in words)]
+
+        def button(opp: Any) -> choices.Choice:
+            return choices.Choice(choices.label(opp.name), lambda: self._execute_safe_sync(
+                intent.model_copy(update={"opp_id": str(opp.id), "title_hint": None})).summary_text)
+        return [button(x.opp) for x in (fit or shown)[:choices.MOST]]
+
+    def forget_chat(self) -> None:
+        """The chat was cleared: nothing of it is used for the next message either."""
+        self._talks, self._talk, self._talk_text, self._recent_turns, self._last_reply = [], None, None, [], ""
+        self._last_view, self._last_open, self._route_context, self._offer = None, (), "", None
 
     def _says_chinese(self) -> bool:
         return any("一" <= c <= "鿿" for c in self._last_user_text or "")
@@ -854,7 +979,9 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
             if isinstance(intent_obj, (ShowOpportunityIntent, MarkInterestedIntent)):
                 oid = resolve_opp_id(conn, intent_obj.opp_id, intent_obj.title_hint)
                 if oid is None:
+                    self._ask_which(self._opportunity_choices(conn, intent_obj, now))
                     return self._text_result(
+                        "Which opportunity do you mean?" if self._offer else
                         "Which opportunity do you mean? Give its #number from the opportunities list, or its name.",
                         "opportunity")
                 if isinstance(intent_obj, ShowOpportunityIntent):

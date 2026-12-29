@@ -997,6 +997,8 @@ class AgentLoopMixin:
         recent_context: str = "",
     ) -> IntentExecutionResult:
         from secretary.agent_loop.input_guard import PauseController
+        if self._talk_text is not None:  # the talk this message belongs to, not all that is on the page
+            recent_context = self._talk_text
         from secretary.agent_loop.runner import OWNER_STOP, CancellationToken, resume_agent_loop, run_agent_loop
         from secretary.friends.phrases import detect_friend_phrase
         from secretary.skills.format import render_prompt_block
@@ -1099,7 +1101,7 @@ class AgentLoopMixin:
                 res = await self._loop_in_thread(
                     run_agent_loop, clean_text, ctx, token=token, ctx=ctx, pause_controller=pause_ctrl,
                     on_event=on_event, computer_use=cu_enabled, mode=mode, answer_on_stop=True,
-                    note="\n\n".join(x for x in (saved, friends_note, note) if x),
+                    note="\n\n".join(x for x in (saved, friends_note, self._about_owner_note(user_text, via), note) if x),
                     lead=self._lead_kind(clean_text),
                 )
                 if res is not None and matched_skill is not None and getattr(res, "state", None) is not None:

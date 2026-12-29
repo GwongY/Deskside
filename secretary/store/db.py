@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 from secretary.store.schema import MIGRATIONS, SCHEMA
@@ -143,7 +144,18 @@ def is_encrypted_db(path: Path | str) -> bool:
     return p.is_file() and p.stat().st_size >= 16 and not finance_db.is_plaintext_sqlite(p)
 
 
+# True inside a scheduled task (secretary/scheduled.py): every database opened there can be read and not written.
+READ_ONLY: ContextVar[bool] = ContextVar("db_read_only", default=False)
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
+    conn = _connect(path)
+    if READ_ONLY.get():
+        conn.execute("PRAGMA query_only = ON")
+    return conn
+
+
+def _connect(path: Path | str) -> sqlite3.Connection:
     in_memory = str(path) == ":memory:"
     p = Path(path)
     if not in_memory:

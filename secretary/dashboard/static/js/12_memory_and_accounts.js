@@ -71,6 +71,7 @@ function loadMemory(host) {
     }).catch(function (e) { loadError(body, e); });
   }
   render();
+  loadFacts(s, status);
 }
 
 /* Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4). Forget asks first with the counts, then deletes for good. */

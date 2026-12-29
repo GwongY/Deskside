@@ -229,6 +229,7 @@ class ApprovalView(discord.ui.View):
 
     async def on_cancel(self, interaction: discord.Interaction) -> None:
         self.cancelled = True
+        self.handler.broker.decline(self.proposal.token_id)
         self._disable()
         await interaction.response.edit_message(view=self)
         await out.followup(self.handler.settings, interaction, say("cancelled", self.lang), fixed=True)
@@ -349,8 +350,18 @@ class NaturalChat:
     def __init__(self, settings: Settings, chat: UnifiedChatService) -> None:
         self.settings = settings
         self.chat = chat
-        self.broker = ApprovalBroker(policy_version=settings.policy_version)
+        self.broker = ApprovalBroker(policy_version=settings.policy_version, on_decision=self._on_decision)
         self._running: set[CancellationToken] = set()
+
+    def _on_decision(self, decision: str, card: ApprovalProposal) -> None:
+        from secretary.safety import approval_history
+        from secretary.store.db import connect
+
+        conn = connect(self.settings.db_path)
+        try:
+            approval_history.record(conn, decision, card.action_type, card.diff_summary, now=datetime.now(self.settings.tz), via="discord")
+        finally:
+            conn.close()
 
     @contextmanager
     def stoppable(self) -> Iterator[None]:

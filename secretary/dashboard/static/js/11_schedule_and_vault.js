@@ -38,7 +38,8 @@ var SCHED_TABS = [
   }],
   ['bills', 'Bills and appointments', function (h) { loadLife(h); }],
   ['opps', 'Opportunities', function (h) { loadOpportunities(h); }],  // scholarships and competitions: students only
-  ['mail', 'Mail read', function (h) { loadMailRead(h); }]
+  ['mail', 'Mail read', function (h) { loadMailRead(h); }],
+  ['tasks', 'Tasks', function (h) { loadScheduled(h); }]
 ];
 function loadSchedule() {
   var host = $('p-schedule'); clear(host);

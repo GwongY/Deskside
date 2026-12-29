@@ -139,7 +139,7 @@ function voiceGot(d) {
   if (d.type === 'yes' || d.type === 'no') {
     if (!step || String(step.token_id) !== d.text) return;  // not the step that was on the screen
     voiceStep = null;
-    if (d.type === 'yes') { voiceNext.unshift(voiceYes(step)); voiceRun(); }
+    if (d.type === 'yes') { voiceNext.unshift(voiceYes(step)); voiceRun(); } else sayNo(step);
   } else if (d.type === 'stop') {
     var typed = activeRunId, job = voiceJob; voiceNext = []; voiceStep = null;
     if (typed) stopActiveRun(typed, 'Stopped.');

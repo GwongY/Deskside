@@ -130,6 +130,21 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
    - When the local AI is off, only the small offline set (`what is due`, `my timetable`, `add a reminder`, `settings help`, `stop`, `undo`, plus the 3 non-passing group detectors) runs; everything else tells the owner the AI is off and offers **Start the AI**.
    - Deterministic code enforces **safety boundaries** (T0–T3 gates, signed T2 cards, outbound guard, sign-in page checks, no diagnosis/no Discord health, no verification-code access), never whack-a-mole phrasing lists.
 
+6. **Threads, memory and scheduled tasks (29 Dec 2026):**
+   - Every message starts a new thread unless `chat/threads.py` (step `chat_thread`) says it goes on from a talk of the last day. This question runs
+     BEFORE the pre-AI guards, so `parse_intent` skips it for health, ID numbers, personal details and codes. Keep that when you add a guard.
+   - `chat/choices.py`: buttons under a question. An option the AI names must stand in the question. A button counts for the very next message only.
+     It never approves a card.
+   - `about_ai.py` (name, character, habits) and `memory_learn.py` (facts) shape answers only. The gate, the cards and the recipient check must never read
+     them. The model only says yes or no to one line that already exists; code copies the line. Mail counts only with scam verdict `no_signs`, no warning
+     and no injection. The owner's edit, a switch or the lock cancels a save that is under way (`stamp`, `may_go_on`).
+   - `scheduled.py` only reads and reminds (Bosco, 29 Dec): own chat service, no broker, no network, `READS` / `LOOKS` allowlists, `unattended`, and
+     `store.db.READ_ONLY` makes every database it opens refuse writes. Never add an action to it. A due task is claimed with one UPDATE first, because
+     the app and the background part both run them.
+   - `safety/approval_history.py` is written by `ApprovalBroker.on_decision` only. Steps that ran without a card are not decisions and stay out.
+   - The public sandbox is shared by strangers: `keeps_chat = False` there, so no threads, buttons, history, memory or tasks.
+   - `eval/chat_new_questions.py` measures these questions with the real model (half is held out; never tune on it).
+
 ---
 
 ## 4. Key Directory Structure

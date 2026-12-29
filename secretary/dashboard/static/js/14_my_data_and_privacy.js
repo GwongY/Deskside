@@ -298,6 +298,7 @@ function loadPrivacyCard() {
   var it = el('a', 'small', 'For university IT'); it.href = '/api/it-sheet'; it.target = '_blank'; it.rel = 'noopener';
   head.appendChild(it);
   var body = el('div'); host.appendChild(body);
+  var past = el('div'); host.insertBefore(past, body); loadApprovalHistory(past);
   getJSON('/api/privacy-report').then(function (d) { drawPrivacy(body, d); })
     .catch(function (e) { body.appendChild(el('div', 'muted small', 'The privacy report could not be loaded (' + (e && e.message ? e.message : 'error') + ').')); });
 }
