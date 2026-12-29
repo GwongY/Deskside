@@ -91,11 +91,16 @@ class ChatApp(MockDesktopBackend):
 class Reads:
     """The few words the model answers; the planner is never needed."""
 
-    def __init__(self, first, door="Chat", sure=0.9):
+    def __init__(self, first, door="Chat", sure=0.9, busy_states=None):
         self.first, self.door, self.sure, self.asked = first, door, sure, []
+        self.busy_states = list(busy_states) if busy_states is not None else None
 
     def short_reply(self, *, step, messages, **_k):
         self.asked.append((step, messages[-1]["content"]))
+        if step == "app_busy":
+            if self.busy_states:
+                return self.busy_states.pop(0), self.sure
+            return "other", self.sure
         return {"app_first": self.first, "app_door": self.door, "app_send": "send"}.get(step, "nothing"), self.sure
 
 
@@ -287,43 +292,41 @@ def test_enter_backup_keeps_asking_otherwise(changed):
     assert _press_enter(**changed).decision == "needs_approval", changed
 
 
-def test_busy_ai_chat_waits_and_sends_without_planner_or_stop(tmp_path, monkeypatch):
+def test_busy_app_judged_by_ai_waits_and_sends_when_ready(tmp_path, monkeypatch):
     from secretary.agent_loop import runner
 
-    monkeypatch.setattr(runner, "AI_BUSY_WAIT_S", 5.0)
+    monkeypatch.setattr(runner, "BUSY_WAIT_S", 5.0)
     monkeypatch.setattr(runner.time, "sleep", lambda _s: None)
-    events = []
     app = ChatApp(tmp_path, answering=3)
-    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"), on_event=events.append)
-    notices = [e["message"] for e in events if e.get("type") == "notice"]
-    assert notices == ["Gemini is still answering, I'll send it after"]
+    llm = Reads("to gemini: hi", busy_states=["busy", "busy", "busy"])
+    out, _ = go(tmp_path, app, "send hi to gemini", llm)
+    assert any(step == "app_busy" for step, _ in llm.asked)
     assert "Stop response" not in app.pressed
     assert out.status == "done" and app.sent == ["hi"], out
 
 
-def test_busy_ai_chat_stops_cleanly_after_timeout(tmp_path, monkeypatch):
+def test_busy_app_ends_cleanly_after_short_wait(tmp_path, monkeypatch):
     from secretary.agent_loop import runner
 
-    monkeypatch.setattr(runner, "AI_BUSY_WAIT_S", 0.05)
+    monkeypatch.setattr(runner, "BUSY_WAIT_S", 0.05)
     monkeypatch.setattr(runner.time, "sleep", lambda _s: None)
-    events = []
     app = ChatApp(tmp_path, answering=999)
-    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"), on_event=events.append)
-    notices = [e["message"] for e in events if e.get("type") == "notice"]
-    assert notices == ["Gemini is still answering, I'll send it after"]
+    llm = Reads("to gemini: hi", busy_states=["busy"] * 50)
+    out, _ = go(tmp_path, app, "send hi to gemini", llm)
+    assert any(step == "app_busy" for step, _ in llm.asked)
     assert "Stop response" not in app.pressed
     assert out.status == "done" and app.sent == []
-    assert "still answering" in out.answer.lower() and "2 minutes" in out.answer.lower()
+    assert "still busy" in out.answer.lower()
 
 
-def test_busy_ai_chat_never_sends_twice_if_box_cleared(tmp_path, monkeypatch):
+def test_busy_app_never_sends_twice_if_box_cleared(tmp_path, monkeypatch):
     from secretary.agent_loop import runner
 
-    monkeypatch.setattr(runner, "AI_BUSY_WAIT_S", 5.0)
+    monkeypatch.setattr(runner, "BUSY_WAIT_S", 5.0)
     monkeypatch.setattr(runner.time, "sleep", lambda _s: None)
-    events = []
     app = ChatApp(tmp_path, answering=5, clear_at=4)
-    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"), on_event=events.append)
+    llm = Reads("to gemini: hi", busy_states=["busy"] * 10)
+    out, _ = go(tmp_path, app, "send hi to gemini", llm)
     assert "Stop response" not in app.pressed and "Send message" not in app.pressed
     assert out.status == "done" and app.sent == []
     assert "no longer" in out.answer.lower()

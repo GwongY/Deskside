@@ -44,7 +44,7 @@ from secretary.agent_loop.browser_steps import (
     UncertainActionError,
 )
 from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there, long_text, schemas
-from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, sending, named_apps, wants_writing
+from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, screen_state, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -92,7 +92,7 @@ MAX_REPAIR_TRIES = 3
 THINKING_MAX_TOKENS = 1400  # capped to prevent long thinking spirals while leaving room for multi-step reasoning
 MAX_SLOW_PAGES = 2  # page loads per task that may time out and be tried again (opening a page changes nothing)
 SEND_WAIT_S = 8.0  # for the Send button of an app that is still answering
-AI_BUSY_WAIT_S = 120.0  # how long to wait for Gemini/Muse to finish answering before stopping cleanly
+BUSY_WAIT_S = 15.0  # short wait when the AI judges an app is currently busy
 MAX_LOOK_FURTHER = 2  # times a "not there" answer is sent back while likely pages are unopened
 MAX_REPEAT_REMINDERS = 2  # times per task the planner is told "you already did that" before the loop stops
 _LAST_TRY = "Last try. "  # opens the final repair message; the default planner then answers plainly (see _default_planner)
@@ -840,23 +840,10 @@ def _named_but_not_pressed(state: AgentTaskState) -> list[str]:
 _SAYS_UNSENT_RE = re.compile(r"\b(?:not|n't|never|nothing|without)\b[^.]{0,30}\b(?:sent|sending|submitted)\b|未(?:有)?(?:傳送|發送)|沒有(?:傳送|發送)", re.I)
 
 
-_STOP_ANSWERING_RE = re.compile(
-    r"\bstop\b[^\n]{0,25}\b(?:respon|generat|answ|stream)|^\W*stop\W*$|停止(?:回應|回答|生成)", re.I
-)
-
-
 def _send_button(obs: Any) -> Any:
     """The app's one Send button, None when there is none or more than one."""
     send = [c for c in getattr(obs, "controls", ()) or () if c.control_type == "button" and c.is_enabled and SENDS_RE.search(c.label)]
     return send[0] if len(send) == 1 else None
-
-
-def _is_answering(obs: Any) -> bool:
-    """True when an AI chat shows a Stop button instead of Send."""
-    if _send_button(obs) is not None:
-        return False
-    return any(c.control_type == "button" and c.is_enabled and _STOP_ANSWERING_RE.search(c.label or "")
-               for c in getattr(obs, "controls", ()) or ())
 
 
 def _is_ai_chat(state: AgentLoopState, ctx: ToolContext) -> bool:
@@ -924,27 +911,31 @@ def _send_once_more(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | No
         "n": button.n, "target": "desktop", "snapshot_hash": seen.snapshot_hash}, reason="Send the owner's text")
 
 
+def _button_labels(obs: Any) -> list[str]:
+    return [c.label for c in getattr(obs, "controls", ()) or ()
+            if c.control_type == "button" and c.is_enabled and (c.label or "").strip()]
+
+
 def _send_button_soon(
     state: AgentLoopState,
     ctx: ToolContext,
     *,
-    on_event: EventFn | None = None,
-    cancel_token: CancellationToken | None = None,
     waiting_text: str = "",
+    cancel_token: CancellationToken | None = None,
 ) -> Any:
-    """An AI that still thinks about its last answer or writes it shows no Send button yet: wait until it returns.
-    When an AI chat shows a Stop button, tell the owner once and wait up to `AI_BUSY_WAIT_S` (never presses Stop)."""
+    """When the expected Send button is not there yet, ask the local AI whether the app is ready, busy, or on another
+    screen. If busy, wait briefly and re-judge whenever the window changes. Never sends twice if the box clears."""
     ai = _is_ai_chat(state, ctx)
     sess, surface = state.session, ctx.desktop_surface
-    busy = ai and _is_answering(sess.last_desktop_obs)
-    if busy:
-        _emit(on_event, {"type": "notice", "message": f"{state.app.title()} is still answering, I'll send it after"})
-        log.info("direct_send[%s]: still answering, waiting up to %.0fs for Send button", state.app, AI_BUSY_WAIT_S)
-    end = time.monotonic() + (AI_BUSY_WAIT_S if busy else SEND_WAIT_S)
-    delay = 0.5 if busy else 0.25
-    still = 0
     wanted = " ".join(waiting_text.split())
-    while surface is not None and (ai or still < 3) and time.monotonic() < end:
+    verdict = screen_state(state.owner_request, _button_labels(sess.last_desktop_obs), ctx.llm)
+    busy = verdict == "busy"
+    if busy:
+        log.info("direct_send[%s]: AI judged screen busy, waiting up to %.1fs", state.app, BUSY_WAIT_S)
+    end = time.monotonic() + (BUSY_WAIT_S if busy else SEND_WAIT_S)
+    delay = 0.3 if busy else 0.25
+    still = 0
+    while surface is not None and (busy or ai or still < 3) and time.monotonic() < end:
         if cancel_token is not None and cancel_token.is_cancelled():
             return "cancelled"
         time.sleep(delay)
@@ -952,14 +943,19 @@ def _send_button_soon(
             now = surface.observe(sess.last_desktop_obs.window_id)
         except Exception:  # noqa: BLE001 - the planner looks for itself
             return None
-        still = still + 1 if now.snapshot_hash == sess.last_desktop_obs.snapshot_hash and now.text == sess.last_desktop_obs.text else 0
+        changed = now.snapshot_hash != sess.last_desktop_obs.snapshot_hash or now.text != sess.last_desktop_obs.text
+        still = 0 if changed else still + 1
         sess.last_desktop_obs = now
         sess.record_hash(now.snapshot_hash)
-        if busy and wanted and wanted not in " ".join((now.boxes or "").split()):
+        if wanted and wanted not in " ".join((now.boxes or "").split()):
             return "already_gone"
         if (button := _send_button(now)) is not None:
             return button
-    return "still_answering" if busy else None
+        if busy and changed:
+            verdict = screen_state(state.owner_request, _button_labels(now), ctx.llm)
+            if verdict == "other":
+                return None
+    return "still_busy" if busy else None
 
 
 def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
@@ -1004,7 +1000,6 @@ def _send_it_now(
     state: AgentLoopState,
     ctx: ToolContext,
     *,
-    on_event: EventFn | None = None,
     cancel_token: CancellationToken | None = None,
 ) -> PlannerCall | None:
     """His words belong in the box of an open app, and nothing else comes first: they are typed without asking the planner. Right
@@ -1029,15 +1024,15 @@ def _send_it_now(
         return None
     text, given = _waiting_texts(sess)[0], texts_given(state.owner_request)
     button = _send_button(sess.last_desktop_obs) or (
-        _send_button_soon(state, ctx, on_event=on_event, cancel_token=cancel_token, waiting_text=text)
+        _send_button_soon(state, ctx, waiting_text=text, cancel_token=cancel_token)
         if sess.only_his_words else None
     )
-    if button == "still_answering":
+    if button == "still_busy":
         sess.asked_send = True
         sess.asked_unsent = True
         return PlannerCall(tool="finish", args={
-            "answer": f"{state.app.title()} is still answering after 2 minutes, so I did not send it."
-        }, reason="Still answering")
+            "answer": f"{state.app.title()} is still busy, so I did not send it."
+        }, reason="Still busy")
     if button == "already_gone":
         sess.asked_send = True
         sess.asked_unsent = True
@@ -1953,8 +1948,8 @@ def _run_steps(
         )
         is_planned_step, coded_call = planned_call is not None, None
         if simple_call is None and forced_look is None and planned_call is None:
-            coded_call = None if state.lead else _send_it_now(state, ctx, on_event=on_event, cancel_token=cancel_token)
-            if coded_call is not None and coded_call.tool == "finish" and coded_call.reason in ("Still answering", "Box cleared"):
+            coded_call = None if state.lead else _send_it_now(state, ctx, cancel_token=cancel_token)
+            if coded_call is not None and coded_call.tool == "finish" and coded_call.reason in ("Still busy", "Box cleared"):
                 state.status = "done"
                 msg = str(coded_call.args.get("answer") or "")
                 _emit(on_event, {"type": "finished", "status": "done", "answer": msg, "steps": state.ledger.to_dicts()})

@@ -383,7 +383,6 @@ def create_agui_router(
 
                     task = asyncio.create_task(_exec_loop())
                     active_step: str | None = None
-                    notice_i = 0
                     while True:
                         ev = await queue.get()
                         if ev is None:
@@ -396,12 +395,6 @@ def create_agui_router(
                             sname = active_step or f"step_{ev.get('step', 0)}_{ev.get('tool', 'plan')}"
                             yield encoder.encode(StepFinishedEvent(type=EventType.STEP_FINISHED, step_name=sname))
                             active_step = None
-                        elif etype == "notice" and ev.get("message"):
-                            nid = f"{msg_id}_n{notice_i}"
-                            notice_i += 1
-                            yield encoder.encode(TextMessageStartEvent(type=EventType.TEXT_MESSAGE_START, message_id=nid, role="assistant"))
-                            yield encoder.encode(TextMessageContentEvent(type=EventType.TEXT_MESSAGE_CONTENT, message_id=nid, delta=str(ev["message"])))
-                            yield encoder.encode(TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=nid))
                     result = await task
                     cards.append((result.card_tool_name, result.card_payload))
                     state_snapshot = result.state_snapshot
