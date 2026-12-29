@@ -1713,9 +1713,13 @@ def _run_web_agent_task(task: dict[str, Any], llm: Any, settings: Settings, *, s
                 with tempfile.TemporaryDirectory() as td:
                     run_settings = _isolated_settings(settings, Path(td))
                     # The owner's own site, as in the app: without it the gate refuses every `open` of this address.
-                    with connect(run_settings.db_path) as conn:
-                        repo.add_site(conn, site_mod.new_site(name=domain, start_url=start_url, kind="generic", allowed_hosts=[domain]),
-                                      now=datetime(2026, 12, 28, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong")))
+                    conn = connect(run_settings.db_path)
+                    try:
+                        with conn:
+                            repo.add_site(conn, site_mod.new_site(name=domain, start_url=start_url, kind="generic", allowed_hosts=[domain]),
+                                          now=datetime(2026, 12, 28, 10, 0, tzinfo=ZoneInfo("Asia/Hong_Kong")))
+                    finally:
+                        conn.close()
 
                     def _make_ctx(session: ComputerUseSession) -> ToolContext:
                         return ToolContext(
@@ -1829,8 +1833,12 @@ def _run_desktop_agent_task(task: dict[str, Any], llm: Any, settings: Settings, 
         run_settings = _isolated_settings(settings, folder, desktop_allowed=allowed)
         backend = PracticeApps(folder, practice_map)
         if about:  # what the app has learned about each app from its first screen
-            with connect(run_settings.db_path) as conn:
-                conn.execute("INSERT INTO setting(key, value) VALUES('app_about', ?)", (json.dumps(about, ensure_ascii=False),))
+            conn = connect(run_settings.db_path)
+            try:
+                with conn:
+                    conn.execute("INSERT INTO setting(key, value) VALUES('app_about', ?)", (json.dumps(about, ensure_ascii=False),))
+            finally:
+                conn.close()
 
         def _make_ctx(session: ComputerUseSession) -> ToolContext:
             return ToolContext(
