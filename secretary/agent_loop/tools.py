@@ -1659,6 +1659,11 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
         if obs.front_ok and obs.source_backend != "picture" and edits and ctrl.control_type not in ("edit", "combobox", "document"):
             raise ToolExecutionError(f"[{ctrl.n}] '{ctrl.label}' is a {ctrl.control_type}, so nothing was typed. The text box is "
                                      + " or ".join(f"[{c.n}] '{c.label}'" for c in edits[-2:]) + ".")
+        if obs.source_backend != "picture" and ctrl.control_type in ("text", "button", "checkbox", "radiobutton", "image", "hyperlink"):
+            raise ToolExecutionError(f"[{ctrl.n}] '{ctrl.label}' is a {ctrl.control_type}, so nothing was typed. This window shows no text "
+                                     "box now. A message may lie over the app: click what closes it without agreeing to anything. Here: "
+                                     + (", ".join(f"[{c.n}] {c.label}" for c in obs.controls if c.control_type in ("button", "hyperlink")
+                                                  and c.n != ctrl.n)[:300] or "nothing to press") + ".")
         actual, label_shown = _resolve_single_value(args.text, ctx)
         if obs.front_ok and not approved:
             _first_things_first(sess, ctx, actual if len(texts_given(ctx.owner_request)) > 1 else text_to_paste(ctx.owner_request))
