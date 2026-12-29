@@ -281,7 +281,7 @@ class RoutingMixin:
             return
         conn = connect(self.db_path)
         try:
-            if any(_names_site(user_text, str(r["name"])) for r in repo.list_sites(conn)):
+            if any(_names_site(user_text, str(r.name)) for r in repo.list_sites(conn)):
                 return
             planned = settings_edit.plan_change(conn, self.settings, "desktop_allowed_apps", how[1])
             settings_edit.apply_change(conn, self.settings, planned.arguments(), now=self._now())

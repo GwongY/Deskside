@@ -137,3 +137,28 @@ def test_only_with_talk_to_the_ai_on(tmp_path, monkeypatch, voice):
     svc._last_via = "chat"
     svc._let_named_app_in("write a shopping list in Notepad")
     assert ("notepad" in s.desktop_allowed_apps) is voice
+
+
+def test_let_named_app_in_with_saved_site(tmp_path, monkeypatch):
+    """Saved Site objects expose `.name`, not `['name']`: naming an app must not crash with TypeError."""
+    from datetime import datetime, timezone
+
+    from secretary.chat import app_requests
+    from secretary.chat.service import UnifiedChatService
+    from secretary.collectors import sites as site_mod
+    from secretary.store import repo
+
+    s = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db", notes_dir=tmp_path, voice_enabled=True,
+                 desktop_control_enabled=True, desktop_allowed_apps="word")
+    conn = connect(s.db_path)
+    try:
+        repo.add_site(conn, site_mod.new_site(name="Canvas", start_url="https://canvas.example.edu/", kind="canvas",
+                                              allowed_hosts=["canvas.example.edu"]), now=datetime(2026, 12, 29, tzinfo=timezone.utc))
+    finally:
+        conn.close()
+    svc = UnifiedChatService(s.db_path, s, llm=Llm())
+    monkeypatch.setattr(svc, "_model_ready", lambda: True)
+    monkeypatch.setattr(app_requests, "how_to_allow", lambda *_, **_k: ("allow", "word,notepad"))
+    svc._last_via = "chat"
+    svc._let_named_app_in("write a shopping list in Notepad")
+    assert "notepad" in s.desktop_allowed_apps
