@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from secretary.agent_loop import box_check
 from secretary.agent_loop.long_text import _ADDRESS_RE, unknown_addresses
 from secretary.chat.write_here import _EMOJI_RE, _MARKDOWN_RE, MAX_TOKENS
 from secretary.collectors.desktop.clicked import Clicked, Spot, why_not
@@ -127,6 +128,16 @@ def write(llm: Any, words: str, boxes: list[Spot], *, name: str = "", people: di
                 continue
         if text and f.n <= len(boxes) and f.n not in done:
             done[f.n] = text
+    states = [
+        box_check.BoxState(n=i, label=b.label or "", value=done.get(i, b.text), large=b.large)
+        for i, b in enumerate(boxes, 1)
+    ]
+    review = box_check.review_boxes(llm, words, states, name=name, people=people)
+    for fix in review.fixes:
+        if fix.text:
+            done[fix.n] = fix.text
+        else:
+            done.pop(fix.n, None)
     return done
 
 
@@ -196,6 +207,12 @@ def in_page(llm: Any, clicked: Clicked, words: str, window: int, *, name: str = 
         if stopped():
             done.why = "stopped"
         got = None if done.why else clicked.put_in(text, box, stopped=stopped)
+        if got is not None and got.how != "written" and not done.why and not stopped():
+            # Box may have moved or gone stale: re-read once and match by (label, large).
+            fresh = [b for b in clicked.boxes(window) if not why_not(b) and not detect_injection(f"{b.label}\n{b.text}")][:MAX_BOXES]
+            match = [b for b in fresh if (b.label or "").strip() == (box.label or "").strip() and b.large == box.large]
+            if len(match) == 1 and not (match[0].text.strip() and not match[0].large):
+                got = clicked.put_in(text, match[0], stopped=stopped)
         if got is not None and got.how == "written":
             done.written.append(box.label or "a box")
         else:

@@ -191,15 +191,17 @@ def test_in_the_chat_the_missing_address_is_asked_and_the_answer_goes_into_the_b
 
     def while_it_thinks(**kw):  # the rest of the app can save meanwhile
         other = sqlite3.connect(settings.db_path, timeout=0)
-        other.execute("INSERT INTO setting(key, value) VALUES ('probe', '1')")
-        other.commit()
-        other.close()
+        try:
+            other.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('probe', '1')")
+            other.commit()
+        finally:
+            other.close()
         saved.append(1)
         return thinks(**kw)
 
     svc.llm.complete_json = while_it_thinks
     env, out = say("draft an email to Ben that Friday works")
-    assert saved == [1]
+    assert saved == [1, 1]
     assert env.parsed.mode == "email" and out.card_payload["action"] == "question" and "What is Ben's email address?" in out.summary_text
     env, out = say("ben at x dot org")
     assert env.parsed.mode == "address" and out.card_payload["action"] == "write_here"

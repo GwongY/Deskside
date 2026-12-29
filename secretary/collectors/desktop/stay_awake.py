@@ -39,35 +39,6 @@ class StayAwake:
         self._hold = hold  # while it lasts no program can put itself in front: some do when they are shown again
         self._u = user32
         self._moved: dict[int, tuple[tuple[int, int, int, int], tuple[int, int], int, bool]] = {}
-        self._nudged: dict[int, float] = {}
-
-    def _nudge(self, hwnd: int) -> bool:
-        """Keep a visible but unfocused window (e.g. on a second screen) painting and responsive without
-        moving it, changing Z-order, or taking mouse/keyboard focus."""
-        now = time.monotonic()
-        if now - self._nudged.get(hwnd, 0.0) < 0.4:
-            return False
-        self._nudged[hwnd] = now
-        h = ctypes.c_void_p(hwnd)
-        post = getattr(self._u, "PostMessageW", None)
-        if callable(post):
-            try:
-                post(h, 0x0000, 0, 0)  # WM_NULL
-            except Exception:  # noqa: BLE001
-                pass
-        redraw = getattr(self._u, "RedrawWindow", None)
-        if callable(redraw):
-            try:
-                redraw(h, None, None, 0x0001 | 0x0080 | 0x0100)  # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW
-            except Exception:  # noqa: BLE001
-                pass
-        swp = getattr(self._u, "SetWindowPos", None)
-        if callable(swp):
-            try:
-                swp(h, ctypes.c_void_p(0), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x4000)
-            except Exception:  # noqa: BLE001
-                pass
-        return True
 
     def _rect(self, hwnd: int) -> tuple[int, int, int, int]:
         rc = wintypes.RECT()
@@ -118,8 +89,6 @@ class StayAwake:
         minimised = bool(self._u.IsIconic(ctypes.c_void_p(hwnd)))
         if not minimised and (self._seen(hwnd) or self._u.GetForegroundWindow() == hwnd):
             self._moved.pop(hwnd, None)  # the owner has it in view, or put it somewhere else
-            if self._u.GetForegroundWindow() != hwnd:
-                self._nudge(hwnd)
             return False
         above = self._u.GetWindow
         above.restype, above.argtypes = ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]

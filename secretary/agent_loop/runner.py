@@ -43,7 +43,7 @@ from secretary.agent_loop.browser_steps import (
     StepNeedsApprovalError,
     UncertainActionError,
 )
-from secretary.agent_loop import auto_yes, fast_filter, fast_pick, lead_there, long_text, schemas
+from secretary.agent_loop import auto_yes, box_check, fast_filter, fast_pick, lead_there, long_text, schemas
 from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, screen_state, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call
@@ -1182,6 +1182,122 @@ def _would_send(args: Any, sess: ComputerUseSession) -> bool:
     return any(c.n == getattr(args, "n", None) and SENDS_RE.search(c.label) for c in getattr(obs, "controls", ()) or ())
 
 
+def _refind_desktop_box(obs: Any, prev_label: str) -> Any:
+    """Re-find a text box on a fresh desktop observation by its label (or the sole non-search editable box)."""
+    boxes = [c for c in getattr(obs, "controls", ()) or ()
+             if c.is_enabled and not c.is_password and c.control_type in ("edit", "box") and not is_search_box(c.label)]
+    want = " ".join((prev_label or "").split()).casefold()
+    if want:
+        exact = [c for c in boxes if " ".join((c.label or "").split()).casefold() == want]
+        if len(exact) == 1:
+            return exact[0]
+    return boxes[0] if len(boxes) == 1 else None
+
+
+def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext) -> tuple[bool, str]:
+    """Read back every editable box in a desktop app once, ask the local AI what is missing, wrong, or misplaced,
+    fix those boxes once, and return `(changed, still_missing_sentence)`. Never touches password boxes or sends."""
+    sess = state.session
+    obs = sess.last_desktop_obs
+    if (not state.app or ctx.desktop_surface is None or sess.boxes_checked or sess.only_his_words
+            or obs is None or not obs.front_ok or obs.source_backend == "picture"):
+        return False, ""
+    editable = [c for c in getattr(obs, "controls", ()) or ()
+                if c.is_enabled and not c.is_password and c.control_type in ("edit", "box") and not is_search_box(c.label)]
+    if not editable or (len(editable) < 2 and not sess.desktop_typed):
+        return False, ""
+    sess.boxes_checked = True
+    try:
+        obs = ctx.desktop_surface.observe(obs.window_id)
+        sess.last_desktop_obs = obs
+        sess.record_hash(obs.snapshot_hash)
+    except Exception:  # noqa: BLE001
+        return False, ""
+    editable = [c for c in getattr(obs, "controls", ()) or ()
+                if c.is_enabled and not c.is_password and c.control_type in ("edit", "box") and not is_search_box(c.label)]
+    if not editable:
+        return False, ""
+    name = ""
+    people: dict[str, str] = {}
+    extra_known = "\n".join(str(m.get("content") or "") for m in state.messages if m.get("role") == "user")
+    try:
+        conn = connect(ctx.db_path)
+        try:
+            name = repo.get_profile(conn).get("name", "")
+            for r in repo.list_contacts(conn):
+                cname, caddr = str(r["name"] or "").strip(), str(r["address"] or "").strip()
+                if cname and caddr and cname.casefold() in state.owner_request.casefold():
+                    people[cname] = caddr
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+    states = [
+        box_check.BoxState(
+            n=i,
+            label=c.label or "",
+            value=str(getattr(c, "value", "") or ""),
+            large=(c.rect is not None and c.rect.height >= long_text.PAGE_HIGH) or len(editable) == 1,
+            control_n=c.n,
+        )
+        for i, c in enumerate(editable[:box_check.MAX_BOXES], 1)
+    ]
+    review = box_check.review_boxes(ctx.llm, state.owner_request, states, name=name, people=people, extra_known=extra_known)
+    if not review.fixes and not review.missing:
+        return False, ""
+    by_n = {b.n: b for b in states}
+    changed = False
+    tried_fill: list[str] = []
+    for fix in review.fixes:
+        box = by_n.get(fix.n)
+        if box is None:
+            continue
+        ctrl = _refind_desktop_box(obs, box.label) if box.label else next(
+            (c for c in getattr(obs, "controls", ()) or () if c.n == box.control_n and not c.is_password), None
+        )
+        if ctrl is None or ctrl.is_password:
+            continue
+        if fix.text:
+            tried_fill.append(box.label or f"box {box.n}")
+        for attempt in range(2):
+            try:
+                ctx.desktop_surface.fill(obs.window_id, ctrl.n, fix.text, expected_hash=obs.snapshot_hash, approved=False)
+                after = ctx.desktop_surface.observe(obs.window_id)
+                sess.last_desktop_obs = after
+                sess.record_hash(after.snapshot_hash)
+                obs = after
+                changed = True
+                if fix.text:
+                    sess.desktop_typed.append(fix.text)
+                break
+            except Exception as exc:  # noqa: BLE001 - retry once if the box moved or went stale
+                if attempt == 0 and "stale" in type(exc).__name__.casefold():
+                    try:
+                        obs = ctx.desktop_surface.observe(obs.window_id)
+                        sess.last_desktop_obs = obs
+                        sess.record_hash(obs.snapshot_hash)
+                        ctrl = _refind_desktop_box(obs, box.label)
+                        if ctrl is None or ctrl.is_password:
+                            break
+                        continue
+                    except Exception:  # noqa: BLE001
+                        break
+                break
+    # Verify any box we tried to fill is not still empty after re-observing.
+    still_empty: list[str] = []
+    if changed and tried_fill:
+        for lbl in tried_fill:
+            c = _refind_desktop_box(obs, lbl)
+            if c is not None and not str(getattr(c, "value", "") or "").strip():
+                still_empty.append(lbl)
+    if still_empty:
+        return changed, f"Still missing {', '.join(still_empty)}, so I did not send it."
+    fixed_labels = {by_n[f.n].label.casefold() for f in review.fixes if f.text and f.n in by_n and by_n[f.n].label}
+    if review.missing and not any(lbl in review.missing.casefold() for lbl in fixed_labels):
+        return changed, f"Still missing: {review.missing.rstrip('.')}, so I did not send it."
+    return changed, ""
+
+
 def _whole_text(args: Any, state: AgentTaskState, ctx: ToolContext) -> tuple[Any, str]:
     """A text the AI words itself is written in full by the long-text writer; an address nobody gave is asked about."""
     if args.text.startswith(("owner:", "vault:")):
@@ -2141,6 +2257,23 @@ def _run_steps(
                 f"Not typed: {', '.join(made_up)} was in no step so far and not in the owner's words. Look it up first where it is shown, "
                 "then type the text with the right fact. If it is right all the same, do the same step again.")})
             continue
+        if state.app and tool_name in ("click", "press_key") and _would_send(valid_args, state.session) and not state.session.boxes_checked:
+            bx_changed, bx_missing = _check_and_fix_boxes(state, ctx)
+            if bx_missing:
+                state.steps_taken = step_num
+                state.status = "done"
+                _emit(on_event, {"type": "finished", "status": "done", "answer": bx_missing, "steps": state.ledger.to_dicts()})
+                return _make_result(state, "done", bx_missing)
+            if bx_changed and state.session.last_desktop_obs is not None:
+                obs_now = state.session.last_desktop_obs
+                if tool_name == "click":
+                    send_btn = _send_button(obs_now)
+                    if send_btn is not None:
+                        valid_args = valid_args.model_copy(update={"n": send_btn.n, "snapshot_hash": obs_now.snapshot_hash})
+                    else:
+                        valid_args = valid_args.model_copy(update={"snapshot_hash": obs_now.snapshot_hash})
+                else:
+                    valid_args = valid_args.model_copy(update={"snapshot_hash": obs_now.snapshot_hash})
         if tool_name in ("click", "press_key") and _typed_here(state.session) and _would_send(valid_args, state.session) and long_text.stays(
                 state.owner_request, state.session, ctx.llm):
             state.steps_taken = step_num
@@ -2171,6 +2304,12 @@ def _run_steps(
         if tool_name == "finish":
             assert isinstance(valid_args, FinishArgs)
             state.steps_taken = step_num
+            if state.app and not state.session.boxes_checked:
+                _bx_changed, bx_missing = _check_and_fix_boxes(state, ctx)
+                if bx_missing:
+                    state.status = "done"
+                    _emit(on_event, {"type": "finished", "status": "done", "answer": bx_missing, "steps": state.ledger.to_dicts()})
+                    return _make_result(state, "done", bx_missing)
             places = _look_further(state, valid_args.answer, step_num, max_steps)
             unopened = _parts_not_opened(state) if state.app and _NOT_FOUND_RE.search(valid_args.answer) else []
             if unopened and not state.session.asked_elsewhere and step_num < max_steps - 1:
@@ -2476,7 +2615,21 @@ def _run_steps(
                 verdict = replace(verdict, decision="needs_approval", tier="T2", reason="Can I use your cursor?",
                                   diff_summary=f"{in_vain} {before}".strip())
 
-        # Recoverable stale snapshot: tell planner to look again (do NOT kill the task)
+        # Recoverable stale snapshot: for desktop typing, re-observe and re-find the box once before asking the planner.
+        if (verdict.stale_snapshot and tool_name == "type" and getattr(valid_args, "target", "") == "desktop"
+                and ctx.desktop_surface is not None and state.session.last_desktop_obs is not None):
+            old_obs = state.session.last_desktop_obs
+            old_ctrl = next((c for c in getattr(old_obs, "controls", ()) or () if c.n == valid_args.n), None)
+            try:
+                fresh = ctx.desktop_surface.observe(old_obs.window_id)
+                state.session.last_desktop_obs = fresh
+                state.session.record_hash(fresh.snapshot_hash)
+                new_ctrl = _refind_desktop_box(fresh, old_ctrl.label if old_ctrl is not None else "")
+                if new_ctrl is not None:
+                    valid_args = valid_args.model_copy(update={"n": new_ctrl.n, "snapshot_hash": fresh.snapshot_hash})
+                    verdict = evaluate_call(tool_name, valid_args, gate_ctx)
+            except Exception:  # noqa: BLE001 - fall through to normal stale handling
+                pass
         if verdict.stale_snapshot:
             state.steps_taken = step_num
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)

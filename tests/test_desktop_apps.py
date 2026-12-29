@@ -342,42 +342,6 @@ def test_a_covered_web_app_shows_two_pixels_on_its_own_screen_only():
     assert edge_place((-32000, -32000, -31000, -31200), [one], 0) == (2558, 0)
 
 
-def test_stay_awake_nudges_visible_unfocused_window_without_moving_or_activating():
-    from secretary.collectors.desktop.stay_awake import StayAwake
-
-    calls = []
-
-    class FakeUser32:
-        def IsIconic(self, _h):
-            return False
-
-        def GetForegroundWindow(self):
-            return 999  # another window has focus
-
-        def PostMessageW(self, hwnd, msg, wp, lp):
-            calls.append(("post", msg))
-
-        def RedrawWindow(self, hwnd, _r, _rgn, flags):
-            calls.append(("redraw", flags))
-
-        def SetWindowPos(self, hwnd, after, x, y, w, h, flags):
-            calls.append(("swp", x, y, flags))
-
-    sw = StayAwake(FakeUser32())
-    sw._seen = lambda _h: True  # visible on a second screen
-    assert sw.keep(123) is False
-    assert ("post", 0x0000) in calls
-    assert any(c[0] == "redraw" for c in calls)
-    swp = [c for c in calls if c[0] == "swp"]
-    assert len(swp) == 1
-    # SWP_NOMOVE (0x0002) | SWP_NOSIZE (0x0001) | SWP_NOZORDER (0x0004) | SWP_NOACTIVATE (0x0010)
-    assert swp[0][3] & (0x0002 | 0x0001 | 0x0004 | 0x0010) == (0x0002 | 0x0001 | 0x0004 | 0x0010)
-    # Throttled on immediate repeat
-    calls.clear()
-    assert sw.keep(123) is False
-    assert calls == []
-
-
 def test_a_grey_send_button_asks_for_the_text_and_gets_no_card(tmp_path):
     from types import SimpleNamespace as N
 
