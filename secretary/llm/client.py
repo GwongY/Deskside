@@ -279,12 +279,31 @@ class LLMClient:
             self._discovered_lora_ids = ids
             return ids
 
-    def lora_for_step(self, step: str) -> list[dict[str, float]]:
-        """The per-request adapter list for `step` (zeroing any adapter not assigned to `step`)."""
+    def _resolve_lora_id(self, step: str) -> int | None:
+        if step in self.lora_by_step:
+            return self.lora_by_step[step]
+        best_prefix_len = -1
+        best_id: int | None = None
+        for pattern, adapter_id in self.lora_by_step.items():
+            if pattern.endswith("*"):
+                prefix = pattern[:-1]
+                if step.startswith(prefix) and len(prefix) > best_prefix_len:
+                    best_prefix_len = len(prefix)
+                    best_id = adapter_id
+        return best_id
+
+    def lora_for_step(self, step: str, *, force_plain: bool = False) -> list[dict[str, float]]:
+        """The per-request adapter list for `step` (zeroing any adapter not assigned to `step`).
+
+        Exact step matches win over trailing-`*` prefix patterns (longest prefix wins). When
+        `force_plain=True`, every known adapter receives scale 0.0. Always returns every known
+        adapter id whenever any adapter is configured or loaded so llama-server never leaves
+        a previous request's adapter active.
+        """
         ids = sorted(set(self.lora_by_step.values()) | set(self._ensure_lora_ids()))
         if not ids:
             return []
-        chosen = self.lora_by_step.get(step)
+        chosen = None if force_plain else self._resolve_lora_id(step)
         return [{"id": i, "scale": 1.0 if i == chosen else 0.0} for i in ids]
 
     @staticmethod
@@ -428,6 +447,7 @@ class LLMClient:
         base_url_override: str | None = None,
         stop_when: Callable[[str], bool] | None = None,
         thinking_stop: int = 0,
+        use_expert: bool = True,
     ) -> tuple[T, dict[str, Any]]:
         """One multi-turn planner call for the general agent loop.
 
@@ -455,7 +475,7 @@ class LLMClient:
                 messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                 temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                 model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
-                stop_when=stop_when, thinking_stop=thinking_stop,
+                stop_when=stop_when, thinking_stop=thinking_stop, use_expert=use_expert,
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             time.sleep(min(self._retry_wait_s, 0.3))
@@ -464,7 +484,7 @@ class LLMClient:
                     messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                     temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                     model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema, base_url=base_url,
-                    stop_when=stop_when, thinking_stop=thinking_stop,
+                    stop_when=stop_when, thinking_stop=thinking_stop, use_expert=use_expert,
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 self._offline_until = time.monotonic() + OFFLINE_TTL_S
@@ -479,13 +499,14 @@ class LLMClient:
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                         model=model, use_template_kwargs=False, use_json_schema=use_json_schema, base_url=base_url,
-                        stop_when=stop_when, thinking_stop=thinking_stop,
+                        stop_when=stop_when, thinking_stop=thinking_stop, use_expert=use_expert,
                     )
                 if self._is_schema_unsupported_error(e):
                     return self._planner_attempt(
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
-                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False, base_url=base_url, stop_when=stop_when, thinking_stop=thinking_stop,
+                        model=model, use_template_kwargs=use_kwargs, use_json_schema=False, base_url=base_url,
+                        stop_when=stop_when, thinking_stop=thinking_stop, use_expert=use_expert,
                     )
             if e.response.status_code >= 500 and "structured_output_failed" in (e.response.text or "").lower():
                 try:
@@ -493,7 +514,8 @@ class LLMClient:
                         messages=messages, schema=schema, step=step, max_tokens=max_tokens,
                         temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                         model=model, use_template_kwargs=use_kwargs, use_json_schema=False,
-                        base_url=base_url, omit_response_format=True, stop_when=stop_when, thinking_stop=thinking_stop,
+                        base_url=base_url, omit_response_format=True, stop_when=stop_when,
+                        thinking_stop=thinking_stop, use_expert=use_expert,
                     )
                 except httpx.HTTPStatusError as retry_exc:
                     if retry_exc.response.status_code >= 500 and "structured_output_failed" in (retry_exc.response.text or "").lower():
@@ -509,6 +531,7 @@ class LLMClient:
                             temperature=temperature, thinking=thinking, preserve_thinking=preserve_thinking,
                             model=model, use_template_kwargs=use_kwargs, use_json_schema=use_json_schema,
                             base_url=base_url, stop_when=stop_when, thinking_stop=thinking_stop,
+                            use_expert=use_expert,
                         )
                     except httpx.HTTPStatusError as retry_exc:
                         if retry_exc.response.status_code < 500:
@@ -579,6 +602,7 @@ class LLMClient:
         omit_response_format: bool = False,
         stop_when: Callable[[str], bool] | None = None,
         thinking_stop: int = 0,
+        use_expert: bool = True,
     ) -> tuple[T, dict[str, Any]]:
         response_format: dict[str, Any] = (
             {
@@ -610,7 +634,7 @@ class LLMClient:
                 body["chat_template_kwargs"] = {"enable_thinking": False}
             if self.reasoning_effort:
                 body["reasoning_effort"] = self.reasoning_effort
-        if lora := self.lora_for_step(step):
+        if lora := self.lora_for_step(step, force_plain=not use_expert):
             body["lora"] = lora
         started = datetime.now(timezone.utc)
         t0 = time.perf_counter()
