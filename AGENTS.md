@@ -89,6 +89,9 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      (no word lists or app names; `BUSY_WAIT_S = 15.0`). After filling boxes in apps (`runner._check_and_fix_boxes`) or web pages
      (`chat/write_page.py`), `agent_loop/box_check.py` reads every box back once to fix missing, wrong, or misplaced text,
      and stops with `"Still missing ..."` (without asking to send) if something remains missing.
+     The box check may only fill an empty box or correct what the agent itself typed: text that stood there before is never
+     replaced or emptied (`BoxState.owners`). It does not run for a question or "don't change anything", and it types by the
+     gate's rule (`runner._may_put_in`).
    - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
      classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
      single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the

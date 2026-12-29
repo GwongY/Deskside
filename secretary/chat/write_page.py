@@ -129,7 +129,7 @@ def write(llm: Any, words: str, boxes: list[Spot], *, name: str = "", people: di
         if text and f.n <= len(boxes) and f.n not in done:
             done[f.n] = text
     states = [
-        box_check.BoxState(n=i, label=b.label or "", value=done.get(i, b.text), large=b.large)
+        box_check.BoxState(n=i, label=b.label or "", value=done.get(i, b.text), large=b.large, owners=i not in done)
         for i, b in enumerate(boxes, 1)
     ]
     review = box_check.review_boxes(llm, words, states, name=name, people=people)

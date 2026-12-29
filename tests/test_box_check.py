@@ -117,7 +117,7 @@ class _MailApp(MockDesktopBackend):
 
 def _run_mail(tmp_path, app, review: BoxReview, *, click_send: bool = False):
     s = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db", notes_dir=tmp_path,
-                 data_label="simulated", computer_use_enabled=True, desktop_control_enabled=True, desktop_allowed_apps="letterbox")
+                 data_label="simulated", computer_use_enabled=True, desktop_control_enabled=True, desktop_allowed_apps="letterbox", voice_enabled=True)
     connect(s.db_path).close()
     llm = _FakeReviewLlm(review)
     sess = ComputerUseSession()

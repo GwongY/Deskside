@@ -60,6 +60,7 @@ from secretary.agent_loop.schemas import (
     PlannerCall,
     PressKeyArgs,
     TaskLedger,
+    TypeArgs,
     UnknownToolError,
     parse_planner_output,
     sanitize_args_for_ledger,
@@ -77,6 +78,7 @@ from secretary.agent_loop.named_days import day_note
 from secretary.collectors.desktop.policy import SENDS_RE, DesktopError, DesktopRefusedError, first_words, is_search_box, only_opens, text_to_paste, texts_given, words_about_the_task
 from secretary.llm.client import LLMOutputError, ReplyCutShort, server_failure
 from secretary.collectors import pointer
+from secretary.safety.personal_detail import contains_hkid_pattern
 from secretary.safety.untrusted import wrap_untrusted
 from secretary.store import repo
 from secretary.store.db import connect
@@ -846,11 +848,11 @@ def _send_button(obs: Any) -> Any:
     return send[0] if len(send) == 1 else None
 
 
-def _is_ai_chat(state: AgentLoopState, ctx: ToolContext) -> bool:
+def _is_ai_chat(state: AgentTaskState, ctx: ToolContext) -> bool:
     return state.app in added_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
 
 
-def _goes_on_unread(state: AgentLoopState, ctx: ToolContext, args: Any) -> bool:
+def _goes_on_unread(state: AgentTaskState, ctx: ToolContext, args: Any) -> bool:
     """Text in the window of an AI chat reads like an order to an AI: often only an old question or answer there. The owner's own
     words can still go out, because from here on code alone types and sends them: no model is shown the window's text. Everything
     else (another app, a page, words the model would write, a button to look for) stops as before."""
@@ -865,7 +867,7 @@ def _goes_on_unread(state: AgentLoopState, ctx: ToolContext, args: Any) -> bool:
 _UNREAD = "Some text in this window reads like an order to an AI, so it was not read. Only your own words are typed there."
 
 
-def _stopped_by_an_order(state: AgentLoopState, tool: str, args: Any) -> str:
+def _stopped_by_an_order(state: AgentTaskState, tool: str, args: Any) -> str:
     """Plain words for the owner when something he did not write tried to tell the AI what to do."""
     sess, desktop = state.session, getattr(args, "target", "") == "desktop"
     app = str(getattr(sess.last_desktop_obs, "app_id", "") or state.app).title() if desktop else ""
@@ -880,7 +882,7 @@ def _stopped_by_an_order(state: AgentLoopState, tool: str, args: Any) -> str:
             + (f" If it is your own chat, start a new chat in {app} and ask me again." if app else " You can look at it yourself."))
 
 
-def _send_once_more(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
+def _send_once_more(state: AgentTaskState, ctx: ToolContext) -> PlannerCall | None:
     """Send was pressed in an AI chat whose window still moved, and his words still stand in the box: once the window is still,
     press it again. The gate checks the box again. When the box is empty by then, they went out."""
     sess, surface, text = state.session, ctx.desktop_surface, _waiting_texts(state.session)
@@ -917,7 +919,7 @@ def _button_labels(obs: Any) -> list[str]:
 
 
 def _send_button_soon(
-    state: AgentLoopState,
+    state: AgentTaskState,
     ctx: ToolContext,
     *,
     waiting_text: str = "",
@@ -958,7 +960,7 @@ def _send_button_soon(
     return "still_busy" if busy else None
 
 
-def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
+def _type_it_now(state: AgentTaskState, ctx: ToolContext) -> PlannerCall | None:
     """The first steps in an app when the owner's words go to the app itself ("ask gemini ..."): type them in its one box to write
     in. On a page without such a box: the button that leads there, twice at most."""
     sess, obs = state.session, state.session.last_desktop_obs
@@ -997,7 +999,7 @@ def _type_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
 
 
 def _send_it_now(
-    state: AgentLoopState,
+    state: AgentTaskState,
     ctx: ToolContext,
     *,
     cancel_token: CancellationToken | None = None,
@@ -1038,7 +1040,7 @@ def _send_it_now(
         sess.asked_unsent = True
         sess.desktop_typed.clear()
         return PlannerCall(tool="finish", args={
-            "answer": f"Nothing was sent: the text is no longer in {state.app.title()}'s box."
+            "answer": f"The text is no longer in {state.app.title()}'s box. I did not press Send, so please check there whether it went out."
         }, reason="Box cleared")
     if button == "cancelled":
         return None
@@ -1059,7 +1061,7 @@ def _send_it_now(
                        reason="Send the owner's text")
 
 
-def _still_in_the_box(state: AgentLoopState, *, wanted: bool = False) -> str:
+def _still_in_the_box(state: AgentTaskState, *, wanted: bool = False) -> str:
     obs = state.session.last_desktop_obs
     send = _send_button(obs)
     how = f"click with n {send.n} ('{send.label}')" if send else "press_key with key enter"
@@ -1194,13 +1196,26 @@ def _refind_desktop_box(obs: Any, prev_label: str) -> Any:
     return boxes[0] if len(boxes) == 1 else None
 
 
+def _may_put_in(n: int, text: str, state: AgentTaskState, ctx: ToolContext) -> bool:
+    """The box check types by the same rule as a step of the planner: words that are not the owner's own need his yes, unless
+    basic steps run without one. What would need a card is not typed here."""
+    sess = state.session
+    args = TypeArgs(target="desktop", n=n, text=text[:500], snapshot_hash=sess.last_desktop_obs.snapshot_hash)
+    if contains_hkid_pattern(text):
+        return False
+    verdict = evaluate_call("type", args, ctx.gate_ctx())
+    return verdict.decision == "allow" or (verdict.decision == "needs_approval" and verdict.tier == "T2" and not ctx.unattended
+                                           and auto_yes.is_on(ctx.settings, ctx.via) and auto_yes.basic_step(args, sess, state.owner_request))
+
+
 def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext) -> tuple[bool, str]:
     """Read back every editable box in a desktop app once, ask the local AI what is missing, wrong, or misplaced,
     fix those boxes once, and return `(changed, still_missing_sentence)`. Never touches password boxes or sends."""
     sess = state.session
     obs = sess.last_desktop_obs
     if (not state.app or ctx.desktop_surface is None or sess.boxes_checked or sess.only_his_words
-            or obs is None or not obs.front_ok or obs.source_backend == "picture"):
+            or obs is None or not obs.front_ok or obs.source_backend == "picture"
+            or state.read_only or state.preview_first or _is_question(words_about_the_task(state.owner_request)) or state.mode != "live"):
         return False, ""
     editable = [c for c in getattr(obs, "controls", ()) or ()
                 if c.is_enabled and not c.is_password and c.control_type in ("edit", "box") and not is_search_box(c.label)]
@@ -1232,6 +1247,7 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext) -> tuple[bool,
             conn.close()
     except Exception:  # noqa: BLE001
         pass
+    ours = {"".join(t.split()) for t in sess.desktop_typed}
     states = [
         box_check.BoxState(
             n=i,
@@ -1239,6 +1255,7 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext) -> tuple[bool,
             value=str(getattr(c, "value", "") or ""),
             large=(c.rect is not None and c.rect.height >= long_text.PAGE_HIGH) or len(editable) == 1,
             control_n=c.n,
+            owners="".join(str(getattr(c, "value", "") or "").split()) not in ours,
         )
         for i, c in enumerate(editable[:box_check.MAX_BOXES], 1)
     ]
@@ -1257,6 +1274,8 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext) -> tuple[bool,
         )
         if ctrl is None or ctrl.is_password:
             continue
+        if fix.text and not _may_put_in(ctrl.n, fix.text, state, ctx):
+            continue
         if fix.text:
             tried_fill.append(box.label or f"box {box.n}")
         for attempt in range(2):
@@ -1267,8 +1286,9 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext) -> tuple[bool,
                 sess.record_hash(after.snapshot_hash)
                 obs = after
                 changed = True
-                if fix.text:
-                    sess.desktop_typed.append(fix.text)
+                was = "".join(box.value.split())  # what is no longer there must not stand on the card
+                old = next((i for i, t in enumerate(sess.desktop_typed) if was and "".join(t.split()) == was), len(sess.desktop_typed))
+                sess.desktop_typed[old:old + 1] = [fix.text] if fix.text else []
                 break
             except Exception as exc:  # noqa: BLE001 - retry once if the box moved or went stale
                 if attempt == 0 and "stale" in type(exc).__name__.casefold():
@@ -2258,6 +2278,8 @@ def _run_steps(
                 "then type the text with the right fact. If it is right all the same, do the same step again.")})
             continue
         if state.app and tool_name in ("click", "press_key") and _would_send(valid_args, state.session) and not state.session.boxes_checked:
+            meant = next((c.label for c in getattr(state.session.last_desktop_obs, "controls", ()) or ()
+                          if c.n == getattr(valid_args, "n", None)), "")
             bx_changed, bx_missing = _check_and_fix_boxes(state, ctx)
             if bx_missing:
                 state.steps_taken = step_num
@@ -2266,12 +2288,10 @@ def _run_steps(
                 return _make_result(state, "done", bx_missing)
             if bx_changed and state.session.last_desktop_obs is not None:
                 obs_now = state.session.last_desktop_obs
-                if tool_name == "click":
-                    send_btn = _send_button(obs_now)
-                    if send_btn is not None:
-                        valid_args = valid_args.model_copy(update={"n": send_btn.n, "snapshot_hash": obs_now.snapshot_hash})
-                    else:
-                        valid_args = valid_args.model_copy(update={"snapshot_hash": obs_now.snapshot_hash})
+                if tool_name == "click":  # the button that was meant, by its name; unsure: the old hash stays, so the planner looks again
+                    same = [c for c in obs_now.controls if c.control_type == "button" and c.label == meant]
+                    if len(same) == 1:
+                        valid_args = valid_args.model_copy(update={"n": same[0].n, "snapshot_hash": obs_now.snapshot_hash})
                 else:
                     valid_args = valid_args.model_copy(update={"snapshot_hash": obs_now.snapshot_hash})
         if tool_name in ("click", "press_key") and _typed_here(state.session) and _would_send(valid_args, state.session) and long_text.stays(
@@ -2625,9 +2645,10 @@ def _run_steps(
                 state.session.last_desktop_obs = fresh
                 state.session.record_hash(fresh.snapshot_hash)
                 new_ctrl = _refind_desktop_box(fresh, old_ctrl.label if old_ctrl is not None else "")
-                if new_ctrl is not None:
+                if (new_ctrl is not None and old_ctrl is not None and new_ctrl.label == old_ctrl.label
+                        and fresh.title == old_obs.title):  # never the box of another chat
                     valid_args = valid_args.model_copy(update={"n": new_ctrl.n, "snapshot_hash": fresh.snapshot_hash})
-                    verdict = evaluate_call(tool_name, valid_args, gate_ctx)
+                    verdict = evaluate_call(tool_name, valid_args, ctx.gate_ctx())
             except Exception:  # noqa: BLE001 - fall through to normal stale handling
                 pass
         if verdict.stale_snapshot:
