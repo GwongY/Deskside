@@ -24,10 +24,12 @@ from secretary.store.db import connect
 class ChatApp(MockDesktopBackend):
     """A chat app made with web parts: old messages (also far above the window), a box, and Send only when there is text."""
 
-    def __init__(self, notes_dir, name="gemini", old=2, page="chat", busy=0, far="", near="", deaf=0, moves=0):
+    def __init__(self, notes_dir, name="gemini", old=2, page="chat", busy=0, far="", near="", deaf=0, moves=0,
+                 answering=0, clear_at=0):
         super().__init__(notes_dir=notes_dir)
         self.windows, self.name, self.old, self.page, self.busy, self.far, self.near = {}, name, old, page, busy, far, near
         self.text, self.sent, self.pressed, self.deaf, self.moves = "", [], [], deaf, moves
+        self.answering, self.clear_at = answering, clear_at
 
     def open_app(self, name):
         return name
@@ -44,7 +46,14 @@ class ChatApp(MockDesktopBackend):
         nodes += [RawDesktopNode("text", said, rect=Rect(100, 300, 300, 320)) for said in self.sent]
         if self.page == "chat":
             nodes.append(RawDesktopNode("edit", "Message", rect=Rect(100, 700, 800, 740), value=self.text))
-            if self.busy:
+            if self.answering and self.text:
+                self.answering -= 1
+                if self.clear_at:
+                    self.clear_at -= 1
+                    if self.clear_at == 0:
+                        self.text = ""
+                nodes.append(RawDesktopNode("button", "Stop response", rect=Rect(810, 700, 880, 740)))
+            elif self.busy:
                 self.busy -= 1
                 nodes.append(RawDesktopNode("text", f"writing {self.busy}", rect=Rect(100, 400, 300, 420)))
             elif self.text:
@@ -90,7 +99,7 @@ class Reads:
         return {"app_first": self.first, "app_door": self.door, "app_send": "send"}.get(step, "nothing"), self.sure
 
 
-def go(tmp_path, app, ask, llm, **more):
+def go(tmp_path, app, ask, llm, on_event=None, **more):
     settings = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db", notes_dir=tmp_path, data_label="simulated",
                         computer_use_enabled=True, desktop_control_enabled=True, desktop_allowed_apps=f"word,{app.name}", **more)
     connect(settings.db_path).close()
@@ -104,7 +113,7 @@ def go(tmp_path, app, ask, llm, **more):
         raise AssertionError("the planner was asked")
 
     llm.complete_planner_turn = no_planner
-    return run_agent_loop(ask, ctx(ComputerUseSession()), computer_use=True), ctx
+    return run_agent_loop(ask, ctx(ComputerUseSession()), computer_use=True, on_event=on_event), ctx
 
 
 @pytest.mark.parametrize("ask, words, first", [("send hi to gemini", "hi", "to gemini: hi"), ("用 gemini 問今日係咩日子", "今日係咩日子", "to gemini: 今日係咩日子")])
@@ -276,6 +285,48 @@ def test_enter_backup_allows_only_real_gemini_or_muse_with_cursor_and_exact_word
 ])
 def test_enter_backup_keeps_asking_otherwise(changed):
     assert _press_enter(**changed).decision == "needs_approval", changed
+
+
+def test_busy_ai_chat_waits_and_sends_without_planner_or_stop(tmp_path, monkeypatch):
+    from secretary.agent_loop import runner
+
+    monkeypatch.setattr(runner, "AI_BUSY_WAIT_S", 5.0)
+    monkeypatch.setattr(runner.time, "sleep", lambda _s: None)
+    events = []
+    app = ChatApp(tmp_path, answering=3)
+    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"), on_event=events.append)
+    notices = [e["message"] for e in events if e.get("type") == "notice"]
+    assert notices == ["Gemini is still answering, I'll send it after"]
+    assert "Stop response" not in app.pressed
+    assert out.status == "done" and app.sent == ["hi"], out
+
+
+def test_busy_ai_chat_stops_cleanly_after_timeout(tmp_path, monkeypatch):
+    from secretary.agent_loop import runner
+
+    monkeypatch.setattr(runner, "AI_BUSY_WAIT_S", 0.05)
+    monkeypatch.setattr(runner.time, "sleep", lambda _s: None)
+    events = []
+    app = ChatApp(tmp_path, answering=999)
+    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"), on_event=events.append)
+    notices = [e["message"] for e in events if e.get("type") == "notice"]
+    assert notices == ["Gemini is still answering, I'll send it after"]
+    assert "Stop response" not in app.pressed
+    assert out.status == "done" and app.sent == []
+    assert "still answering" in out.answer.lower() and "2 minutes" in out.answer.lower()
+
+
+def test_busy_ai_chat_never_sends_twice_if_box_cleared(tmp_path, monkeypatch):
+    from secretary.agent_loop import runner
+
+    monkeypatch.setattr(runner, "AI_BUSY_WAIT_S", 5.0)
+    monkeypatch.setattr(runner.time, "sleep", lambda _s: None)
+    events = []
+    app = ChatApp(tmp_path, answering=5, clear_at=4)
+    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"), on_event=events.append)
+    assert "Stop response" not in app.pressed and "Send message" not in app.pressed
+    assert out.status == "done" and app.sent == []
+    assert "no longer" in out.answer.lower()
 
 
 # ---- what the model's few words may lead to
