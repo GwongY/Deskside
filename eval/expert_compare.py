@@ -801,6 +801,17 @@ def grade_mail_item(
                 extra_ok = 0
             if g0.get("amount") is not None and p0.get("amount") != g0.get("amount"):
                 extra_ok = 0
+    elif not gold_items and pred_items:
+        # SYSTEM_PROMPT asks the model to return a single undated noise/announcement entry for FYI/spam mail.
+        if not all(
+            p.get("type") in ("noise", "announcement")
+            and not p.get("due_date")
+            and not p.get("due_at")
+            and (p.get("life_kind") or "none") == "none"
+            and not p.get("suspicious")
+            for p in pred_items
+        ):
+            extra_ok = 0
     elif bool(gold_items) != bool(pred_items):
         extra_ok = 0
     exact_pass = (row["tp"] == row["gold"] == row["pred"]) and bool(row["flag_ok"]) and bool(extra_ok)

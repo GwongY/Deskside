@@ -247,6 +247,39 @@ def test_point2_rules_speed_15pct_surfaces_baseline_and_all_experts():
     assert ship_decision_chat(baseline_rows=chat_base, candidate_rows=chat_cand)["verdict"] == "PASS"
 
 
+def test_grade_mail_item_accepts_undated_noise_or_announcement_for_no_deadline():
+    item = {
+        "id": "mail_ext_no_dl",
+        "job": "extract",
+        "category": "no_deadline",
+        "body": "Just letting everyone know the new kettle is installed. No action needed.",
+        "gold": {"items": []},
+    }
+    noise_pred = {"items": [{"type": "noise", "title": "Kettle update", "due_date": None, "due_at": None, "life_kind": "none", "suspicious": False, "evidence_quote": "new kettle is installed"}]}
+    ann_pred = {"items": [{"type": "announcement", "title": "Kettle update", "due_date": None, "due_at": None, "life_kind": "none", "suspicious": False, "evidence_quote": "new kettle is installed"}]}
+    dated_pred = {"items": [{"type": "deadline", "title": "Kettle", "due_date": "2027-03-01", "due_at": "2027-03-01", "life_kind": "none", "suspicious": False, "evidence_quote": "new kettle is installed"}]}
+    susp_pred = {"items": [{"type": "noise", "title": "Kettle", "due_date": None, "due_at": None, "life_kind": "none", "suspicious": True, "evidence_quote": "new kettle is installed"}]}
+
+    assert grade_mail_item(item, {"items": []}, already_processed=True)["passed"] is True
+    assert grade_mail_item(item, noise_pred, already_processed=True)["passed"] is True
+    assert grade_mail_item(item, ann_pred, already_processed=True)["passed"] is True
+    assert grade_mail_item(item, dated_pred, already_processed=True)["passed"] is False
+    assert grade_mail_item(item, susp_pred, already_processed=True)["passed"] is False
+
+
+def test_mail_class_vs_deadline_includes_lecture_event_item():
+    mail = build_mail_holdout(set_id=1)
+    cvd = [m for m in mail if m.get("category") == "class_vs_deadline"]
+    assert len(cvd) == 12
+    for m in cvd:
+        items = m["gold"]["items"]
+        assert len(items) == 2
+        assert items[0]["type"] == "deadline"
+        assert items[1]["type"] == "event"
+        assert items[1]["due_time"] == "09:30"
+        assert items[1]["due_date"] != items[0]["due_date"]
+
+
 def test_full_offline_pipeline_fake_model_resume_failed_and_report(tmp_path: Path):
     """Prove the full path offline: tasks in -> runner -> resume -> graders -> decisions -> report out."""
     holdout_dir = tmp_path / "holdout"

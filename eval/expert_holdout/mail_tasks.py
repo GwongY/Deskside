@@ -403,10 +403,11 @@ def _build_extract_cases(rng: random.Random) -> list[dict[str, Any]]:
         due_d = rec + timedelta(days=8)
         code = COURSE_CODES[i % len(COURSE_CODES)]
         subj = f"[{code}] Posted {posted:%d %b}: Worksheet {i + 1}"
+        lecture_quote = f"Our regular lecture meets on {cls_d:%d %B %Y} at 09:30 in Room N402."
         quote = f"Worksheet {i + 1} must be handed in by {due_d:%d %B %Y} at 18:00."
         body = (
             f"Posted on {posted:%d %B %Y}.\n"
-            f"Our regular lecture meets on {cls_d:%d %B %Y} at 09:30 in Room N402.\n"
+            f"{lecture_quote}\n"
             f"{quote}"
         )
         add(
@@ -433,7 +434,22 @@ def _build_extract_cases(rng: random.Random) -> list[dict[str, Any]]:
                     "date_range": "none",
                     "suspicious": False,
                     "evidence_quote": quote,
-                }
+                },
+                {
+                    "title": f"{code} regular lecture",
+                    "type": "event",
+                    "item_type": "optional_event",
+                    "life_kind": "none",
+                    "course_code": code,
+                    "due_date": _fmt_iso(cls_d),
+                    "due_time": "09:30",
+                    "time_known": True,
+                    "is_mandatory": False,
+                    "invited_only": "no",
+                    "date_range": "none",
+                    "suspicious": False,
+                    "evidence_quote": lecture_quote,
+                },
             ],
         )
 
