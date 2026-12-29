@@ -21,6 +21,9 @@ class _FakeReviewLlm:
         self.review = review
         self.calls = 0
 
+    def short_reply(self, *, step, **_k):
+        return ("WRITE" if step == "agent_writes" else "nothing"), 1.0
+
     def complete_json(self, *, schema, step, **_k):
         self.calls += 1
         assert step == "box_review"
@@ -115,9 +118,9 @@ class _MailApp(MockDesktopBackend):
         return True
 
 
-def _run_mail(tmp_path, app, review: BoxReview, *, click_send: bool = False):
+def _run_mail(tmp_path, app, review: BoxReview, *, click_send: bool = False, voice=True):
     s = Settings(_env_file=None, db_path=tmp_path / "s.db", finance_db_path=tmp_path / "f.db", notes_dir=tmp_path,
-                 data_label="simulated", computer_use_enabled=True, desktop_control_enabled=True, desktop_allowed_apps="letterbox", voice_enabled=True)
+                 data_label="simulated", voice_enabled=voice, computer_use_enabled=True, desktop_control_enabled=True, desktop_allowed_apps="letterbox")
     connect(s.db_path).close()
     llm = _FakeReviewLlm(review)
     sess = ComputerUseSession()
@@ -156,3 +159,55 @@ def test_desktop_check_stops_without_asking_to_send_when_something_still_missing
     assert not app.sent
     assert out.status == "done"  # NOT waiting_approval
     assert "still missing" in out.answer.lower() and "main message text" in out.answer.lower()
+
+
+def test_failed_correction_does_not_offer_to_send(tmp_path):
+    app = _MailApp(tmp_path)
+    app.set_value_background = lambda *_: True  # the application ignored the edit
+    out, _ = _run_mail(tmp_path, app, BoxReview(fixes=[BoxFix(n=3, text="Friday lunch")]), click_send=True)
+    assert "Still missing" in out.answer and not app.sent and out.pending_approval is None
+
+
+def test_review_cannot_replace_the_owners_draft(tmp_path):
+    app = _MailApp(tmp_path)
+    out, _ = _run_mail(tmp_path, app, BoxReview(fixes=[BoxFix(n=2, text="New subject")]), click_send=True)
+    assert app.boxes["Subject"] == "Hi" and not app.sent
+    assert out.status == "waiting_approval"  # his text stays, and Send still asks
+
+
+def test_review_cannot_grant_its_own_typing_approval(tmp_path):
+    app = _MailApp(tmp_path)
+    out, _ = _run_mail(tmp_path, app, BoxReview(fixes=[BoxFix(n=3, text="Let's meet after lunch.")]), voice=False)
+    assert not app.boxes["Body"] and "Still missing" in out.answer
+
+
+def test_quantity_and_note_are_separate_even_if_the_first_fill_swapped_them():
+    from secretary.collectors.desktop.clicked import Spot
+
+    class Review:
+        def complete_json(self, *, step, schema, user, **_):
+            if step == "write_page_text":
+                return schema(fills=[{"n": 1, "text": "one of us can't eat nuts"}])
+            assert "Number of guests: (empty)" in user
+            return schema(fixes=[{"n": 1, "text": "4"}, {"n": 2, "text": "One of us can't eat nuts"}])
+
+    boxes = [Spot(1, label="Number of guests"), Spot(1, label="Notes", large=True)]
+    result = write_page.write(Review(), "a table for four, one of us can't eat nuts", boxes)
+    assert result == {1: "4", 2: "One of us can't eat nuts"}
+    assert not write_page._checked_value(boxes[0], "7", "a table for four")
+
+
+def test_review_cannot_edit_in_preview_guide_or_read_only_modes(tmp_path):
+    from secretary.agent_loop.runner import AgentTaskState, _check_and_fix_boxes
+
+    app = _MailApp(tmp_path)
+    surface = SafeDesktopSurface(app, allowed_apps="letterbox", notes_dir=tmp_path, owner_request="write in Letterbox")
+    obs = surface.observe("letterbox")
+    llm = _FakeReviewLlm(BoxReview(fixes=[BoxFix(n=3, text="Friday lunch")]))
+    for mode in ({"preview_first": True}, {"read_only": True}, {"mode": "dry_run"}, {"mode": "guide"}):
+        sess = ComputerUseSession(last_desktop_obs=obs, desktop_typed=["Hi"])
+        state = AgentTaskState("task", "write in Letterbox", session=sess, app="letterbox", **mode)
+        ctx = ToolContext(tmp_path / "s.db", Settings(_env_file=None), llm, datetime.now, state.owner_request,
+                          session=sess, desktop_surface=surface)
+        assert _check_and_fix_boxes(state, ctx) == (False, "")
+    assert not app.boxes["Body"] and not llm.calls

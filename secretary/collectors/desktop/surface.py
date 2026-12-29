@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import time
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -197,7 +198,18 @@ def _numbers(nodes: Any) -> dict[int, int]:
     if len(nodes) <= MAX_NUMBER:
         return {}
     first = {"edit": 0, "combobox": 0, "text": 3, "pane": 3, "document": 3, "image": 3}
-    order = sorted(range(len(nodes)), key=lambda i: first.get(nodes[i].control_type, 1))
+    repeats = Counter(n.label for n in nodes if n.control_type == "button")
+
+    def priority(i: int) -> int:
+        node = nodes[i]
+        if node.control_type == "button":
+            if SENDS_RE.search(node.label):
+                return 0
+            if repeats[node.label] > 3:
+                return 2
+        return first.get(node.control_type, 1)
+
+    order = sorted(range(len(nodes)), key=priority)
     return {i + 1: n for n, i in enumerate(order, 1)}
 
 
@@ -314,7 +326,12 @@ class SafeDesktopSurface:
 
     def resolve_window(self, app_or_id: str) -> WindowInfo:
         target = (app_or_id or "").strip().lower()
-        for win in self.backend.list_windows():
+        windows = self.backend.list_windows()
+        # A title mentioning another window must never intercept a refresh by handle.
+        exact = [win for win in windows if win.window_id.casefold() == target]
+        if target.startswith("hwnd:") and not exact:
+            raise DesktopRefusedError("The desktop window closed.")
+        for win in exact or windows:
             ok, app_id, reason = is_process_allowed(
                 win.process_name, title=win.title, allowed_apps=self.allowed_apps
             )
@@ -456,7 +473,7 @@ class SafeDesktopSurface:
             return False
 
         def key(c: DesktopControl) -> tuple:
-            return (c.n, c.control_type, c.automation_id, c.tier, c.is_password, "" if c.control_type == "text" else c.label)
+            return (c.n, c.control_type, c.automation_id, c.tier, c.is_password, c.is_enabled, c.value, "" if c.control_type == "text" else c.label)
 
         ctrl = next((c for c in live.controls if c.n == control_n), None)
         return ctrl is not None and ctrl.tier == "T0" and [key(c) for c in seen.controls] == [key(c) for c in live.controls]
@@ -470,7 +487,7 @@ class SafeDesktopSurface:
             return 0
 
         def key(c: DesktopControl) -> tuple:
-            return (c.control_type, c.automation_id, c.tier, c.is_password, c.label)
+            return (c.control_type, c.automation_id, c.tier, c.is_password, c.is_enabled, c.value, c.label)
 
         ctrl = next((c for c in seen.controls if c.n == control_n), None)
         if ctrl is None or ctrl.tier != "T0" or not ctrl.label or sum(key(c) == key(ctrl) for c in seen.controls) != 1:

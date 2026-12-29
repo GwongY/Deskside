@@ -22,13 +22,14 @@ class _Monitor(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("whole", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
 
 
-def edge_place(rect: tuple[int, int, int, int], screens: list[tuple[int, int, int, int]], home: int) -> tuple[int, int] | None:
+def edge_place(rect: tuple[int, int, int, int], screens: list[tuple[int, int, int, int]], home: int, *,
+               insets: tuple[int, int] = (0, 0)) -> tuple[int, int] | None:
     """Where the window's top left corner goes: a strip at the right or left edge of its own screen, none of it on another."""
     left, top, right, bottom = rect
     w, h = right - left, bottom - top
     s_left, s_top, s_right, s_bottom = screens[home]
     y = max(s_top, min(top, s_bottom - 60))
-    for x in (s_right - _STRIP, s_left - w + _STRIP):
+    for x in (s_right - _STRIP - insets[0], s_left - w + _STRIP + insets[1]):
         if not any(i != home and x < s[2] and x + w > s[0] and y < s[3] and y + h > s[1] for i, s in enumerate(screens)):
             return x, y
     return None
@@ -44,6 +45,17 @@ class StayAwake:
         rc = wintypes.RECT()
         self._u.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rc))
         return rc.left, rc.top, rc.right, rc.bottom
+
+    def _client_insets(self, hwnd: int, rect: tuple[int, int, int, int]) -> tuple[int, int]:
+        # GetWindowRect includes invisible resize borders. Two pixels of that border
+        # can leave the entire WebView occluded. Use client coordinates in the same DPI context.
+        client, origin = wintypes.RECT(), wintypes.POINT()
+        handle = ctypes.c_void_p(hwnd)
+        if self._u.GetClientRect(handle, ctypes.byref(client)) and self._u.ClientToScreen(handle, ctypes.byref(origin)):
+            left, right = origin.x - rect[0], rect[2] - origin.x - client.right
+            if 0 <= left <= 64 and 0 <= right <= 64 and client.right > _STRIP:
+                return left, right
+        return 0, 0
 
     def _seen(self, hwnd: int) -> bool:
         """Some part of it can be seen (looked up at 49 points)."""
@@ -98,7 +110,7 @@ class StayAwake:
                 self._u.ShowWindow(ctypes.c_void_p(hwnd), 4)
         rect = self._rect(hwnd)
         screens, home = self._screens(hwnd)
-        to = edge_place(rect, screens, home) if screens else None
+        to = edge_place(rect, screens, home, insets=self._client_insets(hwnd, rect)) if screens else None
         if to is None:
             to = rect[:2]  # no free edge: shown in place, still not active
         self._moved[hwnd] = (rect, to, prev, minimised)

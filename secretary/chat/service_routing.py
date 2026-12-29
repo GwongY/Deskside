@@ -292,7 +292,7 @@ class RoutingMixin:
         finally:
             conn.close()
 
-    def _needs_an_app(self, user_text: str) -> bool:
+    def _app_candidates(self, user_text: str) -> tuple[tuple[str, ...], dict[str, str]]:
         """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""
         from secretary.agent_loop.app_choice import about, added_apps, apps_needed
 
@@ -300,15 +300,19 @@ class RoutingMixin:
         if (not getattr(self.settings, "desktop_control_enabled", False) or not added_apps(allowed) or not self._model_ready()
                 or personal_detail.contains_hkid_pattern(user_text)
                 or (self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False))):
-            return False
-        return bool(apps_needed(user_text, allowed, self.llm, about(self.db_path)))
+            return (), {}
+        lines = about(self.db_path)
+        return apps_needed(user_text, allowed, self.llm, lines), lines
 
     def _means_an_app(self, parsed: Any, user_text: str) -> bool:
         """"Text Mei Ling ..." read as a message to a friend in this app, but no such friend is connected here."""
-        from secretary.agent_loop.app_choice import about, apps_needed, rather_an_app
+        from secretary.agent_loop.app_choice import rather_an_app
 
-        if not self._needs_an_app(user_text):
+        apps, lines = self._app_candidates(user_text)
+        if not apps:
             return False
+        if isinstance(parsed, GeneralHelpIntent):
+            return True
         if isinstance(parsed, FriendMessageIntent):
             from secretary.friends.store import find_friend_by_name
 
@@ -317,16 +321,15 @@ class RoutingMixin:
                 return find_friend_by_name(conn, parsed.friend_name or "") is None
             finally:
                 conn.close()
-        lines = about(self.db_path)
-        return rather_an_app(user_text, apps_needed(user_text, self.settings.desktop_allowed_apps, self.llm, lines), lines, self.llm)
+        return rather_an_app(user_text, apps, lines, self.llm)
 
     async def _rather_an_app(self, parsed: Any, user_text: str) -> bool:
         """He gave only a goal ("put on something calm"), and one of the apps he allowed is for it."""
         if self._waiting_user_task_id or self._paused_task_id:
             return False
-        if isinstance(parsed, GeneralHelpIntent) and parsed.topic in ("small_talk", "health"):
-            return await asyncio.to_thread(self._needs_an_app, user_text)
-        return parsed.intent in _MISREAD_FOR_APPS and await asyncio.to_thread(self._means_an_app, parsed, user_text)
+        if isinstance(parsed, GeneralHelpIntent) and parsed.topic in ("small_talk", "health") or parsed.intent in _MISREAD_FOR_APPS:
+            return await asyncio.to_thread(self._means_an_app, parsed, user_text)
+        return False
 
     def _explains_something(self, intent: ExplainDecisionIntent) -> bool:
         """The question names a message (found or not), or "that one" still points at one."""

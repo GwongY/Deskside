@@ -91,7 +91,9 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      and stops with `"Still missing ..."` (without asking to send) if something remains missing.
      The box check may only fill an empty box or correct what the agent itself typed: text that stood there before is never
      replaced or emptied (`BoxState.owners`). It does not run for a question or "don't change anything", and it types by the
-     gate's rule (`runner._may_put_in`).
+     gate's rule.
+     Each correction is read back before the next one, and nothing is sent when a value cannot be confirmed. The busy judge sees
+     button names only and runs again when those names change. `python -m eval.cu_harness` compares the overhead offline.
    - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
      classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
      single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the

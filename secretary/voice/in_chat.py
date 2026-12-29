@@ -117,6 +117,8 @@ class InChat:
             return "unclear", None
         except EarError:
             return "failed", None
+        if s.over():
+            return "end", None
         if not text.strip(" .,!?。，！？"):
             return "quiet", None
         s.zh = words.is_chinese(text)
@@ -132,10 +134,15 @@ class InChat:
     # ---- the call
 
     def _call(self, p: Parts) -> str:
+        from secretary.voice.service import YES_WAIT_S
+
         s, step, again, quiet = self.s, None, False, 0
+        deadline = 0.0
         while not s.over():
             agreed = False
             how, got = self._listen(p, PAUSE_CALL_S, NOBODY_CALL_S, key_ends=False, step=step is not None)
+            if step is not None and how != "answer" and s.now() >= deadline:
+                break
             if how == "quiet":
                 quiet += 1
                 if quiet >= ROUNDS:
@@ -161,6 +168,8 @@ class InChat:
                     break
                 if step is not None:
                     meant = s.read_yes(got)
+                    if s.over() or s.now() >= deadline:
+                        break
                     if meant == "unclear" and not again:
                         again = True
                         if not self._say(p, words.box("say_again_call", step.zh), step.zh):
@@ -186,6 +195,7 @@ class InChat:
             step, again = None, False
             if got.outcome == "approval" and got.step:
                 step = got
+                deadline = s.now() + YES_WAIT_S
                 p.bubble.ask(words.OUTCOMES["approval"][0][1 if got.zh else 0], f"{got.reply}\n\n{words.box('say_yes', got.zh)}", typing=True)
             aloud, zh = words.for_call(got.outcome, got.reply, got.zh, got.private)
             if agreed and not aloud:

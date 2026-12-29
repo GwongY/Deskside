@@ -53,9 +53,11 @@ def app_for_the_task(text: str) -> str:
     said = words_about_the_task(text or "")
     if os.name != "nt" or not re.search(rf"{_FOR}|{_FOR_ZH}", said, re.I):
         return ""
-    known = [*(n for n, _ in start_apps.installed_apps())]
-    for name in sorted({" ".join(n.split()) for n in known}, key=len, reverse=True):
-        if not is_app_name_allowed(name)[0]:
+    folded = said.casefold()
+    known = {" ".join(n.split()) for n, _ in start_apps.installed_apps()}
+    # A Start menu can have hundreds of entries. Only build patterns for names actually present.
+    for name in sorted(known, key=lambda n: (-len(n), n)):
+        if not name or name.casefold() not in folded or not is_app_name_allowed(name)[0]:
             continue
         end = r"(?:\s+app\b|\s*(?:程式|app))" if name.casefold() in _PLAIN_WORDS else r"(?![A-Za-z0-9_'’])"  # "喺Notepad寫"
         if re.search(rf"(?:{_FOR}|{_FOR_ZH}){re.escape(name)}{end}", said, re.I):

@@ -82,7 +82,8 @@ def stays(request: str, session: Any, llm: Any) -> bool:
         try:
             reply, sure = llm.short_reply(messages=[*turns, {"role": "user", "content": f"The owner: {said}"}], step="agent_writes_send",
                                           begin="Word: **")
-            session.draft_stays = not str(reply).strip("* .").upper().startswith("SEN") or float(sure) < SURE_SENT
+            decision = str(reply).strip("* .").upper()
+            session.draft_stays = decision != "SENT" or float(sure) < SURE_SENT
         except Exception:  # noqa: BLE001 - then sending is asked about, as before
             pass
     return session.draft_stays
@@ -127,7 +128,7 @@ def text_of(raw: str, session: Any) -> str:
 
 def unknown_addresses(text: str, seen: str, contacts: list[str]) -> list[str]:
     """Email addresses in a text the planner wrote that no one gave: never typed, a guess could reach a stranger."""
-    known = seen.casefold() + "\n" + "\n".join(contacts).casefold()
+    known = {a.casefold() for a in _ADDRESS_RE.findall(seen)} | {a.strip().casefold() for a in contacts}
     return [a for a in dict.fromkeys(_ADDRESS_RE.findall(text)) if a.casefold() not in known]
 
 
@@ -158,9 +159,14 @@ def hand_over(args: TypeArgs, request: str, session: Any, llm: Any, *, name: str
             continue
     if not text.strip():
         return args, ""
+    return args.model_copy(update={"text": remember_draft(session, text)}), ""
+
+
+def remember_draft(session: Any, text: str) -> str:
+    """Bind a long value to the short reference accepted by TypeArgs."""
     key = DRAFT + hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
     session.drafts[key] = text
-    return args.model_copy(update={"text": key}), ""
+    return key
 
 
 PAGE_HIGH = 150  # a box this high is a page of the owner's, not a field of a form

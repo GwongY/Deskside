@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ _ABOUT_SYSTEM = ("These are the words on the first screen of a Windows app. Say 
                  "people, places or things it lists.")
 
 _PARTS = re.compile(r"[,;，；。]|\b(?:and )?then\b|\band\b|再|之後|然後", re.I)
-_last: tuple[Any, tuple[str, ...]] | None = None  # the chat asks first, then the task: one call
+_last: tuple[Any, Any, tuple[str, ...]] | None = None  # the chat asks first, then the task: one call
 
 
 def added_apps(allowed: Any) -> list[str]:
@@ -120,8 +121,9 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
     if not said or not apps or not callable(ask) or len(named) == len(apps) or (named and text_to_paste(request)):  # his text, his app
         return tuple(named[:MAX_APPS])
     key = (said, tuple(apps), tuple(sorted(lines.items())))
-    if _last is not None and _last[0] == key:
-        return _last[1]
+    cached = _last  # another task may replace the entry between the check and the return
+    if cached is not None and cached[0]() is llm and cached[1] == key:
+        return cached[2]
     turns = [{"role": "system", "content": _SYSTEM}]
     for shown, wish, answer in _SHOTS:
         turns += [{"role": "user", "content": f"Apps:\n{listed(shown, shown)}\n\nThe owner: {wish}"},
@@ -144,7 +146,10 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
             if first in apps and first not in picked:
                 picked.append(first)
     needed = tuple(dict.fromkeys(picked if set(named) <= set(picked) else [*named, *picked]))[:MAX_APPS]
-    _last = (key, needed)
+    try:
+        _last = (weakref.ref(llm), key, needed)
+    except TypeError:  # some adapters do not support weak references
+        pass
     return needed
 
 

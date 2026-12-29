@@ -440,33 +440,3 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         if not res.get("ok"):
             raise HTTPException(status_code=409, detail=str(res.get("message") or "Not done."))
         return res
-
-    # ---- the screen-reading helper (vision model) the browser agent asks when page text is not enough ----
-    @app.get("/api/vision-server")
-    def api_vision_server() -> dict[str, Any]:
-        from secretary.llm import server as model_server
-
-        st = model_server.vision_status(settings)
-        if sandbox_public:
-            st.update(can_start=False)
-        return st
-
-    @app.post("/api/vision-server/start", dependencies=[Depends(guard_mutation)])
-    async def api_vision_server_start() -> dict[str, Any]:
-        _no_my_data_in_sandbox()
-        from secretary.llm import server as model_server
-
-        code, msg = await asyncio.to_thread(model_server.start_vision, settings)
-        if code:
-            raise HTTPException(status_code=409, detail=msg)
-        return {"ok": True, "message": msg}
-
-    @app.post("/api/vision-server/stop", dependencies=[Depends(guard_mutation)])
-    async def api_vision_server_stop() -> dict[str, Any]:
-        _no_my_data_in_sandbox()
-        from secretary.llm import server as model_server
-
-        code, msg = await asyncio.to_thread(model_server.stop_vision, settings)
-        if code:
-            raise HTTPException(status_code=409, detail=msg)
-        return {"ok": True, "message": msg}

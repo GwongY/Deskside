@@ -8,6 +8,15 @@ deadlines and events with a small local LLM (Nanbeige 4.3 3B), stores them in SQ
 daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
 quote from the source text, and untrusted page text is treated as data, never as instructions.
 
+## Computer use on Windows
+
+With **Turn on talking** enabled in Settings, the assistant can work in an ordinary app you name.
+It tries background input first. It asks before sending to people. In a listed AI chat, only your
+own words qualify for automatic sending. If a send cannot be confirmed, check the app before retrying.
+
+For offline checks, run `python -m eval.cu_harness` in the project environment. It uses a simulated
+window and model. See the [review and Windows checks](docs/HANDOFF_2026-12-29.md#computer-use-review).
+
 ## Setup (Windows, uv)
 
 ```bash

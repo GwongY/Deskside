@@ -76,7 +76,7 @@ from secretary.collectors.desktop.policy import (
     texts_given,
     words_about_the_task,
 )
-from secretary.collectors.desktop.surface import StaleDesktopSnapshotError
+from secretary.collectors.desktop.surface import MAX_NUMBER, StaleDesktopSnapshotError
 from secretary.collectors.portal.agent_actions import render_controls
 from secretary.collectors.portal.browser_surface import ActionRefused
 from secretary.pipeline import form_fill, reminders
@@ -1227,14 +1227,23 @@ def _worth_listing(controls: Any, title: str, request: str) -> list[Any]:
     names = {c.label.strip().casefold() for c in controls if c.label}
     same = Counter(c.label.strip().casefold() for c in controls if c.control_type == "button")
     ranked: list[tuple[int, int, Any]] = []
+    mentioned: dict[str, bool] = {}
     for i, c in enumerate(controls):
+        if getattr(c, "n", 0) > MAX_NUMBER:
+            continue
         label = c.label.strip()
         if (not label and c.control_type != "edit") or c.control_type in ("pane", "document", "menubar", "scrollbar", "header"):
             continue
         if label.casefold() in CAPTION_BUTTONS or label == title or (c.rect is not None and c.rect.width <= 0):
             continue
-        named = names_label(label, said)
-        belongs = c.control_type == "button" and any(label.casefold().endswith(" " + n) for n in names if len(n) > 3 and n != label.casefold())
+        if label not in mentioned:
+            mentioned[label] = names_label(label, said)
+        named = mentioned[label]
+        # Check the few suffixes of this button instead of scanning every name in the window.
+        folded = label.casefold()
+        belongs = c.control_type == "button" and any(
+            ch == " " and len(folded) - j > 4 and folded[j + 1:] in names for j, ch in enumerate(folded)
+        )
         if belongs and not named:
             rank = 6  # "More options for <something else in the list>"
         elif c.control_type == "button" and same[label.casefold()] > 3 and not named:
@@ -1345,6 +1354,13 @@ def _went_out(res: Any, sess: ComputerUseSession, ctx: ToolContext) -> bool:
     after = ctx.desktop_surface.last_obs
     if after is None or after.source_backend == "picture":  # there a saved text and a waiting one look the same
         return True
+    if sess.only_his_words and sess.wish == "send":
+        # Streaming replies, counters and focus changes also change the snapshot.
+        # They aren't evidence that a pending message left the editor.
+        return not after.boxes.strip() and any(
+            c.control_type in ("edit", "box") and c.tier == "T0" and not is_search_box(c.label)
+            for c in after.controls
+        )
     return res.changed or not any(_text_is_shown(t, after) for t in sess.desktop_typed)
 
 
@@ -1676,9 +1692,14 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
             said = label_shown if args.text.startswith("vault:") else actual
             sess.desktop_typed.append(said)
             _remember_typed(ctx, sess)
-            after = ctx.desktop_surface.observe(obs.window_id)  # now the box is known by the text in it
-            sess.last_desktop_obs = after
-            sess.record_hash(after.snapshot_hash)
+            # fill already measured the settled window. Only read again for OCR (which now
+            # knows the typed text), or when the editor hasn't echoed our value yet.
+            if after is None or after.source_backend == "picture" or not any(
+                c.control_type in ("edit", "box") and c.value == actual for c in after.controls
+            ):
+                after = ctx.desktop_surface.observe(obs.window_id)
+                sess.last_desktop_obs = after
+                sess.record_hash(after.snapshot_hash)
             there = _text_is_shown(actual, after)
             if there and ctrl.control_type in ("edit", "box") and not is_search_box(ctrl.label) and not ctrl.is_password:
                 sess.desktop_last_typed_box = (obs.window_id, ctrl.n)
@@ -2042,7 +2063,13 @@ def run_point(args: PointArgs, ctx: ToolContext, *, approved: bool = False) -> T
 
     ix, iy = int(x), int(y)
     if is_desktop:
-        return _point_in_app(args, ctx, sess, obs, ix, iy, src_label)
+        # Inference can outlast a redraw. The same coordinates can now mean a different button.
+        live = ctx.desktop_surface.observe(obs.window_id)
+        sess.last_desktop_obs = live
+        sess.record_hash(live.snapshot_hash)
+        if live.snapshot_hash != obs.snapshot_hash or live.controls != obs.controls:
+            return ToolResult(text="The window changed while I was looking. Look again before acting.", sources=[src_label])
+        return _point_in_app(args, ctx, sess, live, ix, iy, src_label)
     real = ctx.browser_steps.element_at(ix, iy)
     real_tier = getattr(real, "tier", "T2") if real is not None else "T2"
     real_label = str(getattr(real, "label", "") or "") if real is not None else ""

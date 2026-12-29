@@ -17,6 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from secretary.agent_loop import long_text
+from secretary.agent_loop.app_choice import as_written
 from secretary.agent_loop.schemas import (
     MAX_OBSERVATION_CHARS,
     AskUserArgs,
@@ -668,7 +669,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 vkey = args.text[len("vault:"):].strip()
                 if vkey not in FORM_ALLOWED_KEYS:
                     return GateVerdict(tier="T3", decision="block", reason=f"Unknown vault field key: {vkey!r}.")
-            elif contains_hkid_pattern(args.text):
+            elif contains_hkid_pattern(long_text.text_of(args.text, ctx.session)):
                 return GateVerdict(
                     tier="T3", decision="block",
                     reason="Use placeholder \"vault:hkid\" instead of raw identity numbers.",
@@ -809,7 +810,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 vkey = args.text[len("vault:"):].strip()
                 if vkey not in FORM_ALLOWED_KEYS:
                     return GateVerdict(tier="T3", decision="block", reason=f"Unknown vault field key: {vkey!r}.")
-            elif contains_hkid_pattern(args.text):
+            elif contains_hkid_pattern(long_text.text_of(args.text, ctx.session)):
                 return GateVerdict(tier="T3", decision="block",
                                    reason="Use placeholder \"vault:hkid\" instead of raw identity numbers.")
         if args.action == "locate":
@@ -897,7 +898,7 @@ def _ai_chat_words_ok(obs: Any, ctx: GateContext, *, apps: frozenset[str] | None
     """Shared safety check for AI chat standing approval: live, front_ok, real UIA controls, listed app,
     owner wanted to send, no prior change in app, and the message box holds exactly the owner's own words."""
     sess = ctx.session
-    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend == "picture":
+    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend != "uia" or obs.has_password:
         return False
     try:
         listed = parse_allowed_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
@@ -906,21 +907,27 @@ def _ai_chat_words_ok(obs: Any, ctx: GateContext, *, apps: frozenset[str] | None
     app = str(obs.app_id).casefold()
     if app not in listed or (apps is not None and app not in apps):
         return False
+    # A matching title is enough to locate an app, never enough for an automatic send.
+    if obs.process_name.casefold().removesuffix(".exe") != app.replace(" ", ""):
+        return False
     typed = list(getattr(sess, "desktop_typed", ()) or ())
     if len(typed) != 1 or getattr(sess, "wish", "") != "send" or getattr(sess, "changed_in_app", True):
         return False
     in_box = [b for b in (" ".join(x.split()) for x in re.split(r"\n\d+: ", obs.boxes or "")) if b]
     words = " ".join(typed[0].split())
-    return (in_box == [words] and words in " ".join((ctx.owner_request or "").split()) and not contains_hkid_pattern(words))
+    return (bool(words) and in_box == [words] and as_written(words, " ".join((ctx.owner_request or "").split()))
+            and not contains_hkid_pattern(words))
+
+
+def plain_send(ctrl: Any) -> bool:
+    return ctrl.control_type == "button" and ctrl.is_enabled and bool(_SEND_ONLY_RE.fullmatch(ctrl.label or ""))
 
 
 def _to_an_ai_chat(obs: Any, ctrl: Any, ctx: GateContext) -> bool:
     """Bosco, 28 Dec 2026: sending to an AI chat such as Gemini needs no yes, sending to people does. Only for an app in
     `ai_chat_apps`, only its plain Send button, only when he wants it sent, and only when exactly his own words stand in the
     box: no words the model wrote, nothing it took from his data, no file or other change approved before."""
-    if ctrl.control_type != "button" or not _SEND_ONLY_RE.fullmatch(ctrl.label or ""):
-        return False
-    return _ai_chat_words_ok(obs, ctx)
+    return plain_send(ctrl) and sum(plain_send(c) for c in obs.controls) == 1 and _ai_chat_words_ok(obs, ctx)
 
 
 def _enter_to_an_ai_chat(obs: Any, ctx: GateContext) -> bool:
@@ -932,7 +939,8 @@ def _enter_to_an_ai_chat(obs: Any, ctx: GateContext) -> bool:
     if not last_box or last_box[0] != obs.window_id:
         return False
     ctrl = _find_ctrl(obs, last_box[1])
-    return bool(ctrl is not None and ctrl.control_type in ("edit", "box") and not ctrl.is_password
+    return bool(ctrl is not None and ctrl.is_enabled and ctrl.tier == "T0"
+                and obs.boxes.startswith(f"\n{ctrl.place or ctrl.n}: ") and ctrl.control_type in ("edit", "box") and not ctrl.is_password
                 and not is_search_box(ctrl.label))
 
 

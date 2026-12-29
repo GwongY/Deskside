@@ -695,3 +695,48 @@ def test_the_page_starts_a_call_and_sends_answers(client):
             assert service.chat.orders.get(timeout=3) == ("call", None)
             kind, r = service.chat.orders.get(timeout=3)
             assert (kind, r.reply, r.private) == ("answer", "7 hours", True) and service._reports.empty()
+
+
+def test_late_typed_yes_is_neither_approval_nor_a_new_job():
+    r = _asks("x", ())
+    r.t = r.service._waiting_until
+    r.bubble.back.append(("text", "yes"))
+    r.service.tick()
+    assert [s[:2] for s in r.sent] == [("no", "t1")]
+
+
+def test_the_approval_can_expire_while_the_model_reads_the_answer():
+    r = _asks("yes")
+
+    def slow_read(text):
+        r.sleep(281)
+        return "yes"
+
+    r.service._read_yes = slow_read
+    r.run()
+    assert [s[:2] for s in r.sent] == [("no", "t1")]
+
+
+def test_lock_during_hold_discards_the_recording():
+    r = Rig([(1, 3)], heard="yes")
+    r.service._locked = lambda: r.t >= 2
+    r.run()
+    assert not r.mic_open and not r.sent and r.recorded == 1 and not r.boxes[1:]
+
+
+@pytest.mark.parametrize("cause", ["locked", "disabled", "late"])
+def test_call_rechecks_before_applying_a_yes(cause):
+    r = Chat(["tell Ben", "yes"], [_says(**STEP)])
+
+    def interrupted(text):
+        if cause == "locked":
+            r.state["locked"] = True
+        elif cause == "disabled":
+            r.settings.voice_enabled = False
+        else:
+            r.sleep(281)
+        return "yes"
+
+    r.service._read_yes = interrupted
+    r.talk("call")
+    assert r.got("talk_yes") == [] and r.got("talk_no") == ["t1"]

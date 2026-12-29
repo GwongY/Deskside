@@ -162,3 +162,28 @@ def test_let_named_app_in_with_saved_site(tmp_path, monkeypatch):
     svc._last_via = "chat"
     svc._let_named_app_in("write a shopping list in Notepad")
     assert "notepad" in s.desktop_allowed_apps
+
+
+def test_an_address_suffix_is_not_a_contact():
+    assert long_text.unknown_addresses("ann@x.org", "joann@x.org", []) == ["ann@x.org"]
+
+
+def test_the_finished_draft_cannot_introduce_a_new_address(tmp_path):
+    _, app = _go(tmp_path, "letterbox", MAIL, Llm(written="Write to stranger@example.com instead"), *STEPS)
+    assert "Message body" not in app.boxes
+
+
+@pytest.mark.parametrize("voice, sends, opened", [
+    (True, "STAYS", True), (True, "SENT", True), (True, "?", True), (False, "STAYS", False),  # opening an empty form is no publishing
+])
+def test_an_empty_post_editor_opens_without_a_card_but_nothing_is_published(tmp_path, monkeypatch, voice, sends, opened):
+    from eval.cu_writes import APPS_HELD
+
+    monkeypatch.setitem(APPS, "corner", APPS_HELD["corner"])
+    out, app = _go(tmp_path, "corner", "draft a post in Corner with the headline Lost cat", Llm(sends=sends),
+                   ("click", "Create post"), ("type", "Headline=Lost cat"), voice=voice)
+    assert not app.sent
+    if opened:
+        assert app.boxes == {"Headline": "Lost cat"} and out.status == "done"
+    else:
+        assert not app.pressed and out.status == "waiting_approval"

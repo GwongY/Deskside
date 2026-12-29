@@ -50,6 +50,8 @@ def wake(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_status,
          here: Callable[[Any], bool] = running_here, sleep: Callable[[float], None] = time.sleep,
          clock: Callable[[], float] = time.monotonic, stopped: Callable[[], bool] = lambda: False) -> None:
     """Make sure it answers, or raise `NotAvailable`."""
+    if stopped() or on_demand.turned_off(settings):
+        raise NotAvailable("stopped or the AI is off")
     if probe(settings.vision_base_url).get("up"):
         return
     if not installed(settings):
@@ -58,11 +60,13 @@ def wake(settings: Any, *, probe: Callable[..., dict[str, Any]] = server_status,
         card = on_demand.gpu()
         if card is not None and card[0] < NEEDS_MIB:
             raise NotAvailable("not enough graphics memory")
+        if stopped() or on_demand.turned_off(settings):
+            raise NotAvailable("stopped or the AI is off")
         if start(settings)[0] != 0:
             raise NotAvailable("it did not start")
         _note_use(settings, time.time())
     end = clock() + READY_S
-    while clock() < end and not stopped():
+    while clock() < end and not stopped() and not on_demand.turned_off(settings):
         st = probe(settings.vision_base_url)
         if st.get("up"):
             return
@@ -77,9 +81,14 @@ def point(settings: Any, description: str, png: bytes, context_label: str, *, st
     from secretary.collectors.portal.vision_cua import ask_fara_point
 
     wake(settings, stopped=stopped)
+    if stopped() or on_demand.turned_off(settings):
+        raise NotAvailable("stopped or the AI is off")
     _note_use(settings, time.time())
     try:
-        return ask_fara_point(description, png, context_label=context_label, base_url=str(settings.vision_base_url))
+        result = ask_fara_point(description, png, context_label=context_label, base_url=str(settings.vision_base_url))
+        if stopped() or on_demand.turned_off(settings):
+            raise NotAvailable("stopped or the AI is off")
+        return result
     finally:
         _note_use(settings, time.time())
 
