@@ -82,8 +82,13 @@ from a real run. Never type a metric into a template, never hardcode PASS, and l
      T2 card via Share from my app or a Held draft).
      For **AI chat apps** (setting `ai_chat_apps`, default `gemini,muse`; Bosco, 28 Dec: no yes needed for an AI, still needed for
      people): the plain Send button is pressed without a card when exactly the owner's own words stand in the box
-     (`gate._to_an_ai_chat`). Words the model wrote, files, other apps and unattended runs keep the card. When text in that window reads like an order to an AI, the planner never sees it: code
+     (`gate._to_an_ai_chat`), and Enter is allowed as backup on real Gemini or Muse only when the cursor is in its message box
+     and the box holds exactly the owner's words (`gate._enter_to_an_ai_chat`). Words the model wrote, files, other apps and unattended runs keep the card. When text in that window reads like an order to an AI, the planner never sees it: code
      alone goes on typing and sending his own words (`runner._goes_on_unread`); everything else stops there in plain words.
+     When a Send button is missing, `app_choice.screen_state` asks the local AI whether the screen is ready, busy, or other
+     (no word lists or app names; `BUSY_WAIT_S = 15.0`). After filling boxes in apps (`runner._check_and_fix_boxes`) or web pages
+     (`chat/write_page.py`), `agent_loop/box_check.py` reads every box back once to fix missing, wrong, or misplaced text,
+     and stops with `"Still missing ..."` (without asking to send) if something remains missing.
    - **T2S (One Owner-Approved Email, since 10 Dec 2026):** the chat sends a question email through the owner's
      classic Outlook (COM, `secretary/pipeline/send_mail.py`), off unless `EMAIL_SEND_MODE=drafts|send`. A signed
      single-use token covers From, To, Cc, subject and body, shown unchanged on the card. Recipients only from the
