@@ -93,6 +93,7 @@ class Fills(BaseModel):
 
 _WRITE = """A web page is open in front of the owner. You write the texts for its boxes. Each text is put into its box exactly as it is.
 - One entry for each box that what the owner said belongs in, with the number of the box. Leave out every other box.
+- Put only the words to type into the box, never the box's name, label or "[large]".
 - A box for one short thing (a name, a subject, a title, a date) gets only that. A large box or the body of a message gets the whole text, ready to use, in the owner's voice.
 - When he says the words himself, write exactly those words. The body of an email never repeats the subject line.
 - No Markdown signs, no emoji he did not ask for, no explanation.
@@ -120,6 +121,10 @@ def write(llm: Any, words: str, boxes: list[Spot], *, name: str = "", people: di
         text = _MARKDOWN_RE.sub(r"\1", f.text.strip())
         if not _EMOJI_RE.search(words):
             text = _EMOJI_RE.sub("", text)
+        if f.n <= len(boxes):
+            label = (boxes[f.n - 1].label or "").strip().casefold()
+            if label and text.strip().casefold() in (label, f"{label} [large]"):
+                continue
         if text and f.n <= len(boxes) and f.n not in done:
             done[f.n] = text
     return done
