@@ -110,7 +110,7 @@ def write(llm: Any, words: str, spot: Any, *, name: str = "", before: str = "", 
         parts.append("Your last reply in the chat:\n" + wrap_untrusted(before.strip()[:4000], "chat:last"))
     if draft.strip():
         parts.append("A first sketch for this box, with the facts found so far. It is too short to use: write the finished text at the length "
-                     "the owner expects, and keep the facts:\n" + wrap_untrusted(draft.strip(), "agent:draft"))
+                     "the owner expects, and keep the facts. For an announcement or notice, address the audience, give the change, timing and reason when known, and close politely. Do not invent details:\n" + wrap_untrusted(draft.strip(), "agent:draft"))
     if name.strip():
         parts.append(f"The owner's name, for signing: {name.strip()[:80]}")
     else:

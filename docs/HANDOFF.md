@@ -13,7 +13,9 @@ holds the current state and the open work only. For what exists and how it works
 
 ## Current state
 
-**29 Dec 2026.** All offline tests pass (**3,950 passed, 3 skipped, 0 failed**). Active checklist and open issues: **`docs/HANDOFF_2026-12-29.md`** (`main` at `ac9095f`). Slides and video plan are in `docs/submission/`.
+The [computer-use review](HANDOFF_2026-12-29.md#computer-use-review) covers the changes since the
+29 Dec handoff, offline measurements and outstanding Windows checks. The results below describe
+earlier builds. Slides and the video plan are in `docs/submission/`.
 
 Earlier 28 Dec 2026 chat check (`eval/everyday_chat_live.py`) [Simulated]: 61 or 62 of 67 messages handled well over the last two runs (the first run of the night: 21 of 37; the same 37 now: 36). Known misses: "where my bank stuff" and "I am not good with computers, where do I start" (in Cantonese) start a search instead of app help, "turn it off" about messages that pop up, and "study less every day" changes the block length instead of the daily limit.
 
@@ -218,8 +220,3 @@ are gone (27 Dec); everyday settings change by chat without a card (27 Dec).
 ```
 
 Desktop (from `desktop/`): `cargo tauri dev`.
-
-## Unfinished on branch `feature/write-here` (29 Dec 2026)
-
-- **Finished, not on main:** write here, writing in tasks, "Can I use your cursor?", own words to an AI chat although its window shows an order to an AI, writing into the boxes of a page (`chat/write_page.py`). At commit 278d93e the related tests passed, and the full suite passed just before the last merge of main. Still to do before main: the AI recheck (`eval/cu_apps.py`, `eval/cu_writes.py`, `eval/cu_write_here.py`, `eval/cu_write_page.py`; the last one has never run with the AI) and one full test run. Never tried on the real screen: pasting into Chrome, Notepad and Word, the real mouse, the real Gemini.
-- **Started, NOT TESTED AT ALL (the last commit of the branch):** the screen-reading helper works by itself (`llm/vision.py`: starts when a pointing step needs it, rests after two minutes, left out when it is not installed, the AI is off or graphics memory is short), and pointing in Windows apps takes the listed button at that place (`surface.control_at`, `tools._point_in_app`). A button without a name always asks first, in the bubble for spoken tasks. To do: run the tests and mend what broke, write tests for both parts, remove `/api/vision-server` together with its Settings part, update CLAUDE.md, and measure start time, memory (`NEEDS_MIB` is a guess) and how often it points at the right icon. A window read only from its picture lists no icons, so it cannot press them yet.

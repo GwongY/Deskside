@@ -174,3 +174,11 @@ def test_no_second_switch_for_the_ai_is_left():
     html = page_html()
     for gone in ("Start (base model)", "Start helper", "Stop helper", "Show advanced settings", "'Moving background')", "Talk to the AI'"):
         assert gone not in html, gone
+
+
+def test_vision_uses_the_main_switch_and_keeps_optional_setup(client):
+    html = page_html()
+    assert "Download the helper" in html and "/api/vision-server" not in html
+    assert client.get("/api/vision-server").status_code == 404
+    for action in ("start", "stop"):
+        assert client.post(f"/api/vision-server/{action}").status_code == 404

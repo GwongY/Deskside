@@ -488,3 +488,17 @@ def test_a_reminder_read_as_an_event_is_found_by_its_stored_title(tmp_path: Path
     # nothing stored fits: the calendar answers as before, with no extra question to the AI
     llm = FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=1, words=[])])
     assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("cancel lunch with Ben")).parsed, CalendarIntent)
+
+
+def test_copied_fields_cannot_change_numbers_names_or_urls():
+    assert verify_words(["#4", "on", "#42", "Lab", "Lab 2"], "London Lab 23 #42") == ["#42", "Lab"]
+    assert ai_router._find_site_matches("read Hotmail", ["Mail", "Hotmail"]) == ["Hotmail"]
+    url = "https://example.org/Docs/Week3"
+    assert ai_router._first_url(f"read {url}", ["https://example.org/Docs"]) == url
+    assert ai_router._first_url(f"read {url}", [url.lower()]) == url
+
+
+def test_invalid_action_number_is_not_a_vote_for_the_last_action():
+    llm = FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=20, words=[])])
+    result = ai_router.route(llm, "that one please")
+    assert result.confidence == 1.0 and "couldn't tell" in result.parsed.clarification_prompt

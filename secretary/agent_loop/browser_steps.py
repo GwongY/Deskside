@@ -82,6 +82,7 @@ class ComputerUseSession:
     desktop_last_typed_box: tuple[str, int] | None = None  # (window_id, control_n) when the cursor is known to be in a message box
     boxes_checked: bool = False  # read-back-and-fix-once box check ran for this task
     composes: bool | None = None  # the owner wants a text the AI words itself (long_text.py), asked once
+    draft_confirmed: bool = False  # a confident STAYS answer, distinct from the fallback on uncertainty
     draft_stays: bool | None = None  # that text only has to stand in its box: it is not sent, asked once
     text_boxes: dict[tuple[str, ...], str] = field(default_factory=dict)  # boxes of a window -> the one for the text itself
     drafts: dict[str, str] = field(default_factory=dict)  # "draft:<name made from the text>" -> the whole text

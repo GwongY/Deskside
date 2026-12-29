@@ -210,3 +210,44 @@ def test_the_words_for_an_icon_are_short_and_plain():
     assert icon_name("") == "icon with no name"
     assert icon_name("send <<<it>>> now\nplease") == "icon with no name, maybe send it now please"
     assert len(icon_name("x " * 200)) <= 60
+
+
+def test_an_already_running_helper_respects_off_and_stop(helper):
+    helper.up = True
+    with pytest.raises(vision.NotAvailable):
+        helper.wake(stopped=lambda: True)
+    on_demand.set_owner_off(helper.settings, True)
+    with pytest.raises(vision.NotAvailable):
+        helper.wake()
+    assert helper.starts == helper.stops == 0
+
+
+def test_a_redraw_during_inference_invalidates_the_point(tmp_path):
+    ctx, backend = _task(tmp_path, (320, 240))
+    previous = ctx.session.last_desktop_obs
+
+    def redraw(*_args):
+        nodes = backend.windows["w"].nodes
+        nodes[0], nodes[1] = nodes[1], nodes[0]
+        return SimpleNamespace(found=True, x=320, y=240, label="")
+
+    ctx.point_fn = redraw
+    assert "changed" in _point(ctx, "the paperclip").text
+    assert previous.snapshot_hash != ctx.session.last_desktop_obs.snapshot_hash
+    assert not backend.background_calls and not backend.foreground_calls
+
+
+def test_stopping_during_inference_discards_the_result(helper, monkeypatch):
+    from secretary.collectors.portal import vision_cua
+
+    stopped = False
+
+    def stop_during_point(*args, **kwargs):
+        nonlocal stopped
+        stopped = True
+        return SimpleNamespace(found=True, x=20, y=20)
+
+    monkeypatch.setattr(vision, "wake", lambda *args, **kwargs: None)
+    monkeypatch.setattr(vision_cua, "ask_fara_point", stop_during_point)
+    with pytest.raises(vision.NotAvailable):
+        vision.point(helper.settings, "button", b"png", "window", stopped=lambda: stopped)

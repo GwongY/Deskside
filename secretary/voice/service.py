@@ -318,6 +318,8 @@ class VoiceService:
             self._released(p, keys)
             return
         p.ear.warm()
+        if self.over():
+            return
         self._wake()  # the AI may be resting: it loads while the owner speaks
         try:
             p.mic.start()
@@ -330,7 +332,7 @@ class VoiceService:
         p.keys.tapped()  # the press that started this
         began, dropped = self._clock(), False
         try:
-            while self._clock() - began < MAX_S and not self._stop.is_set():
+            while self._clock() - began < MAX_S and not self.over():
                 if (p.keys.tapped() or p.keys.down(keys)) if by_tap else not p.keys.down(keys):
                     break
                 if not by_tap and p.keys.other_down(keys):
@@ -339,7 +341,7 @@ class VoiceService:
                 self._sleep(STEP_S)
         finally:
             wav, seconds, peak = p.mic.stop()
-        if dropped or self._stop.is_set():
+        if dropped or self.over():
             p.box.hide()
             self._released(p, keys)
             return
@@ -362,6 +364,9 @@ class VoiceService:
             p.box.show(words.box("failed", self.zh), seconds=4)
             self._released(p, keys)
             return
+        if self.over():
+            p.box.hide()
+            return
         if not text.strip(" .,!?。，！？"):
             p.box.show(words.box("nothing", self.zh), seconds=4)
             self._released(p, keys)
@@ -380,7 +385,8 @@ class VoiceService:
         p.box.show(text, words.box("again", self.zh, button=buttons.name_of(self.button)))
         until = self._clock() + min(2.5, 0.9 + 0.02 * len(text))
         while self._clock() < until:
-            if self._stop.is_set():
+            if self.over():
+                p.box.hide()
                 return
             if p.keys.tapped() or p.keys.down(keys):  # a tap cancels; holding on starts a new sentence
                 p.box.show(words.box("cancelled", self.zh), seconds=1.5)
@@ -391,9 +397,15 @@ class VoiceService:
 
     def _take(self, p: Parts, text: str) -> None:
         """The owner's words, spoken or typed: the answer to the step that waits, or something new."""
+        if self.over() or self._expired(p):
+            p.box.hide()
+            return
         step, zh = self._waiting, self.zh
         if step is not None:
             meant = self._read_yes(text)
+            if self.over() or self._expired(p):  # the local model can take time
+                p.box.hide()
+                return
             if meant == "unclear" and not self._asked_again:
                 self._asked_again = True
                 p.box.hide()
@@ -437,10 +449,17 @@ class VoiceService:
             self._waiting = None
             if step is not None:  # closing the question is a no
                 self._deliver("no", step.step)
-        elif step is not None and self._clock() > self._waiting_until:
+        else:
+            self._expired(p)
+
+    def _expired(self, p: Parts) -> bool:
+        step = self._waiting
+        if step is not None and self._clock() >= self._waiting_until:
             self._waiting = None
             self._deliver("no", step.step)
             p.bubble.ask("", words.box("no_answer", step.zh), typing=False, seconds=20)
+            return True
+        return False
 
     # ---- what the chat page says back
 

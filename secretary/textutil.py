@@ -4,6 +4,11 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
+SMALL_NUMBERS_EN = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+
 _CJK = re.compile(r"[⺀-鿿가-힯豈-﫿＀-￯]")
 _UNICODE_SPACES = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\t]+")
 _SMART_SINGLE = re.compile(r"[\u2018\u2019\u201a\u201b]")

@@ -130,7 +130,7 @@ def test_his_own_words_to_an_ai_chat_go_out_without_a_card(tmp_path, ask, words,
 
 
 def test_a_long_chat_does_not_hide_the_box_behind_a_high_number(tmp_path):
-    app = ChatApp(tmp_path, old=180)
+    app = ChatApp(tmp_path, old=240)
     out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"))
     assert out.status == "done" and app.sent == ["hi"], out
 
@@ -375,3 +375,99 @@ def test_tell_an_app_something_is_not_a_message_to_a_friend(tmp_path):
         from secretary.friends import store
         assert store.find_friend_by_name(conn, "Muse") is None
         conn.close()
+
+
+def test_only_changes_to_buttons_need_another_busy_judgement(tmp_path, monkeypatch):
+    from secretary.collectors.desktop import surface
+
+    # Don't let the initial settle loop consume every frame before the busy judge.
+    monkeypatch.setattr(surface, "SETTLE_S", 0)
+    monkeypatch.setattr(surface.time, "sleep", lambda _: None)
+    app = ChatApp(tmp_path, answering=12, moves=12)
+    llm = Reads("to gemini: hi", busy_states=["busy"])
+    out, _ = go(tmp_path, app, "send hi to gemini", llm)
+    assert out.status == "done" and app.sent == ["hi"]
+    assert [step for step, _ in llm.asked].count("app_busy") == 1
+
+
+def test_ai_chat_approval_does_not_cover_fragments_or_a_different_editor():
+    assert _press(ask="send this to gemini")[0].decision == "needs_approval"
+    assert _press_enter(box="\n7: hi").decision == "needs_approval"
+    assert _press_enter(backend="msaa").decision == "needs_approval"
+
+
+def test_busy_judge_does_not_read_a_quarantined_window(tmp_path, monkeypatch):
+    from secretary.collectors.desktop import surface
+
+    monkeypatch.setattr(surface.time, "sleep", lambda _: None)
+    app = ChatApp(tmp_path, near=ORDER, answering=5)
+    llm = Reads("to gemini: hi")
+    out, _ = go(tmp_path, app, "send hi to gemini", llm)
+    assert out.status == "done" and app.sent == ["hi"]
+    assert "app_busy" not in [step for step, _ in llm.asked]
+
+
+def test_a_changed_counter_is_not_evidence_of_sending(tmp_path, monkeypatch):
+    from secretary.collectors.desktop import surface
+
+    class ChatWithCounter(ChatApp):
+        def invoke_background(self, *args):
+            self.near = "The clock changed"
+            return super().invoke_background(*args)
+
+        post_click = invoke_background
+
+    monkeypatch.setattr(surface.time, "sleep", lambda _: None)
+    app = ChatWithCounter(tmp_path, deaf=1, near="The clock")
+    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"))
+    assert out.status == "done" and app.sent == ["hi"] and app.pressed.count("Send message") == 2
+
+
+def test_a_title_alone_does_not_grant_permission_to_send():
+    _, ctx = _press()
+    obs = ctx.session.last_desktop_obs
+    obs.process_name = "other.exe"
+    args = ClickArgs(n=4, target="desktop", snapshot_hash=obs.snapshot_hash)
+    assert evaluate_call("click", args, ctx).decision == "needs_approval"
+
+
+def test_stop_during_busy_wait_does_not_call_the_planner(tmp_path, monkeypatch):
+    from secretary.agent_loop import runner
+
+    token = runner.CancellationToken()
+    monkeypatch.setattr(runner.time, "sleep", lambda delay: token.cancel() if delay == 0.08 else None)
+    app = ChatApp(tmp_path, answering=10)
+    context = runner.OWNER_STOP.set(token)
+    try:
+        out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi", busy_states=["busy"]))
+    finally:
+        runner.OWNER_STOP.reset(context)
+    assert out.status == "cancelled" and not app.sent and not app.pressed
+
+
+def test_fast_send_ignores_feedback_and_stops_on_ambiguous_composers():
+    from secretary.agent_loop.runner import _send_button
+
+    _, ctx = _press()
+    obs = ctx.session.last_desktop_obs
+    obs.controls += (DesktopControl(n=5, control_type="button", label="Send feedback"),)
+    assert _send_button(obs).n == 4
+    obs.controls += (DesktopControl(n=6, control_type="button", label="Send prompt"),)
+    assert _send_button(obs) is None
+    args = ClickArgs(n=4, target="desktop", snapshot_hash=obs.snapshot_hash)
+    assert evaluate_call("click", args, ctx).decision == "needs_approval"
+
+
+def test_message_visible_in_chat_with_a_stale_editor_is_not_sent_again(tmp_path):
+    class SlowEditor(ChatApp):
+        def invoke_background(self, *args):
+            ok = super().invoke_background(*args)
+            self.text = self.sent[-1]
+            return ok
+
+        post_click = invoke_background
+
+    app = SlowEditor(tmp_path)
+    out, _ = go(tmp_path, app, "send hi to gemini", Reads("to gemini: hi"))
+    assert app.sent == ["hi"] and app.pressed == ["Send message"]
+    assert "confirm" in out.answer

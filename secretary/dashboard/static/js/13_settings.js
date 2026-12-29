@@ -119,29 +119,10 @@ function loadModelServer(host) {
     files.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
     // the screen-reading helper (vision model): used only when a page's text is not enough
     files.appendChild(el('h3', null, 'Screen-reading helper'));
-    var vline = el('div'), vstatus = el('div', 'pl-msg'); vstatus.setAttribute('role', 'status'); vstatus.setAttribute('aria-live', 'polite');
-    files.appendChild(vline); files.appendChild(vstatus);
-    var vtimer = null;
-    function vrender() {
-      getJSON('/api/vision-server').then(function (d) {
-        clear(vline);
-        var r = el('div', 'crow'); r.appendChild(el('span', null, d.message));
-        r.appendChild(el('span', 'tag ' + (d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.up ? 'Running' : d.loading ? 'Starting' : 'Off'));
-        vline.appendChild(r);
-        if (!d.up && !d.can_start) {
-          var hmsg = !d.has_engine
-            ? 'Not installed yet. Set up the main AI engine (llama-server) first, then press "Download the helper" below (or fill in the vision model paths).'
-            : 'Not installed yet. Press "Download the helper" below (or fill in the vision model and projector .gguf paths). It starts by itself when a task needs it.';
-          vline.appendChild(el('div', 'muted small', hmsg));
-        }
-        if (d.loading || (d.started_here && !d.up)) { clearTimeout(vtimer); vtimer = setTimeout(vrender, 3000); }
-      }).catch(function (e) { clear(vline); loadError(vline, e); });
-    }
-    var vget = el('div'); vstatus.parentNode.insertBefore(vget, vstatus.nextSibling);
-    aiSetupBox(vget, {what: 'vision', label: 'Download the helper', intro: 'Optional. It reads pages whose text cannot be read, such as pictures.', doneText: 'The helper is on this PC.'});
+    var vget = el('div'); files.appendChild(vget);
+    aiSetupBox(vget, {what: 'vision', label: 'Download the helper', intro: 'Optional. It starts when the AI needs help finding something on screen and stops after two idle minutes.', doneText: 'The helper is on this PC.'});
     one('vision_model_file', 'Vision model file', 'C:\\AI\\models\\fara1.5-4b\\Fara1.5-4B-Q4_K_M.gguf', 'vision model file');
     one('vision_mmproj_file', 'Vision projector file', 'C:\\AI\\models\\fara1.5-4b\\mmproj-Fara1.5-4B-f16.gguf', 'vision projector file');
-    vrender();
     // optional helpers that run in their own model server on this PC
     files.appendChild(el('h3', null, 'Photo reading'));
     files.appendChild(el('div', 'muted small', 'Optional. Reads photos in your notes folder, such as a letter. It needs a text-reading model that you run on this PC. Leave it empty to turn it off.'));

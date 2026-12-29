@@ -583,7 +583,10 @@ def test_an_app_that_is_not_allowed_yet_gets_the_words_that_allow_it(tmp_path, m
     from secretary.collectors.desktop import start_apps
 
     monkeypatch.setattr(start_apps, "installed_apps", lambda: [("Spotify", "s"), ("Windows PowerShell", "p"), ("Task Terminal", "t")])
-    monkeypatch.setattr("os.name", "nt", raising=False)
+    from types import SimpleNamespace
+    from secretary.chat import app_requests
+
+    monkeypatch.setattr(app_requests, "os", SimpleNamespace(name="nt"))
     svc = _service(tmp_path, desktop_control_enabled=False)
     said = _routed(svc, "open Spotify and play my study list").parsed.clarification_prompt
     assert 'Settings, AI, press "Turn on talking"' in said and len(said) < 280
@@ -968,3 +971,36 @@ def test_the_planner_is_not_asked_for_what_code_knows():
     assert "- click(n*:integer):" in said and "- finish(answer*:string, evidence:array):" in said
     assert "sources" not in said[said.index("- finish("):]
     assert "pass snapshot_hash" not in said and "allow_foreground" not in said
+
+
+def test_edge_place_leaves_client_pixels_visible_beyond_invisible_borders():
+    from secretary.collectors.desktop.stay_awake import edge_place
+
+    rect = (50, 20, 950, 620)
+    screen = (0, 0, 1920, 1080)
+    assert edge_place(rect, [screen], 0, insets=(8, 10)) == (1910, 20)
+    assert edge_place(rect, [screen, (1920, 0, 3840, 1080)], 0, insets=(8, 10)) == (-888, 20)
+
+
+def test_app_choice_does_not_reuse_another_models_answer():
+    from secretary.agent_loop.app_choice import apps_needed
+
+    first, second = _Picker("tunes"), _Picker("sound")
+    assert apps_needed("play music", "tunes,sound", first) == ("tunes",)
+    assert apps_needed("play music", "tunes,sound", second) == ("sound",)
+
+
+def test_refresh_by_handle_ignores_matching_titles_and_closed_windows(tmp_path):
+    surf, backend = surface(tmp_path, "open gemini")
+    real = WindowInfo("hwnd:42", "gemini.exe", "Gemini")
+    impostor = WindowInfo("hwnd:12", "notepad.exe", "notes about hwnd:42")
+    backend.list_windows = lambda: [impostor, real]
+    assert surf.resolve_window("hwnd:42") == real
+    backend.list_windows = lambda: [impostor]
+    with pytest.raises(DesktopRefusedError):
+        surf.resolve_window("hwnd:42")
+
+
+def test_english_app_name_can_touch_cantonese_but_not_an_english_word():
+    assert names_app("gemini", "用Gemini問今日係咩日子")
+    assert not names_app("gemini", "open GeminiTools")

@@ -407,9 +407,9 @@ _STEP2_SYSTEM = (
 
 def verify_words(words: list[str], user_text: str) -> list[str]:
     """Keep only words/phrases that actually stand in the owner's message; drop any invented word."""
-    raw = user_text or ""
-    low = raw.casefold()
-    norm = " ".join(low.split())
+    from secretary.agent_loop.app_choice import as_written
+
+    norm = " ".join((user_text or "").casefold().split())
     kept: list[str] = []
     seen: set[str] = set()
     for w in words or []:
@@ -418,10 +418,11 @@ def verify_words(words: list[str], user_text: str) -> list[str]:
             continue
         s_low = s.casefold()
         s_norm = " ".join(s_low.split())
-        if s_low in low or s_norm in norm or (s_low.startswith("#") and s_low[1:] in low):
-            if s_low not in seen:
-                seen.add(s_low)
-                kept.append(s)
+        if not s_norm or s_norm in seen:
+            continue
+        if as_written(s_norm, norm) or (_ITEM_ID_RE.fullmatch(s_norm) and as_written(s_norm[1:], norm)):
+            seen.add(s_norm)
+            kept.append(s)
     return kept
 
 
@@ -490,21 +491,12 @@ def asks_about_pasted(text: str) -> bool:
     return bool(re.search(r"[?？]", (text or "").replace(body, " ", 1)))
 
 
-def _find_site_matches(user_text: str, words: list[str], site_names: list[str]) -> list[str]:
+def _find_site_matches(user_text: str, site_names: list[str]) -> list[str]:
     """Match configured site names that actually appear in the owner's message."""
-    low = (user_text or "").casefold()
-    found: list[str] = []
-    for name in site_names:
-        if not name:
-            continue
-        if name.casefold() in low:
-            found.append(name)
-    if not found and words:
-        w_low = " ".join(w.casefold() for w in words)
-        for name in site_names:
-            if name and name.casefold() in w_low and name.casefold() in low:
-                found.append(name)
-    return list(dict.fromkeys(found))
+    from secretary.agent_loop.app_choice import as_written
+
+    low = " ".join((user_text or "").casefold().split())
+    return list(dict.fromkeys(name for name in site_names if name.strip() and as_written(" ".join(name.casefold().split()), low)))
 
 
 def _first_item_id(user_text: str, words: list[str]) -> str | None:
@@ -524,11 +516,14 @@ def _first_course(user_text: str, words: list[str]) -> str | None:
 
 
 def _first_url(user_text: str, words: list[str]) -> str | None:
-    for src in [*words, user_text]:
-        m = _URL_RE.search(src or "")
-        if m:
-            return m.group(0).rstrip(".,);!?")
-    return None
+    # A model may copy a URL prefix or change the case of a path. It can
+    # select a URL, but only an entire address from the owner's message is used.
+    urls = [m[0].rstrip(".,);!?") for m in _URL_RE.finditer(user_text)]
+    for word in words:
+        match = _URL_RE.search(word)
+        if match and match[0].rstrip(".,);!?") in urls:
+            return match[0].rstrip(".,);!?")
+    return urls[0] if urls else None
 
 
 def _title_hint(words: list[str], *, exclude_id: bool = True) -> str | None:
@@ -583,7 +578,7 @@ def _build_action(
     course = _first_course(user_text, words)
     url = _first_url(user_text, words)
     hint = _title_hint(words)
-    matched_sites = _find_site_matches(user_text, words, site_names)
+    matched_sites = _find_site_matches(user_text, site_names)
 
     # ---- Group 1: calendar_tasks ----
     if action == "read_deadlines":
@@ -1286,7 +1281,10 @@ def route(
         return _ask(lang, "Sorry, I couldn't process that safely. Could you rephrase in one short sentence?",
                     "唔好意思，我唔可以安全處理呢句。可唔可以簡單講多次你想做咩？")
 
-    a_idx = max(1, min(len(actions), int(pick2.action_number)))
+    a_idx = int(pick2.action_number)
+    if not 1 <= a_idx <= len(actions):
+        return _ask(lang, "I couldn't tell which action you meant. What would you like me to do?",
+                    "我唔肯定你想做邊樣，可以講清楚少少嗎？")
     alt_idx = pick2.alt_action_number
     if alt_idx is not None and 1 <= alt_idx <= len(actions) and alt_idx != a_idx:
         label_a = actions[a_idx - 1][3 if lang == "zh-HK" else 2]

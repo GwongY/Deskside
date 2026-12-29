@@ -36,6 +36,24 @@ def _button_ok(label: str, request: str, *, website: bool) -> bool:
     return bool(BASIC_RE.search(text)) or names_label(text, words_about_the_task(request))
 
 
+def opens_post_editor(args: Any, session: Any) -> bool:
+    """A composer entry on a desktop feed, never a control in an editor or after a change."""
+    if (not isinstance(args, ClickArgs) or args.target != "desktop" or args.allow_foreground
+            or getattr(session, "desktop_steps", ()) or getattr(session, "desktop_typed", ())
+            or getattr(session, "changed_in_app", False) or getattr(session, "unread", False)):
+        return False
+    obs = session.last_desktop_obs
+    if (not obs or not obs.front_ok or getattr(obs, "source_backend", "") != "uia" or obs.has_password
+            or obs.boxes or obs.snapshot_hash != args.snapshot_hash):
+        return False
+    if any(c.control_type in ("edit", "box", "combobox", "document") for c in obs.controls):
+        return False
+    return (any(c.control_type == "listitem" for c in obs.controls)
+            and any(c.n == args.n and c.control_type == "button" and c.is_enabled and c.tier == "T2"
+                    and c.label.strip().casefold() == "create post" and not ASKS_RE.search(c.automation_id)
+                    for c in obs.controls))
+
+
 def basic_step(args: Any, session: Any, request: str, *, cursor_ok: bool = False) -> bool:
     """May this step, which would need a card, run at once? `cursor_ok`: the owner allowed their own mouse in Settings."""
     if getattr(args, "allow_foreground", False) and not cursor_ok:
