@@ -79,6 +79,7 @@ class ComputerUseSession:
     changed_in_app: bool = False  # something else than sending was approved in the app (a file, a choice): it goes out too
     asked_send: bool = False  # whether the typed text is to be sent was asked once, right after typing
     desktop_typed: list[str] = field(default_factory=list)  # texts put into the app and not sent yet: all shown on the card
+    desktop_last_typed_box: tuple[str, int] | None = None  # (window_id, control_n) when the cursor is known to be in a message box
     composes: bool | None = None  # the owner wants a text the AI words itself (long_text.py), asked once
     draft_stays: bool | None = None  # that text only has to stand in its box: it is not sent, asked once
     text_boxes: dict[tuple[str, ...], str] = field(default_factory=dict)  # boxes of a window -> the one for the text itself

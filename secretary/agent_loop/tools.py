@@ -1519,6 +1519,7 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
                 f"The owner also asked for '{left[0]}': click [{n}] first." if left else f"Call type on [{ctrl.n}] next."),
                 sources=[f"desktop:{obs.app_id}"])
         _mouse_was_allowed(args, sess, ctx, obs, approved)
+        sess.desktop_last_typed_box = None
         try:
             res = ctx.desktop_surface.click(
                 obs.window_id, ctrl.n, expected_hash=args.snapshot_hash,
@@ -1679,6 +1680,10 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
             sess.last_desktop_obs = after
             sess.record_hash(after.snapshot_hash)
             there = _text_is_shown(actual, after)
+            if there and ctrl.control_type in ("edit", "box") and not is_search_box(ctrl.label) and not ctrl.is_password:
+                sess.desktop_last_typed_box = (obs.window_id, ctrl.n)
+            else:
+                sess.desktop_last_typed_box = None
             if not there:  # the card must not promise more than what can be seen
                 sess.desktop_typed[-1] = f"{said} (I could not see this text in the window after typing it)"
             shown = (f" The text is in the box now. {_after_typing(after, sess, ctx)}" if there
@@ -1801,6 +1806,8 @@ def run_press_key(args: PressKeyArgs, ctx: ToolContext, *, approved: bool = Fals
         if ctx.desktop_surface is None:
             raise ToolExecutionError("Desktop control is not connected.")
         _mouse_was_allowed(args, sess, ctx, obs, approved)
+        if str(args.key or "").strip().casefold() not in ("enter", "return"):
+            sess.desktop_last_typed_box = None
         try:
             res = ctx.desktop_surface.press_key(
                 obs.window_id, args.key, expected_hash=args.snapshot_hash,

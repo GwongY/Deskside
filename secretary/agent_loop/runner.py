@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 import re
 import secrets
 import threading
@@ -79,6 +80,8 @@ from secretary.collectors import pointer
 from secretary.safety.untrusted import wrap_untrusted
 from secretary.store import repo
 from secretary.store.db import connect
+
+log = logging.getLogger(__name__)
 
 MAX_STEPS = 12
 COMPUTER_USE_MAX_STEPS = 30
@@ -988,10 +991,17 @@ def _send_it_now(state: AgentLoopState, ctx: ToolContext) -> PlannerCall | None:
         return None
     text, given = _waiting_texts(sess)[0], texts_given(state.owner_request)
     button = _send_button(sess.last_desktop_obs) or (_send_button_soon(state, ctx) if sess.only_his_words else None)
-    if button is None or not text.strip() or not as_written(text, state.owner_request) or len(given) > 1 or not sess.desktop_typed:
+    if button is None:
+        log.info("direct_send[%s]: no Send button after waiting (controls=%d)", state.app,
+                 len(getattr(sess.last_desktop_obs, "controls", ()) or ()))
+        return None
+    if not text.strip() or not as_written(text, state.owner_request) or len(given) > 1 or not sess.desktop_typed:
+        log.info("direct_send[%s]: text check failed (empty=%s as_written=%s given=%d typed=%d)",
+                 state.app, not text.strip(), as_written(text, state.owner_request), len(given), len(sess.desktop_typed))
         return None
     sess.asked_send = True
     if sess.wish != "send" and sending(state.owner_request, text, ctx.llm) != "send":
+        log.info("direct_send[%s]: wish=%r and sending() != send", state.app, sess.wish)
         return None
     sess.wish = "send"
     return PlannerCall(tool="click", args={"n": button.n, "target": "desktop", "snapshot_hash": sess.last_desktop_obs.snapshot_hash},

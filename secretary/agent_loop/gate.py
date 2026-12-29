@@ -49,6 +49,7 @@ from secretary.collectors.desktop.policy import (
     DENIED_PROCESSES as DESKTOP_DENIED_PROCESSES,
     classify_shortcut,
     is_search_box,
+    normalize_shortcut,
     parse_allowed_apps,
     owners_text,
     texts_given,
@@ -763,6 +764,9 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             return GateVerdict(tier="T3", decision="block", reason=f"{reason}. {hint}",
                                target=args.key, guide_hint=hint)
         if tier == "T2" and args.target == "desktop" and obs.front_ok:
+            if not args.allow_foreground and normalize_shortcut(args.key) == "enter" and _enter_to_an_ai_chat(obs, ctx):
+                return GateVerdict(tier="T2", decision="allow", standing_yes=True, target=f"{obs.app_id} app",
+                                   reason="The owner's own words, Enter in an AI chat message box.")
             summary, card_target = _app_card(obs, ctx.session, f"Press {args.key}")
             return _apply_unattended(
                 GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
@@ -880,26 +884,50 @@ def _app_card(obs: Any, sess: Any, step: str) -> tuple[str, str]:
 
 
 _SEND_ONLY_RE = re.compile(r"\W*(?:send(?: (?:message|prompt|now))?|(?:傳送|發送)(?:訊息|提示)?)\W*", re.I)
+_ENTER_AI_APPS = frozenset({"gemini", "muse"})
+
+
+def _ai_chat_words_ok(obs: Any, ctx: GateContext, *, apps: frozenset[str] | None = None) -> bool:
+    """Shared safety check for AI chat standing approval: live, front_ok, real UIA controls, listed app,
+    owner wanted to send, no prior change in app, and the message box holds exactly the owner's own words."""
+    sess = ctx.session
+    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend == "picture":
+        return False
+    try:
+        listed = parse_allowed_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
+    except ValueError:
+        return False
+    app = str(obs.app_id).casefold()
+    if app not in listed or (apps is not None and app not in apps):
+        return False
+    typed = list(getattr(sess, "desktop_typed", ()) or ())
+    if len(typed) != 1 or getattr(sess, "wish", "") != "send" or getattr(sess, "changed_in_app", True):
+        return False
+    in_box = [b for b in (" ".join(x.split()) for x in re.split(r"\n\d+: ", obs.boxes or "")) if b]
+    words = " ".join(typed[0].split())
+    return (in_box == [words] and words in " ".join((ctx.owner_request or "").split()) and not contains_hkid_pattern(words))
 
 
 def _to_an_ai_chat(obs: Any, ctrl: Any, ctx: GateContext) -> bool:
     """Bosco, 28 Dec 2026: sending to an AI chat such as Gemini needs no yes, sending to people does. Only for an app in
     `ai_chat_apps`, only its plain Send button, only when he wants it sent, and only when exactly his own words stand in the
     box: no words the model wrote, nothing it took from his data, no file or other change approved before."""
-    sess = ctx.session
-    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend == "picture" or ctrl.control_type != "button":
+    if ctrl.control_type != "button" or not _SEND_ONLY_RE.fullmatch(ctrl.label or ""):
         return False
-    try:
-        listed = parse_allowed_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
-    except ValueError:
+    return _ai_chat_words_ok(obs, ctx)
+
+
+def _enter_to_an_ai_chat(obs: Any, ctx: GateContext) -> bool:
+    """Backup for real Gemini or Muse when Enter is used instead of clicking Send: allowed only when the cursor is
+    known to be in the app's message box and that box holds exactly the owner's words."""
+    if not _ai_chat_words_ok(obs, ctx, apps=_ENTER_AI_APPS):
         return False
-    typed = list(getattr(sess, "desktop_typed", ()) or ())
-    if (str(obs.app_id).casefold() not in listed or not _SEND_ONLY_RE.fullmatch(ctrl.label or "") or len(typed) != 1
-            or getattr(sess, "wish", "") != "send" or getattr(sess, "changed_in_app", True)):
+    last_box = getattr(ctx.session, "desktop_last_typed_box", None)
+    if not last_box or last_box[0] != obs.window_id:
         return False
-    in_box = [b for b in (" ".join(x.split()) for x in re.split(r"\n\d+: ", obs.boxes or "")) if b]
-    words = " ".join(typed[0].split())
-    return (in_box == [words] and words in " ".join((ctx.owner_request or "").split()) and not contains_hkid_pattern(words))
+    ctrl = _find_ctrl(obs, last_box[1])
+    return bool(ctrl is not None and ctrl.control_type in ("edit", "box") and not ctrl.is_password
+                and not is_search_box(ctrl.label))
 
 
 def is_owners_text(text: str, request: str) -> bool:

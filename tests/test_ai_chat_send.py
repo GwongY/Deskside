@@ -234,6 +234,50 @@ def test_the_list_of_ai_chats_needs_a_signed_card_and_never_changes_from_the_pho
     assert "ai_chat_apps" in PC_ONLY_SETTINGS
 
 
+def _press_enter(ask="send hi to gemini", typed=("hi",), box="\n3: hi", apps="gemini,muse", app="gemini",
+                 backend="uia", last_box=("w", 3), box_label="Message", **session):
+    from secretary.agent_loop.schemas import PressKeyArgs
+
+    obs = DesktopObservation(
+        window_id="w", app_id=app, process_name=f"{app}.exe", title=app, folder_path="", text="", front_ok=True,
+        source_backend=backend, boxes=box,
+        controls=(DesktopControl(n=3, control_type="edit", label=box_label, tier="T0"),),
+    )
+    sess = ComputerUseSession(last_desktop_obs=obs, desktop_typed=list(typed), desktop_last_typed_box=last_box,
+                              **{"wish": "send", **session})
+    ctx = GateContext(db_path=None, settings=Settings(_env_file=None, ai_chat_apps=apps, desktop_allowed_apps=f"word,{app}"),
+                      owner_request=ask, session=sess)
+    return evaluate_call("press_key", PressKeyArgs(key="enter", target="desktop", snapshot_hash=obs.snapshot_hash), ctx)
+
+
+@pytest.mark.parametrize("app", ["gemini", "muse"])
+def test_enter_backup_allows_only_real_gemini_or_muse_with_cursor_and_exact_words(app):
+    verdict = _press_enter(app=app, ask=f"send hi to {app}")
+    assert verdict.decision == "allow" and verdict.standing_yes and verdict.tier == "T2"
+
+
+@pytest.mark.parametrize("changed", [
+    {"app": "chatter"},
+    {"app": "whatsapp"},
+    {"apps": "off"},
+    {"backend": "picture"},
+    {"last_box": None},
+    {"last_box": ("other_window", 3)},
+    {"last_box": ("w", 99)},
+    {"box_label": "Search chats"},
+    {"box": "\n3: hi there"},
+    {"box": ""},
+    {"box": "\n3: hi\n9: extra"},
+    {"typed": ("hi there",), "box": "\n3: hi there"},
+    {"typed": ()},
+    {"wish": "wait"},
+    {"wish": ""},
+    {"changed_in_app": True},
+])
+def test_enter_backup_keeps_asking_otherwise(changed):
+    assert _press_enter(**changed).decision == "needs_approval", changed
+
+
 # ---- what the model's few words may lead to
 
 def test_only_words_he_wrote_and_only_for_the_app_itself():
