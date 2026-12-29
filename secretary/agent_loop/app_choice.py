@@ -33,6 +33,9 @@ _SYSTEM = (
     "or destination earlier in the sentence.\n"
     "Two steps can mix a website with a listed app: if the request checks a website/portal AND asks to message/tell a person "
     "or save/write the result in a listed app, pick that listed app (do NOT reply none).\n"
+    "Chats and conversations with a person or group are NEVER in the assistant's own mail: when the owner wants to find, "
+    "read, or check a message, chat, or conversation (in any language, even when no app is named or the apps have no descriptions yet), "
+    "pick the messaging app from the list instead of none.\n"
     "Reply none ONLY when NO listed app is needed at all: general knowledge, explanation, translation, conversion, brainstorming, "
     "drafting short text without sending/saving it in an app, or purely assistant-native questions (mail, deadlines, homework, "
     "reminders, calendar, class timetable, study plan, grades, spending, sleep/health, settings, casual chat).")
@@ -79,6 +82,11 @@ _SHOTS = (
     (_A, "what did the hiking team decide?", "pingo"),
     (_B, "check how much I lifted, tell Joe about it and put the radio on", "gym log, pingo, radio one"),
     ({"talker": "", "pad": ""}, "In pad, note down what Sam sent in talker.", "talker, pad"),
+    ({"talker": "", "pad": "", "coin book": ""}, "Find the current door pin from Ben's chat and tell me.", "talker"),
+    ({"talker": "", "pad": ""}, "從 Ben 的對話找出最新的票號（不要看舊紀錄），並告訴我。", "talker"),
+    ({"talker": "", "pad": ""}, "幫我喺幾個對話入面搵返 Ben 講嘅新號碼，唔好睇錯人。", "talker"),
+    (_C, "喺通訊程式揀 Sam 嗰個對話，睇下集合時間係幾點。", "pingo"),
+    (_C, "揀啱 Sam 個 chat 搵最新 ticket 號碼話我知。", "pingo"),
 )
 _ABOUT_SYSTEM = ("These are the words on the first screen of a Windows app. Say in at most 12 words what the owner uses it for and which "
                  "people, places or things it lists.")
@@ -167,6 +175,10 @@ def build_apps_needed_messages(
     return turns
 
 
+def _norm_app_key(name: str) -> str:
+    return re.sub(r"[\s_]+", "", str(name).casefold())
+
+
 def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | None = None) -> tuple[str, ...]:
     """The apps this request is about in the order of use. Without a model: the ones the owner named."""
     global _last
@@ -183,7 +195,8 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
         reply, _sure = ask(messages=turns, step="app_choice", begin="Apps: **", max_tokens=40)
     except Exception:  # noqa: BLE001 - only the named apps then
         return tuple(named[:MAX_APPS])
-    picked = [p for p in (" ".join(x.split()) for x in str(reply).casefold().strip("*. ").split(",")) if p in apps]
+    norm_map = {_norm_app_key(a): a for a in apps}
+    picked = [norm_map[k] for k in (_norm_app_key(x.strip("*. ")) for x in str(reply).split(",")) if k in norm_map]
     parts = [x.strip() for x in _PARTS.split(said) if len(x.strip()) >= 4]
     if picked and len(parts) >= 3 and len(picked) < len(parts):  # of three things in one sentence the middle one gets lost
         for part in parts[:MAX_APPS]:
@@ -192,8 +205,9 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
                 more, _sure = ask(messages=turns, step="app_choice", begin="Apps: **", max_tokens=40)
             except Exception:  # noqa: BLE001 - the first answer stands
                 break
-            first = str(more).casefold().strip("*. ").split(",")[0].strip()
-            if first in apps and first not in picked:
+            first_key = _norm_app_key(str(more).split(",")[0].strip("*. "))
+            first = norm_map.get(first_key, "")
+            if first and first not in picked:
                 picked.append(first)
     needed = tuple(dict.fromkeys(picked if set(named) <= set(picked) else [*named, *picked]))[:MAX_APPS]
     try:
