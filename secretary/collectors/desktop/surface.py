@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import contextlib
 import time
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from secretary.collectors import pointer
 from secretary.collectors.desktop.policy import (
     ALLOWED_APP_IDS,
+    CAPTION_BUTTONS,
     SENDS_RE,
     BackgroundInputRefusedError,
     DesktopControl,
@@ -89,6 +92,7 @@ class DesktopBackend(Protocol):
     def element_at_point(self, window_id: str, x: int, y: int) -> RawDesktopNode | None: ...
     def invoke_background(self, window_id: str, node_index: int, automation_id: str, label: str) -> bool: ...
     def set_value_background(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool: ...
+    def add_text_background(self, window_id: str, node_index: int, automation_id: str, label: str, text: str) -> bool: ...
     def select_background(self, window_id: str, node_index: int, automation_id: str, label: str, option: str) -> bool: ...
     def scroll_background(self, window_id: str, direction: str) -> bool: ...
     def send_key_background(self, window_id: str, key: str) -> bool: ...
@@ -105,6 +109,7 @@ class DesktopBackend(Protocol):
     def cursor_position(self) -> tuple[int, int]: ...
 
 
+NOT_PRESSED = ("text", "pane", "document", "menubar", "scrollbar", "header")
 PICTURE = "picture"  # `source_backend` of a window whose words were read from its picture
 MAX_NUMBER = 200  # schemas.ClickArgs and the others take no higher one
 _MAX_CONTROLS = {PICTURE: 200, "uia": 600}  # a chat app lists every old chat with its own buttons
@@ -193,7 +198,18 @@ def _numbers(nodes: Any) -> dict[int, int]:
     if len(nodes) <= MAX_NUMBER:
         return {}
     first = {"edit": 0, "combobox": 0, "text": 3, "pane": 3, "document": 3, "image": 3}
-    order = sorted(range(len(nodes)), key=lambda i: first.get(nodes[i].control_type, 1))
+    repeats = Counter(n.label for n in nodes if n.control_type == "button")
+
+    def priority(i: int) -> int:
+        node = nodes[i]
+        if node.control_type == "button":
+            if SENDS_RE.search(node.label):
+                return 0
+            if repeats[node.label] > 3:
+                return 2
+        return first.get(node.control_type, 1)
+
+    order = sorted(range(len(nodes)), key=priority)
     return {i + 1: n for n, i in enumerate(order, 1)}
 
 
@@ -230,7 +246,9 @@ class SafeDesktopSurface:
         self.extra_danger = tuple(extra_danger)
         self.last_obs: DesktopObservation | None = None
         self._now_at = 0  # the number of this step's control, when the window has gone on loading since it was seen
-        self._did_nothing: set[tuple[str, str, str, str]] = set()  # presses the app took without any effect
+        self.pressed_in_vain: set[tuple[str, str, str, str]] = set()  # presses the app took without any effect
+        self.mouse_lent = False  # Settings, "use my cursor": where the background fails, without asking first
+        self._mouse_last = False
         self.focus_disturbances = 0
         self.cursor_disturbances = 0
 
@@ -308,7 +326,12 @@ class SafeDesktopSurface:
 
     def resolve_window(self, app_or_id: str) -> WindowInfo:
         target = (app_or_id or "").strip().lower()
-        for win in self.backend.list_windows():
+        windows = self.backend.list_windows()
+        # A title mentioning another window must never intercept a refresh by handle.
+        exact = [win for win in windows if win.window_id.casefold() == target]
+        if target.startswith("hwnd:") and not exact:
+            raise DesktopRefusedError("The desktop window closed.")
+        for win in exact or windows:
             ok, app_id, reason = is_process_allowed(
                 win.process_name, title=win.title, allowed_apps=self.allowed_apps
             )
@@ -332,9 +355,12 @@ class SafeDesktopSurface:
 
     def _may_take_the_mouse(self, obs: DesktopObservation, asked: bool, approved: bool) -> bool:
         """Never by itself: everything is done in the background, and the real mouse needs the owner's yes, once a task."""
-        yes = (obs.front_ok and self.mouse_ok) or (asked and approved)
+        yes = (obs.front_ok and (self.mouse_ok or self.mouse_lent)) or (asked and approved)
         if yes and obs.front_ok:
-            self.let_go()
+            if self.mouse_lent and not self._mouse_last:
+                self.backend.owner_approved()  # between steps in the background he may use his mouse: that is no "stop"
+            if not getattr(self.backend, "uses_the_mouse", False):
+                self.let_go()
             self.backend.uses_the_mouse = True  # type: ignore[attr-defined]
         return yes
 
@@ -414,6 +440,7 @@ class SafeDesktopSurface:
                 supports_background=node.supports_background,
                 options=tuple(node.options[:40]),
                 source=node.source or tree.backend,
+                value=node.value if tier == "T0" and app_id not in ALLOWED_APP_IDS and not node.is_password else "",
             ))
         return DesktopObservation(
             window_id=win.window_id,
@@ -446,7 +473,7 @@ class SafeDesktopSurface:
             return False
 
         def key(c: DesktopControl) -> tuple:
-            return (c.n, c.control_type, c.automation_id, c.tier, c.is_password, "" if c.control_type == "text" else c.label)
+            return (c.n, c.control_type, c.automation_id, c.tier, c.is_password, c.is_enabled, c.value, "" if c.control_type == "text" else c.label)
 
         ctrl = next((c for c in live.controls if c.n == control_n), None)
         return ctrl is not None and ctrl.tier == "T0" and [key(c) for c in seen.controls] == [key(c) for c in live.controls]
@@ -460,7 +487,7 @@ class SafeDesktopSurface:
             return 0
 
         def key(c: DesktopControl) -> tuple:
-            return (c.control_type, c.automation_id, c.tier, c.is_password, c.label)
+            return (c.control_type, c.automation_id, c.tier, c.is_password, c.is_enabled, c.value, c.label)
 
         ctrl = next((c for c in seen.controls if c.n == control_n), None)
         if ctrl is None or ctrl.tier != "T0" or not ctrl.label or sum(key(c) == key(ctrl) for c in seen.controls) != 1:
@@ -518,6 +545,7 @@ class SafeDesktopSurface:
         *,
         used_foreground: bool,
     ) -> DesktopActionResult:
+        self._mouse_last = used_foreground
         if used_foreground:
             self.backend.settle(window_id)
         after_fg = self.backend.foreground_window_id()
@@ -597,6 +625,22 @@ class SafeDesktopSurface:
             source=node.source or obs.source_backend,
         )
 
+    def control_at(self, obs: DesktopObservation, x: int, y: int) -> DesktopControl | None:
+        """The listed button at a place of the window's picture (0..1000 each way): the smallest one whose own place holds it. It
+        never asks Windows what lies on top there, because the owner may have another window in front."""
+        win = self.resolve_window(obs.window_id).rect
+        if win is None:
+            return None
+        px, py = win.left + win.width * x / 1000, win.top + win.height * y / 1000
+
+        def holding(slack: int) -> list[DesktopControl]:
+            return [c for c in obs.controls if c.rect is not None and c.rect.width > 0 and c.is_enabled and c.control_type not in NOT_PRESSED
+                    and c.label.strip().casefold() not in CAPTION_BUTTONS
+                    and c.rect.left - slack <= px < c.rect.right + slack and c.rect.top - slack <= py < c.rect.bottom + slack]
+
+        found = holding(0) or holding(6)
+        return min(found, key=lambda c: c.rect.width * c.rect.height) if found else None  # type: ignore[union-attr]
+
     def click(
         self,
         window_id: str,
@@ -609,6 +653,7 @@ class SafeDesktopSurface:
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
         ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
+        pointer.at_control(obs.window_id, ctrl)
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
@@ -624,15 +669,18 @@ class SafeDesktopSurface:
             return self.backend.post_click(obs.window_id, idx, ctrl.automation_id, ctrl.label)
 
         this = (obs.window_id, ctrl.label, ctrl.automation_id, obs.snapshot_hash)
+        shows = ctrl.tier == "T0" and ctrl.control_type not in ("checkbox", "radiobutton")
         ways = [by_name]
-        if obs.front_ok and not self.mouse_ok:
+        if obs.front_ok and approved and (allow_foreground or self.mouse_ok):
+            ways = []  # the yes was for the owner's own cursor: one press, the one that works
+        elif obs.front_ok and not self.mouse_ok:
             # Web apps often answer "pressed" to a press by name while their window is not the active one, and open nothing. What
             # needs a card is pressed by name first: the name cannot move away under the click.
             web = getattr(self.backend, "is_web", lambda _w: False)(obs.window_id)
-            click_first = (web and ctrl.tier == "T0") or this in self._did_nothing
+            click_first = (web and ctrl.tier == "T0") or this in self.pressed_in_vain
             ways = [by_click, by_name] if click_first else [by_name, by_click]
         look = getattr(self.backend, "look_of", lambda _w: None)
-        looked, ok_bg, last = look(obs.window_id) if len(ways) > 1 else None, False, None
+        looked, ok_bg, last = look(obs.window_id) if len(ways) > 1 or (ways and self.mouse_ok) else None, False, None
         for i, way in enumerate(ways):
             try:
                 ok_bg = way()
@@ -647,12 +695,12 @@ class SafeDesktopSurface:
                 return last
             # The app said yes and nothing is different. Showing something may be tried the other way at once; what needs a card
             # may have worked unseen, so it is tried the other way only after a new card.
-            self._did_nothing.add(this)
-            if ctrl.tier != "T0" or ctrl.control_type in ("checkbox", "radiobutton") or looked is None or look(obs.window_id) != looked:
+            self.pressed_in_vain.add(this)
+            if not shows or looked is None or look(obs.window_id) != looked:
                 return last
-        if last is not None:
+        if last is not None and not (self.mouse_ok and shows):
             return last
-        if not ok_bg:
+        if not ok_bg or last is not None:
             self._not_blocked_on_purpose(obs)
             if not self._may_take_the_mouse(obs, allow_foreground, approved):
                 raise BackgroundInputRefusedError(
@@ -660,6 +708,7 @@ class SafeDesktopSurface:
                     "Ask before bringing it to the front."
                 )
             used_fg = True
+            self.pressed_in_vain.discard(this)
             self.backend.invoke_foreground(obs.window_id, idx, ctrl.automation_id, ctrl.label)
         return self._measure_after(obs.window_id, obs, before_fg, before_cursor, used_foreground=used_fg)
 
@@ -672,23 +721,24 @@ class SafeDesktopSurface:
         expected_hash: str,
         approved: bool = False,
         allow_foreground: bool = False,
+        add: bool = False,
     ) -> DesktopActionResult:
-        """Set text in a desktop input box without ever pressing Enter."""
+        """Set text in a desktop input box without ever pressing Enter. `add`: below what stands there, which stays."""
         obs = self._require_fresh(window_id, expected_hash, control_n=control_n)
         ctrl = self._require_control(obs, self._now_at)
         self._assert_tier(ctrl, approved=approved)
+        pointer.at_control(obs.window_id, ctrl)
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()
         idx = ctrl.index
-        val = (text or "")[:20_000 if obs.front_ok else 500]
+        val = (text or "")[:20_000]
         used_fg = False
         if approved:
             self.backend.owner_approved()
 
-        ok_bg = ctrl.supports_background and self.backend.set_value_background(
-            obs.window_id, idx, ctrl.automation_id, ctrl.label, val
-        )
+        put = self.backend.add_text_background if add else self.backend.set_value_background
+        ok_bg = ctrl.supports_background and put(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         if not ok_bg and obs.front_ok and not self.mouse_ok:
             ok_bg = self.backend.post_text(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         if not ok_bg:
@@ -716,6 +766,7 @@ class SafeDesktopSurface:
         self._assert_tier(ctrl, approved=approved)
         if ctrl.options and option not in ctrl.options:
             raise DesktopError(f"Option '{option}' is not in the list for '{ctrl.label}'.")
+        pointer.at_control(obs.window_id, ctrl)
 
         before_fg = self.backend.foreground_window_id()
         before_cursor = self.backend.cursor_position()

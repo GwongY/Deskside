@@ -24,7 +24,7 @@ from test_email_send import env as mail_env  # noqa: F401  (fixture)
 from test_my_data import HDR, HKID, count, db, env, post  # noqa: F401  (env is a fixture)
 
 OCT = {"Content-Type": "application/octet-stream", "X-Secretary-Request": "1"}
-CAMPUS_NO_LOG = [t for t in mydata._CAMPUS_TABLES if t not in ("audit", "audit_chain", "run_log")]
+CAMPUS_NO_LOG = [t for t in mydata._CAMPUS_TABLES if t not in ("audit", "audit_chain", "run_log", "approval_event")]  # the restore itself is an approved card
 
 
 # ---- C1: preview equals what is signed ----------------------------------------------------------------------

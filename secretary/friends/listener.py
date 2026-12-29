@@ -30,7 +30,7 @@ from starlette.routing import Route
 
 from secretary.friends import invite as finvite
 from secretary.friends import store as fstore
-from secretary.friends.models import MAX_MESSAGE_CHARS, MAX_REQ_PER_MIN, MAX_REQUEST_BYTES, WireDataPart
+from secretary.friends.models import CONFIRMED_TASK, MAX_MESSAGE_CHARS, MAX_REQ_PER_MIN, MAX_REQUEST_BYTES, WireDataPart
 from secretary.safety.untrusted import detect_injection
 from secretary.store.db import connect
 
@@ -84,6 +84,11 @@ class FriendExecutor(AgentExecutor):
         conn = connect(self.db_path)
         group_db_id: int | None = None
         try:
+            # Only a friend who has confirmed sends anything with this key, so it is also their yes.
+            fstore.confirm_friend(conn, fid, side="peer", now=now)
+            if meta.kind == "status" and meta.task == CONFIRMED_TASK:
+                await queue.enqueue_event(new_data_message({"received": meta.id}, context_id=ctx.context_id))
+                return
             if meta.group_id:
                 if fstore.group_message_exists(conn, meta.id):
                     await queue.enqueue_event(
@@ -209,7 +214,7 @@ def build_listener_app(
             return JSONResponse({}, 401)
         secret = str(data.get("secret") or "").strip()
         peer_addr = str(data.get("address") or "").strip().rstrip("/")
-        peer_name = str(data.get("name") or "Friend").strip()[:80]
+        peer_name = " ".join(str(data.get("name") or "").split())[:80]
         if not secret or not finvite.is_valid_friend_address(peer_addr):
             return JSONResponse({}, 401)
         now = now_fn()
@@ -219,11 +224,14 @@ def build_listener_app(
             if row is None:
                 return JSONResponse({}, 401)
             fid = int(row["id"])
+            # pasting the invite was the friend's own yes; the owner still confirms on this side
+            fstore.confirm_friend(conn, fid, side="peer", now=now)
+            own_name = str(row["name"])  # the name the owner typed stays; the friend's app only fills an empty one
             accepts_key = finvite.generate_key()
             sends_key = finvite.generate_key()
             conn.execute(
                 "UPDATE friend SET address = ?, name = ?, updated_at = ? WHERE id = ?",
-                (peer_addr, peer_name or str(row["name"]), now.isoformat(), fid),
+                (peer_addr, own_name if own_name not in ("", "Friend") else peer_name or "Friend", now.isoformat(), fid),
             )
             conn.commit()
             finvite.store_keys(db_key, fid, accepts_key=accepts_key, sends_key=sends_key, now=now)
@@ -235,6 +243,7 @@ def build_listener_app(
                 "accepts_key": sends_key,
                 "sends_key": accepts_key,
                 "status": "waiting",
+                "name": "" if name == "Me" else name,
             },
             200,
         )

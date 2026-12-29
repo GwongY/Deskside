@@ -21,6 +21,7 @@ import holidays
 
 from secretary.domain import ItemRow
 from secretary.store import repo
+from secretary.textutil import SMALL_NUMBERS_EN
 
 AUTHORITY_LMS = 4
 AUTHORITY_COORDINATOR = 3
@@ -41,10 +42,6 @@ _DEPARTMENT_HINT = re.compile(
     re.IGNORECASE,
 )
 
-_EN_WORDS = {
-    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-}
 _TC_NUMS = {
     "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
@@ -142,7 +139,7 @@ def resolve_relative_working_days(text: str, reference_date: date) -> date | Non
         return add_hk_working_days(reference_date, 1)
     if m := _EN_WORKDAY_RE.search(text):
         tok = m.group(1).lower()
-        n = int(tok) if tok.isdigit() else _EN_WORDS[tok]
+        n = int(tok) if tok.isdigit() else SMALL_NUMBERS_EN[tok]
         return add_hk_working_days(reference_date, n)
     if m := _TC_WORKDAY_RE.search(text):
         tok = m.group(1)

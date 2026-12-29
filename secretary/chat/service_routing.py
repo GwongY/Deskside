@@ -5,22 +5,26 @@ A part of `UnifiedChatService` (chat/service.py), which holds the shared state t
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
-from secretary.chat import ai_router, pc_chat, profile_edit
+from secretary.chat import ai_router, choices, pc_chat, profile_edit, remind_chat, smalltalk, threads
+from secretary.chat.local_answers import reminder_due
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
 )
 from secretary.chat.intents import (
-    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent,
+    CalendarIntent, ForgetDataIntent,
+    AddReminderIntent, FinanceSummaryIntent,
+    AddSiteIntent, AddTypedSiteIntent, AppHelpIntent, ApplySettingIntent, ArchiveMailIntent, MarkInterestedIntent,
     ChangeSettingIntent, CheckMessageIntent, ConnectCalendarIntent, ExplainDecisionIntent, FriendMessageIntent, GeneralHelpIntent,
-    IntentEnvelope, OpenSitesIntent, PcCommandIntent, ProfileEdit, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
+    IntentEnvelope, OpenSitesIntent, PcCommandIntent, ProfileEdit, WriteHereIntent, ProhibitedT3Intent, ReadDeadlinesIntent, RunPortalGoalIntent, SendEmailIntent,
     SetFriendRuleIntent, SetUserKindIntent, ShowAuditIntent, ShowGradesIntent, SignInHandbackIntent, UndoLastIntent, UpdateProfileIntent,
     build_intent_router_system_prompt, detect_archive_request, detect_browser_step_request, detect_discord_detail,
     detect_explain_request, detect_explicit_t3_request, detect_mail_accuracy_request,
@@ -37,7 +41,7 @@ from secretary.chat.routing import (
 from secretary.chat.smalltalk import greeting_reply, mood_reply
 from secretary.chat.study_commands import detect_study_command
 from secretary.email_address import is_plain_address
-from secretary.pipeline import mail_warn
+from secretary.pipeline import mail_warn, open_opportunities
 from secretary.pipeline.collect import MAIL_KINDS
 from secretary.safety import personal_detail, phishing
 from secretary.safety.untrusted import detect_canary_leak, detect_injection, inject_canary
@@ -82,6 +86,9 @@ _EDIT_DRAFT_BUTTON_RE = re.compile(
 _MISREAD_FOR_APPS = frozenset({"friend_message", "plan_study", "show_timeline", "show_plan", "read_deadlines", "calendar", "app_help"})
 
 
+_MAIL_TITLE_RE = re.compile(r"gmail|outlook|\bmail\b|郵", re.I)  # he stands in an email already
+
+
 class RoutingMixin:
     # -- routing --
 
@@ -91,31 +98,46 @@ class RoutingMixin:
         The row's id becomes the current request, so what this message changes is linked to the owner's words."""
         self._last_user_text = user_text
         self._last_via = via
+        from secretary.pipeline import health as health_pipe
         from secretary.pipeline.calendar_sync import LINK_RE, find_link
 
         if (link := find_link(user_text)) is not None:  # a private calendar link: like a password, so only code sees it
-            self._skip_remember_turn = True
+            self._skip_remember_turn, self._keep_turn = True, False
             requestlog.CURRENT.set(await asyncio.to_thread(self._write_request, via, "", "connect_calendar", True))
             lang = "zh-HK" if _ZH_RE.search(user_text) else "en"
             return IntentEnvelope(parsed=ConnectCalendarIntent(link=link), reply_language=lang, confidence=1.0)
+        buttons, self._offer = self._offer, None
+        pressed = buttons.taken(user_text, self._now()) if buttons else None
+        # this question comes before the guards, so what the AI may never see (health, ID numbers, details, codes) skips it
+        unseen = (health_pipe.is_health_question(user_text) or personal_detail.contains_hkid_pattern(user_text)
+                  or personal_detail.detect_personal_details(user_text) is not None or _detect_verification_code_request(user_text))
+        own = await asyncio.to_thread(lambda: self._join_talk(user_text, stay=pressed is not None or bool(unseen)))
+        smalltalk.ABOUT.set(await asyncio.to_thread(self._about_texts, via))
+        recent_context = recent_context if own is None else own  # the page's own history counts only when none is known here
         recent_context = LINK_RE.sub(lambda m: "[calendar link]" if find_link(m.group(0)) else m.group(0), recent_context or "")
         self._route_context = recent_context.strip()[-1200:] or self._recent_context_text()
         offer, self._grade_offer = self._grade_offer, None
         grade_context, self._grade_context = self._grade_context, False
-        envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
+        if pressed is not None and pressed.do is not None:
+            envelope = self._says(await asyncio.to_thread(pressed.do), "zh-HK" if _ZH_RE.search(user_text) else "en")
+        else:
+            envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
+        # "Could you say that again?" is code's own question and wants words, not a button
+        self._wants_words = isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and envelope.confidence >= 1.0
         self._last_view = (envelope.parsed.model_dump(exclude={"reply_language"})
                            if isinstance(envelope.parsed, _SAVED_VIEWS) else None)
         if isinstance(envelope.parsed, (ShowGradesIntent, RunPortalGoalIntent)):
             self._grade_context = True
         redact = personal_detail.contains_hkid_pattern(user_text)
-        from secretary.pipeline import health as health_pipe
-
         is_health = health_pipe.is_health_question(user_text) or (
             isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health"
         )
         is_pasted_scam = isinstance(envelope.parsed, CheckMessageIntent) and bool(envelope.parsed.text)
         if is_health or is_pasted_scam:
             self._skip_remember_turn = True
+        self._keep_turn = not (is_health or is_pasted_scam or redact or isinstance(envelope.parsed, FinanceSummaryIntent)
+                               or envelope.parsed.intent in requestlog._REDACTED_INTENTS or _detect_verification_code_request(user_text)
+                               or personal_detail.detect_personal_details(user_text) is not None)
         try:
             rid = await asyncio.to_thread(
                 self._write_request, via, "" if (is_health or is_pasted_scam) else user_text,
@@ -126,6 +148,166 @@ class RoutingMixin:
         except sqlite3.Error:
             requestlog.CURRENT.set(None)  # a log failure never blocks the owner's request
         return envelope
+
+    @staticmethod
+    def _says(text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope:
+        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=choices.label(text, 280)),
+                              reply_language=lang, confidence=1.0)
+
+    def _about_the_ai(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
+        """"I prefer short replies": asked before anything about the assistant is changed for good (secretary/about_ai.py)."""
+        from secretary import about_ai
+
+        if self._last_via != "chat" or self._waiting_user_task_id or not self._model_ready() or threads.very_short(user_text):
+            return None
+        what = about_ai.about(self.llm, user_text)
+        zh = lang == "zh-HK"
+        if what == "who":
+            me = self._with_db(about_ai.read)[about_ai.NAME]
+            return self._says(f"我叫{me}。" if zh else f"I am {me}.", lang)
+        name = about_ai.name_in(self.llm, user_text) if what == "name" else ""
+        if not what or (what == "name" and not name):
+            return None
+
+        def change() -> str:
+            if name:
+                self._with_db(lambda c: about_ai.write(c, about_ai.NAME, name, now=self._now()))
+                return f"好，以後叫我{name}。喺「設定 → 記憶」可以改返。" if zh else f"Done. My name is {name} now. You can change it in Settings, Memory."
+            self._with_db(lambda c: about_ai.add_habit(c, user_text, now=self._now()))
+            return ("好，我記低咗，以後都會咁樣答你。喺「設定 → 記憶」可以改返。" if zh else
+                    "Done. I added that to how I behave. You can change it in Settings, Memory.")
+
+        said = choices.label(user_text, 120)
+        no = "唔好意思，我今次照做就得，冇改設定。" if zh else "OK. I changed nothing for later."
+        self._ask_which([choices.Choice("以後都係咁" if zh else "Yes, from now on", change), choices.Choice("今次就夠" if zh else "Just this time", lambda: no)])
+        return self._says((f"以後叫我「{name}」？" if zh else f"Shall I be called {name} from now on?") if name else
+                          (f"以後都係咁答你？「{said}」" if zh else f"Shall I always do this from now on? “{said}”"), lang)
+
+    def _wants_schedule(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
+        """"Every morning at eight tell me what is due": shown first, started with one press."""
+        from secretary import scheduled
+
+        ask = scheduled.asked_for(self.llm, user_text) if self._last_via == "chat" and self._model_ready() else None
+        if ask is None:
+            return None
+        zh = lang == "zh-HK"
+        when = scheduled.Task(0, ask["text"], ask["kind"], ask["at"], tuple(sorted(set(ask["days"]))), "active", None, None, "").when(zh=zh)
+
+        def start() -> str:
+            try:
+                self._with_db(lambda c: scheduled.save(c, **ask, now=self._now().astimezone(self.settings.tz)))
+            except ValueError as exc:
+                return str(exc)
+            return (f"好，{when}開始。喺「Schedule → 定時工作」可以暫停或者刪除。" if zh else
+                    f"Started: {when[0].lower()}{when[1:]}. You can pause or delete it in Schedule, Tasks.")
+
+        self._ask_which([choices.Choice("開始" if zh else "Yes, start it", start),
+                         choices.Choice("唔使喇" if zh else "No", lambda: "好，冇加到。" if zh else "OK. I added nothing.")])
+        what = (("我會幫你睇：" if zh else "I will look up: ") if ask["kind"] == "ask" else ("我會提你：" if zh else "I will remind you: ")) + choices.label(ask["text"], 120)
+        return self._says(f"{when}，{what}。開始？" if zh else f"{when}, {what}. Start it?", lang)
+
+    async def route_write_here(self, user_text: str, *, thread_id: str = "", run_id: str = "") -> IntentEnvelope | None:
+        """"Write ... here": the owner's words are for the box he clicked. None: the message is read as always.
+        Only the page's own chat calls this, never Discord."""
+        from secretary.chat import write_here, write_page
+        from secretary.collectors.desktop import clicked
+
+        self._write_spot, waits, self._page_waits = None, self._page_waits, None
+        if not clicked.SUPPORTED or not self._model_ready() or not (user_text or "").strip() or len(user_text) > 4000:
+            return None
+        if (detect_personal_detail_statement(user_text) is not None or personal_detail.contains_hkid_pattern(user_text)
+                or _detect_verification_code_request(user_text) or detect_injection(user_text, owner_chat=True)):
+            return None  # the usual guards answer these
+        if user_text.strip().lower() in _LOOP_STOP_WORDS:
+            return None
+        spoken = thread_id.startswith("voice_")
+
+        def look() -> Any:
+            if waits is not None and waits.fresh and write_page.address_in(user_text):
+                return waits.box, "address"  # what he was just asked for; any other message is an ordinary one
+            spot = clicked.CLICKED.place(spoken=spoken)
+            place = write_page.wanted(self.llm, user_text, spoken=spoken)
+            if place == "email" and not (spot is not None and spot.kind == "box" and _MAIL_TITLE_RE.search(spot.title)):
+                return (spot, "email") if self.allow_network else (None, "")
+            if spot is None or place == "page":
+                return spot, place if spot else ""
+            return spot, write_here.wanted(self.llm, user_text, spoken=spoken, kept=bool(clicked.CLICKED.kept))
+
+        try:
+            spot, mode = await asyncio.to_thread(look)
+        except Exception:  # noqa: BLE001 - no place: an ordinary message
+            return None
+        if not mode or spot is None and mode != "email":
+            return None
+        self._last_user_text, self._last_via = user_text, "chat"
+        self._write_spot = (spot, run_id)
+        self._last_view = None
+        try:
+            requestlog.CURRENT.set(await asyncio.to_thread(self._write_request, "chat", user_text, "write_here", False))
+        except sqlite3.Error:
+            requestlog.CURRENT.set(None)
+        lang = "zh-HK" if _ZH_RE.search(user_text) else "en"
+        return IntentEnvelope(parsed=WriteHereIntent(text=user_text, mode=mode), reply_language=lang, confidence=1.0)
+
+    def _write_here(self, conn: sqlite3.Connection, intent: WriteHereIntent) -> str:
+        from secretary.agent_loop.runner import CancellationToken
+        from secretary.chat import write_here
+        from secretary.collectors.desktop.clicked import CLICKED
+
+        (spot, run_id), self._write_spot = self._write_spot or (None, ""), None
+        zh = self._says_chinese()
+        if intent.mode in ("page", "email", "address"):
+            return self._write_page(conn, intent, spot, run_id, zh)
+        if spot is None:
+            return "撳一下你想我寫嘅位，再同我講。" if zh else "Click where you want the text and tell me again."
+        token = self._cancel_tokens[run_id] = CancellationToken()
+        try:
+            done, said, text = write_here.do(
+                self.llm, CLICKED, intent.text, spot, intent.mode, name=repo.get_profile(conn).get("name", ""),
+                before=self._last_reply, zh=zh, stopped=token.is_cancelled)
+        except Exception:  # noqa: BLE001 - the model stopped or gave no text
+            return "段文字寫唔到，格入面冇改過。試多次好嗎？" if zh else "I could not write that text. Nothing in the box changed. Please try once more."
+        finally:
+            self._cancel_tokens.pop(run_id, None)
+        # how it went and where, never the words
+        repo.audit(conn, "agent", "write_here", {"app": spot.process, "result": done.how, "why": done.why, "chars": len(text)}, now=self._now())
+        return said
+
+    def _write_page(self, conn: sqlite3.Connection, intent: WriteHereIntent, spot: Any, run_id: str, zh: bool) -> str:
+        """The boxes of the page in front (chat/write_page.py); for an email its empty page is opened first."""
+        from secretary.agent_loop.runner import CancellationToken
+        from secretary.chat import write_page
+        from secretary.collectors.desktop.clicked import CLICKED
+
+        token = self._cancel_tokens[run_id] = CancellationToken()
+        done = write_page.Done()
+        try:
+            if intent.mode == "address":
+                address = write_page.address_in(intent.text)
+                got = CLICKED.put_in(address, spot, stopped=token.is_cancelled)
+                if got.how == "written":
+                    done.written.append(address)
+                else:
+                    done.why, done.left = got.why, {spot.label: address}
+            else:
+                if intent.mode == "email":
+                    window, done.why = write_page.open_email(CLICKED, os.startfile, stopped=token.is_cancelled)  # type: ignore[attr-defined]
+                else:
+                    window = spot.window if not spot.behind or CLICKED.back_to(spot) else 0
+                    done.why = "" if window else "moved"
+                if window:
+                    done = write_page.in_page(self.llm, CLICKED, intent.text, window, name=repo.get_profile(conn).get("name", ""),
+                                              contacts=[(str(c["address"]), str(c["name"])) for c in repo.list_contacts(conn)],
+                                              stopped=token.is_cancelled)
+        except Exception:  # noqa: BLE001 - the model stopped, or the browser went away
+            done.why = "failed"
+        finally:
+            self._cancel_tokens.pop(run_id, None)
+        self._page_waits = write_page.Waiting(done.asks) if done.asks is not None else None
+        # how many boxes and how it went, never the words, the names of the boxes or an address
+        repo.audit(conn, "agent", "write_page", {"mode": intent.mode, "written": len(done.written), "why": done.why,
+                                                 "asked_address": done.asks is not None}, now=self._now())
+        return write_page.reply(done, zh=zh)
 
     def _write_request(self, via: str, text: str, intent: str, redact: bool) -> int:
         conn = connect(self.db_path)
@@ -147,6 +329,7 @@ class RoutingMixin:
             problem = self._admin_problem(change)
             parsed: Any = change if problem is None else GeneralHelpIntent(reply_language=lang, clarification_prompt=problem[:280])
             return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=1.0)
+        self._let_named_app_in(user_text)
         app = app_requests.added_app_named(user_text, self.settings)
         if not app or not getattr(self.settings, "desktop_control_enabled", False):
             return None
@@ -157,7 +340,31 @@ class RoutingMixin:
                                   reply_language=lang, confidence=1.0)
         return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.9)
 
-    def _needs_an_app(self, user_text: str) -> bool:
+    def _let_named_app_in(self, user_text: str) -> None:
+        """With "Talk to the AI" on, an ordinary app the owner names in a request is allowed by naming it (undo as usual).
+        The same list of apps that are never allowed still decides."""
+        from secretary import settings_edit
+        from secretary.agent_loop import auto_yes
+        from secretary.chat import app_requests
+
+        if not auto_yes.is_on(self.settings, self._last_via):
+            return
+        how = app_requests.how_to_allow(user_text, self.settings, False, anywhere=True)
+        if how is None or how[0] != "allow":
+            return
+        conn = connect(self.db_path)
+        try:
+            if any(_names_site(user_text, str(r.name)) for r in repo.list_sites(conn)):
+                return
+            planned = settings_edit.plan_change(conn, self.settings, "desktop_allowed_apps", how[1])
+            settings_edit.apply_change(conn, self.settings, planned.arguments(), now=self._now())
+            settings_edit.apply_overrides(self.settings, conn)
+        except settings_edit.SettingEditError:
+            return
+        finally:
+            conn.close()
+
+    def _app_candidates(self, user_text: str) -> tuple[tuple[str, ...], dict[str, str]]:
         """What he wants is what one of the apps he allowed is for. The task itself asks the same and gets the same answer."""
         from secretary.agent_loop.app_choice import about, added_apps, apps_needed
 
@@ -165,15 +372,19 @@ class RoutingMixin:
         if (not getattr(self.settings, "desktop_control_enabled", False) or not added_apps(allowed) or not self._model_ready()
                 or personal_detail.contains_hkid_pattern(user_text)
                 or (self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False))):
-            return False
-        return bool(apps_needed(user_text, allowed, self.llm, about(self.db_path)))
+            return (), {}
+        lines = about(self.db_path)
+        return apps_needed(user_text, allowed, self.llm, lines), lines
 
     def _means_an_app(self, parsed: Any, user_text: str) -> bool:
         """"Text Mei Ling ..." read as a message to a friend in this app, but no such friend is connected here."""
-        from secretary.agent_loop.app_choice import about, apps_needed, rather_an_app
+        from secretary.agent_loop.app_choice import rather_an_app
 
-        if not self._needs_an_app(user_text):
+        apps, lines = self._app_candidates(user_text)
+        if not apps:
             return False
+        if isinstance(parsed, GeneralHelpIntent):
+            return True
         if isinstance(parsed, FriendMessageIntent):
             from secretary.friends.store import find_friend_by_name
 
@@ -182,16 +393,15 @@ class RoutingMixin:
                 return find_friend_by_name(conn, parsed.friend_name or "") is None
             finally:
                 conn.close()
-        lines = about(self.db_path)
-        return rather_an_app(user_text, apps_needed(user_text, self.settings.desktop_allowed_apps, self.llm, lines), lines, self.llm)
+        return rather_an_app(user_text, apps, lines, self.llm)
 
     async def _rather_an_app(self, parsed: Any, user_text: str) -> bool:
         """He gave only a goal ("put on something calm"), and one of the apps he allowed is for it."""
         if self._waiting_user_task_id or self._paused_task_id:
             return False
-        if isinstance(parsed, GeneralHelpIntent) and parsed.topic in ("small_talk", "health"):
-            return await asyncio.to_thread(self._needs_an_app, user_text)
-        return parsed.intent in _MISREAD_FOR_APPS and await asyncio.to_thread(self._means_an_app, parsed, user_text)
+        if isinstance(parsed, GeneralHelpIntent) and parsed.topic in ("small_talk", "health") or parsed.intent in _MISREAD_FOR_APPS:
+            return await asyncio.to_thread(self._means_an_app, parsed, user_text)
+        return False
 
     def _explains_something(self, intent: ExplainDecisionIntent) -> bool:
         """The question names a message (found or not), or "that one" still points at one."""
@@ -258,17 +468,48 @@ class RoutingMixin:
         return IntentEnvelope(parsed=ProhibitedT3Intent(attempted_action=action, safe_t2_alternative=_T3_DEFAULT_ALTERNATIVES[action]),
                               reply_language=lang, confidence=1.0)
 
+    def _reminder_named(self, user_text: str) -> int | None:
+        """The one open reminder of his own that shares words with the message, by the stored titles. None when no
+        reminder does, when two fit equally well, or when an event in his calendar fits just as well."""
+        from secretary.pipeline import calendar_book
+
+        def parts(text: str) -> set[str]:
+            text = text.casefold()
+            found = set(re.findall(r"[a-z0-9]{3,}", text))
+            for run in re.findall(r"[\u4e00-\u9fff]+", text):
+                found |= {run[i:i + 2] for i in range(len(run) - 1)}
+            return found
+
+        said, now = parts(user_text), self._now()
+        try:
+            conn = connect(self.db_path)
+            try:
+                rows = conn.execute("SELECT i.id, i.title FROM item i JOIN raw_item r ON r.id = i.raw_item_id JOIN source s "
+                                    "ON s.id = r.source_id WHERE s.kind = 'owner' AND i.status = 'active'").fetchall()
+                events = calendar_book.expand(conn, start=now, end=now + timedelta(days=60)) if rows else []
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return None
+        scores = sorted(((len(said & parts(r["title"])), int(r["id"])) for r in rows), reverse=True)
+        if not scores or not scores[0][0] or (len(scores) > 1 and scores[1][0] == scores[0][0]):
+            return None
+        return None if any(len(said & parts(e.title)) >= scores[0][0] for e in events) else scores[0][1]
+
     async def _needs_another_look(self, parsed: Any, user_text: str) -> bool:
         """The chosen answer cannot say anything new, by the stored facts alone: no such message to explain, no such item to
         trace, or the very list he was just shown for other words. The task then looks further."""
+        from secretary.agent_loop import lead_there
+
         if isinstance(parsed, ExplainDecisionIntent):
             return not await asyncio.to_thread(self._explains_something, parsed)
         if isinstance(parsed, ShowAuditIntent):
             return bool(not parsed.item_id and self._route_context and not await asyncio.to_thread(self._audits_something, parsed))
-        if isinstance(parsed, _SAVED_VIEWS) and not _LOCAL_DATA_RE.search(user_text):
-            # a saved list cannot say what a site shows: when he names one of his own sites, the task looks there
+        if isinstance(parsed, (*_SAVED_VIEWS, FinanceSummaryIntent, PcCommandIntent, AppHelpIntent)) and not _LOCAL_DATA_RE.search(user_text):
+            # a saved list, the money summary, this PC or the app's own help cannot say what a site shows: when he names his own site, the task looks there
             sites = await asyncio.to_thread(self._chat_sites)
-            if any(s.enabled and _names_site(user_text, s.name) for s in sites):
+            names = [s.name for s in sites if s.enabled]
+            if any(_names_site(user_text, n) for n in names) or lead_there.named_site(user_text, names):
                 return True
         return bool(isinstance(parsed, _SAVED_VIEWS) and self._view_shown(parsed) and self._recent_turns
                     and " ".join(user_text.casefold().split()) != " ".join(self._recent_turns[-1][0].casefold().split()))
@@ -556,6 +797,11 @@ class RoutingMixin:
         # Calendar & tasks (non-passing on dev/holdout): reminder (before health questions so 'remind me to take medicine' works), study commands
         reminder = detect_reminder_request(user_text)
         if reminder is not None:
+            now = self._now()
+            if reminder_due(reminder.when_text, now=now, tz=self.settings.tz)[0] is None:  # "an hour before the dentist" names no day
+                ring = await asyncio.to_thread(self._remind_before, user_text, lang)
+                if ring is not None:
+                    return ring
             return IntentEnvelope(parsed=reminder, reply_language=reminder.reply_language, confidence=1.0)
         from secretary.pipeline import health as health_pipe
         from secretary.skills.intents import detect_skill_command
@@ -569,6 +815,24 @@ class RoutingMixin:
             return IntentEnvelope(parsed=study, reply_language=lang, confidence=1.0)
         return None
 
+    def _remind_before(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
+        """A reminder some time before a thing he already has, not a new task."""
+        conn = connect(self.db_path)
+        try:
+            got = remind_chat.pick_all(conn, self.llm, user_text, zh=lang == "zh-HK", now=self._now().astimezone(self.settings.tz))
+        finally:
+            conn.close()
+        if len(got) > 1 and self._last_via == "chat":
+            def button(want: Any) -> choices.Choice:
+                at = datetime.fromisoformat(want.start).astimezone(self.settings.tz)
+                when = f"{at:%a} {at.day} {at:%b}" + (f" {at:%H:%M}" if want.timed else "")
+                return choices.Choice(f"{choices.label(want.title, 50)}, {when}", lambda: self._with_db(
+                    lambda c: remind_chat.apply(c, want, now=self._now().astimezone(self.settings.tz))))
+            self._ask_which([button(w) for w in got])
+            if self._offer:
+                return self._says("你講緊邊一個？" if lang == "zh-HK" else "Which one do you mean?", lang)
+        return IntentEnvelope(parsed=got[0], reply_language=lang, confidence=1.0) if got else None
+
     async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
         """AI-first routing: the safety and control guards, then the 3 groups still read by code, then the local AI."""
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
@@ -576,6 +840,13 @@ class RoutingMixin:
         guard = await self._pre_ai_guards(user_text, lang, offer=offer)
         if guard is not None:
             return guard
+        # both come after the guards and before the router, which knows neither and picks a setting or the profile instead
+        about = await asyncio.to_thread(self._about_the_ai, user_text, lang)
+        if about is not None:
+            return about
+        repeated = await asyncio.to_thread(self._wants_schedule, user_text, lang)
+        if repeated is not None:
+            return repeated
 
         sites = await asyncio.to_thread(self._chat_sites)
         site_names = [s.name for s in sites if s.enabled]
@@ -617,6 +888,14 @@ class RoutingMixin:
                 )
                 if envelope is None:
                     envelope = await self._route_friend(user_text, lang)
+                elif isinstance(envelope.parsed, (AddReminderIntent, CalendarIntent, ForgetDataIntent)):
+                    if not isinstance(envelope.parsed, CalendarIntent):
+                        ring = await asyncio.to_thread(self._remind_before, user_text, lang)
+                        if ring is not None:
+                            return ring
+                    named = await asyncio.to_thread(self._reminder_named, user_text)
+                    if named is not None or isinstance(envelope.parsed, AddReminderIntent):
+                        envelope = await asyncio.to_thread(ai_router.checked_reminder, self.llm, user_text, envelope, named)
         except Exception as exc:  # noqa: BLE001 - model unreachable or invalid JSON
             from secretary.llm.client import model_unreachable
 
@@ -641,6 +920,17 @@ class RoutingMixin:
         if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health":
             self._skip_remember_turn = True
         parsed = envelope.parsed
+        if isinstance(parsed, MarkInterestedIntent) and not user_text.lstrip().startswith("/"):
+            wish = await asyncio.to_thread(open_opportunities.wish, self.llm, user_text)
+            if wish == "drop":
+                envelope = IntentEnvelope(parsed=parsed.model_copy(update={"not_for_me": True}), reply_language=lang, confidence=1.0)
+            elif not wish:
+                run = {"keep": parsed, "drop": parsed.model_copy(update={"not_for_me": True})}
+                self._ask_which([choices.Choice(name, lambda key=key: self._execute_safe_sync(run[key]).summary_text) for key, name in
+                                 (("keep", "跟住佢" if lang == "zh-HK" else "Keep track of it"), ("drop", "拎走佢" if lang == "zh-HK" else "Take it off my list"))])
+                envelope = IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=(
+                    "你想我跟住呢個機會，定係喺清單度拎走佢？" if lang == "zh-HK" else "Shall I keep track of it, or take it off your list?")),
+                    reply_language=lang, confidence=1.0)
         if isinstance(parsed, UpdateProfileIntent):
             envelope = self._vet_profile_edit(envelope, user_text)
         elif isinstance(parsed, ArchiveMailIntent):
@@ -666,8 +956,10 @@ class RoutingMixin:
                  or (grade_context and isinstance(envelope.parsed, GeneralHelpIntent)))
             and not self._waiting_user_task_id
         ):
-            self._grade_unclear = False
+            self._grade_unclear = self._grade_unrelated = False
             reply = await asyncio.to_thread(self._grade_followup, user_text, self._route_context, lang)
+            if self._grade_unrelated and isinstance(envelope.parsed, ShowGradesIntent):
+                return an_app  # "how much is my hall fee?": no mark is asked for
             if self._grade_unclear and not grade_context and self._recent_turns:
                 return an_app  # "are those the same?" after another subject: no stored mark is meant, the task reads the talk
             if reply:
@@ -686,9 +978,10 @@ class RoutingMixin:
                      if s.kind in ("canvas", "blackboard", "moodle", "brightspace")]
         finally:
             conn.close()
-        if not rows and not history:
-            return None
         pick = grade_focus.select(self.llm, question, history, rows)
+        self._grade_unrelated = bool(pick and pick.view == "unrelated")
+        if not rows and not history:
+            return None  # the marks page says by itself that none are stored
         if not pick or pick.view in ("overview", "unrelated"):
             return None
         zh = lang == "zh-HK"

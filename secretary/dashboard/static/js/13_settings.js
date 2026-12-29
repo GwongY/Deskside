@@ -1,42 +1,3 @@
-/* Settings is long: a row of jump links to every section (Bosco's test: the vault buttons sat far down the page). */
-function settingsNav(host) {
-  var old = host.querySelector('.sec-nav'); if (old) old.remove();
-  var secs = Array.prototype.slice.call(host.querySelectorAll('.sec'));
-  if (secs.length < 4) return;
-  var nav = el('nav', 'sec-nav'); nav.setAttribute('aria-label', 'Jump to a Settings section');
-  // grouped so the bar reads in a glance: what to set up first, then your sites and mail, Discord, then data
-  var GROUPS = [['Set up', ['Setup checklist', 'Model', 'Agent Chrome', 'Mail account', 'Email sending and notes folder', 'Lecture transcripts', 'Recording transcripts']],
-                [word('School', 'Websites'), ['Sites', 'Grades', 'Portal test pages']],
-                ['Mail', ['Newsletters and promo senders', 'Skipped mail \u2014 was this right?', 'What I\u2019ve learned', 'Mail sorting expert']],
-                ['Discord', ['Discord bot', 'Discord detail', 'Who can talk to your bot']],
-                ['Your data', ['Personal details', 'Memory', 'My data', 'Account vaults']]];
-  var groups = {}, order = [];
-  function group(name) {
-    if (!groups[name]) { var g = el('div', 'grp'); g.appendChild(el('span', 'grp-label', name)); groups[name] = g; order.push(name); }
-    return groups[name];
-  }
-  GROUPS.forEach(function (g) { group(g[0]); });
-  secs.forEach(function (sx, i) {
-    var h = sx.querySelector('h2'); if (!h) return;
-    if (!sx.id) sx.id = 'set-sec-' + i;
-    var name = h.textContent, home = 'More';
-    GROUPS.forEach(function (g) { if (g[1].indexOf(name) >= 0) home = g[0]; });
-    var b = el('button', null, name); b.type = 'button';
-    b.onclick = function () { scrollToSettingsSection(sx, true); var f = sx.querySelector('button, input, select, a[href]'); if (f) f.focus({preventScroll: true}); };
-    group(home).appendChild(b);
-  });
-  order.forEach(function (n) { if (groups[n].children.length > 1) nav.appendChild(groups[n]); });
-  host.insertBefore(nav, host.firstChild);
-  var oldTop = host.querySelector('.sec-top'); if (oldTop) oldTop.remove();
-  var top = el('button', 'sec-top', 'Sections'); top.type = 'button'; top.hidden = true;
-  top.setAttribute('aria-label', 'Back to the list of Settings sections');
-  top.onclick = function () { scrollToSettingsSection(nav, true); var f = nav.querySelector('button'); if (f) f.focus({preventScroll: true}); };
-  host.appendChild(top);
-  if ('IntersectionObserver' in window) {
-    new IntersectionObserver(function (es) { es.forEach(function (e) { top.hidden = e.isIntersecting; }); }).observe(nav);
-  }
-}
-
 function scrollToSettingsSection(secEl, smooth) {
   var sc = document.querySelector('#v-settings .page-in');
   if (!sc || !secEl) return;
@@ -46,9 +7,11 @@ function scrollToSettingsSection(secEl, smooth) {
 
 function findSettingsSection(title) {
   var host = $('p-settings'), want = String(title || '').trim().toLowerCase(), hit = null;
+  want = (OLD_HEADINGS[want] || want).toLowerCase();
   if (!host || !want) return null;
   Array.prototype.forEach.call(host.querySelectorAll('.sec h2'), function (h) {
-    if (!hit && String(h.textContent || '').trim().toLowerCase() === want) hit = h.parentNode.parentNode;
+    var name = String(h.textContent || '').trim().toLowerCase();
+    if (!hit && !h.closest('[hidden]') && (name === want || (OLD_HEADINGS[name] || '').toLowerCase() === want)) hit = h.parentNode.parentNode;
   });
   return hit;
 }
@@ -60,43 +23,33 @@ function jumpToPendingSettingsSection() {
   var token = S.settingsJumpToken || 0;
   var sc = document.querySelector('#v-settings .page-in'), host = $('p-settings');
   var hit = findSettingsSection(title);
-  if (!hit && !settingsAdvancedOpen) {
-    openAdvancedSettings();
-    hit = findSettingsSection(title);
+  if (!hit) {
+    var fold = openFoldFor(OLD_HEADINGS[title.toLowerCase()] || title);
+    hit = findSettingsSection(title) || fold;
   }
   if (!hit || !sc || !host) return;
   scrollToSettingsSection(hit, false);
-  var cancelled = false, ro = null, quietTimer = null, stopTimer = null;
+  // Parts above it may still be loading and push it down: hold the place until all is quiet for long, or the owner does anything.
+  var ro = null, quietTimer = null, stopTimer = null, focused = false, EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
   function done() {
     if (ro) { ro.disconnect(); ro = null; }
     clearTimeout(quietTimer); clearTimeout(stopTimer);
-    sc.removeEventListener('wheel', cancel);
-    sc.removeEventListener('touchstart', cancel);
-    sc.removeEventListener('pointerdown', cancel);
+    EVENTS.forEach(function (n) { sc.removeEventListener(n, done); });
   }
-  function cancel() { cancelled = true; done(); }
-  function settle() {
-    done();
-    if (!cancelled && (S.settingsJumpToken || 0) === token) {
-      scrollToSettingsSection(hit, false);
-      var f = hit.querySelector('button, input, select, a[href]') || hit.querySelector('h2');
+  function hold() {
+    if ((S.settingsJumpToken || 0) !== token || !hit.isConnected) { done(); return; }
+    scrollToSettingsSection(hit, false);
+    clearTimeout(quietTimer);
+    if (!focused) quietTimer = setTimeout(function () {
+      focused = true; scrollToSettingsSection(hit, false);
+      var f = hit.querySelector('button, input, select, a[href]') || hit.querySelector('h2, summary');
       if (f && f.focus) f.focus({preventScroll: true});
-    }
+    }, 400);
   }
-  sc.addEventListener('wheel', cancel, {once: true, passive: true});
-  sc.addEventListener('touchstart', cancel, {once: true, passive: true});
-  sc.addEventListener('pointerdown', cancel, {once: true, passive: true});
-  if ('ResizeObserver' in window) {
-    ro = new ResizeObserver(function () {
-      if (cancelled || (S.settingsJumpToken || 0) !== token) { done(); return; }
-      scrollToSettingsSection(hit, false);
-      clearTimeout(quietTimer);
-      quietTimer = setTimeout(settle, 400);
-    });
-    ro.observe(host);
-  }
-  quietTimer = setTimeout(settle, 400);
-  stopTimer = setTimeout(settle, 1500);
+  EVENTS.forEach(function (n) { sc.addEventListener(n, done, {passive: true}); });
+  if ('ResizeObserver' in window) { ro = new ResizeObserver(hold); ro.observe(host); }
+  stopTimer = setTimeout(done, 8000);
+  hold();
 }
 
 function openSettingsSection(title) {  // jump to one Settings section by its heading (survives async height shifts)
@@ -125,13 +78,13 @@ function fieldRow(body, label, value, ph) {
   r.appendChild(el('label', null, label)); r.appendChild(i); body.appendChild(r); return {row: r, input: i};
 }
 
-/* The local model server: is it running, and Start or Stop it here (no command line). */
+/* The files the AI runs from. Turning it on and off is the one switch at the top of Settings. */
 function loadModelServer(host) {
   var s = sec(host, 'Model', 'On this PC'), body = el('div'); s.appendChild(body);
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-  var btns = el('div', 'pd-btns'), base = btn('Start (base model)', 'primary'), exp = btn('Start with campus experts'), stop = btn('Stop'), chk = btn('Check again'), rst = btn('Restart', 'primary');
+  var btns = el('div', 'pd-btns'), chk = btn('Check again'), rst = btn('Restart', 'primary');
   rst.hidden = true;
-  btns.appendChild(rst); btns.appendChild(base); btns.appendChild(exp); btns.appendChild(stop); btns.appendChild(chk);
+  btns.appendChild(rst); btns.appendChild(chk);
   body.appendChild(line); body.appendChild(btns); body.appendChild(status);
   var files = el('div'); body.appendChild(files);
   var timer = null;
@@ -141,10 +94,9 @@ function loadModelServer(host) {
       var tg = el('span', 'tag ' + (d.crashed ? 'notice' : d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.crashed ? 'Stopped' : d.up ? 'Running' : d.loading ? 'Starting' : 'Offline');
       var row = el('div', 'crow'); row.appendChild(el('span', null, d.message)); row.appendChild(tg); line.appendChild(row);
       if (d.adapters && d.adapters.length) line.appendChild(el('div', 'muted small', 'Expert files loaded: ' + d.adapters.map(function (a) { return a.id + ' = ' + a.file; }).join(', ') + '.'));
-      base.disabled = !!d.up || !d.can_start_base; exp.disabled = !!d.up || !d.can_start_experts; stop.disabled = !d.started_here;
       rst.hidden = !d.crashed; rst.disabled = !d.can_restart;
       var need = !d.up && !d.can_start_base ? d.missing_base : (!d.up && !d.can_start_experts ? d.missing_experts : []);
-      if (need && need.length && !d.up) line.appendChild(el('div', 'warnline', 'To start it here, set ' + need.join(', ') + ' below.'));
+      if (need && need.length && !d.up) line.appendChild(el('div', 'warnline', 'To use the AI here, set ' + need.join(', ') + ' below.'));
       if (!d.crashed && (d.loading || (d.started_here && !d.up))) { clearTimeout(timer); timer = setTimeout(render, 3000); }
     }).catch(function (e) { clear(line); loadError(line, e); });
   }
@@ -152,9 +104,6 @@ function loadModelServer(host) {
     b.disabled = true; status.textContent = 'Working...';
     sendJSON('POST', path, payload).then(function (x) { status.textContent = x.message || ''; render(); });
   }
-  base.onclick = function () { act('/api/model-server/start', {experts: false}, base); };
-  exp.onclick = function () { act('/api/model-server/start', {experts: true}, exp); };
-  stop.onclick = function () { act('/api/model-server/stop', {}, stop); };
   rst.onclick = function () { act('/api/model-server/restart', {}, rst); };
   chk.onclick = function () { status.textContent = ''; render(); };
   settingValues().then(function (v) {
@@ -170,33 +119,10 @@ function loadModelServer(host) {
     files.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
     // the screen-reading helper (vision model): used only when a page's text is not enough
     files.appendChild(el('h3', null, 'Screen-reading helper'));
-    var vline = el('div'), vstatus = el('div', 'pl-msg'); vstatus.setAttribute('role', 'status'); vstatus.setAttribute('aria-live', 'polite');
-    var vb = el('div', 'pd-btns'), vstart = btn('Start helper'), vstop = btn('Stop helper');
-    vb.appendChild(vstart); vb.appendChild(vstop); files.appendChild(vline); files.appendChild(vb); files.appendChild(vstatus);
-    var vtimer = null;
-    function vrender() {
-      getJSON('/api/vision-server').then(function (d) {
-        clear(vline);
-        var r = el('div', 'crow'); r.appendChild(el('span', null, d.message));
-        r.appendChild(el('span', 'tag ' + (d.up ? 'ok' : d.loading ? 'notice' : 'quiet'), d.up ? 'Running' : d.loading ? 'Starting' : 'Off'));
-        vline.appendChild(r);
-        vstart.disabled = !!d.up || !d.can_start; vstop.disabled = !d.started_here;
-        if (!d.up && !d.can_start) {
-          var hmsg = !d.has_engine
-            ? 'Not installed yet. Set up the main AI engine (llama-server) first, then press "Download the helper" below (or fill in the vision model paths).'
-            : 'Not installed yet. Press "Download the helper" below (or fill in the vision model and projector .gguf paths) to enable Start helper.';
-          vline.appendChild(el('div', 'muted small', hmsg));
-        }
-        if (d.loading || (d.started_here && !d.up)) { clearTimeout(vtimer); vtimer = setTimeout(vrender, 3000); }
-      }).catch(function (e) { clear(vline); loadError(vline, e); });
-    }
-    vstart.onclick = function () { vstart.disabled = true; vstatus.textContent = 'Working...'; sendJSON('POST', '/api/vision-server/start', {}).then(function (x) { vstatus.textContent = x.message || ''; vrender(); }); };
-    vstop.onclick = function () { vstop.disabled = true; vstatus.textContent = 'Working...'; sendJSON('POST', '/api/vision-server/stop', {}).then(function (x) { vstatus.textContent = x.message || ''; vrender(); }); };
-    var vget = el('div'); vstatus.parentNode.insertBefore(vget, vstatus.nextSibling);
-    aiSetupBox(vget, {what: 'vision', label: 'Download the helper', intro: 'Optional. It reads pages whose text cannot be read, such as pictures.', doneText: 'The helper is on this PC.'});
+    var vget = el('div'); files.appendChild(vget);
+    aiSetupBox(vget, {what: 'vision', label: 'Download the helper', intro: 'Optional. It starts when the AI needs help finding something on screen and stops after two idle minutes.', doneText: 'The helper is on this PC.'});
     one('vision_model_file', 'Vision model file', 'C:\\AI\\models\\fara1.5-4b\\Fara1.5-4B-Q4_K_M.gguf', 'vision model file');
     one('vision_mmproj_file', 'Vision projector file', 'C:\\AI\\models\\fara1.5-4b\\mmproj-Fara1.5-4B-f16.gguf', 'vision projector file');
-    vrender();
     // optional helpers that run in their own model server on this PC
     files.appendChild(el('h3', null, 'Photo reading'));
     files.appendChild(el('div', 'muted small', 'Optional. Reads photos in your notes folder, such as a letter. It needs a text-reading model that you run on this PC. Leave it empty to turn it off.'));
@@ -220,7 +146,7 @@ function loadAgentChrome(host) {
   var line = el('div'), sites = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   var btns = el('div', 'pd-btns'), start = btn('Start Agent Chrome', 'primary'), restart = btn('Close and restart'), chk = btn('Check again');
   btns.appendChild(start); btns.appendChild(restart); btns.appendChild(chk);
-  body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for your school sites. You sign in there yourself; the agent never types a password.'));
+  body.appendChild(el('div', 'muted small', 'The separate Chrome the agent uses for ' + word('your school sites', 'your sites') + '. You sign in there yourself; the agent never types a password.'));
   body.appendChild(el('div', 'muted small', 'It has its own profile (the chrome-profile folder), so it does not share your everyday Chrome\u2019s saved passwords or sign-ins. Sign in once inside Agent Chrome; it remembers you there.'));
   body.appendChild(line); body.appendChild(btns); body.appendChild(status); body.appendChild(sites);
   settingPathRow(body, 'chrome_path', 'Chrome program (only if Chrome is not found)', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'chrome program');
@@ -229,7 +155,7 @@ function loadAgentChrome(host) {
   settingValues().then(function (v) {
     var on = String((v.polyu_sso_auto || {}).raw || 'true').toLowerCase() !== 'false';
     var r = el('div', 'crow');
-    r.appendChild(el('span', null, 'Resume my school sign-in automatically: ' + (on ? 'On. When a school page shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing your school\u2019s Login.')));
+    r.appendChild(el('span', null, word('Resume my school sign-in automatically: ', 'Resume my sign-in automatically: ') + (on ? 'On. When ' + word('a school page', 'one of your sites') + ' shows Login with no password or code box, I press it myself while reading.' : 'Off. I ask on a card before pressing Login.')));
     var b = btn(on ? 'Turn off' : 'Turn on'); b.onclick = function () { openAsk('set resume my school sign-in automatically to ' + (on ? 'off' : 'on')); };
     var bw = el('div', 'pd-btns'); bw.appendChild(b); r.appendChild(bw); sso.appendChild(r);
     sso.appendChild(el('div', 'muted small', 'A page that asks for your password or a code always stops; you sign in yourself. Each press is in the activity log.'));
@@ -423,7 +349,7 @@ function loadPortalPages(host) {
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   body.appendChild(el('div', 'muted small', 'Saves a copy of the page open in Agent Chrome, with your name, numbers, emails and form values removed, so the browser agent can be tested on it. It only reads the tab. Copies stay in data/portal_pages.'));
   function field(label, ph) { var r = el('div', 'pd-row'), i = el('input', 'field'); i.type = 'text'; i.placeholder = ph; i.setAttribute('aria-label', label); r.appendChild(el('label', null, label)); r.appendChild(i); body.appendChild(r); return i; }
-  var name = field('Name', 'timetable, sections or learn-assignments'), words = field('Words to hide', 'your name, comma separated');
+  var name = field('Name', word('timetable, sections or learn-assignments', 'bookings or messages')), words = field('Words to hide', 'your name, comma separated');
   var sr = el('label', 'small'), sc = el('input'); sc.type = 'checkbox'; sr.appendChild(sc); sr.appendChild(document.createTextNode(' Also change every digit')); body.appendChild(sr);
   var save = btn('Save the open Agent Chrome page', 'primary'), b = el('div', 'pd-btns'); b.appendChild(save); body.appendChild(b); body.appendChild(status);
   var list = el('div'); body.appendChild(list);

@@ -136,8 +136,14 @@ What the planner writes is intentionally shorter than the full internal schema; 
 | `app_or_self` | `short_reply` | `begin="Reply: **the "` | `secretary/agent_loop/app_choice.py` | Decide app vs self reply (plain). |
 | `chat_group` | `complete_json` | `GroupPick` / `NotHealthPick` / `PlainGroupPick` | `secretary/chat/ai_router.py` | Step 1 of AI-first chat router (`chat` expert). |
 | `chat_action` | `complete_json` | `ActionPick` | `secretary/chat/ai_router.py` | Step 2 of AI-first chat router (`chat` expert). |
+| `chat_reminder` | `complete_json` | `ReminderWish` | `secretary/chat/ai_router.py` | Only after "add a reminder" in step 2 (plain). |
 | `pc_command` | `complete_json` | `PcAsk` | `secretary/chat/pc_chat.py` | Group 14 local PC command parser (plain). |
 | `chat_intent_route` | `complete_json` | `FlatIntentCall` | `secretary/chat/service_routing.py` | Friends/legacy one-call router (plain). |
+| `scam_second_look` | `complete_json` | `SecondLook` | `secretary/pipeline/scam_second_look.py` | Only for mail the scam check flagged (plain). |
+| `same_item` | `complete_json` | `SameThing` | `secretary/pipeline/item_care.py` | Are two similar items one thing (plain). |
+| `item_for_you` | `complete_json` | `ForYou` | `secretary/pipeline/item_care.py` | Is an item meant for this owner (plain). |
+| `remind_before` | `complete_json` | `RemindAsk` | `secretary/chat/remind_chat.py` | Which listed thing to be reminded of, and how long before (plain). |
+| `same_opportunity` | `complete_json` | `SameThing` | `secretary/pipeline/open_opportunities.py` | Are two similar opportunities one thing (plain). |
 | `chat_smalltalk` | `complete_json` | `ChatReply` | `secretary/chat/smalltalk.py` | Short no-data conversational reply (plain). |
 | `chat_grade_focus` | `complete_json` | `GradeFocus` | `secretary/chat/grade_focus.py` | Resolve follow-up grade question (plain). |
 | `triage` | `complete_json` | `TriageDecision` | `secretary/pipeline/triage.py` | Sort mail into `course_or_deadline` / `opportunity` / `promo_or_fyi` (`mail` expert). |

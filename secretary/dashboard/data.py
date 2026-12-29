@@ -191,7 +191,7 @@ class Collector:
             raw_filtered = conn.execute(
                 "SELECT COUNT(*) FROM raw_item WHERE filtered_reason IS NOT NULL").fetchone()[0]
             rows = conn.execute(
-                "SELECT id, type, title, course, due_at, status FROM item "
+                "SELECT id, type, title, course, due_at, time_known, status FROM item "
                 "WHERE status != 'superseded' AND suspicious = 0 AND type != 'noise' ORDER BY id DESC LIMIT 15"
             ).fetchall()
             return {"counts_by_type": by_type, "raw_items": raw_total, "filtered": raw_filtered,
@@ -200,15 +200,21 @@ class Collector:
             conn.close()
 
     def panel_calendar(self) -> dict[str, Any]:
+        from secretary.pipeline import item_care, reminders
+        today = datetime.now(self.settings.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         conn = self.conn()
         try:
             rows = conn.execute(
-                "SELECT id, type, title, course, due_at, time_known, status FROM item "
-                "WHERE status = 'active' AND suspicious = 0 AND due_at IS NOT NULL "
-                "ORDER BY due_at ASC LIMIT 30").fetchall()
+                "SELECT id, type, title, course, due_at, time_known, status, evidence_quote FROM item "
+                "WHERE status = 'active' AND suspicious = 0 AND due_at >= ? "
+                "AND id NOT IN (SELECT item_id FROM item_extra WHERE for_you = 'no') "
+                "ORDER BY due_at ASC LIMIT 60", (repo.utc_iso(today),)).fetchall()
+            rows, also = item_care.one_each(conn, rows, tz=self.settings.tz)
+            aside = item_care.not_for_you(conn, now=today)
+            items = [{**{k: r[k] for k in r.keys() if k != "evidence_quote"}, "also_in": also.get(int(r["id"]), []),
+                      "note": item_care.extra(conn, int(r["id"]))["note"], "remind": reminders.of_item(conn, int(r["id"]))} for r in rows[:30]]
         finally:
             conn.close()
-        items = [dict(r) for r in rows]
         conn = self.conn()
         try:
             from secretary.dashboard.home import source_brief  # "from: ..." line and disagreement badge
@@ -221,7 +227,7 @@ class Collector:
             if it["time_known"]:
                 by_slot.setdefault(it["due_at"][:13], []).append(it["id"])  # same UTC hour
         clashes = [{"slot_utc_hour": k, "item_ids": v} for k, v in by_slot.items() if len(v) > 1]
-        return {"upcoming": items, "clashes": clashes}
+        return {"upcoming": items, "clashes": clashes, "not_for_you": aside}
 
     def panel_quarantine(self) -> dict[str, Any]:
         conn = self.conn()

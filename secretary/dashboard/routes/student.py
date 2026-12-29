@@ -12,11 +12,12 @@ from secretary.bot import commands
 from secretary.bot.messages import reason_text
 from secretary.compliance import build_compliance_report
 from secretary.dashboard.parts import DashboardParts
+from secretary.dashboard import source_link
 from secretary.dashboard.payloads import (
-    EffortPayload, ResolveConflictPayload, SnoozePayload, StudyPrefsPayload,
+    ConfirmPayload, EffortPayload, ResolveConflictPayload, SnoozePayload, StudyPrefsPayload,
 )
 from secretary.dashboard.setup_status import setup_status
-from secretary.pipeline import deadlines, form_fill, model_input, study_flow, uncertainty
+from secretary.pipeline import deadlines, form_fill, model_input, open_opportunities, study_flow, uncertainty
 from secretary.prefs import describe_study_prefs, update_study_prefs
 from secretary.store import repo
 from secretary.store.db import connect
@@ -78,15 +79,47 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         """Open opportunity cards, read-only (same fields as the chat's opportunities card)."""
         conn = connect(db_path)
         try:
-            opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+            shown = open_opportunities.open_list(conn, now=_now().astimezone(settings.tz))[:30]
+            links = {s.opp.id: source_link.opportunity_url(conn, s.opp) for s in shown}
             return {"opportunities": [
-                {"id": o.id, "name": o.name, "organiser": o.organiser,
+                {"id": o.id, "item_id": o.item_id, "time_known": o.deadline_time_known,
+                 "link_host": links[o.id][1] if links[o.id] else None, "name": o.name, "organiser": o.organiser,
                  "deadline": o.deadline.isoformat() if o.deadline else None,
-                 "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url}
-                for o in opps[:30]
+                 "fit_score": o.fit_score, "status": o.status, "official_url": o.official_url,
+                 "is_new": s.is_new, "also_in": s.also_in}
+                for s in shown for o in [s.opp]
             ]}
         finally:
             conn.close()
+
+    @app.post("/api/opportunities/{opp_id}/skip", dependencies=[Depends(guard_mutation)])
+    def api_skip_opportunity(opp_id: int, body: ConfirmPayload) -> dict[str, Any]:
+        """Not for me: it and its copies leave every list, with undo."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            requestlog.log(conn, "dashboard", "", "item_skip", now=_now())
+            undo_id = open_opportunities.skip(conn, opp_id, now=_now(), tz=settings.tz)
+        finally:
+            conn.close()
+        if undo_id is None:
+            raise HTTPException(status_code=404, detail="That is not on your list any more.")
+        return {"ok": True, "undo_id": undo_id, "message": "Hidden. If the same one comes again, it stays hidden."}
+
+    @app.post("/api/opportunities/{opp_id}/open", dependencies=[Depends(guard_mutation)])
+    def api_open_opportunity(opp_id: int) -> dict[str, Any]:
+        """Open the opportunity's website in the owner's own browser. The page sends only the number, never an address."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            opp = repo.get_opportunity(conn, opp_id)
+            link = source_link.opportunity_url(conn, opp) if opp else None
+        finally:
+            conn.close()
+        if link is None:
+            raise HTTPException(status_code=404, detail="There is no website to open for this one.")
+        ok = source_link.open_in_browser(link[0])
+        return {"ok": ok, "message": "Opened in your browser." if ok else "Your browser did not open."}
 
     @app.get("/api/prepare")
     def api_prepare(item_id: int | None = None, opp_id: int | None = None) -> dict[str, Any]:
@@ -138,6 +171,40 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                     "uncertainty": uncertainty.assess(conn, item_id, tz=settings.tz).as_dict()}
         finally:
             conn.close()
+
+    @app.get("/api/items/{item_id}/source")
+    def api_item_source(item_id: int) -> dict[str, Any]:
+        """The message or page an item came from, as stored on this PC. All of it is untrusted: the page shows it
+        with textContent. `open_label` is set when there is a page or mailbox to open."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            prov, stored = repo.item_provenance(conn, item_id), repo.item_source_text(conn, item_id)
+            if prov is None or stored is None:
+                raise HTTPException(status_code=404, detail=f"No item #{item_id}.")
+            target = source_link.target(conn, settings, prov, stored["external_id"])
+            return {"title": prov["title"], "subject": prov["subject"], "source_label": prov["source_label"],
+                    "received_at": prov["received_at"], "suspicious": prov["suspicious"],
+                    "evidence_quote": prov["evidence_quote"], "text": stored["text"][:source_link.MAX_TEXT],
+                    "conflict_count": len(deadlines.find_conflicts(conn, item_id, tz=settings.tz)),
+                    "open_label": target.label if target else None}
+        finally:
+            conn.close()
+
+    @app.post("/api/items/{item_id}/open-source", dependencies=[Depends(guard_mutation)])
+    def api_item_open_source(item_id: int) -> dict[str, Any]:
+        """Open that page or mailbox in the owner's own browser. The address is worked out here, never sent by the page."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            prov, stored = repo.item_provenance(conn, item_id), repo.item_source_text(conn, item_id)
+            target = source_link.target(conn, settings, prov, stored["external_id"]) if prov and stored else None
+        finally:
+            conn.close()
+        if target is None:
+            raise HTTPException(status_code=404, detail="There is no page to open for this one.")
+        ok = source_link.open_in_browser(target.url)
+        return {"ok": ok, "message": "Opened in your browser." if ok else "Your browser did not open."}
 
     @app.get("/api/explain")
     def api_explain(item_id: int | None = Query(None, ge=1), raw_item_id: int | None = Query(None, ge=1),

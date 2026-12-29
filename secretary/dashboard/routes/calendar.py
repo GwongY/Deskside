@@ -8,8 +8,9 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from secretary.dashboard.home import source_brief
 from secretary.dashboard.parts import DashboardParts
-from secretary.pipeline import calendar_book, calendar_sync, form_fill, study_flow
+from secretary.pipeline import calendar_book, calendar_sync, form_fill, item_care, reminders, study_flow
 from secretary.pipeline.calendar_book import CalendarError
 from secretary.store import repo
 from secretary.store.db import connect
@@ -25,6 +26,7 @@ class EventPayload(BaseModel):
     notes: str = Field(default="", max_length=1000)
     repeat: str = Field(default="", max_length=10)
     only_on: date | None = None  # change just this day of a repeating event
+    remind: int | None = Field(default=None, ge=-1, le=reminders.LONGEST)  # minutes before, -1 never, none = as it was
 
 
 class LinkPayload(BaseModel):
@@ -56,7 +58,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         conn = connect(db_path)
         try:
             eid = calendar_book.apply_change(conn, action, event_id=event_id, fields=fields_of(payload) if payload else None,
-                                             only_on=only_on, now=_now(), tz=settings.tz)
+                                             only_on=only_on, now=_now(), tz=settings.tz, remind=payload.remind if payload else None)
             return {"ok": True, "id": eid}
         except CalendarError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -77,17 +79,20 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             rows += [{"id": None, "title": label, "start": s.isoformat(), "end": e.isoformat(), "all_day": False, "place": "",
                       "calendar": "Class timetable", "repeats": True, "kind": "class"}
                      for s, e, label in study_flow.class_slots(conn, start=lo, end=hi)]
-            for r in repo.items_due_between(conn, lo, hi):
+            due, also = item_care.one_each(conn, repo.items_due_between(conn, lo, hi), tz=settings.tz)
+            for r in due:
                 at = datetime.fromisoformat(r["due_at"]).astimezone(settings.tz)
                 rows.append({"id": None, "item_id": int(r["id"]), "title": r["title"], "start": at.isoformat(), "end": at.isoformat(),
-                             "all_day": not r["time_known"], "place": "", "calendar": "Found in your mail and sites", "repeats": False,
-                             "kind": r["type"]})
+                             "all_day": not r["time_known"], "place": "", "calendar": "", "repeats": False,
+                             "kind": r["type"], **source_brief(conn, int(r["id"]), settings), "also_in": also.get(int(r["id"]), []), "note": item_care.extra(conn, int(r["id"]))["note"],
+                             "remind": reminders.of_item(conn, int(r["id"]))})
             found = []
             for a, b in calendar_book.clashes(conn, now=now, tz=settings.tz):
                 move, times = calendar_book.way_out(conn, a, b, now=now, tz=settings.tz)
                 found.append({"a": _clash(a), "b": _clash(b), "move": move.title if times else "", "free": [t.isoformat() for t in times]})
             return {"start": lo.date().isoformat(), "days": days, "events": sorted(rows, key=lambda x: (x["start"][:10], not x["all_day"], x["start"])),
-                    "clashes": found[:10], "calendars": calendar_book.sources(conn)}
+                    "clashes": found[:10], "calendars": calendar_book.sources(conn),
+                    "not_for_you": item_care.not_for_you(conn, now=datetime.combine(now.date(), time(0), settings.tz))}
         finally:
             conn.close()
 
@@ -105,7 +110,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         last = (e - timedelta(days=1)).date() if ev["all_day"] else e.date()
         return {"id": event_id, "title": ev["title"], "day": s.date().isoformat(), "start": "" if ev["all_day"] else f"{s:%H:%M}",
                 "end": "" if ev["all_day"] else f"{e:%H:%M}", "last_day": last.isoformat() if last > s.date() else "",
-                "place": ev["place"], "notes": ev["notes"], "repeats": bool(ev["rrule"]), "imported": ev["source_id"] is not None,
+                "place": ev["place"], "notes": ev["notes"], "remind": reminders.of_event(ev), "repeats": bool(ev["rrule"]), "imported": ev["source_id"] is not None,
                 "repeat": next((k for k, v in calendar_book.REPEATS.items() if v and ev["rrule"].startswith(v)), "")}
 
     @app.post("/api/calendar/events", dependencies=[Depends(guard)])

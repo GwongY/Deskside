@@ -123,6 +123,13 @@ class OpenSitePayload(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
+class LookPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    width: Literal["wide", "normal"] | None = None
+    theme: str | None = Field(None, pattern=r"^(?:system|dark|white|#[0-9a-f]{6})$")
+    water: bool | None = None
+
+
 class ConfirmPayload(BaseModel):
     """Body of every My data export / delete: JSON, with an explicit confirm."""
 

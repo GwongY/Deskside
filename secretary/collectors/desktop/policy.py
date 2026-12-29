@@ -335,6 +335,7 @@ class DesktopControl:
     options: tuple[str, ...] = ()
     source: str = "uia"
     place: int = 0  # where it stands in the window's own list, when that is not n
+    value: str = ""  # what stands in a text box now (an added app; never a password box)
 
     @property
     def index(self) -> int:
@@ -375,7 +376,9 @@ def compute_desktop_hash(
     """Deterministic 16-hex hash binding desktop actions to the exact observed window state."""
     parts = [window_id or "", app_id or "", title or "", folder_path or "", (text or "")[:500], *([boxes] if boxes else [])]
     for c in controls:
-        parts.append(f"{c.n}|{c.control_type}|{c.label}|{c.automation_id}|{c.tier}|{int(c.is_password)}")
+        parts.append(f"{c.n}|{c.control_type}|{c.label}|{c.automation_id}|{c.tier}|{int(c.is_password)}|{int(c.is_enabled)}")
+        if not c.label and c.tier == "T2":
+            parts.append(str(c.rect))  # identical nameless buttons can swap places
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
@@ -451,7 +454,7 @@ def names_app(app_id: str, request: str) -> bool:
     """The owner's own words name this app. Chinese is written without spaces, so there a name may touch other words."""
     if not app_id.isascii():
         return app_id.casefold() in (request or "").casefold()
-    return re.search(rf"(?<!\w){re.escape(app_id)}(?!\w)", request or "", re.IGNORECASE) is not None
+    return re.search(rf"(?<![a-z0-9_]){re.escape(app_id)}(?![a-z0-9_])", request or "", re.IGNORECASE) is not None
 
 
 def names_label(label: str, request: str) -> bool:
@@ -693,7 +696,7 @@ def is_search_box(label: str) -> bool:
     return _SEARCH_RE.search(label or "") is not None
 
 
-SENDS_RE = re.compile(r"\b(?:send|submit|post)\b|傳送|發送|提交", re.I)  # the button that sends what was typed
+SENDS_RE = re.compile(r"\b(?:send|submit|post|publish)\b|傳送|發送|提交|發佈|發布", re.I)  # the button that sends what was typed
 
 
 def looks_like_a_box(label: str) -> bool:

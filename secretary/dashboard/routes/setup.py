@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException
 
 from secretary import settings_edit, user_kind
 from secretary.dashboard.parts import DashboardParts
-from secretary.dashboard.payloads import AboutYouPayload, AiSetupPayload, MailAccountPayload, ModelStartPayload, SecretPayload
+from secretary.dashboard.payloads import AboutYouPayload, AiSetupPayload, LookPayload, MailAccountPayload, ModelStartPayload, SecretPayload
 from secretary.dashboard.setup_status import FIRST_START_KEY, first_start
 from secretary.llm.client import server_status
 from secretary.safety import egress
@@ -39,6 +39,25 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                        "llama_server_bin", "llm_model_file", "llm_lora_files", "llm_lora_by_step", "llm_model",
                        "vision_model_file", "vision_mmproj_file", "ocr_base_url", "llm_planner_model",
                        "llm_planner_base_url", "llm_planner_thinking", "chrome_path", "whisper_model_dir", "polyu_sso_auto")
+
+    @app.put("/api/look", dependencies=[Depends(guard_mutation)])
+    def api_look(body: LookPayload) -> dict[str, Any]:
+        """The look: dark, white or a colour, the moving water, and how wide the middle is. The chat can change the same settings."""
+        _no_my_data_in_sandbox()
+        conn = connect(db_path)
+        try:
+            settings_edit.apply_overrides(settings, conn)  # another window or the chat may have changed it
+            for key, value in (("page_width", body.width), ("theme", body.theme), ("water", body.water)):
+                if value is None or value == getattr(settings, key):
+                    continue
+                planned = settings_edit.plan_change(conn, settings, key, str(value))
+                settings_edit.apply_change(conn, settings, planned.arguments(), now=_now())
+            settings_edit.apply_overrides(settings, conn)
+        except settings_edit.SettingEditError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        finally:
+            conn.close()
+        return {"ok": True, "width": settings.page_width, "theme": settings.theme, "water": settings.water}
 
     @app.get("/api/setting-values")
     def api_setting_values() -> dict[str, Any]:
@@ -78,6 +97,7 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             return st
         from secretary.llm import on_demand
 
+        st["turned_off"] = on_demand.turned_off(settings)
         if on_demand.available(settings):
             st.update(on_demand=True, can_start_base=True, idle_minutes=settings.ai_idle_minutes)
             if not st["started_here"] and on_demand.running_here(settings):
@@ -420,33 +440,3 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         if not res.get("ok"):
             raise HTTPException(status_code=409, detail=str(res.get("message") or "Not done."))
         return res
-
-    # ---- the screen-reading helper (vision model) the browser agent asks when page text is not enough ----
-    @app.get("/api/vision-server")
-    def api_vision_server() -> dict[str, Any]:
-        from secretary.llm import server as model_server
-
-        st = model_server.vision_status(settings)
-        if sandbox_public:
-            st.update(can_start=False)
-        return st
-
-    @app.post("/api/vision-server/start", dependencies=[Depends(guard_mutation)])
-    async def api_vision_server_start() -> dict[str, Any]:
-        _no_my_data_in_sandbox()
-        from secretary.llm import server as model_server
-
-        code, msg = await asyncio.to_thread(model_server.start_vision, settings)
-        if code:
-            raise HTTPException(status_code=409, detail=msg)
-        return {"ok": True, "message": msg}
-
-    @app.post("/api/vision-server/stop", dependencies=[Depends(guard_mutation)])
-    async def api_vision_server_stop() -> dict[str, Any]:
-        _no_my_data_in_sandbox()
-        from secretary.llm import server as model_server
-
-        code, msg = await asyncio.to_thread(model_server.stop_vision, settings)
-        if code:
-            raise HTTPException(status_code=409, detail=msg)
-        return {"ok": True, "message": msg}

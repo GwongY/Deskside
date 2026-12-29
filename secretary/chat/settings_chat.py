@@ -18,11 +18,13 @@ from secretary.chat.agui_stream import IntentExecutionResult
 from secretary.llm.client import every_field
 
 # files, addresses and model details are set on the Settings page: nobody says them in a sentence
-_BY_WORDS = {"bool", "int", "float", "clock", "days", "choice"}
+_BY_WORDS = {"bool", "int", "float", "clock", "days", "choice", "key", "theme"}
 _TECHNICAL = {"llm_timeout_s", "llm_context_tokens", "llm_reasoning_effort", "llm_planner_thinking", "computer_use_mode",
-              "discord_minimal"}
+              "discord_minimal", "use_owner_cursor"}
 _FORM = {"bool": "on or off", "int": "a number", "float": "a number", "clock": "HH:MM, 24 hours",
-         "days": "days like mon-fri, mon,thu, daily, weekends or none"}
+         "days": "days like mon-fri, mon,thu, daily, weekends or none",
+         "theme": "system, dark, white, or a colour written as #rrggbb",
+         "key": "a key name like f9, right alt, mouse 4 or ctrl + alt + m"}
 
 
 # what the owner reads instead of the setting's name: (English, Cantonese)
@@ -65,6 +67,9 @@ WORDS: dict[str, tuple[str, str]] = {
     "proactive_quiet_end": ("no messages before this time in the morning", "朝早幾點先再搵你"),
     "voice_enabled": ("talking to me by holding a key on the keyboard", "撳住鍵盤一個掣同我講嘢"),
     "voice_button": ("the key you hold to talk to me", "講嘢嗰陣要撳住嘅掣"),
+    "page_width": ("how wide the middle of the screen is", "畫面中間有幾闊"),
+    "theme": ("the look or background colour of this app", "個 app 嘅外觀或者背景顏色"),
+    "water": ("the moving water in the background", "背景嘅流水動畫"),
     "voice_replies": ("the short sentence I say out loud when a job is done", "做完嘢我講出聲嗰句"),
 }
 _QUIET = ("proactive_quiet_start", "proactive_quiet_end")

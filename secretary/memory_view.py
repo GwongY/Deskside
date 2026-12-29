@@ -6,7 +6,8 @@ extraction prompts are told about the owner. The preview is built by the same fu
 (`triage._owner_block`, `lesson_prompt.render_block`), so the page can't drift from what the model sees.
 
 Rules this module keeps:
-- The model never writes memory. Rows here come only from the owner's own words or a card he approved.
+- The model never writes these rows: they come only from the owner's own words or a card he approved. What is learned
+  from chats, mail and the calendar is kept apart (secretary/memory_learn.py) and has its own part of the page.
 - Personal details and the student number are shown masked. No file path is shown.
 - `forget` removes exactly one row, and every forget can be undone from the timeline (the existing undo kinds
   `prefs_change`, `lesson_remove` and `profile_edit`).
@@ -102,7 +103,7 @@ def sections(conn: sqlite3.Connection, settings: Settings, vault: Any | None = N
         "sites": sites,
         "personal_details": details,
         "model_preview": model_preview(conn),
-        "rule": "I never write to this memory myself. Each row came from your own words or a card you approved.",
+        "rule": "Under “Things I learned” are lines I picked up from your chats, mail and calendar; turn that off there. Every other row came from your own words or a card you approved.",
     }
 
 

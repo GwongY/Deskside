@@ -32,7 +32,7 @@ KINDS = ("item_done", "item_snooze", "conflict_resolve", "fix_date", "sender_mut
          # corrections and lessons (docs/EXPLAIN_CORRECT_SPEC.md B1, B2)
          "item_retype", "correction_skip_label", "lesson_add", "lesson_remove",
          "setting_change", "site_change", "site_add", "reminder_add", "file_download", "skill_change",
-         "friend_rule_change", "calendar_change", "user_kind", "pc_change")
+         "friend_rule_change", "calendar_change", "user_kind", "pc_change", "items_skip", "item_edit")
 _SITE_COLS = ("name", "start_url", "kind", "allowed_hosts", "signin_hosts", "page_budget", "time_limit_s", "enabled")
 # audit event -> why the timeline line has no Undo button
 NOT_UNDOABLE_WHY = {
@@ -103,6 +103,19 @@ def read_state(conn: sqlite3.Connection, kind: str, ref: dict[str, Any]) -> dict
             replaced[str(int(old))] = r["active"] if r else None
         return {"lesson_id": int(ref["lesson_id"]), "active": row["active"] if row else None, "replaced": replaced,
                 "interests": repo.get_setting(conn, "interests")}
+    if kind == "items_skip":
+        skipped: dict[str, list[Any]] = {}
+        for iid in ref["item_ids"]:
+            r = conn.execute("SELECT i.status, x.skipped_at FROM item i LEFT JOIN item_extra x ON x.item_id = i.id WHERE i.id = ?",
+                             (int(iid),)).fetchone()
+            if r is None:
+                return None
+            skipped[str(iid)] = [r["status"], r["skipped_at"]]
+        return {"items": skipped}
+    if kind == "item_edit":
+        r = conn.execute("SELECT i.title, i.course, COALESCE(x.note, '') AS note, COALESCE(x.for_you, '') AS for_you, COALESCE(x.why, '') AS why, x.remind_min "
+                         "FROM item i LEFT JOIN item_extra x ON x.item_id = i.id WHERE i.id = ?", (int(ref["item_id"]),)).fetchone()
+        return None if r is None else {"item_id": ref["item_id"], **{k: r[k] for k in r.keys()}}
     if kind == "conflict_resolve":
         statuses: dict[str, str] = {}
         for iid in ref["item_ids"]:
@@ -216,6 +229,14 @@ def write_state(conn: sqlite3.Connection, kind: str, before: dict[str, Any], aft
                      (before["due_at"], before["time_known"], before["due_changed_at"], before["item_id"]))
     elif kind == "effort":
         conn.execute("UPDATE item SET effort_hours = ? WHERE id = ?", (before["effort_hours"], before["item_id"]))
+    elif kind == "items_skip":
+        for iid, (status, skipped_at) in before["items"].items():
+            conn.execute("UPDATE item SET status = ? WHERE id = ?", (status, int(iid)))
+            conn.execute("UPDATE item_extra SET skipped_at = ? WHERE item_id = ?", (skipped_at, int(iid)))
+    elif kind == "item_edit":
+        conn.execute("UPDATE item SET title = ?, course = ? WHERE id = ?", (before["title"], before["course"], before["item_id"]))
+        conn.execute("UPDATE item_extra SET note = ?, for_you = ?, why = ?, remind_min = ? WHERE item_id = ?",
+                     (before["note"], before["for_you"], before["why"], before.get("remind_min"), before["item_id"]))
     elif kind == "conflict_resolve":
         for iid, status in before["statuses"].items():
             conn.execute("UPDATE item SET status = ? WHERE id = ?", (status, int(iid)))
@@ -387,6 +408,7 @@ _LABEL = {
     "lesson_add": "a lesson I remembered", "lesson_remove": "forgetting a lesson",
     "setting_change": "a settings change", "site_change": "a change to a site", "site_add": "adding a site",
     "reminder_add": "adding a reminder", "user_kind": "who you are", "file_download": "downloading a file",
+    "items_skip": "hiding an item", "item_edit": "a change to an item",
     "calendar_change": "a calendar change", "pc_change": "a change to your files",
 }
 
@@ -417,7 +439,9 @@ def status(conn: sqlite3.Connection, undo_id: int, *, now: datetime) -> str:
 
 
 def _ref_of(kind: str, before: dict[str, Any]) -> dict[str, Any]:
-    if kind in ("item_done", "item_snooze", "fix_date", "effort"):
+    if kind == "items_skip":
+        return {"item_ids": [int(i) for i in before["items"]]}
+    if kind in ("item_done", "item_snooze", "fix_date", "effort", "item_edit"):
         return {"item_id": before["item_id"]}
     if kind == "conflict_resolve":
         return {"item_ids": [int(i) for i in before["statuses"]]}

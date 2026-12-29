@@ -432,6 +432,7 @@ class MarkInterestedIntent(_StrictBase):
     intent: Literal["mark_interested"] = "mark_interested"
     opp_id: str | None = Field(default=None, max_length=64)
     title_hint: str | None = Field(default=None, max_length=120)
+    not_for_me: bool = False  # set by code: he turned it down, so it leaves the list instead
 
 
 class SetEffortIntent(_StrictBase):
@@ -734,11 +735,33 @@ class PcCommandIntent(_StrictBase):
     text: str = Field(min_length=1, max_length=600)
 
 
+class WriteHereIntent(_StrictBase):
+    """Text for the box the owner clicked (chat/write_here.py). Built by code only; the place itself stays in memory."""
+
+    intent: Literal["write_here"] = "write_here"
+    text: str = Field(min_length=1, max_length=4000)
+    mode: Literal["write", "put", "page", "email", "address"]
+
+
 class SettingWordsIntent(_StrictBase):
     """A settings change in everyday words (chat/settings_chat.py): the model reads only the owner's own message."""
 
     intent: Literal["app_setting"] = "app_setting"
     text: str = Field(max_length=600)
+
+
+class RemindBeforeIntent(_StrictBase):
+    """When to be reminded of one thing that is already in the calendar or on the list (chat/remind_chat.py). Code looked
+    the thing up in the numbered list; never built by the router's model."""
+
+    intent: Literal["remind_before"] = "remind_before"
+    event_id: int | None = None
+    item_id: int | None = None
+    minutes: int = Field(ge=-1, le=40320)
+    title: str = Field(max_length=200)
+    start: str = Field(max_length=40)
+    timed: bool = True
+    zh: bool = False
 
 
 class ApplySettingIntent(_StrictBase):
@@ -782,6 +805,7 @@ IntentUnion = Annotated[
     ReadDeadlinesIntent
     | CalendarIntent
     | PcCommandIntent
+    | WriteHereIntent
     | ConnectCalendarIntent
     | SearchMemoryIntent
     | ListOpportunitiesIntent
@@ -837,6 +861,7 @@ IntentUnion = Annotated[
     | ChangeSettingIntent
     | SettingWordsIntent
     | ApplySettingIntent
+    | RemindBeforeIntent
     | AppHelpIntent
     | AddSiteIntent
     | AddTypedSiteIntent
@@ -873,8 +898,10 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "read_deadlines": IntentTier.T0_READ,
     "calendar": IntentTier.T0_READ,
     "pc_command": IntentTier.T0_READ,
+    "write_here": IntentTier.T1_STATE,  # text at his own caret, with undo; it can press nothing
     "connect_calendar": IntentTier.T1_STATE,
     "app_setting": IntentTier.T1_STATE,
+    "remind_before": IntentTier.T1_STATE,  # his own reminder time, with undo
     "apply_setting": IntentTier.T1_STATE,
     "app_help": IntentTier.T0_READ,
     "search_memory": IntentTier.T0_READ,
@@ -1387,7 +1414,7 @@ _SETTINGS_GUIDE: tuple[tuple[str, str, str, str], ...] = (
      "Type the folder's full path and press Save; approve the card in Ask, then restart the app.",
      "set notes folder to C:\\Users\\you\\Notes"),
     (r"\bmodel\b|\bllama\b|\bexperts?\b|\blora\b|\bvision\b|\bfara\b|screen-?reading|模型", "Model",
-     "Set the program and model files, then press Start (base model) or Start with campus experts.", ""),
+     "The AI files are there. The AI itself is turned on and off under AI, at the top of Settings.", ""),
     (r"vaults?|encrypt", "Account vaults", "Preview the move, then Move old mail; Put back undoes it.", ""),
     (r"transcri|recording|lecture", "Lecture transcripts", "Choose the language and press Transcribe new recordings.",
      ""),

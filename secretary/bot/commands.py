@@ -13,7 +13,7 @@ from secretary import prefs, undo
 from secretary.bot import messages
 from secretary.config import Settings
 from secretary.llm.client import JsonLLM
-from secretary.pipeline import briefing, deadlines, live_scout, mail_warn, uncertainty, weekly_review
+from secretary.pipeline import briefing, deadlines, live_scout, mail_warn, open_opportunities, uncertainty, weekly_review
 from secretary.pipeline.opportunities import (
     evaluate_eligibility,
     parse_eligibility_rules,
@@ -468,9 +468,9 @@ def login_alert_texts(conn: sqlite3.Connection, stats: dict, *, now: datetime) -
 OPPS_SHOWN = 15
 
 
-def cmd_opps(conn: sqlite3.Connection) -> str:
+def cmd_opps(conn: sqlite3.Connection, *, now: datetime | None = None) -> str:
     """Open opportunities, eligible & best fit first; ineligible sorted to bottom; skipped hidden."""
-    opps = [o for o in repo.list_opportunities(conn) if o.status not in ("dropped", "result")]
+    opps = [s.opp for s in open_opportunities.open_list(conn, now=now or datetime.now().astimezone())]
     hidden = [o for o in opps if (o.fit_score or 0) <= 0.1]
     visible_opps = [o for o in opps if o not in hidden]
     profile = repo.get_profile(conn)

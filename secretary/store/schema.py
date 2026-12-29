@@ -675,7 +675,8 @@ CREATE TABLE IF NOT EXISTS calendar_event (
   edited     INTEGER NOT NULL DEFAULT 0,  -- changed here: reading the calendar again leaves it alone
   hidden     INTEGER NOT NULL DEFAULT 0,  -- removed here
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  remind_min INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_calendar_event_source ON calendar_event(source_id, uid);
 
@@ -691,8 +692,85 @@ CREATE TABLE IF NOT EXISTS scam_check (
   raised_by      TEXT NOT NULL DEFAULT '',
   checked_at     TEXT NOT NULL
 );
+
+-- What the owner did with a found item by hand (a note, "not for me"), and whether the AI thinks it is meant for him
+-- (pipeline/item_care.py). for_you: '' = shown, 'no' = set aside by the AI, 'owner' = he said it is for him.
+CREATE TABLE IF NOT EXISTS item_extra (
+  item_id    INTEGER PRIMARY KEY REFERENCES item(id) ON DELETE CASCADE,
+  note       TEXT NOT NULL DEFAULT '',
+  skipped_at TEXT,
+  for_you    TEXT NOT NULL DEFAULT '',
+  why        TEXT NOT NULL DEFAULT '',
+  judged_key TEXT NOT NULL DEFAULT '',
+  remind_min INTEGER
+);
+-- Two items due on the same day that the AI compared once: about one thing or not.
+CREATE TABLE IF NOT EXISTS item_pair (
+  a_id INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  b_id INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  same INTEGER NOT NULL,
+  PRIMARY KEY (a_id, b_id)
+);
 """
 SCHEMA = SCHEMA + LECTURES_DDL
+
+# The chat, one row per question (chat/threads.py). `thread` groups the questions that go on from each other. Health,
+# personal details, money and pasted scam messages are never kept here. Purged after 30 days.
+# `learned` 1 = the memory job has read the owner's words (memory_learn.py).
+CHAT_DDL = """
+CREATE TABLE IF NOT EXISTS chat_turn (
+  id      INTEGER PRIMARY KEY,
+  thread  TEXT NOT NULL,
+  ts      TEXT NOT NULL,
+  via     TEXT NOT NULL DEFAULT 'chat',
+  said    TEXT NOT NULL,
+  reply   TEXT NOT NULL,
+  learned INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_chat_turn_ts ON chat_turn(ts);
+
+-- What the owner decided on approval cards, from the first build that has this table. Steps the app may do by itself
+-- are not decisions and are not written here (they are in "What I did").
+CREATE TABLE IF NOT EXISTS approval_event (
+  id          INTEGER PRIMARY KEY,
+  ts          TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  summary     TEXT NOT NULL,
+  decision    TEXT NOT NULL CHECK (decision IN ('approved', 'declined', 'expired')),
+  via         TEXT NOT NULL DEFAULT 'app'
+);
+
+-- Facts learned about the owner (memory_learn.py). `text` is always a copy of words that were really said or written.
+-- A forgotten fact keeps only its fingerprint, so it is not learned again.
+CREATE TABLE IF NOT EXISTS memory_fact (
+  id           INTEGER PRIMARY KEY,
+  text         TEXT NOT NULL,
+  origin       TEXT NOT NULL CHECK (origin IN ('you', 'chat', 'mail', 'calendar')),
+  source_label TEXT NOT NULL DEFAULT '',
+  source_id    INTEGER,
+  fingerprint  TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  seen         INTEGER NOT NULL DEFAULT 0,
+  forgotten    INTEGER NOT NULL DEFAULT 0
+);
+
+-- Things to read or say at set times (scheduled.py). They only read and remind: no approval card can come from them.
+CREATE TABLE IF NOT EXISTS scheduled_task (
+  id         INTEGER PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  text       TEXT NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('remind', 'ask')),
+  at         TEXT NOT NULL,
+  days       TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+  next_at    TEXT,
+  last_run   TEXT,
+  last_text  TEXT NOT NULL DEFAULT '',
+  runs       INTEGER NOT NULL DEFAULT 0
+);
+"""
+SCHEMA = SCHEMA + CHAT_DDL
 
 # Columns added after the first real database was created: (table, column, column definition).
 # db.connect() adds any that are missing; CREATE TABLE above already has them for new databases.
@@ -719,4 +797,6 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("friend_group_message", "sender_label", "TEXT NOT NULL DEFAULT ''"),
     ("friend_group_message", "is_late", "INTEGER NOT NULL DEFAULT 0"),
     ("item", "life_kind", "TEXT NOT NULL DEFAULT 'none'"),
+    ("calendar_event", "remind_min", "INTEGER"),  # minutes before, -1 never, empty = the usual (pipeline/reminders.py)
+    ("item_extra", "remind_min", "INTEGER"),
 )

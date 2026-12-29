@@ -24,8 +24,8 @@ the AI may not exist yet, and says "not set up yet" instead of "stopped" when no
 ## Who are you? (`secretary/user_kind.py`)
 
 One setting, `setting.user_kind`: `student | working | family | retired | other`. **No value counts as student**, so an
-existing user sees no change; the guide is not forced open, and Settings, **About you** (basic) shows the question until
-it is answered. `GET` / `POST /api/about-you` (guarded; refused in the public sandbox). On the server
+existing user sees no change; the guide is not forced open. The question is asked once, in the guide; Settings has no part for it, and later the
+owner tells the AI ("I am retired now"). `GET` / `POST /api/about-you` (guarded; refused in the public sandbox). On the server
 `user_kind.is_student(conn)`, in the page `isStudent()` / `word(student, other)`.
 
 The owner can also say it: "I'm not a student", "I work in an office", "I'm a student", "我唔係學生", "我退咗休".
@@ -47,7 +47,7 @@ Nothing is deleted, and a school feature asked for by chat still works.
 | llama.cpp b13435, CUDA 13 build and its runtime files | GitHub releases | about 0.66 GB |
 | or the Vulkan build, for any other graphics card | GitHub releases | about 0.03 GB |
 | or the Metal build, on a Mac with an Apple chip | GitHub releases | about 0.02 GB |
-| Optional screen-reading helper (Fara1.5-4B and its projector) | Hugging Face | Settings, Model |
+| Optional screen-reading helper (Fara1.5-4B and its projector) | Hugging Face | Settings, AI files |
 
 - Each file has a fixed address, size and sha256 in the code. A file that does not match is deleted, never used.
 - Only `ALLOWED_HOSTS`, https only; redirects are followed by hand and checked each time.

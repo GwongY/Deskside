@@ -1,10 +1,21 @@
 # Campus Secretary Agent
 
+**Continuing this work? Start with [the handoff of 29 Dec 2026](docs/HANDOFF_2026-12-29.md).**
+
 A local-first agent that reads campus mail and course pages (your school Outlook, Canvas, Blackboard, Moodle or any school portal, for
 any Hong Kong university), extracts
 deadlines and events with a small local LLM (Nanbeige 4.3 3B), stores them in SQLite and sends you a Discord
 daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
 quote from the source text, and untrusted page text is treated as data, never as instructions.
+
+## Computer use on Windows
+
+With **Turn on talking** enabled in Settings, the assistant can work in an ordinary app you name.
+It tries background input first. It asks before sending to people. In a listed AI chat, only your
+own words qualify for automatic sending. If a send cannot be confirmed, check the app before retrying.
+
+For offline checks, run `python -m eval.cu_harness` in the project environment. It uses a simulated
+window and model. See the [review and Windows checks](docs/HANDOFF_2026-12-29.md#computer-use-review).
 
 ## Setup (Windows, uv)
 
@@ -105,7 +116,7 @@ on the same Google page.
 
 **One click (Windows):** `.venv\Scripts\python scripts\open_app.py --shortcut` puts **Campus Secretary** on the desktop. It starts the model, opens the app window (built once, see `desktop/README.md`) and stops the model again when you quit from the tray.
 
-**In the background:** Settings, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
+**In the background:** Settings, Reminders, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
 
 **First time:** the app opens a setup guide: one button downloads the AI (about 4.0 GB with an NVIDIA card, 3.3 GB otherwise; checked, resumable), then you choose your university and sign in yourself. Open it again from Settings, **Open the setup guide** (`docs/FIRST_START_SPEC.md`).
 
@@ -254,7 +265,7 @@ only from the items in the digest and is dropped if it names any number that is 
 
 ## Your own routine and interests
 
-Mail topics can also be kept or skipped in the dashboard (Settings, **Show advanced settings**, Memory) or by asking in
+Mail topics can also be kept or skipped in the dashboard (Settings, Your data and privacy, Memory) or by asking in
 chat. Optional mail such as career talks is skipped unless you keep that topic.
 
 Everyone wants different mail, so the agent asks you instead of guessing. Changes apply at once
@@ -405,7 +416,7 @@ with the same code the pipeline uses (the model never saw your vault, contacts o
 The app counts every network connection it makes, whichever library opens it, and **blocks any
 destination it has no reason to use** (`EGRESS_ENFORCE=true`, the default). Allowed: this PC (the
 model, Chrome, the dashboard), Discord and Gmail only when set up, and a link you approved for a few
-minutes. The **Privacy report** (Trust pane, or `secretary privacy-report [--selftest]`) shows:
+minutes. The **Privacy report** (Settings, Your data and privacy, or `secretary privacy-report [--selftest]`) shows:
 
 - the ledger [Real]: connections per destination, and unexpected ones (should be 0);
 - every way data can leave this PC and whether it is on;
@@ -510,6 +521,28 @@ sealed with DPAPI.
 
 **The key is device-bound.** If it is lost (new PC, reset Keychain), delete `finance.db` and
 re-import the statements from `data/vault_drop/`. The finance panel shows this note.
+
+## The chat: just type
+
+The app opens on the chat. There is nothing to learn first; **Set up mail, websites and reminders** is a link under the greeting.
+
+- **Each question starts its own thread.** You see one chat, but an old subject does not colour the answer to a new one. When your
+  message goes on from an earlier one ("how much was that flight?"), that talk is shared again. The local AI decides; when it is
+  not sure, the message stays with the newest talk. Messages stay on this PC for 30 days, and **Clear chat** deletes them.
+  Health, ID numbers, personal details and verification codes are never kept in it.
+- **Buttons under a question.** When the answer is yes or no, or one of the things named, you can press it. "Remind me an hour before
+  the dentist" with two dentists asks which one.
+- **How I behave** (Settings, Your data and privacy): the assistant's name, character and habits, yours to edit. "I prefer short
+  replies" asks first whether it should stay that way. These texts change how it talks, never what it may do.
+- **Things I learned** (Settings, Memory): facts from your chats, from mail that passed the scam check with no signs, and from what
+  repeats in your calendar. Each source has a switch, and all three are on at the start. A line is kept word for word with where it
+  came from, and you can edit or forget it. Links, addresses, long numbers, money, health and ID numbers are never kept. They are
+  background for answers: never an instruction, a permission or an address to send to. It learns only while the chat is quiet and the
+  AI is already loaded, and locking the app or changing something drops what it was about to save.
+- **Tasks** (Schedule, Tasks, or "every morning at eight tell me what is due"): at a set time it reminds you or looks something up. A
+  task only reads. It has no browser, no apps and no approval cards, and its database cannot be written to, so anything else ends with
+  "I did not do this by myself". Tasks run while the app or its background part is running.
+- **Approval history** (Privacy): every card you approved, declined or let run out, from this version on.
 
 ## Workspace (chat + dashboard)
 

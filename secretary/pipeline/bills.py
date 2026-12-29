@@ -193,6 +193,24 @@ def find_duplicate_bill(
     return None
 
 
+def shown_amounts(finance_conn: Any) -> dict[tuple[str, str], str]:
+    """(company, due date) -> the amount in words, for the owner's own screen. Two different amounts: none is shown."""
+    out: dict[tuple[str, str], str] = {}
+    unsure: set[tuple[str, str]] = set()
+    for r in finance_conn.execute("SELECT biller, amount_hkd, due_date FROM bills WHERE amount_hkd IS NOT NULL"):
+        name = str(r["biller"])
+        other = re.search(r"\(([A-Z]{3})\)$", name)  # agents/ports.py writes the currency there when it is not HKD
+        key = (normalize_payee(name[: other.start()] if other else name), str(r["due_date"]))
+        text = f"{other.group(1) + ' ' if other else 'HK$'}{float(r['amount_hkd']):,.2f}"
+        if out.setdefault(key, text) != text:
+            unsure.add(key)
+    return {k: v for k, v in out.items() if k not in unsure}
+
+
+def amount_for(amounts: dict[tuple[str, str], str], title: str, due_date: str) -> str | None:
+    return amounts.get((normalize_payee(extract_payee_from_title(title)), due_date))
+
+
 def ensure_bank_bill_items(
     main_conn: sqlite3.Connection,
     bills: list[BillDue],

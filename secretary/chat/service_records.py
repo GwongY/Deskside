@@ -31,7 +31,7 @@ from secretary.collectors.portal.browser_surface import PlaywrightBrowserSurface
 from secretary.collectors.portal.links import danger_words_from
 from secretary.domain import ItemRow
 from secretary.email_address import is_plain_address
-from secretary.pipeline import deadlines, form_fill, notes_answer, study_flow
+from secretary.pipeline import deadlines, form_fill, notes_answer, reminders, study_flow
 from secretary.pipeline.opportunities import rescore_all
 from secretary.safety import outbound_preview, personal_detail, phishing
 from secretary.safety.allowlist import is_site_url_allowed
@@ -414,6 +414,7 @@ class RecordsMixin:
                                             label=getattr(self.settings, "data_label", "real"))
         iid = repo.insert_item(conn, raw_id, ItemRow(type="deadline", title=intent.what[:120], evidence_quote=words,
                                                      due_at=due, time_known=time_known), now=now)
+        reminders.ring_then(conn, iid)
         repo.audit(conn, "owner", "reminder_added", {"item_id": iid}, now=now)
         day = due.astimezone(self.settings.tz)
         when = f"{day:%a} {day.day} {day:%b %Y}" + (f" {day:%H:%M}" if time_known else "")  # no %-d on Windows

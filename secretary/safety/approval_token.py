@@ -60,6 +60,8 @@ class ApprovalBroker:
     send_min_review_s: float = 3.0
     send_cooldown_s: float = 30.0
     clock: Callable[[], float] = time.time
+    # Told what became of a card: "approved", "declined" or "expired" (safety/approval_history.py). Never decides anything.
+    on_decision: Callable[[str, ApprovalProposal], None] | None = None
 
     _pending: dict[str, ApprovalProposal] = field(default_factory=dict, init=False, repr=False)
     # token_id -> expires_at; kept only until expiry (after that the token is unknown anyway)
@@ -94,9 +96,17 @@ class ApprovalBroker:
     def _prune(self, now: float) -> None:
         """Drop expired proposals and spent tokens so a long-running sidecar does not grow."""
         for token_id in [t for t, p in self._pending.items() if now > p.expires_at]:
-            del self._pending[token_id]
+            self._tell("expired", self._pending.pop(token_id))
         for token_id in [t for t, exp in self._consumed.items() if now > exp]:
             del self._consumed[token_id]
+
+    def _tell(self, decision: str, proposal: ApprovalProposal) -> None:
+        if self.on_decision is None:
+            return
+        try:
+            self.on_decision(decision, proposal)
+        except Exception:  # noqa: BLE001 - a history that cannot be written never blocks or allows a step
+            pass
 
     def _is_rubber_stamping(self) -> bool:
         if len(self._recent_latencies) < self.fast_click_streak_limit:
@@ -158,6 +168,14 @@ class ApprovalBroker:
         self._consumed[token_id] = proposal.expires_at
         return True
 
+    def decline(self, token_id: str) -> bool:
+        """The owner said no: the card can never be approved later."""
+        proposal = self.peek(token_id)
+        if proposal is None or not self.revoke(token_id):
+            return False
+        self._tell("declined", proposal)
+        return True
+
     def verify_and_consume(
         self,
         *,
@@ -178,6 +196,7 @@ class ApprovalBroker:
         now = self.clock()
         if now > proposal.expires_at:
             self._pending.pop(token_id, None)
+            self._tell("expired", proposal)
             raise ApprovalExpiredError("Approval token expired; request a fresh proposal.")
 
         expected_payload = self._canonical_payload(
@@ -213,4 +232,5 @@ class ApprovalBroker:
         self._pending.pop(token_id, None)
         self._consumed[token_id] = proposal.expires_at
         self._last_consumed_at = now
+        self._tell("approved", proposal)
         return proposal

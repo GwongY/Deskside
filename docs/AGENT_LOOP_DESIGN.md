@@ -412,9 +412,13 @@ What it does:
 4. **Read.** If a window lists fewer than three named controls, its picture is read with Windows' text reader (English and
    Chinese). The picture stays in memory on this PC. Each piece of text gets a number, as a button would.
 5. **Act in the background.** The owner's mouse, keyboard and front window stay his. If an app takes nothing in the background,
-   one card per task asks "May I use your mouse and keyboard in X?"; only after a yes is the real mouse used, and then the task
-   stops when the owner touches either. Copied text is given back afterwards (a copied picture or file is not).
-6. **Ask.** Opening and showing things needs no card. Anything that sends, changes, buys or agrees does, also when the owner
+   one card per task asks "Can I use your cursor? X ignored my click on ..."; only after a yes is the real mouse used, and then the
+   task stops when the owner touches either. The same question comes when the app says "pressed", nothing happens and the planner
+   wants that button again (`tools.ignored_click`). With `use_owner_cursor` on (off by default, at the PC only) this runs without
+   asking; what sends, deletes or shares still asks. Pointer and front window go back when the task stops or waits
+   (`RealInput.give_back`), unless the owner moved on himself. Copied text is given back afterwards (a copied picture or file is not).
+6. **Ask.** (While "Talk to the AI" is on, basic steps need no card either: `auto_yes.py`, docs/VOICE_SPEC.md.) Opening and showing
+   things needs no card. Anything that sends, changes, buys or agrees does, also when the owner
    named the button; the card shows the buttons pressed before and the whole text. T3 words stay the owner's step.
 
 How the background works (`win_uia.py`, `stay_awake.py`), found by trying it on our own windows:

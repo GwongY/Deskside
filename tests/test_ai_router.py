@@ -45,6 +45,8 @@ class FakeRouterLLM:
 
     def complete_json(self, *, system: str, user: str, schema: Any, step: str = "", **kwargs: Any) -> Any:
         self.calls.append({"system": system, "user": user, "schema": schema, "step": step})
+        if step == "remind_before":  # asked first when something is already on the list; none of these tests is about it
+            return schema(wants="something else", number=0, how_many=0, unit="not said")
         if not self._responses:
             raise AssertionError(f"Unexpected LLM call for step={step}: {user[:120]}")
         resp = self._responses.pop(0)
@@ -397,3 +399,106 @@ def test_waiting_browser_step_and_skill_words_need_no_model(tmp_path: Path):
     svc = _make_service(tmp_path, FakeRouterLLM([]))
     assert isinstance(asyncio.run(svc.parse_intent("continue browser step")).parsed, ShowBrowserStepIntent)
     assert isinstance(asyncio.run(svc.parse_intent("list my skills")).parsed, GeneralHelpIntent)
+
+
+# ---- Three misreadings seen on 28 Dec ----------------------------------------------------------------------
+
+def _picked_add(**wish: Any) -> list[Any]:
+    from secretary.chat.ai_router import ReminderWish
+
+    return [GroupPick(group_number=1), ActionPick(action_number=3, words=["dentist", "Friday"]), ReminderWish(**wish)]
+
+
+def test_deleting_a_reminder_never_adds_one(tmp_path: Path):
+    from secretary.chat.intents import ForgetDataIntent, MarkDoneIntent
+    from secretary.store.db import connect
+
+    llm = FakeRouterLLM(_picked_add(wish="remove", about="dentist"))
+    svc = _make_service(tmp_path, llm)
+    asyncio.run(svc.execute_safe_intent(AddReminderIntent(what="dentist", when_text="tomorrow", reply_language="en")))
+    env = asyncio.run(svc.parse_intent("delete the reminder about the dentist on Friday"))
+    assert isinstance(env.parsed, ForgetDataIntent) and env.parsed.title_hint == "dentist"
+    target = asyncio.run(svc.resolve_t2_target(env.parsed))
+    assert target and target.startswith("item:")  # the card names the stored reminder; nothing is gone yet
+    conn = connect(tmp_path / "s.db")
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
+    finally:
+        conn.close()
+    llm = FakeRouterLLM(_picked_add(wish="finished", about="dentist"))
+    assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("the dentist reminder Friday is sorted")).parsed, MarkDoneIntent)
+    llm = FakeRouterLLM(_picked_add(wish="add_new", about="dentist"))
+    assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("ping me about the dentist Friday")).parsed, AddReminderIntent)
+
+
+def test_an_unclear_reminder_wish_is_asked(tmp_path: Path):
+    from secretary.chat.ai_router import ReminderWish
+
+    def broken(*_a: Any) -> Any:
+        raise ValueError("no answer")
+
+    for last, part in ((broken, "a new reminder"), (ReminderWish(wish="remove", about="something else"), "Which reminder")):
+        llm = FakeRouterLLM([*_picked_add(wish="see")[:2], last])
+        env = asyncio.run(_make_service(tmp_path, llm).parse_intent("get rid of the dentist one Friday"))
+        assert isinstance(env.parsed, GeneralHelpIntent) and part in env.parsed.clarification_prompt
+
+
+def test_a_fee_is_no_mark_and_a_named_site_is_looked_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+
+    from secretary.chat.grade_focus import GradeFocus
+
+    asks_the_task = GeneralHelpIntent.model_fields["clarification_prompt"].default
+    grades = [k for k, *_ in ai_router.GROUP_ACTIONS["websites"]].index("show_grades") + 1
+    pick = [GroupPick(group_number=3), ActionPick(action_number=grades, words=[])]
+    env = asyncio.run(_make_service(tmp_path, FakeRouterLLM([*pick, GradeFocus(view="unrelated", row=0)])).parse_intent("how much is my hall fee"))
+    assert isinstance(env.parsed, GeneralHelpIntent) and env.parsed.clarification_prompt == asks_the_task and env.confidence < 1
+    env = asyncio.run(_make_service(tmp_path, FakeRouterLLM([*pick, GradeFocus(view="overview", row=0)])).parse_intent("how am i doing in class"))
+    assert isinstance(env.parsed, ShowGradesIntent)
+
+    money = [k for k, *_ in ai_router.GROUP_ACTIONS["settings"]].index("finance_summary") + 1
+    svc = _make_service(tmp_path, FakeRouterLLM([GroupPick(group_number=4), ActionPick(action_number=money, words=[])]))
+    site = SimpleNamespace(name="Bright Power", enabled=True, start_url="https://power.example/", kind="generic", hosts=())
+    monkeypatch.setattr(svc, "_chat_sites", lambda: [site])
+
+    async def no_step(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(svc, "_ends_at_his_step", no_step)
+    env = asyncio.run(svc.parse_intent("did I pay my electricity bill at Bright Power?"))
+    assert isinstance(env.parsed, GeneralHelpIntent) and env.confidence < 1
+    # the same when the AI took it for a question about this PC (14) or about the app
+    for group in (14, 1 + [k for k, _ in ai_router.GROUPS].index("app_help")):
+        svc.llm = FakeRouterLLM([GroupPick(group_number=group)])
+        env = asyncio.run(svc.parse_intent("did I pay my electricity bill at Bright Power?"))
+        assert isinstance(env.parsed, GeneralHelpIntent) and env.confidence < 1
+
+
+def test_a_reminder_read_as_an_event_is_found_by_its_stored_title(tmp_path: Path):
+    from secretary.chat.ai_router import ReminderWish
+    from secretary.chat.intents import CalendarIntent, ForgetDataIntent
+
+    svc = _make_service(tmp_path, FakeRouterLLM([]))
+    for what in ("dentist", "交租"):
+        asyncio.run(svc.execute_safe_intent(AddReminderIntent(what=what, when_text="tomorrow", reply_language="en")))
+    for text, number in (("get rid of my dentist reminder", "1"), ("取消交租個提醒", "2")):
+        llm = FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=1, words=[]), ReminderWish(wish="remove", about="")])
+        env = asyncio.run(_make_service(tmp_path, llm).parse_intent(text))
+        assert isinstance(env.parsed, ForgetDataIntent) and env.parsed.item_id == number
+    # nothing stored fits: the calendar answers as before, with no extra question to the AI
+    llm = FakeRouterLLM([GroupPick(group_number=1), ActionPick(action_number=1, words=[])])
+    assert isinstance(asyncio.run(_make_service(tmp_path, llm).parse_intent("cancel lunch with Ben")).parsed, CalendarIntent)
+
+
+def test_copied_fields_cannot_change_numbers_names_or_urls():
+    assert verify_words(["#4", "on", "#42", "Lab", "Lab 2"], "London Lab 23 #42") == ["#42", "Lab"]
+    assert ai_router._find_site_matches("read Hotmail", ["Mail", "Hotmail"]) == ["Hotmail"]
+    url = "https://example.org/Docs/Week3"
+    assert ai_router._first_url(f"read {url}", ["https://example.org/Docs"]) == url
+    assert ai_router._first_url(f"read {url}", [url.lower()]) == url
+
+
+def test_invalid_action_number_is_not_a_vote_for_the_last_action():
+    llm = FakeRouterLLM([GroupPick(group_number=2), ActionPick(action_number=20, words=[])])
+    result = ai_router.route(llm, "that one please")
+    assert result.confidence == 1.0 and "couldn't tell" in result.parsed.clarification_prompt

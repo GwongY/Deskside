@@ -3,10 +3,18 @@ function helpCard(d) {
   if (d && d.same_as_reply === true) return null;  // "what can you do": the reply bubble already shows the list
   var sg = Array.isArray(d.suggestions) ? d.suggestions.filter(function (x) { return typeof x === 'string' && x; }) : [];
   if (!sg.length) return null;  // plain help / greeting / refusal is already shown in the chat bubble above
-  var c = card('Did you mean');
+  var starts = sg.length === 1 && sg[0] === 'Start the AI', c = card(starts ? 'The AI' : 'Did you mean');
   var row = el('div', 'plan-btns');
-  sg.forEach(function (t) { var b = btn(t); b.onclick = function () { ask(t); }; row.appendChild(b); });
+  sg.forEach(function (t) { var b = btn(t); b.onclick = function () { if (starts) startTheAi(b, c); else ask(t); }; row.appendChild(b); });
   c.appendChild(row); return c;
+}
+/* The words "Start the AI" would only reach an AI that is off: the button turns on the one switch, or shows how to get the AI. */
+function startTheAi(b, c) {
+  var said = el('div', 'muted small'); said.setAttribute('role', 'status'); c.appendChild(said); b.disabled = true;
+  getJSON('/api/model-server').then(function (m) {
+    if (!(m.up || m.loading || m.can_start_base || m.on_demand)) { openSettingsSection('AI'); return null; }
+    return sendJSON('POST', '/api/voice', {ai: true}).then(function (r) { said.textContent = r.message || 'Turning on.'; modelNoted = false; });
+  }).catch(function (e) { said.textContent = 'That did not work: ' + e.message; b.disabled = false; });
 }
 
 /* The sign-in hand-off: the agent paused because a site needs you to sign in. Open brings the page up in Agent
@@ -31,12 +39,14 @@ function signinCard(d) {
 }
 
 var CHECK_STATE = {ok: 'Ready', warn: 'Needs attention', off: 'Off'};
-function loadSetupChecklist(host) {
-  var s = sec(host, 'Setup checklist'), body = el('div'); s.appendChild(body);
+/* At the top of Settings only while something the app needs is missing; the whole list is always under For experts. */
+function loadSetupChecklist(host, always) {
+  var s = sec(host, 'Setup checklist'), body = el('div'); s.appendChild(body); s.hidden = !always;
   getJSON('/api/setup-status').then(function (d) {
     var cs = d.checks || []; if (!cs.length) { empty(body, 'No checks to show.'); return; }
     // the three things the app needs come first; extras and ready ones wait behind "Show all"
     var need = cs.filter(function (c) { return c.essential && c.state !== 'ok'; });
+    if (need.length) s.hidden = false; else if (!always) return;
     body.appendChild(el('div', 'muted', !need.length ? 'The essentials are set up.' : plural(need.length, 'thing', 'things') + ' left to set up:'));
     var g = btn('Open the setup guide', need.length ? 'primary' : ''); g.onclick = function () { Guide.open(0); };
     var gr = el('div', 'pd-btns'); gr.appendChild(g);
@@ -58,7 +68,7 @@ function loadSetupChecklist(host) {
       all.onclick = function () { hiddenOk.forEach(function (r) { r.hidden = false; }); all.remove(); };
       gr.appendChild(all);
     }
-  }).catch(function (e) { loadError(body, e); });
+  }).catch(function (e) { s.hidden = false; loadError(body, e); });
 }
 
 /* Promo cleanup card (docs/LOYAL_UPGRADES_SPEC.md B1). Sender names, subjects and links are mail text:
@@ -224,7 +234,8 @@ var RENDER = {
     var c = card('Opportunities');
     list(c, d.opportunities, function (o) {
       var row = item(o.name + (o.organiser ? ' (' + o.organiser + ')' : ''),
-        (o.deadline || 'no deadline') + ', fit ' + (o.fit_score === null || o.fit_score === undefined ? '-' : o.fit_score) + ', ' + o.status,
+        [o.deadline ? 'Closes ' + fmtDay(o.deadline) : 'No closing date given', typeof o.fit_score === 'number' ? Math.round(o.fit_score * 100) + '% match' : '',
+          o.status && o.status !== 'new' ? cap(o.status) : o.is_new ? 'New' : ''].filter(Boolean).join(', '),
         o.official_url ? 'link (not opened): ' + o.official_url : null);
       return row;
     });
@@ -233,8 +244,21 @@ var RENDER = {
   render_plan_card: planCard,
   render_help_card: helpCard,
   render_status_pill: function () { return null; },       // already shown in the chat bubble above
+  render_done_card: function (d) {  // a basic change that ran without a card; its words are in the bubble above
+    refreshHomeSoon();
+    if (!d.ics_base64 && !d.pdf_base64) return null;
+    var w = el('div', 'resolved seq'); showResult(w, d, true); return w;
+  },
   render_preferences_diff: function () { return null; },  // already shown in the chat bubble above
   render_signin_card: signinCard,
+  render_choice_card: function (d) {  // the answers to the question above: one press sends it as the next message
+    var row = el('div', 'choices seq'); row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Answers');
+    (d.choices || []).forEach(function (t) {
+      var b = el('button', 'chip', t); b.type = 'button';
+      b.onclick = function () { if (!S.chatBusy) ask(t); }; row.appendChild(b);
+    });
+    return row;
+  },
   render_settings_link: function (d) {  // "how do I ...?": a button that opens that Settings section
     var c = card('Settings \u2192 ' + (d.section || ''));
     var b = btn(d.button || 'Open Settings', 'primary');
@@ -458,6 +482,11 @@ function approvalCard(d) {
     r.replaceWith(wrap);
     updateWarm(); log.scrollTop = log.scrollHeight;
   }
+  function told(outcome, reply, next) { if (d.told) d.told({outcome: outcome, reply: String(reply || ''), card: next || null}); }  // a live call
+  d.press = function (yes) {
+    if (!r.isConnected || ok.disabled || mailDirty) return false;
+    (yes ? ok : no).click(); return true;
+  };
   function confirm(ack) {
     if (mailDirty) { restageEdits(); return; }
     ok.disabled = no.disabled = true; if (warn) warn.remove();
@@ -475,19 +504,24 @@ function approvalCard(d) {
         r.insertBefore(warn, row);
         ok.textContent = 'I checked it – approve'; ok.disabled = no.disabled = false;
         ok.onclick = function () { confirm(true); };
+        told('approval', '', d);
         return;
       }
-      if (res.status !== 200) { resolve('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'danger'); return; }
+      if (res.status !== 200) { resolve('Not done: ' + ((res.body && res.body.detail) || ('HTTP ' + res.status)), 'danger'); told('failed'); return; }
       var result = res.body.result || {}, failed = result.ok === false;
       resolve(failed ? 'Finished with a problem' : ((isMail || isLesson) && result.message ? result.message : result.next_card ? 'Approved' : 'Approved and done'), failed ? 'notice' : 'ok',
         function (wrap) { showResult(wrap, result, (isMail || isLesson) && !failed); });
       if (result.next_card) add(approvalCard(result.next_card));
+      told(failed ? 'failed' : 'finished', result.message, result.next_card);
       refreshHomeSoon();
-    }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); });
+    }).catch(function (e) { S.chatBusy = false; updateEnergy(); resolve('Network error: ' + e.message, 'danger'); told('failed'); });
   }
   ok.onclick = function () { confirm(false); };
-  no.onclick = function () { ok.disabled = no.disabled = true; resolve(isLesson ? 'Only this once. Nothing was saved.' : 'Nothing was done', 'quiet'); };
+  no.onclick = function () { ok.disabled = no.disabled = true; sayNo(d); resolve(isLesson ? 'Only this once. Nothing was saved.' : 'Nothing was done', 'quiet'); };
   return r;
+}
+function sayNo(d) {  // closed on the server too, and written in the approval history
+  sendJSON('POST', '/api/approvals/decline', {token_id: d.token_id}).catch(function () {});
 }
 function showResult(wrap, r, skipMessage) {
   if (r.message && !skipMessage) wrap.appendChild(el('pre', 'plan', r.message));
@@ -539,6 +573,8 @@ function handle(ev, st) {
       var t = st.tools[ev.toolCallId]; if (!t) break;
       var data = {}; try { data = JSON.parse(t.args || '{}'); } catch (e) { data = {raw: t.args}; }
       if (st.ended) st.ended.outcome = data.token_id && data.signature ? 'approval' : t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card' ? 'yours' : st.ended.outcome;
+      if (st.ended && data.token_id && data.signature) (st.ended.cards = st.ended.cards || []).push(data);
+      if (st.ended && (t.name === 'render_finance_card' || data.action === 'health' || data.private)) st.ended.private = true;
       var node = (RENDER[t.name] || function (dd) { return genericCard(t.name, dd); })(data);
       if (node) {
         if ((t.name === 'render_t3_blocked_card' || t.name === 'render_signin_card') && t.parentId && st.text[t.parentId]) {
@@ -562,16 +598,16 @@ function modelNote() {  // once per offline spell: say plainly that answers use 
   if (Date.now() - modelChecked < 20000) return;
   modelChecked = Date.now();
   getJSON('/api/model-server').then(function (d) {
-    if (d.up && !d.crashed) { modelNoted = false; return; }
+    if ((d.up || d.loading) && !d.crashed) { modelNoted = false; return; }
     if (modelNoted) return;
     modelNoted = true;
     // plain words: the student does not need to know what a "local model" is, only that answers are simpler for now
-    var n = el('div', 'msg-bot notice-note seq', d.crashed ? ('The AI helper stopped' + (d.crash_reason ? ' (' + d.crash_reason + ')' : '') + '. Until it runs again I understand you by keywords only, so short questions work best.') : d.loading ? 'The AI helper is still starting, so for now I understand you by keywords only.' : 'The AI helper is turned off, so I understand you by keywords only. Short questions like \u201cwhat\u2019s due this week\u201d still work.');
+    var n = el('div', 'msg-bot notice-note seq', d.crashed ? ('The AI helper stopped' + (d.crash_reason ? ' (' + d.crash_reason + ')' : '') + '. Until it runs again I understand you by keywords only, so short questions work best.') : d.turned_off || !d.on_demand ? 'The AI is turned off, so I understand you by keywords only. Short questions like \u201cwhat\u2019s due this week\u201d still work.' : 'The AI could not start just now, so I understood you by keywords only. A game or another program may be using the graphics card. I try again with your next message.');
     if (d.crashed && d.can_restart) {
       var r = btn('Restart the model', 'primary');
       r.onclick = function () { r.disabled = true; sendJSON('POST', '/api/model-server/restart', {}).then(function (x) { n.appendChild(el('div', 'muted small', x.message || '')); modelNoted = false; }); };
       n.appendChild(r);
-    } else if (!d.loading) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { location.hash = '#settings'; route(); }; n.appendChild(b); }
+    } else if (d.crashed || d.turned_off || !d.on_demand) { var b = btn(d.crashed ? 'Open Settings' : 'Turn it on in Settings'); b.onclick = function () { openSettingsSection('AI'); }; n.appendChild(b); }
     add(n);
   }).catch(function () {});
 }
@@ -596,13 +632,42 @@ document.addEventListener('keydown', function (e) {
   }
 });
 function typingEl() { var t = el('div', 'typing seq'); t.setAttribute('aria-label', 'Working'); for (var i = 0; i < 3; i++) t.appendChild(el('i')); return t; }
-/* Resolves with how it went, for hold-to-talk (17g_voice.js): {outcome, reply}. */
+/* One question to the AI: every event of its answer goes to onEvent. Used by the chat and by hold-to-talk (17g_voice.js). */
+function streamChat(thread, runId, messages, onEvent) {
+  return fetch('/api/ag-ui', {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
+    body: JSON.stringify({threadId: thread, runId: runId, state: {}, tools: [], context: [], forwardedProps: {}, messages: messages})
+  }).then(function (r) {
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '';
+    function pump() {
+      return reader.read().then(function (res) {
+        if (res.done) return;
+        buf += dec.decode(res.value, {stream: true});
+        var parts = buf.split('\n\n'); buf = parts.pop();
+        parts.forEach(function (block) {
+          var data = block.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })
+                          .map(function (l) { return l.slice(5).trim(); }).join('\n');
+          if (!data) return;
+          try { onEvent(JSON.parse(data)); } catch (e) { /* skip a malformed frame */ }
+        });
+        return pump();
+      });
+    }
+    return pump();
+  });
+}
+/* Resolves with how it went: {outcome, reply}. */
 function ask(text) {
   text = (text || '').trim(); if (!text) return Promise.resolve(null);
+  if (voiceJob) {  // one job at a time: a spoken job finishes first
+    sendBtn.disabled = true;
+    return new Promise(function (go) { var t = setInterval(function () { if (!voiceJob) { clearInterval(t); go(ask(text)); } }, 400); });
+  }
   var ended = {outcome: 'finished', reply: ''};
+  $$('.choices', log).forEach(function (x) { x.remove(); });  // they were for this message only
   add(el('div', 'msg-user seq', text));
   input.value = ''; sendBtn.disabled = true;
-  modelNote();
   var thinking = add(typingEl());
   S.chatBusy = true; updateEnergy();
   var runId = 'run_' + Math.random().toString(36).slice(2, 10);
@@ -620,40 +685,18 @@ function ask(text) {
   var liveShown = false;
   S.chatHistory.push({id: 'u_' + runId, role: 'user', content: text.slice(0, 500)});
   if (S.chatHistory.length > 6) S.chatHistory = S.chatHistory.slice(-6);
-  return fetch('/api/ag-ui', {
-    method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'text/event-stream'},
-    body: JSON.stringify({threadId: threadId, runId: runId, state: {}, tools: [], context: [], forwardedProps: {},
-                          messages: S.chatHistory.slice(-6)})
-  }).then(function (r) {
-    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-    var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', st = {text: {}, tools: {}, liveSteps: liveSteps, ended: ended}, first = true;
-    function pump() {
-      return reader.read().then(function (res) {
-        if (res.done) return;
-        buf += dec.decode(res.value, {stream: true});
-        var parts = buf.split('\n\n'); buf = parts.pop();
-        parts.forEach(function (block) {
-          var data = block.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })
-                          .map(function (l) { return l.slice(5).trim(); }).join('\n');
-          if (!data) return;
-          if (first) { thinking.remove(); first = false; }
-          try {
-            var parsedEv = JSON.parse(data);
-            if (!liveShown && parsedEv.type === 'STEP_STARTED' && parsedEv.stepName && parsedEv.stepName.indexOf('step_') === 0) {
-              add(liveWrap); liveShown = true;
-            }
-            handle(parsedEv, st);
-          } catch (e) { /* skip a malformed frame */ }
-        });
-        return pump();
-      });
+  var st = {text: {}, tools: {}, liveSteps: liveSteps, ended: ended};
+  return streamChat(threadId, runId, S.chatHistory.slice(-6), function (parsedEv) {
+    thinking.remove();
+    if (!liveShown && parsedEv.type === 'STEP_STARTED' && parsedEv.stepName && parsedEv.stepName.indexOf('step_') === 0) {
+      add(liveWrap); liveShown = true;
     }
-    return pump();
+    handle(parsedEv, st);
   }).catch(function (e) {
     ended.outcome = 'failed'; thinking.remove(); add(el('div', 'msg-err', 'Could not reach the local workspace: ' + e.message));
-  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); return ended; });
+  }).then(function () { if (activeRunId === runId) activeRunId = null; if (thinking.parentNode) thinking.remove(); if (liveWrap.parentNode) liveWrap.remove(); S.chatBusy = false; updateEnergy(); sendBtn.disabled = false; input.focus({preventScroll: true}); updateWarm(); loadUserKind(); modelNote(); return ended; });
 }
-form.addEventListener('submit', function (e) { e.preventDefault(); ask(input.value); });
+form.addEventListener('submit', function (e) { e.preventDefault(); if (input.value.trim()) openAsk(input.value); });
 log.addEventListener('click', function (e) {
   var c = e.target.closest('.chip[data-ask], .chip[data-fill]'); if (!c) return;
   if (c.dataset.fill) { input.value = c.dataset.fill; input.focus(); } else ask(c.dataset.ask);

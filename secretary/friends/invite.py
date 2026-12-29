@@ -15,6 +15,7 @@ import re
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import urlsplit
 
 from secretary import secret_store
@@ -106,6 +107,54 @@ def parse_invite(line: str) -> tuple[str, str, str]:
     if not is_valid_friend_address(addr):
         raise ValueError("Invite address is not allowed.")
     return addr, secret, exp
+
+
+def works_only_here(address: str) -> bool:
+    """A 127.0.0.1 address: nobody on another computer can reach it."""
+    return bool(_LOOPBACK_RE.match((address or "").strip().rstrip("/")))
+
+
+def accept_invite(
+    conn: sqlite3.Connection, *, db_key: str, line: str, my_address: str, my_name: str, name: str, now: datetime,
+    post: Any | None = None,
+) -> int:
+    """The owner pasted a friend's invite and pressed Connect: that is his own confirmation.
+
+    The friend's app checks the one-time secret and hands back the two keys. The friend then confirms too, and only
+    after that the connection is active on both sides. Raises ValueError with words for the owner.
+    """
+    addr, secret, exp = parse_invite(line)
+    try:
+        run_out = now > datetime.fromisoformat(exp.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise ValueError("That invite is not complete. Ask your friend to copy it again.") from None
+    if run_out:
+        raise ValueError("This invite has run out. Ask your friend for a new one.")
+    mine = my_address.strip().rstrip("/")
+    if addr == mine:
+        raise ValueError("This is your own invite. Send it to your friend, who pastes it in their app.")
+    if not works_only_here(addr) and works_only_here(mine):
+        raise ValueError("Your friend is on another computer, and your app has no address they can reach yet. "
+                         "Turn on Tailscale first.")
+    from secretary.friends.client import post_invite_answer  # client imports this module
+
+    r = post_invite_answer(addr, {"secret": secret, "address": mine, "name": my_name}, post=post)
+    if r is None:
+        raise ValueError("Your friend's app did not answer. It has to be open while you connect.")
+    if r.status_code != 200:
+        raise ValueError("Your friend's app did not take this invite. It may be used or too old. Ask for a new one.")
+    try:
+        data = r.json()
+        accepts, sends = data["accepts_key"], data["sends_key"]
+        if not (isinstance(accepts, str) and isinstance(sends, str) and len(accepts) >= 32 and len(sends) >= 32):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Your friend's app gave an answer I do not understand. Nothing was connected.") from None
+    peer = " ".join(str(data.get("name") or "").split())[:80]
+    fid = fstore.create_friend(conn, name=name.strip()[:80] or peer or "Friend", address=addr, now=now,
+                               status="waiting", local_confirmed=True)
+    store_keys(db_key, fid, accepts_key=accepts, sends_key=sends, now=now)
+    return fid
 
 
 def _load_limits(conn: sqlite3.Connection) -> dict:

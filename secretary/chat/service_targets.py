@@ -46,6 +46,8 @@ class T2TargetsMixin:
         user_text: str = "",
         recent_context: str = "",
     ) -> str | None:
+        if self._talk_text is not None:
+            recent_context = self._talk_text
         return await asyncio.to_thread(self._clarify_t2_sync, intent, user_text, recent_context)
 
     def _clarify_t2_sync(self, intent: IntentUnion, user_text: str, recent_context: str) -> str | None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -9,9 +10,9 @@ from pydantic import BaseModel, Field
 
 from secretary import corrections, undo
 from secretary.dashboard.parts import DashboardParts
-from secretary.pipeline import calendar_book, life as life_mod
+from secretary.pipeline import bills, calendar_book, life as life_mod
 from secretary.prefs import load_proactive_prefs, update_proactive_prefs
-from secretary.store import repo
+from secretary.store import finance_db, repo, vault_lock
 from secretary.store.db import connect
 from secretary.win_notify import BLOCKED_HINT, WindowsReminderNotifier
 
@@ -33,7 +34,22 @@ class NotifyPrefsPayload(BaseModel):
     life_enabled: bool | None = None
 
 
-def _item_dict(it: life_mod.LifeItem, *, today: date) -> dict[str, Any]:
+def _bill_amounts(settings: Any) -> dict[tuple[str, str], str]:
+    """Amounts from the encrypted vault. A locked or missing vault only means that no amount is shown."""
+    path = Path(settings.finance_db_path)
+    if not path.exists() or vault_lock.is_locked(path.parent):
+        return {}
+    try:
+        fconn = finance_db.connect(path)
+        try:
+            return bills.shown_amounts(fconn)
+        finally:
+            fconn.close()
+    except Exception:  # noqa: BLE001 - the list of bills must show without the vault
+        return {}
+
+
+def _item_dict(it: life_mod.LifeItem, *, today: date, amounts: dict[tuple[str, str], str]) -> dict[str, Any]:
     return {
         "id": it.item_id,
         "title": life_mod.strip_sensitive(it.title, 120),
@@ -44,7 +60,7 @@ def _item_dict(it: life_mod.LifeItem, *, today: date) -> dict[str, Any]:
         "due_words_zh": life_mod.plain_due_words(it.due_date, today=today, zh=True),
         "source_label": it.source_label or "Mail",
         "is_bill": it.life_kind == "bill",
-        "bill_note": "If the message gave an amount, it is in Vault." if it.life_kind == "bill" and it.source_label != "Added by you" else None,
+        "amount": bills.amount_for(amounts, it.title, it.due_date) if it.life_kind == "bill" else None,
     }
 
 
@@ -69,7 +85,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             active = [it for it in items if (it.snoozed_until is None or it.snoozed_until <= now)
                       and life_mod.still_shown(it, now=now, tz=settings.tz)]
             p_prefs = load_proactive_prefs(conn)
-            serialized = [_item_dict(it, today=today) for it in active]
+            amounts = _bill_amounts(settings) if any(it.life_kind == "bill" for it in active) else {}
+            serialized = [_item_dict(it, today=today, amounts=amounts) for it in active]
             groups = {
                 "bills": [d for d in serialized if d["life_kind"] == "bill"],
                 "renewals": [d for d in serialized if d["life_kind"] == "renewal"],

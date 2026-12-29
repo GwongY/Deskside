@@ -100,7 +100,7 @@ def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqli
     return conn.execute(
         f"""SELECT {_raw_cols(conn)}, s.kind AS kind, s.name AS name
            FROM raw_item r JOIN source s ON s.id = r.source_id
-           WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL
+           WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL AND s.kind != 'owner'
              AND r.id = (SELECT MAX(id) FROM raw_item
                          WHERE source_id = r.source_id AND external_id = r.external_id)
            ORDER BY r.id LIMIT ?""",
@@ -108,11 +108,22 @@ def pending_raw_items(conn: sqlite3.Connection, *, limit: int = 50) -> list[sqli
     ).fetchall()
 
 
+def drop_reread_reminders(conn: sqlite3.Connection) -> int:
+    """A reminder the owner typed has exactly one item, made when he typed it. Older versions read it again as if it
+    were a new message, which brought removed reminders back with wrong dates. Returns how many copies went away."""
+    n = conn.execute("""UPDATE item SET status = 'superseded'
+                        WHERE status = 'active' AND raw_item_id IN (SELECT r.id FROM raw_item r JOIN source s ON s.id = r.source_id
+                                                                    WHERE s.kind = 'owner')
+                          AND id > (SELECT MIN(o.id) FROM item o WHERE o.raw_item_id = item.raw_item_id)""").rowcount
+    conn.commit()
+    return n
+
+
 def count_pending_raw_items(conn: sqlite3.Connection) -> int:
     """How many messages wait to be read by the AI (same rule as pending_raw_items)."""
     return int(conn.execute(
-        """SELECT COUNT(*) FROM raw_item r
-           WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL
+        """SELECT COUNT(*) FROM raw_item r JOIN source s ON s.id = r.source_id
+           WHERE r.extracted_at IS NULL AND r.filtered_reason IS NULL AND s.kind != 'owner'
              AND r.id = (SELECT MAX(id) FROM raw_item
                          WHERE source_id = r.source_id AND external_id = r.external_id)""").fetchone()[0])
 
@@ -273,10 +284,12 @@ def insert_item(conn: sqlite3.Connection, raw_item_id: int, item: ItemRow, *, no
 
 
 def items_due_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[sqlite3.Row]:
-    """Active, non-suspicious deadlines and events with start <= due_at < end."""
+    """Active, non-suspicious deadlines and events with start <= due_at < end, without what the AI set aside as not for
+    the owner (`item_care.not_for_you` lists those)."""
     return conn.execute(
         """SELECT * FROM item
            WHERE status = 'active' AND suspicious = 0 AND type IN ('deadline', 'event')
+             AND id NOT IN (SELECT item_id FROM item_extra WHERE for_you = 'no')
              AND due_at >= ? AND due_at < ?
            ORDER BY due_at, id""",
         (utc_iso(start), utc_iso(end)),
@@ -307,6 +320,7 @@ def urgent_unalerted(conn: sqlite3.Connection, *, now: datetime, within: timedel
     return conn.execute(
         """SELECT * FROM item
            WHERE status = 'active' AND suspicious = 0 AND type = 'deadline' AND alerted_at IS NULL
+             AND id NOT IN (SELECT item_id FROM item_extra WHERE for_you = 'no')
              AND due_at >= ? AND due_at < ? AND (snoozed_until IS NULL OR snoozed_until <= ?)
            ORDER BY due_at, id""",
         (utc_iso(now), utc_iso(now + within), utc_iso(now)),
@@ -615,7 +629,7 @@ def source_display_label(kind: str, name: str) -> tuple[str, str]:
         return f"Email from {sender}", "email"
     if k == "ics":
         return ("Timetable", "timetable") if "timetable" in (name or "").lower() else ("Calendar feed", "timetable")
-    return {"web": "Web page", "pdf": "PDF"}.get(k, "Other source"), "other"
+    return {"web": "Web page", "pdf": "PDF", "owner": "Your reminder", "manual": "Added by you"}.get(k, "Other source"), "other"
 
 
 def _safe_http_url(url: str | None) -> str | None:
@@ -660,6 +674,14 @@ def item_provenance(conn: sqlite3.Connection, item_id: int) -> dict | None:
         "revisions": revisions,
         "cleaning": _cleaning_line(row["meta_json"]),
     }
+
+
+def item_source_text(conn: sqlite3.Connection, item_id: int) -> dict | None:
+    """The stored message an item came from: its text and where it came in. Untrusted display text."""
+    row = conn.execute(
+        "SELECT r.body_text, r.external_id FROM item i JOIN raw_item r ON r.id = i.raw_item_id WHERE i.id = ?",
+        (item_id,)).fetchone()
+    return None if row is None else {"text": row["body_text"] or "", "external_id": row["external_id"]}
 
 
 def _cleaning_line(meta_json: str | None) -> str | None:

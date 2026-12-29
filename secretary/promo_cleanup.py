@@ -119,7 +119,7 @@ def weekly_summary(conn: sqlite3.Connection, *, now: datetime, minimal: bool = F
     n, k = sum(p.skipped for p in todo), len(todo)
     head = (f"**Promo mail this week**: {n} {'mail' if n == 1 else 'mails'} from {k} "
             f"{'sender' if k == 1 else 'senders'} set aside.")
-    where = "To keep or unsubscribe, open the desktop app: Settings, Show advanced settings, Newsletters and promo senders."
+    where = "To keep or unsubscribe, open the desktop app: Settings, Mail, Newsletters and promo senders."
     if minimal:
         return f"{head} {where}"
     lines = [f"\u2022 {messages.esc(p.sender)}: {p.skipped}" for p in todo[:WEEKLY_SENDERS]]

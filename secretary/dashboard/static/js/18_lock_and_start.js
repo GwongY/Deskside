@@ -25,13 +25,13 @@ function hideLockScreen() {
 function bootUnlocked() {
   if (appBooted) { route(); return; }
   appBooted = true;
-  getJSON('/api/first-start').then(function (d) { if (d.show) Guide.open(0); }).catch(function () {});
   loadUserKind();
   route(); placeLenses();
   layoutStrip();
   startTelemetry();
   startGraphFeed();
   startVoiceLine();
+  startChatRecord();
   if (typeof startCodesPoll === 'function') startCodesPoll();
 }
 onVaultLocked = showLockScreen;
@@ -66,6 +66,7 @@ if ($('lock-form')) {
 }
 
 $('home-setup').onclick = function () { Guide.open(0); };
+$('hello-setup').onclick = function () { Guide.open(0); };
 
 /* ---------------------------------------------------------------- transports: WebSocket first, polling fallback */
 function wsUrl(path) { return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path; }
@@ -101,10 +102,7 @@ function startGraphFeed() {
 }
 
 /* ---------------------------------------------------------------- theme changes, start */
-themeMQ.addEventListener('change', function () {
-  theme = themeMQ.matches ? 'light' : 'dark'; root.dataset.theme = theme;
-  Water.setTheme(theme); Graph.setTheme();
-});
+themeMQ.addEventListener('change', function () { if (look.theme === 'system') setLook(look); });
 getJSON('/health').then(function (h) { setDataLabel(h.data_label); }).catch(function () {});
 getJSON('/api/vault/lock').then(function (st) {
   lockScope = (st && st.scope) || 'vault';

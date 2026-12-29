@@ -152,6 +152,19 @@ class Spec:
             if t not in self.choices:
                 raise SettingEditError(f"Choose one of: {', '.join(self.choices)}.")
             return t
+        if self.kind == "theme":
+            t = raw.casefold().rstrip(".!")
+            t = {"light": "white", "windows": "system", "same as windows": "system", "auto": "system", "black": "dark"}.get(t, t)
+            if t not in ("system", "dark", "white") and not re.fullmatch(r"#[0-9a-f]{6}", t):
+                raise SettingEditError("Choose system, dark, white, or a colour like #1e3a5f.")
+            return t
+        if self.kind == "key":
+            from secretary.voice import buttons
+
+            try:
+                return buttons.word_of(buttons.parse(raw.rstrip("!")))
+            except buttons.ButtonError as exc:
+                raise SettingEditError(str(exc)) from None
         if self.kind in ("model_off", "local_url_off") and raw.casefold().rstrip(".!") in ("off", "none", "no", "same"):
             return "off"
         if self.kind in ("model", "model_off"):
@@ -238,6 +251,10 @@ class Spec:
             return "on" if value else "off"
         if isinstance(value, float):
             return f"{value:g}{self.unit}"
+        if self.kind == "key":
+            from secretary.voice import buttons
+
+            return buttons.name_of(str(value))
         return f"{value}{self.unit}" if self.kind in ("int",) else str(value)
 
 
@@ -480,11 +497,25 @@ SPECS: tuple[Spec, ...] = (
          ("quiet end", "quiet hours end", "no messages before", "messages before", "靜音結束時間")),
     # --- hold-to-talk (secretary/voice/) ---
     Spec("voice_enabled", "talking to me by holding a key", "bool", "override",
-         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制")),
-    Spec("voice_button", "talk button", "choice", "override",
-         ("talk button", "talk key", "voice button", "voice_button", "講嘢掣"), choices=("right ctrl", "right alt", "f8", "f9")),
+         ("voice", "voice control", "hold to talk", "talk to the ai", "voice_enabled", "語音", "語音控制"),
+         safety=True, loosens=_bool_on,
+         warn="With this on, I may use your ordinary apps when you name them, and small steps such as saving, opening or typing run "
+              "without asking. I still ask before I send something to people, delete, share or upload files, book or sign up. "
+              "Paying and signing in stay yours."),
+    Spec("voice_button", "talk button", "key", "override",
+         ("talk button", "talk key", "voice button", "voice_button", "講嘢掣")),
+    Spec("use_owner_cursor", "using your cursor", "bool", "override",
+         ("use my cursor", "use_owner_cursor", "用我個滑鼠"), safety=True, loosens=_bool_on,
+         warn="When an app ignores my clicks in the background, I take your mouse and keyboard for that step without asking. Touch "
+              "either one and I stop. Sending to people, deleting and sharing still ask."),
     Spec("voice_replies", "spoken replies", "bool", "override",
          ("spoken replies", "voice replies", "talk back", "voice_replies", "語音回覆")),
+    Spec("page_width", "page width", "choice", "override",
+         ("page width", "column width", "middle column", "page_width", "版面闊度"), choices=("wide", "normal")),
+    Spec("theme", "the look", "theme", "override",
+         ("theme", "look", "colour", "color", "background colour", "background color", "dark mode", "外觀", "背景顏色")),
+    Spec("water", "moving water", "bool", "override",
+         ("water", "moving water", "moving background", "流水背景")),
 )
 _BY_KEY = {s.key: s for s in SPECS}
 _PROACTIVE_FIELD = {
@@ -777,7 +808,8 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
                                    "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
                                    "proactive_quiet_end")),
-           ("Talk to the AI", ("voice_enabled", "voice_button", "voice_replies")))
+           ("Talking and using apps", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")),
+           ("How it looks", ("theme", "water", "page_width")))
 
 
 def describe_settings(conn: sqlite3.Connection, settings: Any) -> str:
@@ -935,6 +967,8 @@ def apply_change(conn: sqlite3.Connection, settings: Any, arguments: dict[str, A
                                f"(it is now {spec.show(old)}). Nothing changed; ask again.")
     tr = undo.begin(conn, "setting_change", _undo_ref(spec))
     _write(conn, settings, spec, new)
+    if key == "voice_enabled":  # one switch: talking to the AI and letting it use the owner's apps belong together
+        _write(conn, settings, _BY_KEY["desktop_control_enabled"], new)
     detail: dict[str, Any] = {"key": spec.key, "safety": bool(arguments.get("safety"))}
     if not spec.private_value:
         detail.update({"old": spec.show(old), "new": spec.show(new)})

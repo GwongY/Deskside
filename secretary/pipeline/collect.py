@@ -186,6 +186,7 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
 
     stats = {"pages": len(pages), "new": 0, "extracted": 0, "items": 0, "dropped": 0, "errors": 0,
              "filtered": 0, "triaged_out": 0, "moved": 0}
+    repo.drop_reread_reminders(conn)
     received_by_raw: dict[int, datetime] = {}
     source_ids: dict[str, int] = {}
 
@@ -215,7 +216,9 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
 
     # Every new or previously unchecked mail is judged once by the local AI before the sorter may skip it.
     for rid in repo.unchecked_scam_raw_ids(conn, now=now):
-        mail_warn.run_ai_scam_check(conn, llm, rid, now=now)
+        mail_warn.run_ai_scam_check(conn, llm, rid, now=now, own_address=settings.gmail_address)
+    if cleared := mail_warn.look_at_open_warnings(conn, llm, now=now, own_address=settings.gmail_address):
+        stats["warnings_cleared"] = cleared
 
     if settings.llm_triage:
         repo.requeue_offline_filtered(conn)
@@ -320,6 +323,10 @@ def ingest(conn: sqlite3.Connection, llm: JsonLLM, settings: Settings, pages: li
     dates = date_followup.follow_up(conn, now=now)  # tasks announced without a date, checked on every run
     if any(dates.values()):
         stats["dates"] = dates
+    from secretary.pipeline import item_care  # lazy: it reads undo and the agent loop's helpers
+    care = item_care.after_reading(conn, llm, now=now, tz=settings.tz)  # copies of turned-down things, repeats, "is it for me"
+    if any(care.values()):
+        stats["care"] = care
     stats["opportunity_cards"] = sync_opportunity_cards(conn, now=now)  # also backfills older items
     if settings.account_vaults:  # processed bodies go into their account vaults (docs/LOYAL_UPGRADES_SPEC.md B4)
         from secretary.store import account_vault

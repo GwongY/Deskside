@@ -423,9 +423,17 @@ def restore(conn: sqlite3.Connection, state: dict[str, Any]) -> None:
             conn.execute(f"INSERT INTO calendar_event({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
 
 
+def _unchanged(ev: dict[str, Any] | None, fields: dict[str, Any]) -> bool:
+    return ev is not None and all(ev[k] == fields[k] for k in ("title", "place", "notes")) and bool(ev["all_day"]) == fields["all_day"] and all(
+        datetime.fromisoformat(ev[k]) == datetime.fromisoformat(fields[k]) for k in ("start_at", "end_at")) and (
+        ev["rrule"].upper().startswith(fields["rrule"]) if fields["rrule"] else not ev["rrule"])
+
+
 def apply_change(conn: sqlite3.Connection, action: str, *, event_id: int | None = None, fields: dict[str, Any] | None = None,
-                 only_on: date | None = None, now: datetime, tz: ZoneInfo | None = None) -> int:
-    """One change by the owner (from the page, or a card they approved), with audit and Undo. Returns the event's id."""
+                 only_on: date | None = None, now: datetime, tz: ZoneInfo | None = None, remind: int | None = None) -> int:
+    """One change by the owner (from the page, or a card they approved), with audit and Undo. Returns the event's id.
+    `remind`: minutes before, None = as it was. Action "remind" changes only that, so a calendar that is read again
+    still brings this event up to date."""
     from secretary import undo
 
     ids = [event_id] if event_id is not None else []
@@ -437,8 +445,17 @@ def apply_change(conn: sqlite3.Connection, action: str, *, event_id: int | None 
     elif action == "remove":
         remove_event(conn, event_id, now=now, only_on=only_on, tz=tz)
         done = event_id
+    elif action == "remind" or (only_on is None and fields and _unchanged(before["rows"][str(event_id)], fields)):
+        if get(conn, event_id) is None:
+            raise CalendarError("That event is no longer in the calendar.")
+        done = event_id
     else:
         done = change_event(conn, event_id, fields or {}, now=now, only_on=only_on, tz=tz)
+        if remind is None and done != event_id:  # one day of a repeating event keeps the reminder
+            remind = (before["rows"][str(event_id)] or {}).get("remind_min")
+    if remind is not None:
+        conn.execute("UPDATE calendar_event SET remind_min = ? WHERE id = ?", (remind, done))
+        conn.commit()
     if done not in ids:  # Undo takes the new event away again
         ids.append(done)
         before["rows"][str(done)] = None

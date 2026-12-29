@@ -102,7 +102,7 @@ def process_incoming_message(
             facts=[], shared_chat_texts=shared_texts, now=now, vault=vault, transport=transport,
         )
         _save_owner_summary(conn, friend_id=friend_id, friend_name=str(friend["name"]),
-                            incoming_text=text, outcome=f"Created a held draft for {', '.join(ask_topics)}.", now=now, reply_to=msg_id)
+                            incoming_text=text, outcome="Waiting for your answer in the chat.", now=now, reply_to=msg_id)
         return {"status": "held", "held_id": held_id, "ask_topics": ask_topics}
 
     # Overlap computation for meeting times (code only)
@@ -300,7 +300,7 @@ def process_incoming_group_message(
         )
         _save_group_owner_summary(
             conn, group_id=group_id, group_name=group_label, incoming_text=text,
-            outcome=f"Created a held group draft for {', '.join(ask_topics)}.", now=now, reply_to=msg_id,
+            outcome="Waiting for your answer in the chat.", now=now, reply_to=msg_id,
         )
         return {"status": "held", "held_id": held_id, "ask_topics": ask_topics}
 

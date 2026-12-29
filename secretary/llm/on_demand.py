@@ -27,6 +27,7 @@ STATE_NAME = "ai-on-demand.json"
 MIN_FREE_GPU_MIB = 6000  # less than this: a game or another model is using the card
 QUIET_GPU_PERCENT = 40  # background work also waits while something is working the card this hard
 READY_WAIT_S = 600.0  # a first load from a slow disk can take minutes
+CHAT_WAIT_S = 60.0  # a chat message waits this long for a resting model (about 20 s on the owner's PC)
 READ, CHAT = "read", "chat"  # why it was loaded: a background read unloads it at once, a chat when it is idle
 
 
@@ -127,7 +128,7 @@ def start(settings: Any, *, reason: str = CHAT, experts: bool | None = None,
 
 
 def wake_for_chat(settings: Any) -> bool:
-    """The owner wrote something: load the model for the next answers (this one falls back to keywords). Not after
+    """The owner wrote something, or holds the talk key: load the model. Not after
     they turned the AI off themselves, and not while a game or another model is using the card."""
     try:
         if not available(settings) or _off_path(settings).exists():
@@ -135,11 +136,27 @@ def wake_for_chat(settings: Any) -> bool:
         if running_here(settings):
             keep(settings)
             return True
-        if server_status(settings.llm_base_url).get("up") or gpu_in_use(quiet=False):
+        if server_status(settings.llm_base_url).get("up"):
+            return False
+        from secretary.llm import vision
+
+        vision.let_go(settings)  # the AI itself comes first when both want the graphics memory
+        if gpu_in_use(quiet=False):
             return False
         return start(settings, reason=CHAT)
     except Exception:  # noqa: BLE001 - loading the model must never break a chat message
         return False
+
+
+def wake_and_wait(settings: Any, *, timeout_s: float = CHAT_WAIT_S) -> bool:
+    """The same for a message that needs its answer now: it waits until the model answers, instead of being read by
+    keywords because the model was resting."""
+    return wake_for_chat(settings) and wait_ready(settings, timeout_s=timeout_s, sleep=lambda _s: time.sleep(0.5))
+
+
+def turned_off(settings: Any) -> bool:
+    """The owner turned it off (it is not only resting)."""
+    return _off_path(settings).exists()
 
 
 def _off_path(settings: Any) -> Path:
@@ -147,11 +164,15 @@ def _off_path(settings: Any) -> Path:
 
 
 def set_owner_off(settings: Any, off: bool) -> None:
-    """Turn off in Settings: chat does not load it again until Turn on or the desktop shortcut. Reading times still do."""
+    """The AI switch in Settings. Off holds everywhere until it is turned on again: chat, reading times, talking and
+    the desktop shortcut. New mail waits unread."""
     p = _off_path(settings)
     if off:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.touch()
+        from secretary.llm import vision
+
+        vision.let_go(settings)  # one switch for everything the AI uses
     else:
         p.unlink(missing_ok=True)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -31,7 +32,7 @@ from secretary.codes.clipboard import CodeClipboard
 from secretary.codes.notify import WindowsCodeNotifier
 from secretary.codes.store import CodeStore
 from secretary.codes.watcher import CodesWatcherManager
-from secretary.dashboard.routes import (calendar, codes, friends, health as health_routes, lectures as lecture_routes, life as life_routes, lock, memory,
+from secretary.dashboard.routes import (assistant, calendar, codes, friends, item_care as item_care_routes, health as health_routes, lectures as lecture_routes, life as life_routes, lock, memory,
                                         my_data, setup, sites, skills, status, student, voice, work)
 from secretary.pipeline import mail_warn
 from secretary.safety import egress
@@ -130,10 +131,22 @@ def create_dashboard_app(
     bus = bus or ev.default_bus
     bus.enable()  # the graph hook publishes only while a dashboard is alive in this process
     collector = Collector(settings, bus, doctor_fn=doctor_fn, gpu_fn=gpu_fn, dev_repo=dev_repo)
-    approval_broker = ApprovalBroker(policy_version=settings.policy_version)
+
+    def _on_decision(decision: str, card: Any) -> None:
+        from secretary.safety import approval_history
+
+        conn = connect(db_path)
+        try:
+            approval_history.record(conn, decision, card.action_type, card.diff_summary, now=datetime.now(settings.tz))
+        finally:
+            conn.close()
+
+    approval_broker = ApprovalBroker(policy_version=settings.policy_version, on_decision=_on_decision)
     chat_service = UnifiedChatService(db_path=db_path, settings=settings, llm=llm,
                                       allow_network=not sandbox_public, mail_client=mail_client,
                                       approval_broker=approval_broker)
+    chat_service.keeps_chat = not sandbox_public  # visitors of the public sandbox share one service: nothing is kept there
+
     def _clock_now() -> datetime:
         return now_fn() if now_fn is not None else datetime.now(settings.tz)
 
@@ -346,11 +359,12 @@ def create_dashboard_app(
 
         async def ai_idle_loop() -> None:
             """Unload an AI this app loaded once nobody uses it (the bot does the same while it runs)."""
-            from secretary.llm import on_demand
+            from secretary.llm import on_demand, vision
 
             while True:
                 await asyncio.sleep(60)
                 try:
+                    await asyncio.to_thread(vision.rest, settings)
                     if not collect_state["running"]:
                         await asyncio.to_thread(on_demand.tick, settings)
                 except Exception:  # noqa: BLE001 - never stops the dashboard
@@ -405,6 +419,50 @@ def create_dashboard_app(
                 except Exception:  # noqa: BLE001 - a watch problem must not stop the dashboard
                     pass
 
+        async def scheduled_loop() -> None:
+            """Scheduled tasks (secretary/scheduled.py); the background part runs them too, each one only once."""
+            from secretary import scheduled
+
+            def work() -> None:
+                if vault_lock.is_campus_locked(data_dir):
+                    return
+                scheduled.run_due(lambda: connect(db_path), lambda text: scheduled.look_up(db_path, settings, llm, text),
+                                  scheduled.windows_tell(lambda: connect(db_path)), now=_now())
+
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await asyncio.to_thread(work)
+                except Exception:  # noqa: BLE001 - a task problem must not stop the dashboard
+                    pass
+
+        async def memory_loop() -> None:
+            """Learn from chats, mail and the calendar while it is quiet, and only with an AI that is already loaded."""
+            from secretary import memory_learn
+            from secretary.llm.on_demand import server_status
+
+            def quiet() -> bool:
+                return not (collect_state["running"] or vault_lock.is_locked(data_dir) or vault_lock.is_campus_locked(data_dir))
+
+            def work() -> None:
+                if not quiet():
+                    return
+                conn = connect(db_path)
+                try:
+                    if repo.is_paused(conn):
+                        return
+                finally:
+                    conn.close()
+                loaded = bool(server_status(settings.llm_base_url).get("up"))
+                memory_learn.learn(lambda: connect(db_path), llm if loaded else None, now=_now(), may_go_on=quiet)
+
+            while True:
+                await asyncio.sleep(120)
+                try:
+                    await asyncio.to_thread(work)
+                except Exception:  # noqa: BLE001 - nothing is learned this time
+                    pass
+
         async def win_reminder_loop() -> None:
             """Windows notifications while only the app is open (the background part sends them when it runs)."""
             from secretary.bot import process as bot_process
@@ -433,6 +491,8 @@ def create_dashboard_app(
             last_daily: dict[int, str] = {}
             while True:
                 await asyncio.sleep(15)
+                if not settings.friends_enabled:  # Friends can be turned on while the app runs
+                    continue
                 try:
                     _start_friends_listener_if_ready()
                     await fservice.flush_and_process_tick(
@@ -443,7 +503,7 @@ def create_dashboard_app(
                     pass
 
         friends_bg = None
-        if not sandbox_public and getattr(settings, "friends_enabled", False):
+        if not sandbox_public:
             _start_friends_listener_if_ready()
             friends_bg = asyncio.create_task(friends_bg_loop())
         _start_ai_room_if_ready()
@@ -454,10 +514,11 @@ def create_dashboard_app(
         watcher = None if sandbox_public else asyncio.create_task(watch_loop())
         reminder = None if sandbox_public else asyncio.create_task(win_reminder_loop())
         idler = None if sandbox_public else asyncio.create_task(ai_idle_loop())
+        own_time = [] if sandbox_public else [asyncio.create_task(scheduled_loop()), asyncio.create_task(memory_loop())]
         locker = None if sandbox_public else asyncio.create_task(idle_lock_loop())
         codes_syncer = None if sandbox_public else asyncio.create_task(codes_sync_loop())
         if not sandbox_public and voice.SUPPORTED:
-            _app.state.voice.start()  # does nothing until the owner turns it on
+            _app.state.voice_start()  # does nothing until the owner turns it on
         try:
             yield
         finally:
@@ -480,6 +541,8 @@ def create_dashboard_app(
                 flusher.cancel()
             if watcher is not None:
                 watcher.cancel()
+            for job in own_time:
+                job.cancel()
             if reminder is not None:
                 reminder.cancel()
             if idler is not None:
@@ -515,11 +578,17 @@ def create_dashboard_app(
     guard_file = _guards["file"]
 
     def _wake_ai() -> None:
-        """A chat message loads the AI again if it was unloaded while idle (this answer uses keywords)."""
+        """A chat message loads the AI again if it was unloaded while idle, and waits for it."""
         if not sandbox_public:
             from secretary.llm import on_demand
 
-            on_demand.wake_for_chat(settings)
+            if on_demand.wake_and_wait(settings) and hasattr(chat_service.llm, "mark_online"):
+                chat_service.llm.mark_online()
+
+    def _runs_at_once(action_type: str, arguments: dict[str, Any]) -> bool:
+        from secretary.agent_loop import auto_yes
+
+        return not sandbox_public and auto_yes.is_on(settings, "chat") and auto_yes.basic_action(action_type, arguments)
 
     # Natural-language chat (AG-UI stream) + signed T2 approvals
     app.include_router(dependencies=[Depends(guard_mutation), Depends(_wake_ai)], router=create_agui_router(
@@ -535,6 +604,8 @@ def create_dashboard_app(
         clarify_t2_target=chat_service.clarify_t2_target,
         should_use_agent_loop=chat_service.should_use_agent_loop,
         run_agent_loop=chat_service.run_agent_loop_for_chat,
+        write_here=chat_service.route_write_here,
+        runs_at_once=_runs_at_once,
     ))
 
     @app.post("/api/agent-loop/stop", dependencies=[Depends(guard_action)])
@@ -619,8 +690,15 @@ def create_dashboard_app(
         codes_notifier=notifier,
         ai_room_manager=ai_room_manager,
     )
-    for group in (calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, status, codes, health_routes, lecture_routes, voice):
+    for group in (assistant, calendar, life_routes, lock, student, memory, setup, work, sites, skills, friends, my_data, item_care_routes, status, codes, health_routes, lecture_routes, voice):
         group.register(app, parts)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def _busy(_req: Any, exc: Exception) -> JSONResponse:
+        if "locked" in str(exc) or "busy" in str(exc):
+            return JSONResponse({"detail": "The app is busy saving something else, so nothing was changed. "
+                                           "Please try again in a moment."}, status_code=503)
+        return JSONResponse({"detail": "internal error", "type": type(exc).__name__}, status_code=500)
 
     @app.exception_handler(Exception)
     async def _unhandled(_req: Any, exc: Exception) -> JSONResponse:  # never leak internals/paths

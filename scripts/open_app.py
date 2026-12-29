@@ -23,7 +23,7 @@ os.chdir(ROOT)  # .env and data/ are found from here
 
 from secretary import settings_edit  # noqa: E402
 from secretary.config import Settings  # noqa: E402
-from secretary.llm import on_demand  # noqa: E402
+from secretary.llm import on_demand, vision  # noqa: E402
 from secretary.llm.client import server_status  # noqa: E402
 from secretary.procutil import NO_WINDOW  # noqa: E402
 
@@ -64,17 +64,17 @@ def find_app() -> Path | None:
 
 def start_model(settings: Settings) -> None:
     """Load the AI, hidden (secretary/llm/on_demand.py), and ask first when something else is using the card."""
-    on_demand.set_owner_off(settings, False)
+    if on_demand.turned_off(settings):
+        return  # the owner turned the AI off in Settings: it stays off
     if server_status(settings.llm_base_url)["up"] or on_demand.running_here(settings):
         on_demand.keep(settings)
         return
     if on_demand.gpu_in_use(quiet=False) and not say(
             "The graphics card is busy, perhaps with a game or another AI chat. Starting this app's AI as well could "
             "slow the PC down.\n\nStart the AI anyway? (No opens the app without it.)", ask=True):
-        on_demand.set_owner_off(settings, True)
         return
     if not on_demand.start(settings):
-        say(f"The app will open without its AI: set the model program and file in Settings, Model.")
+        say(f"The app will open without its AI: press Get the AI in Settings, AI.")
 
 
 def make_shortcut() -> int:
@@ -130,6 +130,7 @@ def main() -> int:
     finally:
         if on_demand.read_state(settings).get("reason") != on_demand.READ:  # else a background read still needs it
             on_demand.stop(settings)
+        vision.let_go(settings)
     if code and time.monotonic() - started < 15:  # after unloading: this message waits for a click
         say("The app closed right after it started. Try again, or run: secretary doctor")
     return code

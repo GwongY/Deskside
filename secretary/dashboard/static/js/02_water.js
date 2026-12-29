@@ -18,7 +18,7 @@ var Water = (function () {
   var FS = [
 '#version 300 es',
 'precision highp float;',
-'uniform vec2 uRes; uniform float uTime; uniform float uPhase; uniform float uLight; uniform float uEnergy;',
+'uniform vec2 uRes; uniform float uTime; uniform float uPhase; uniform float uLight; uniform float uEnergy; uniform vec4 uTint;',
 'uniform vec3 uWarm; uniform vec4 uAlarm; uniform vec4 uRip[4];',
 'uniform vec4 uPanels[6];',
 'out vec4 o;',
@@ -89,6 +89,10 @@ var Water = (function () {
 '  cl += vec3(1.)*streak*.05;',
 '  cl += vec3(.9, .2, .2)*aw*.35;',
 '  vec3 c = mix(cd, cl, uLight);',
+'  if (uTint.w > .5) {  // the owner\'s own colour: the same water, painted in it',
+'    float l0 = dot(c, vec3(.299, .587, .114));',
+'    c = uLight > .5 ? uTint.rgb*clamp(l0/.9, .8, 1.05) : uTint.rgb*(.8 + 1.2*l0) + vec3(.22*l0);',
+'  }',
 '  vec2 q = (uv - .5)*vec2(1.1, 1.4);',
 '  c *= 1. - mix(.45, .12, uLight)*dot(q, q);',
 '  float lu = dot(c, vec3(.299, .587, .114)); c = mix(vec3(lu), c, 1. + .45*fr);',
@@ -110,9 +114,9 @@ var Water = (function () {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   var loc = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   function U(n) { return gl.getUniformLocation(pr, n); }
-  var u = {res: U('uRes'), time: U('uTime'), phase: U('uPhase'), light: U('uLight'), energy: U('uEnergy'), warm: U('uWarm'), alarm: U('uAlarm'), rip: U('uRip[0]'), panels: U('uPanels[0]')};
+  var u = {res: U('uRes'), time: U('uTime'), phase: U('uPhase'), light: U('uLight'), tint: U('uTint'), energy: U('uEnergy'), warm: U('uWarm'), alarm: U('uAlarm'), rip: U('uRip[0]'), panels: U('uPanels[0]')};
   var pan = new Float32Array(24), rip = new Float32Array(16);
-  var W = 0, H = 0, enabled = true, looping = false, light = theme === 'light';
+  var W = 0, H = 0, enabled = true, looping = false, light = theme === 'light', own = tint;
   var T0 = performance.now(), phase = 40, phaseT = null;
   // Frost sits under the glass, so CSS-pixel resolution is enough (a quarter of the work on a 2x screen).
   function resize() { W = Math.round(innerWidth); H = Math.round(innerHeight); cv.width = W; cv.height = H; gl.viewport(0, 0, W, H); }
@@ -125,6 +129,7 @@ var Water = (function () {
     phase = waterPhaseStep(phase, phaseT, now, api.energy); phaseT = now;
     gl.uniform1f(u.phase, phase);
     gl.uniform1f(u.light, light ? 1 : 0);
+    gl.uniform4f(u.tint, own ? own[0] / 255 : 0, own ? own[1] / 255 : 0, own ? own[2] / 255 : 0, own ? 1 : 0);
     gl.uniform1f(u.energy, api.energy);
     gl.uniform3f(u.warm, api.warmX, api.warm, 0);
     var a = api.alarm; gl.uniform4f(u.alarm, a[0], a[1], (now - a[2]) / 1000, a[3]);
@@ -178,7 +183,7 @@ var Water = (function () {
   };
   api.ripple = function (x, y, s) { if (!reduce && enabled) api.rips.push({x: x, y: y, s: s, t: performance.now()}); };
   api.alarmAt = function (x, y) { api.alarm = [x, y, performance.now(), 1]; if (reduce) api.redraw(); };
-  api.setTheme = function (t) { light = t === 'light'; api.redraw(); };
+  api.setTheme = function (t, rgb) { light = t === 'light'; own = rgb || null; api.redraw(); };
   api.setEnabled = function (on) {
     enabled = on;
     root.classList.toggle('water-off', !on);
@@ -239,7 +244,8 @@ function placeLens(seg, btn, id) {
 // arrow keys move inside a segmented control
 function segKeys(seg, buttons, current, go) {
   seg.addEventListener('keydown', function (e) {
-    var k = e.key; if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
+    var k = e.key; if (k === 'ArrowDown') k = 'ArrowRight'; else if (k === 'ArrowUp') k = 'ArrowLeft';
+    if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 'Home' && k !== 'End') return;
     var bs = buttons(), i = bs.indexOf(document.activeElement); if (i < 0) i = bs.indexOf(current());
     var n = k === 'Home' ? 0 : k === 'End' ? bs.length - 1 : (i + (k === 'ArrowRight' ? 1 : -1) + bs.length) % bs.length;
     e.preventDefault(); go(bs[n]); bs[n].focus();

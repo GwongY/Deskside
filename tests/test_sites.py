@@ -525,7 +525,7 @@ def test_dashboard_sites_are_off_in_the_public_sandbox(tmp_path):
 def test_dashboard_page_has_the_sites_section():
     from secretary.dashboard.app import STATIC_DIR
     html = page_html()
-    assert "function loadSites(host)" in html and "loadSites(host);" in html
+    assert "function loadSites(host)" in html and "['Sites', loadSites]" in html
     assert "'/api/sites'" in html
 
 

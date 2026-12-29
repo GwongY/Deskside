@@ -136,8 +136,8 @@ def connect(conn: sqlite3.Connection, settings: Any, link: str, *, name: str = "
     sid = calendar_book.same_calendar(conn, events, kind="link", skip=set(have))
     if sid is None:
         sid = calendar_book.add_source(conn, name=name, kind="link", now=now)
+    counts = calendar_book.save_feed(conn, sid, events, now=now)  # first: a link kept without its events could not be connected again
     secret_store.save_calendar_link(settings, sid, url, now=now)
-    counts = calendar_book.save_feed(conn, sid, events, now=now)
     repo.audit(conn, "owner", "calendar_connected", {"source_id": sid, "events": counts["events"]}, now=now)
     return {"source_id": sid, "name": name, **counts}
 

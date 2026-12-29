@@ -69,7 +69,7 @@ def test_eligibility_engine_evaluates_and_sorts_ineligible_to_bottom(conn):
     assert ranked[1][1].badge.startswith("⚠️ Check Eligibility")
     assert ranked[2][1].badge.startswith("❌ Ineligible")
 
-    opps_reply = commands.cmd_opps(conn)
+    opps_reply = commands.cmd_opps(conn, now=NOW)
     assert "✅ Eligible" in opps_reply
     assert "❌ Ineligible" in opps_reply
     assert opps_reply.index("UG MedTech Challenge") < opps_reply.index("Senior Postgraduate Grant")

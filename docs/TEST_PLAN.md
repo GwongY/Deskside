@@ -10,11 +10,11 @@ Tick each box as you go. Anything marked **Fail** goes back to the coding agent 
 
 Before you start (once):
 
-- [ ] The dashboard opens and the top right shows "On this PC". Settings has a row of jump links at the top.
-- [ ] Settings → **Model**: it says "The model server is running" (tag **Running**). If it says **Offline**, set
+- [ ] The dashboard opens and the top right shows "On this PC". Settings shows AI, Mail account, Reminders and Look, then six closed folds.
+- [ ] Settings → **AI** says **On**. If not: Settings → **AI files** → **Model**: set
   **Model server program** (your `llama-server.exe`) and **Model file** (the `.gguf`), press **Save** on each and
-  approve the card in Ask, then press **Start (base model)**. **Pass:** the tag goes Starting → Running within a
-  minute. **Stop** closes only a server started here; one from LM Studio or a script is left alone and the page says so.
+  approve the card in Ask, then turn **AI** on. **Pass:** it is on within a minute. Off closes only a server started
+  here; one from LM Studio or a script is left alone.
 - [ ] Settings → **Agent Chrome**: press **Start Agent Chrome**. **Pass:** tag **Connected**. If it says an
   Agent Chrome window is already open without the agent connection, press **Close and restart**, then
   **Close and restart** in the box (your everyday Chrome is not touched).
@@ -118,7 +118,7 @@ Then check the agent reads the live page:
   in Sites yet: "eStudent is not in your Sites yet. Say "add my PolyU eStudent" …".
 - [ ] Ask `open https://www38.polyu.edu.hk/eStudent/ and show my timetable` with the screen-reading helper off.
   **Pass:** "I read the page data." and the first timetable rows, or, if it could not finish, a plain line that
-  the screen-reading helper is off and where to start it (Settings → Model → Screen-reading helper). No
+  the screen-reading helper is off and where to set it up (Settings → AI files → Screen-reading helper). No
   "URLError".
   **Pass:** "Done" with what it read, or "Did not finish" with a reason. **Fail:** any click you did not expect
   in Agent Chrome, or the tab moving to another site.
@@ -156,9 +156,9 @@ python -m pytest tests/test_real_portal_pages.py -q
 
 ### User track
 
-Load the expert file first: Settings → **Model** → **Expert files, in order** (full paths, comma separated;
-the first is number 0) → **Save**, approve the card, then set the step below and press **Start with campus
-experts** (press **Stop** first if a server is running). Then:
+Load the expert file first: Settings → **AI files** → **Expert files, in order** (full paths, comma separated;
+the first is number 0) → **Save**, approve the card, set the step below, then turn **AI** off and on
+(the trained helpers load with it). Then:
 
 - [ ] Settings → **Mail sorting expert**: type the step and its place in the `--lora` list, counted from 0
   (with only `triage-lora.gguf` loaded: `triage:0`; with deadline then triage: `extract:0,triage:1`), and press
@@ -239,16 +239,15 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] Ask `how do I turn on email sending?` and `how do I set my notes folder?`. **Pass:** "In the dashboard:
   Settings → Email sending and notes folder …" and an **Open Settings → …** button that scrolls there. Nothing
   says to edit .env.
-- [ ] Settings → **Model** → **Screen-reading helper**: set the vision model file and projector file (Save, approve
-  each card), press **Start helper**. **Pass:** Running within a minute.
+- [ ] Settings → **AI files** → **Screen-reading helper**: set the vision model file and projector file (Save, approve
+  each card). **Pass:** it starts by itself when a task has to point at something on the screen, and rests after two minutes.
 - [ ] Start Agent Chrome from Settings, then close and restart the dashboard. **Pass:** Agent Chrome stays open and
   Settings → Agent Chrome shows **Connected** without starting it again. The model server stays loaded too.
 - [ ] Settings → **Email sending and notes folder**: press **Save drafts**, approve the safety card in Ask.
   **Pass:** the line says "Email sending: drafts". Type your notes folder's full path, press **Save**, approve
   the card, restart the app. **Pass:** the box keeps the path.
-- [ ] Stop the model server (Settings → **Model** → **Stop**), then ask anything. **Pass:** the
-  answer comes within about 3 seconds, with one line "The local model is offline, so I understand you by
-  keywords only" and a **Start it in Settings** button.
+- [ ] Turn **AI** off in Settings, then ask anything. **Pass:** the answer comes within about 3 seconds and says the
+  AI is off, with a **Start the AI** button that turns it on. New mail waits until then.
 - [ ] Trust → privacy report: "The privacy decoys are planted" is **PASS** (or not shown as a failure) right after
   the dashboard starts, before any collect.
 - [ ] Settings → **My data**: **Show what is in the file** before any download.
@@ -276,7 +275,7 @@ python -m pytest tests/test_account_vault.py -q
 - [ ] Settings → **Discord bot**: press **Start the bot**. **Pass:** Running within about 10 seconds; it answers
   a DM; it keeps running after you close the dashboard; **Stop** closes it. No terminal and no .env edit needed.
 - [ ] Start the model server, close the dashboard, end its window, start the dashboard again. **Pass:** Settings →
-  Model shows Running (it starts itself again unless you pressed Stop before).
+  AI is on (it starts itself again unless you turned it off before).
 - [ ] Ask: `I'm interested in AI and data science, find a suitable course on eStudent and add it to my cart`.
   **Pass:** it browses eStudent (never "Which opportunity do you mean?"); the answer names the page it stopped on
   and any subjects there whose names match your words; adding to the cart waits for a card.
@@ -295,8 +294,8 @@ python -m pytest tests/test_account_vault.py -q
   site that needs a sign-in.
 - [ ] Start the bot, close the dashboard window, start the dashboard again. **Pass:** Settings → Discord bot shows
   Running without pressing Start (unless you pressed Stop before).
-- [ ] Settings: the jump bar on top is a frosted rounded panel with groups (Set up, School, Mail, Discord, Your
-  data, More).
+- [ ] Settings → **Look**: try Same as Windows, Dark, White and My colour (also a very bright one), moving water off and on, and
+  Normal width. **Pass:** the page changes at once, all words stay easy to read, and it is the same after a restart. Ask `make it dark`.
 - [ ] Ask `what is my gmail app password` and `what is my bot token`. **Pass:** never shown; the reply names the
   Settings box where you change it.
 - [ ] Settings → Mail account → **How to set it up (5 steps)**: the link opens Google's App passwords page in a
@@ -311,14 +310,14 @@ python -m pytest tests/test_account_vault.py -q
 
 - [ ] Ask `open learn.polyu.edu.hk and list my courses` (no https://), also with the model stopped. **Pass:** it
   browses Blackboard.
-- [ ] If the model server stops with an error (for example "CUDA error" in data\model-server.log): Settings → Model
-  shows **Stopped** with the reason and a **Restart** button; Ask says "The local model stopped: …" with **Restart
+- [ ] If the model server stops with an error (for example "CUDA error" in data\model-server.log): Settings → AI
+  gives the reason and a **Restart the AI** button; Ask says "The local model stopped: …" with **Restart
   the model**, not the general help text.
 
 - [ ] Ask `show my timetable` (no address), with the model on and off. **Pass:** it reads eStudent and lists each
   class with its time; never "What I did".
-- [ ] Settings: scroll down. **Pass:** the jump bar stays at the top of the page and never covers a section; a solid
-  **Sections** button at the bottom right brings it back.
+- [ ] Settings: open a fold, go to Home and back. **Pass:** the fold is still open. Ask `how do I change my notes folder`: the
+  **Open Settings** button opens the right fold and goes to that part.
 
 - [ ] Ask `remind me to renew my passport on 1 March 2027` and `my rent is due on 5 Jan`. **Pass:** "Added reminder
   #N ..."; both show in "what's due" near the date; `done #N` clears one.
@@ -343,7 +342,7 @@ python eval/campus_bench.py --rules-only
 
 ## Known gaps
 
-- The **Model** buttons start llama-server only. A model you run in LM Studio is started and stopped
+- The **AI** switch starts llama-server only. A model you run in LM Studio is started and stopped
   there; the page still shows whether it answers.
 - **Signed in** is judged from each open Agent Chrome tab's page (a Sign out control, or Canvas's Account link);
   a page with neither shows **Can't tell yet**.

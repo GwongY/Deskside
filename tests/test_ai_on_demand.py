@@ -255,6 +255,17 @@ def test_evening_loads_reads_and_unloads_once(day):
     assert day.at(19, 1) == []
 
 
+def test_off_holds_at_reading_times_too(day, settings):
+    day.new = 1
+    on_demand.set_owner_off(settings, True)
+    assert day.at(20, 1) == []
+    day.up = True  # a model somebody started by hand is not used either
+    assert day.at(20, 2) == []
+    day.up = False
+    on_demand.set_owner_off(settings, False)
+    assert day.at(20, 3) == ["collect", "load", "read", "unload"]
+
+
 def test_no_new_mail_means_the_ai_is_not_loaded_at_all(day):
     assert day.at(19) == ["collect"]
     assert day.at(19, 1) == []

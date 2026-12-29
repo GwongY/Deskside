@@ -59,14 +59,15 @@ QUESTION_CODES = (ASK_CODE, AI_SCAM_CODE)
 
 
 def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, now: datetime,
-                      force: bool = False) -> Any:
+                      force: bool = False, own_address: str = "") -> Any:
     """Judge one stored mail with the local AI once, before the sorter may skip it.
     If the AI is off, stores `not_checked` so it is checked when the AI is on again."""
     from secretary.pipeline import scam_check as sc
 
     existing = repo.get_scam_check(conn, raw_item_id)
-    if existing is not None and existing["status"] == "checked" and not force:
-        return sc.ScamCheckResult(
+    stored = None
+    if existing is not None and existing["status"] == "checked":
+        stored = sc.ScamCheckResult(
             status="checked",
             verdict=existing["verdict"],
             pretends_to_be=existing["pretends_to_be"],
@@ -75,11 +76,16 @@ def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, n
             quote=existing["quote"],
             raised_by=tuple(x for x in (existing["raised_by"] or "").split(",") if x),
         )
+        if not force:
+            return stored
     mail = repo.raw_item_mail(conn, raw_item_id)
     if mail is None:
         return None
+    from secretary.pipeline import scam_second_look as second
+
     res = sc.check_message(
         llm,
+        known_domains=second.owner_domains(conn),
         sender=sender_of(mail["name"]),
         subject=mail["title"],
         body=mail["body_text"] or "",
@@ -87,6 +93,12 @@ def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, n
         conn=conn,
         exclude_raw_item_id=raw_item_id,
     )
+    if stored is not None and res.status != "checked":
+        if res.status == "not_checked":
+            return res  # the AI is off: what is stored stays
+        res = stored  # no usable answer this time: the second look starts from the first one
+    if res.status == "checked" and res.verdict in ("scam", "careful"):
+        res = _with_second_look(conn, llm, raw_item_id, mail, res, own_address)
     repo.upsert_scam_check(
         conn, raw_item_id,
         status=res.status,
@@ -108,6 +120,48 @@ def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, n
         repo.audit(conn, "collector", "mail_warning",
                    {"raw_item_id": raw_item_id, "codes": [AI_CAREFUL_CODE], "high": False}, now=now)
     return res
+
+
+def _with_second_look(conn: sqlite3.Connection, llm: Any, raw_item_id: int, mail: Any, res: Any, own_address: str) -> Any:
+    """The same mail judged again with what the owner's own data says about it (`scam_second_look`)."""
+    from secretary.pipeline import scam_second_look as second
+
+    known = second.known_facts(conn, raw_item_id, mail,
+                               own_addresses=second.own_addresses(conn, own_address))
+    fine = second.look_again(llm, res, sender=sender_of(mail["name"]), subject=mail["title"],
+                             body=mail["body_text"] or "", known=known)
+    if fine is None:
+        return res
+    return dataclasses.replace(res, raised_by=(*res.raised_by, second.LOOKED),
+                               **({"verdict": "no_signs"} if fine else {}))
+
+
+def look_at_open_warnings(conn: sqlite3.Connection, llm: Any, *, now: datetime, own_address: str = "",
+                          limit: int = 40) -> int:
+    """Warnings given before the second look existed (or while the AI was off) get it once. Returns how many went away."""
+    from secretary.pipeline import scam_second_look as second
+
+    gone = 0
+    for (rid,) in conn.execute(
+            """SELECT DISTINCT w.raw_item_id FROM mail_warning w JOIN scam_check c ON c.raw_item_id = w.raw_item_id
+               WHERE w.code IN (?, ?) AND w.dismissed_at IS NULL AND instr(c.raised_by, ?) = 0
+               ORDER BY w.raw_item_id DESC LIMIT ?""", (AI_SCAM_CODE, AI_CAREFUL_CODE, second.LOOKED, limit)).fetchall():
+        before = {r["code"] for r in repo.mail_warning_rows(conn, rid)}
+        if not (repo.raw_item_mail(conn, rid)["body_text"] or "").strip():
+            continue  # the text is gone: nothing to judge
+        conn.commit()  # no open write while the AI thinks: the rest of the app would wait and fail
+        res = run_ai_scam_check(conn, llm, rid, now=now, force=True, own_address=own_address)
+        if res is not None and res.status == "not_checked":
+            break  # the AI is off: the others wait for the next run
+        if res is None or res.status != "checked" or res.verdict != "no_signs":
+            continue
+        gone += 1
+        if before <= {AI_SCAM_CODE, AI_CAREFUL_CODE}:
+            dismiss(conn, rid, now=now, actor="collector")  # also lets go of what was held only for this
+        else:
+            conn.execute("DELETE FROM mail_warning WHERE raw_item_id = ? AND code IN (?, ?)", (rid, AI_SCAM_CODE, AI_CAREFUL_CODE))
+            conn.commit()
+    return gone
 
 
 def ask_about_held(conn: sqlite3.Connection, *, now: datetime) -> int:
@@ -188,13 +242,13 @@ def open_careful_lines(conn: sqlite3.Connection, *, limit: int = 5) -> list[dict
 def keep_hidden(conn: sqlite3.Connection, raw_item_id: int, *, now: datetime) -> bool:
     """The owner's 'Keep it hidden': the question is closed and the items stay held. Recorded in corrections."""
     rows = repo.mail_warning_rows(conn, raw_item_id)
-    matched = [r["code"] for r in rows if r["code"] in QUESTION_CODES]
-    if not matched:
+    matched = [r["code"] for r in rows]
+    if not any(r["code"] in QUESTION_CODES or r["severity"] == phishing.HIGH for r in rows):
         return False
     tr = undo.begin(conn, "mail_warning_dismiss", {"raw_item_id": raw_item_id})
     conn.execute(
-        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND code IN (?, ?) AND dismissed_at IS NULL",
-        (repo.utc_iso(now), raw_item_id, ASK_CODE, AI_SCAM_CODE),
+        "UPDATE mail_warning SET dismissed_at = ? WHERE raw_item_id = ? AND dismissed_at IS NULL",
+        (repo.utc_iso(now), raw_item_id),
     )
     repo.audit(conn, "owner", "mail_warning_kept", {"raw_item_id": raw_item_id, "codes": matched}, now=now)
     conn.execute(

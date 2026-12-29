@@ -29,60 +29,51 @@ function moreBlock(host, showText, hideText, hint) {
 function empty(parent, text) { parent.appendChild(el('div', 'empty', text)); }
 function loadError(parent, e) { empty(parent, 'This part could not be loaded (' + (e && e.message ? e.message : 'error') + ').'); }
 
+/* Schedule shows one part at a time: S.schedTab is the chosen one, kept while the app is open. */
+var SCHED_TABS = [
+  ['calendar', 'Calendar', function (h) { loadCalendar(h); }],
+  ['plan', '', function (h) {
+    loadStudyPlan(h.appendChild(el('div')));
+    if (isStudent() && typeof loadLectureTips === 'function') loadLectureTips(h);
+  }],
+  ['bills', 'Bills and appointments', function (h) { loadLife(h); }],
+  ['opps', 'Opportunities', function (h) { loadOpportunities(h); }],  // scholarships and competitions: students only
+  ['mail', 'Mail read', function (h) { loadMailRead(h); }],
+  ['tasks', 'Tasks', function (h) { loadScheduled(h); }]
+];
 function loadSchedule() {
   var host = $('p-schedule'); clear(host);
-  loadCalendar(host);
-  var sp = sec(host, word('Study plan', 'Plan my time')), spBody = el('div'); sp.appendChild(spBody); loadStudyPlan(spBody);
-  var cal = sec(host, 'Found in your mail and sites'), calBody = el('div'); cal.appendChild(calBody);
-  getJSON('/api/calendar').then(function (d) {
-    if (!d.upcoming.length) { empty(calBody, 'Nothing coming up.'); return; }
+  var tabs = SCHED_TABS.filter(function (t) { return t[0] !== 'opps' || isStudent(); });
+  if (S.focusStudySettings) S.schedTab = 'plan';  // the plan card's Settings button
+  if (!tabs.some(function (t) { return t[0] === S.schedTab; })) S.schedTab = 'calendar';
+  var bar = el('div', 'tabs'), body = el('div', 'tab-body');
+  bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'What to show');
+  function show(t) {
+    S.schedTab = t[0]; clear(body); body.dataset.tab = t[0];
+    Array.prototype.forEach.call(bar.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset.tab === t[0])); });
+    t[2](body);
+  }
+  tabs.forEach(function (t) {
+    var b = btn(t[1] || word('Study plan', 'Plan my time')); b.dataset.tab = t[0]; b.onclick = function () { show(t); }; bar.appendChild(b);
+  });
+  host.appendChild(bar); host.appendChild(body);
+  show(tabs.filter(function (t) { return t[0] === S.schedTab; })[0]);
+}
+var KIND_WORDS = {deadline: 'Something to do', event: 'Event', mark: 'Result', announcement: 'News', opportunity: 'Opportunity'};
+function loadMailRead(host) {
+  getJSON('/api/inbox').then(function (d) {
+    host.appendChild(el('p', 'muted', plural(d.raw_items || 0, 'message', 'messages') + ' read so far. I left out ' + (d.filtered || 0) + ' that did not look important to you.'));
+    if (!d.recent || !d.recent.length) { empty(host, 'Nothing found yet.'); return; }
+    host.appendChild(el('h2', null, 'The newest things I found'));
     var rows = el('div', 'rows');
-    d.upcoming.forEach(function (u) {
-      var row = el('div', 'row');
-      var day = el('div', 'day num'); day.appendChild(document.createTextNode(new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
-      day.appendChild(el('b', 'num', new Date(u.due_at).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
-      row.appendChild(day); row.appendChild(el('div', 'title', withCourse(u.course, u.title)));
-      row.appendChild(el('div', 'meta', cap(u.type))); row.appendChild(el('div', 'time', fmtTime(u.due_at)));
-      if (u.type === 'deadline') sourceBlock({item_id: u.id, source_label: u.source_label, received_at: u.received_at, conflict_count: u.conflict_count, uncertainty: u.uncertainty}).forEach(function (n) { row.appendChild(n); });
-      if (u.type === 'deadline' || u.type === 'event') {
-        var pb = btn('Prepare this'), pbox = el('div'); pb.classList.add('row-act'); pbox.className = 'row-act'; pb.onclick = function () { showPrepared(pbox, 'item_id=' + encodeURIComponent(u.id)); };
-        row.appendChild(pb); row.appendChild(pbox);
-      }
+    d.recent.forEach(function (r) {
+      var row = el('div', 'row mail-row');
+      row.appendChild(sourceTitle(isStudent() ? withCourse(r.course, r.title) : r.title, r.id));
+      row.appendChild(el('div', 'muted small', (KIND_WORDS[r.type] || cap(r.type)) + (r.due_at ? ' \u00B7 ' + (r.time_known === 0 ? fmtDay(r.due_at) : fmtWhen(r.due_at)) : '')));
       rows.appendChild(row);
     });
-    calBody.appendChild(rows);
-  }).catch(function (e) { loadError(calBody, e); });
-  loadLife(host);
-  var oppBody = el('div');  // scholarships and competitions: students only (the box stays off the page for others)
-  if (isStudent()) sec(host, 'Opportunities').appendChild(oppBody);
-  getJSON('/api/opportunities').then(function (d) {
-    var list = d.opportunities || [];
-    if (!list.length) { empty(oppBody, 'No open opportunities. They appear here when a mail announces one.'); return; }
-    table([
-      ['Name', 'name'], ['Organiser', 'organiser'],
-      ['Deadline', 'deadline', function (v) { var d = new Date(v); return v && !isNaN(d) ? d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'}) + ', ' + fmtTime(v) : ''; }],
-      ['Fit', 'fit_score', function (v) { return typeof v === 'number' ? Math.round(v * 100) + '%' : ''; }],
-      ['Status', 'status', function (v) { return cap(v || ''); }],
-      ['Link', 'official_url']
-    ], list, oppBody);
-    var pw = el('div', 'plan-btns'), pbox = el('div');
-    list.slice(0, 10).forEach(function (o) {
-      var b = btn('Prepare: ' + String(o.name || '').slice(0, 40)); b.onclick = function () { showPrepared(pbox, 'opp_id=' + encodeURIComponent(o.id)); };
-      pw.appendChild(b);
-    });
-    oppBody.appendChild(pw); oppBody.appendChild(pbox);
-  }).catch(function (e) { loadError(oppBody, e); });
-  var inbox = sec(host, 'Mail read'), inBody = el('div'); inbox.appendChild(inBody);
-  getJSON('/api/inbox').then(function (d) {
-    var kv = el('dl', 'kvl');
-    [['Read', d.raw_items], ['Filtered out', d.filtered]].forEach(function (p) { kv.appendChild(el('dt', null, p[0])); kv.appendChild(el('dd', 'num', p[1])); });
-    inBody.appendChild(kv);
-    if (d.recent && d.recent.length) {
-      var gap = el('div'); gap.style.height = '10px'; inBody.appendChild(gap);
-      table([['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Due', 'due_at', function (v) { return v ? fmtWhen(v) : ''; }], ['Status', 'status']].filter(function (c) { return isStudent() || c[1] !== 'course'; }), d.recent, inBody);
-    }
-  }).catch(function (e) { loadError(inBody, e); });
-  if (isStudent() && typeof loadLectureTips === 'function') loadLectureTips(host);
+    host.appendChild(rows);
+  }).catch(function (e) { loadError(host, e); });
 }
 
 /* Message warnings (docs/TRUST_UPGRADES_SPEC.md U3). Sender, subject, reasons and evidence come from the message:
@@ -90,17 +81,23 @@ function loadSchedule() {
    for that one message: POST with X-Secretary-Request, audited on the server. */
 function loadMailWarnings(host) {
   var ws = sec(host, 'Message warnings', null), body = el('div'); ws.appendChild(body);
-  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function held(m) { return m.severity === 'high' || m.warnings.some(function (w) { return w.code === 'asks_to_email'; }); }
   function draw(d) {
-    clear(body); body.appendChild(status);
-    var mails = d.mails || [];
-    var head = ws.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
-    var high = mails.filter(function (m) { return m.severity === 'high'; }).length;
-    head.appendChild(el('span', 'tag ' + (high ? 'danger' : mails.length ? 'notice' : 'ok'),
-      mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
+    clear(body);
+    var mails = (d.mails || []).slice();
+    function count() {
+      var head = ws.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
+      var high = mails.filter(function (m) { return m.severity === 'high'; }).length;
+      head.appendChild(el('span', 'tag ' + (high ? 'danger' : mails.length ? 'notice' : 'ok'),
+        mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
+    }
+    count();
     if (!mails.length) { empty(body, 'No message has a warning.'); return; }
     body.appendChild(el('div', 'muted small', 'I never open links or attachments. Host names below are plain text, not links.'));
-    mails.forEach(function (m) {
+    /* what is held back first and open; the lighter notes wait in one fold */
+    var light = mails.filter(function (m) { return !held(m); }), fold = null;
+    if (light.length) { fold = el('details', 'mw-light'); fold.appendChild(el('summary', null, plural(light.length, 'message', 'messages') + ' to be a little careful with')); }
+    mails.filter(held).concat(light).forEach(function (m) {
       var card = el('div', 'mw-card' + (m.severity === 'high' ? ' high' : ''));
       card.appendChild(el('h3', null, m.title || '(no subject)'));
       card.appendChild(el('div', 'muted small', 'From ' + (m.sender || 'unknown sender')));
@@ -113,17 +110,30 @@ function loadMailWarnings(host) {
       });
       if (m.link_hosts && m.link_hosts.length) card.appendChild(el('div', 'muted small', 'Link hosts (not opened): ' + m.link_hosts.join(', ')));
       if (m.item_ids && m.item_ids.length && m.severity === 'high') card.appendChild(el('div', 'muted small', plural(m.item_ids.length, 'item', 'items') + ' from it are held back.'));
-      var row = el('div', 'pd-btns'), fine = btn('This is fine');
+      var row = el('div', 'pd-btns'), fine = btn('This is fine'), said = el('div', 'muted small'); said.setAttribute('role', 'status');
+      function press() { row.querySelectorAll('button').forEach(function (b) { b.disabled = true; }); said.textContent = 'Saving\u2026'; }
+      function settle(r, done) {
+        if (r.httpOk === false) { said.textContent = r.message || 'Not done.'; row.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); return; }
+        clear(card); card.className = 'mw-card'; said.textContent = r.message || done; card.appendChild(said);
+        mails.splice(mails.indexOf(m), 1); count(); loadHome();
+      }
       fine.setAttribute('aria-label', 'This is fine: ' + (m.title || 'this message'));
       fine.onclick = function () {
-        fine.disabled = true; status.textContent = '';
-        sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/dismiss', {confirm: true}).then(function (r) {
-          if (r.httpOk === false) { status.textContent = r.message || 'Not done.'; fine.disabled = false; return; }
-          status.textContent = r.message || 'Marked as fine.'; refresh();
-        }).catch(function (e) { status.textContent = 'Could not do that: ' + e.message; fine.disabled = false; });
+        press();
+        sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/dismiss', {confirm: true}).then(function (r) { settle(r, 'Marked as fine.'); }).catch(function (e) { settle({httpOk: false, message: 'Could not do that: ' + e.message}); });
       };
-      row.appendChild(fine); card.appendChild(row); body.appendChild(card);
+      row.appendChild(fine);
+      if (held(m)) {
+        var keep = btn('Keep it hidden');
+        keep.onclick = function () {
+          press();
+          sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(m.raw_item_id) + '/keep', {confirm: true}).then(function (r) { settle(r, 'It stays hidden.'); }).catch(function (e) { settle({httpOk: false, message: 'Could not do that: ' + e.message}); });
+        };
+        row.appendChild(keep);
+      }
+      card.appendChild(row); card.appendChild(said); (held(m) ? body : fold).appendChild(card);
     });
+    if (fold) body.appendChild(fold);
   }
   function refresh() { getJSON('/api/mail-warnings').then(draw).catch(function (e) { clear(body); loadError(body, e); }); }
   refresh();
@@ -221,28 +231,13 @@ function loadVaultLock(host) {
 function loadVault() {
   var host = $('p-vault'); clear(host);
   if (typeof loadHealthCard === 'function') loadHealthCard(host);
-  var fin = sec(host, 'Money', 'Read only', 'quiet'), finBody = el('div'); fin.appendChild(finBody);
-  getJSON('/api/finance').then(function (d) {
-    if (!d.configured) { empty(finBody, 'The finance vault is not set up on this PC.' + (d.reason ? ' ' + d.reason : '')); return; }
-    // plain words up front; the raw summary and vault fields go under "Show technical details"
-    var sm = d.summary || {}, bills = sm.bills_due_7d || {}, an = sm.anomalies || {}, plain = {};
-    if (sm.month) plain['Month'] = sm.month;
-    if (sm.total_spend_hkd !== undefined) plain['Spent so far'] = 'HK$' + sm.total_spend_hkd;
-    if (bills.count !== undefined) plain['Bills due in the next 7 days'] = bills.count + (bills.next_due_date ? ' (next on ' + bills.next_due_date + ')' : '');
-    if (an.total !== undefined) plain['Unusual payments'] = an.total;
-    plain['Last updated'] = sm.last_ingest_at ? fmtWhen(sm.last_ingest_at) : 'Not yet';
-    kvl(plain, finBody);
-    var raw = el('div'); kvl(sm, raw); if (d.vault) kvl(d.vault, raw);
-    finTech.appendChild(sec(el('div'), 'Finance details')).appendChild(raw);
-  }).catch(function (e) { loadError(finBody, e); });
-  var finTech = el('div');
-
-  loadMailWarnings(host);
+  var warnHost = el('div'); warnHost.id = 'mail-warnings'; host.appendChild(warnHost); loadMailWarnings(warnHost);
+  if (S.toWarnings) { S.toWarnings = false; setTimeout(function () { warnHost.scrollIntoView({block: 'start'}); }, 400); }
 
   var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
   loadVaultLock(host);
   var tech = moreBlock(host, 'Show technical details', 'Hide technical details', 'Messages held as suspicious, and developer info.');
-  host = tech; host.appendChild(finTech);
+  host = tech;
   var qs = sec(host, 'Held back', null), qBody = el('div'); qs.appendChild(qBody);
   getJSON('/api/quarantine').then(function (d) {
     qs.querySelector('.sec-head').appendChild(el('span', 'tag ' + (d.items.length ? 'danger' : 'ok'), d.items.length ? plural(d.items.length, 'held back', 'held back') : 'None held'));
@@ -375,7 +370,7 @@ function showPrepared(box, params) {
       (st.quotes || []).forEach(function (q) { var qq = el('div', 'small muted'); qq.appendChild(el('q', null, q)); r.appendChild(qq); });
       if (st.status === 'ready' && st.command) {
         var a = btn('Approve'); a.style.marginLeft = '6px';
-        a.onclick = function () { a.disabled = true; ask(st.command); };
+        a.onclick = function () { a.disabled = true; openAsk(st.command); };
         r.appendChild(a);
       } else if (st.status === 'not_possible') r.appendChild(el('span', 'tag quiet', 'Not possible'));
       else r.appendChild(el('span', 'tag notice', 'Your step'));

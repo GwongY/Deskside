@@ -128,77 +128,43 @@ function modelSaw(itemId) {
   box.appendChild(b); box.appendChild(out);
   return box;
 }
-/* "from: Blackboard · 3 Dec" under a deadline; click to open the quote, history and any disagreement. */
+/* "from: Blackboard \u00B7 3 Dec" under an item: pressing it opens the message. A tag shows only what needs a look: "no time was
+   given" and "not from your school" are said in the message window, or nearly every row would carry one. */
+var QUIET_REASONS = ['no_time', 'low_authority'];
 function sourceBlock(rec) {
   if (!rec || !rec.source_label || !rec.item_id) return [];
-  var line = el('div', 'srcline'), panel = el('div', 'prov'), loaded = false;
-  panel.hidden = true; panel.setAttribute('aria-live', 'polite');
-  var b = el('button', 'srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
-  b.type = 'button'; b.setAttribute('aria-expanded', 'false');
-  var tags = [b];
-  if (rec.conflict_count > 0) {
-    var warn = el('button', 'tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
-    warn.type = 'button'; warn.setAttribute('aria-expanded', 'false'); tags.push(warn);
-  }
-  if (rec.uncertainty && rec.uncertainty.level === 'check') {
-    var chk = el('button', 'tag notice', 'Check this');
-    chk.type = 'button'; chk.setAttribute('aria-expanded', 'false');
-    chk.title = (rec.uncertainty.reasons || []).join(' '); tags.push(chk);
-  }
-  function toggle() {
-    var open = panel.hidden;
-    panel.hidden = !open;
-    tags.forEach(function (t) { t.setAttribute('aria-expanded', open ? 'true' : 'false'); });
-    if (open && !loaded) {
-      panel.textContent = 'Loading...';
-      getJSON('/api/items/' + encodeURIComponent(rec.item_id) + '/provenance').then(function (d) { loaded = true; renderProvenance(panel, d, refreshDeadlineViews); })
-        .catch(function (e) { panel.textContent = 'Could not load where this date came from (' + e.message + ').'; });
-    }
-  }
-  tags.forEach(function (t) { t.onclick = toggle; line.appendChild(t); });
-  return [line, panel];
+  var line = el('div', 'srcline');
+  function opener(cls, text) { var b = el('button', cls, text); b.type = 'button'; b.onclick = function () { openSource(rec.item_id); }; line.appendChild(b); return b; }
+  opener('srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
+  if (rec.conflict_count > 0) opener('tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
+  var un = rec.uncertainty || {}, loud = (un.codes || []).some(function (c) { return QUIET_REASONS.indexOf(c) < 0 && c !== 'conflict'; });
+  if (un.level === 'check' && loud) opener('tag notice', 'Check this').title = (un.reasons || []).join(' ');
+  return [line];
 }
-/* Held messages (scam check or send-email attack): the owner says yes or no. Message text goes through textContent only. */
+function noTime(rec) { return !!(rec && rec.uncertainty && (rec.uncertainty.codes || []).indexOf('no_time') >= 0); }
+var HOME_NEXT = 4;
+/* One line of "Today" or "Coming up". */
+function weekRow(w) {
+  var row = el('div', 'row'), day = el('div', 'day num');
+  day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
+  day.appendChild(el('b', 'num', new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
+  row.appendChild(day);
+  row.appendChild(sourceTitle(w.title, w.item_id));
+  row.appendChild(el('div', 'time', w.all_day ? 'All day' : noTime(w) ? (w.kind === 'deadline' ? 'By the end of the day' : 'Time not given') : fmtTime(w.start)));
+  if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
+  if (w.item_id) sourceBlock(w).forEach(function (n) { row.appendChild(n); });
+  if (typeof itemTools === 'function') { var tools = itemTools(w); (Array.isArray(tools) ? tools : [tools]).forEach(function (n) { if (n) row.appendChild(n); }); }
+  return row;
+}
+/* Held messages: one quiet line, never the list itself. The messages and their buttons are under Vault, Message warnings. */
 function drawHeldQuestions(list) {
-  var host = $('h-questions'), key = JSON.stringify(list);
-  if (host.dataset.key === key) return; /* keep the buttons (and focus) while nothing changed */
-  host.dataset.key = key; clear(host); host.hidden = !list.length;
-  list.forEach(function (q) {
-    var isScam = q.code === 'ai_scam';
-    var card = el('div', isScam ? 'mw-card high' : 'mw-card'), row = el('div', 'pd-btns'), msg = el('div', 'muted small'); msg.setAttribute('role', 'status');
-    card.appendChild(el('h3', null, isScam ? 'This looks like a scam' : 'Is this message fine?'));
-    card.appendChild(el('div', null, (q.title || '(no subject)') + ' \u00b7 ' + (q.source || 'unknown sender')));
-    if (q.quote) card.appendChild(el('div', 'muted small mw-evidence', 'It says: \u201c' + q.quote + '\u201d'));
-    if (isScam) {
-      card.appendChild(el('div', 'mw-line', q.reason || 'Its items are held back until you check it.'));
-    } else {
-      card.appendChild(el('div', 'mw-line', 'It asks you to send an email to someone. ' + word('Teachers often write this for enquiries', 'Real messages often say this') + ', but attacks on AI assistants use the same words, so I am holding it back. I have not sent any email.'));
-    }
-    var yes = btn(isScam ? "It's fine" : 'It is fine, show it', 'primary'), no = btn('Keep it hidden');
-    function answer(path) {
-      yes.disabled = no.disabled = true; msg.textContent = '';
-      sendJSON('POST', '/api/mail-warnings/' + encodeURIComponent(q.raw_item_id) + '/' + path, {confirm: true}).then(function (r) {
-        if (r.httpOk === false) { msg.textContent = r.message || 'Not done.'; yes.disabled = no.disabled = false; return; }
-        loadHome();
-      }).catch(function (e) { msg.textContent = 'Could not do that: ' + e.message; yes.disabled = no.disabled = false; });
-    }
-    yes.onclick = function () { answer('dismiss'); }; no.onclick = function () { answer('keep'); };
-    row.appendChild(yes); row.appendChild(no); card.appendChild(row); card.appendChild(msg); host.appendChild(card);
-  });
-}
-/* One-line AI careful notices on Home (textContent only). */
-function drawCarefulLines(list) {
-  var host = $('h-careful');
-  if (!host) return;
-  clear(host); host.hidden = !list.length;
-  list.forEach(function (c) {
-    var line = el('div', 'careful-line');
-    var txt = 'Be careful: ' + (c.title || '(no subject)');
-    if (c.source) txt += ' (' + c.source + ')';
-    if (c.reason) txt += ' \u2014 ' + c.reason;
-    line.textContent = txt;
-    host.appendChild(line);
-  });
+  var host = $('h-questions'), n = list.length;
+  if (host.dataset.key === String(n)) return; /* keep the button (and focus) while nothing changed */
+  host.dataset.key = String(n); clear(host); host.hidden = !n;
+  if (!n) return;
+  var line = el('div', 'held-line muted small', plural(n, 'message is', 'messages are') + ' held back until you have a look. '), go = el('button', 'srcbtn', 'Look'); go.type = 'button';
+  go.onclick = function () { S.toWarnings = true; showView('vault'); };
+  line.appendChild(go); host.appendChild(line);
 }
 
 function renderWeekFacts(wf) {
@@ -233,13 +199,12 @@ function renderHome(h) {
   var brief = $('h-brief');
   if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
   drawHeldQuestions((h && h.questions) || []);
-  drawCarefulLines((h && h.careful_lines) || []);
   var pro = $('h-proactive');
   if (pro) {
     clear(pro);
     var pitems = (h && h.proactive) || [];
     pitems.forEach(function (p) {
-      var card = el('p', 'brief proactive-item');
+      var card = el('p', 'proactive-item');
       card.textContent = String(p.text || '');
       pro.appendChild(card);
     });
@@ -247,40 +212,35 @@ function renderHome(h) {
   }
   var nd = h && h.next_deadline, title = $('nd-title');
   if (nd && nd.title) {
-    title.className = ''; title.textContent = withCourse(nd.course, nd.title);
-    $('nd-date').textContent = fmtWhen(nd.due_at); $('nd-when').hidden = false;
-    ND = {due: Date.parse(nd.due_at)};
-    var q = $('nd-quote'); clear(q);
-    if (nd.quote) {
-      q.appendChild(el('q', null, nd.quote));
-      if (nd.source) q.appendChild(document.createTextNode(' ' + nd.source));
-      q.hidden = false;
-    } else q.hidden = true;
-    var ns = $('nd-src'); clear(ns);
-    sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).forEach(function (n) { ns.appendChild(n); });
+    title.className = ''; clear(title); title.appendChild(sourceTitle(withCourse(nd.course, nd.title), nd.item_id));
+    $('nd-date').textContent = noTime(nd) ? fmtDay(nd.due_at) : fmtWhen(nd.due_at); $('nd-when').hidden = false;
+    ND = {due: Date.parse(nd.due_at) + (noTime(nd) ? 24 * 3600e3 - 60e3 : 0)};  // no time given: the end of that day
+    var ns = $('nd-src');
+    if (!ns.contains(openTools.node)) { clear(ns); sourceBlock({item_id: nd.item_id, source_label: nd.source_label, received_at: nd.received_at, conflict_count: nd.conflict_count, uncertainty: nd.uncertainty}).concat(itemTools({item_id: nd.item_id, title: nd.title, due_at: nd.due_at, time_known: noTime(nd) ? 0 : 1, note: nd.note, remind: nd.remind})).forEach(function (n) { ns.appendChild(n); }); }
   } else {
     clear($('nd-src'));
     ND = null; title.className = 'none'; title.textContent = !h ? 'Nothing to show yet' : h.connected === false ? word('Connect your school to see deadlines', 'Connect your email to see what is due') : 'Nothing due soon';
-    $('nd-when').hidden = true; $('nd-quote').hidden = true;
+    $('nd-when').hidden = true;
   }
+  if (h && h.page_width) setPageWidth(h.page_width);
+  if (h && h.look) lookFromServer(h.look);
   $('home-setup').hidden = !(h && h.connected === false);
   tick();
-  var rows = $('wk-rows'); clear(rows);
-  var week = (h && h.week) || [];
-  $('wk-count').textContent = week.length ? plural(week.length, 'item', 'items') : '';
-  if (!week.length) rows.appendChild(el('div', 'empty', 'Nothing planned this week.'));
-  week.forEach(function (w) {
-    var row = el('div', 'row');
-    var day = el('div', 'day num'); day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
-    day.appendChild(el('b', 'num', new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
-    row.appendChild(day);
-    row.appendChild(el('div', 'title', w.title));
-    row.appendChild(el('div', 'meta', cap(w.kind)));
-    row.appendChild(el('div', 'time', w.all_day ? 'All day' : fmtTime(w.start)));
-    if (w.moved_from) row.appendChild(el('span', 'tag notice moved', 'Moved, was ' + fmtDay(w.moved_from)));
-    if (w.kind === 'deadline') sourceBlock(w).forEach(function (n) { row.appendChild(n); });
-    rows.appendChild(row);
-  });
+  if (toolsBusy()) return finish();  // an open "Edit" form stays as it is
+  /* Home is today and the next few things; the whole week is the calendar in Schedule. The big one above is not said twice. */
+  var rows = $('wk-rows'), soon = $('nx-rows'); clear(rows); clear(soon);
+  var key = hkParts(new Date(nowMs).toISOString()).day, first = nd && nd.item_id;
+  var week = ((h && h.week) || []).filter(function (w) { return !w.item_id || w.item_id !== first; });
+  var today = week.filter(function (w) { return hkParts(w.start).day <= key; }), next = week.filter(function (w) { return today.indexOf(w) < 0; });
+  var shown = next.slice(0, HOME_NEXT);
+  S.weekIds = today.concat(shown).map(function (w) { return w.item_id; }).concat(first ? [first] : []);
+  if (!today.length) rows.appendChild(el('div', 'empty', nd && hkParts(nd.due_at).day === key ? 'Nothing else today.' : 'Nothing today.'));
+  today.forEach(function (w) { rows.appendChild(weekRow(w)); });
+  $('nx-box').hidden = !next.length;
+  shown.forEach(function (w) { soon.appendChild(weekRow(w)); });
+  $('nx-more').textContent = next.length > shown.length ? 'See the whole week (' + (next.length - shown.length) + ' more)' : 'See the whole week';
+  finish();
+  function finish() {
   if (h) {
     if (h.data_label) setDataLabel(h.data_label);
     if (typeof h.quarantine_count === 'number') setQuarantineCount(h.quarantine_count);
@@ -288,6 +248,7 @@ function renderHome(h) {
     if (SEND_MODE[h.email_send_mode]) $('sendMode').textContent = SEND_MODE[h.email_send_mode];
     if (typeof renderHealthSuggestion === 'function') renderHealthSuggestion(h.health_suggestion);
   } else if (typeof renderHealthSuggestion === 'function') renderHealthSuggestion(null);
+  }
 }
 function tick() {
   var tag = $('countdown');
@@ -298,6 +259,7 @@ function tick() {
   tag.textContent = (d ? plural(d, 'day', 'days') + ' ' : '') + h + ' h ' + m + ' min left';
   tag.className = 'tag num ' + (ms < 48 * 3600e3 ? 'notice' : 'quiet');
 }
+$('nx-more').onclick = function () { S.schedTab = 'calendar'; S.calFrom = S.calDay = null; location.hash = '#schedule'; };
 var homeTimer = 0;
 /* Collect now: read new mail (read-only) and your sites, the same run the bot does on its timer. */
 (function () {
@@ -383,58 +345,9 @@ var homeTimer = 0;
 })();
 function loadHome() {
   clearTimeout(homeTimer);
-  getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); });
-  if (typeof loadHomeLife === 'function') loadHomeLife();
+  getJSON('/api/home').then(renderHome).catch(function () { renderHome(null); })
+    .then(function () { if (typeof loadHomeLife === 'function') loadHomeLife(); });  // after the week, so a bill is not listed twice
 }
 setInterval(tick, 30000);
 setInterval(function () { if (S.view === 'home' && !document.hidden) loadHome(); }, 60000);
 function refreshHomeSoon() { clearTimeout(homeTimer); homeTimer = setTimeout(function () { if (S.view === 'home') loadHome(); }, 1500); }
-(function initHomeResizer() {
-  var home = document.getElementById('v-home');
-  if (!home || home.children.length !== 2 || home.querySelector('.f-resizer')) return;
-  var rightW = 480;
-  try {
-    var saved = parseInt(localStorage.getItem('cs.home.rightW') || '', 10);
-    if (saved >= 300 && saved <= 1100) rightW = saved;
-  } catch (_e) {}
-  var handle = document.createElement('div');
-  handle.className = 'f-resizer';
-  handle.setAttribute('role', 'separator');
-  handle.setAttribute('aria-orientation', 'vertical');
-  handle.title = 'Drag to resize Home panels';
-  home.insertBefore(handle, home.children[1]);
-  function apply() {
-    if (window.innerWidth <= 980) {
-      home.style.gridTemplateColumns = '';
-      handle.hidden = true;
-    } else {
-      handle.hidden = false;
-      var maxW = Math.max(360, Math.floor(home.clientWidth * 0.68));
-      rightW = Math.max(300, Math.min(maxW, rightW));
-      home.style.gridTemplateColumns = 'minmax(0, 1fr) 8px ' + rightW + 'px';
-      home.style.gap = '0px';
-    }
-  }
-  handle.addEventListener('pointerdown', function (ev) {
-    ev.preventDefault();
-    var startX = ev.clientX;
-    var startW = rightW;
-    handle.classList.add('dragging');
-    handle.setPointerCapture(ev.pointerId);
-    function onMove(mv) {
-      rightW = startW - (mv.clientX - startX);
-      apply();
-    }
-    function onUp() {
-      handle.classList.remove('dragging');
-      handle.removeEventListener('pointermove', onMove);
-      handle.removeEventListener('pointerup', onUp);
-      try { localStorage.setItem('cs.home.rightW', String(rightW)); } catch (_e) {}
-    }
-    handle.addEventListener('pointermove', onMove);
-    handle.addEventListener('pointerup', onUp);
-  });
-  window.addEventListener('resize', apply);
-  apply();
-})();
-

@@ -15,6 +15,7 @@ The intent router decides WHAT the student asked for; it never writes free text.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from typing import Literal
 
 from pydantic import BaseModel
@@ -91,6 +92,11 @@ PLAIN_REPLY = {"en": "Okay. Tell me in a few words what you want, and I will do 
                "zh-HK": "收到。你簡單講一句想點，我幫你跟。"}
 # characters used only in simplified Chinese; a reply holding one is not what a Hong Kong reader expects
 _SIMPLIFIED = re.compile(r"[们这个说请问还为时间现来会对让给过没么吗]")
+
+
+# Set per message by the chat service: the assistant's name, character and habits (secretary/about_ai.py), and what the owner
+# told it about himself (memory_learn.for_chat). Empty: the plain prompt.
+ABOUT: ContextVar[tuple[str, str]] = ContextVar("about_the_assistant", default=("", ""))
 
 
 class ChatReply(BaseModel):
@@ -183,8 +189,11 @@ def mood_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"]) -> st
 def chat_reply(llm: JsonLLM, user_text: str, lang: Literal["en", "zh-HK"],
                recent_context: str = "", student: bool = True) -> str | None:
     """A checked conversational reply from the local model, or None (error or failed check)."""
-    system, canary = inject_canary(SYSTEM if student else PLAIN_SYSTEM)
+    me, told = ABOUT.get()
+    system, canary = inject_canary((SYSTEM if student else PLAIN_SYSTEM) + (f"\n{me}\nThe rules above always win over this." if me else ""))
     user = f"reply_language: {lang}\n" + wrap_untrusted(user_text[:1000], "chat:student")
+    if told:
+        user += "\nWhat they told you about themselves before (use it only when it fits the message):\n" + wrap_untrusted(told, "memory:facts")
     hist = " ".join((recent_context or "").split())
     if hist:
         user += "\nRecent conversation:\n" + wrap_untrusted(hist[:1200], "chat:history")

@@ -26,7 +26,7 @@ from secretary.bot.messages import detail_level, fit_message
 from secretary.bot.natural import MAX_INPUT_CHARS, NO_MENTIONS, NaturalChat, RateLimiter, is_stop_word, say
 from secretary.chat.service import UnifiedChatService
 from secretary.config import Settings
-from secretary.llm import on_demand
+from secretary.llm import on_demand, vision
 from secretary.llm.client import JsonLLM, server_status
 from secretary.llm.factory import make_llm
 from secretary.collectors.notes_cortex import sync_notes
@@ -242,7 +242,7 @@ class SecretaryBot(discord.Client):
         @self.tree.command(name="opps", description="List discovered opportunities")
         @deco
         async def opps(interaction: discord.Interaction):
-            await run(interaction, lambda c, now: commands.cmd_opps(c), mail="read")
+            await run(interaction, lambda c, now: commands.cmd_opps(c, now=now), mail="read")
 
         @self.tree.command(name="opp", description="View detailed opportunity card")
         @app_commands.describe(opp_id="The opportunity ID")
@@ -765,8 +765,11 @@ class SecretaryBot(discord.Client):
     async def _read_tick(self) -> None:
         """Every minute: unload an idle AI; read waiting messages if it is loaded anyway; load it at a reading time."""
         s = self.settings
+        await asyncio.to_thread(vision.rest, s)
         if not await asyncio.to_thread(on_demand.available, s) or self._reading.locked():
             return
+        if await asyncio.to_thread(on_demand.turned_off, s):
+            return  # the owner turned the AI off: new mail waits until it is on again
         now = self._now()
         slot, hold = await asyncio.to_thread(self._read_slot, now)
         await asyncio.to_thread(on_demand.tick, s, hold=hold)

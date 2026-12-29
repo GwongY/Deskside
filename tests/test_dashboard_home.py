@@ -78,7 +78,7 @@ def test_opportunities_are_read_only_rows(seeded, bus):
 
 def test_home_shape_and_ordering(seeded, bus):
     body = _client(seeded, bus).get("/api/home").json()
-    assert set(body) == {"now", "data_label", "briefing", "next_deadline", "week", "quarantine_count",
+    assert set(body) == {"now", "page_width", "look", "data_label", "briefing", "next_deadline", "week", "quarantine_count",
                          "email_send_mode", "offline_mode", "cleaned_week", "week_facts", "connected",
                          "proactive", "health_suggestion", "questions", "careful_lines"}
     assert isinstance(body["proactive"], list)
@@ -90,7 +90,7 @@ def test_home_shape_and_ordering(seeded, bus):
     assert body["now"].endswith("+08:00")
 
     nd = body["next_deadline"]
-    assert set(nd) == {"item_id", "title", "course", "due_at", "quote", "source",
+    assert set(nd) == {"item_id", "title", "course", "due_at", "quote", "source", "note", "remind",
                        "source_label", "source_group", "received_at", "conflict_count", "uncertainty"}
     assert nd["title"] == "SIM1001 Assignment 2 due" and nd["course"] == "SIM1001"
     assert nd["quote"].startswith("Submit by the deadline")
@@ -100,7 +100,7 @@ def test_home_shape_and_ordering(seeded, bus):
     assert week, "the seeded week is not empty"
     starts = [w["start"] for w in week]
     assert starts == sorted(starts)
-    assert all(set(w) == {"item_id", "title", "kind", "start", "moved_from",
+    assert all(set(w) == {"item_id", "title", "kind", "start", "moved_from", "also_in", "note", "remind",
                           "source_label", "source_group", "received_at", "conflict_count", "uncertainty"} for w in week)
     assert all(w["kind"] in {"class", "deadline", "event"} for w in week)
     kinds = {w["title"]: w["kind"] for w in week}

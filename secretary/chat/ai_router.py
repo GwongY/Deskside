@@ -407,9 +407,9 @@ _STEP2_SYSTEM = (
 
 def verify_words(words: list[str], user_text: str) -> list[str]:
     """Keep only words/phrases that actually stand in the owner's message; drop any invented word."""
-    raw = user_text or ""
-    low = raw.casefold()
-    norm = " ".join(low.split())
+    from secretary.agent_loop.app_choice import as_written
+
+    norm = " ".join((user_text or "").casefold().split())
     kept: list[str] = []
     seen: set[str] = set()
     for w in words or []:
@@ -418,10 +418,11 @@ def verify_words(words: list[str], user_text: str) -> list[str]:
             continue
         s_low = s.casefold()
         s_norm = " ".join(s_low.split())
-        if s_low in low or s_norm in norm or (s_low.startswith("#") and s_low[1:] in low):
-            if s_low not in seen:
-                seen.add(s_low)
-                kept.append(s)
+        if not s_norm or s_norm in seen:
+            continue
+        if as_written(s_norm, norm) or (_ITEM_ID_RE.fullmatch(s_norm) and as_written(s_norm[1:], norm)):
+            seen.add(s_norm)
+            kept.append(s)
     return kept
 
 
@@ -490,21 +491,12 @@ def asks_about_pasted(text: str) -> bool:
     return bool(re.search(r"[?？]", (text or "").replace(body, " ", 1)))
 
 
-def _find_site_matches(user_text: str, words: list[str], site_names: list[str]) -> list[str]:
+def _find_site_matches(user_text: str, site_names: list[str]) -> list[str]:
     """Match configured site names that actually appear in the owner's message."""
-    low = (user_text or "").casefold()
-    found: list[str] = []
-    for name in site_names:
-        if not name:
-            continue
-        if name.casefold() in low:
-            found.append(name)
-    if not found and words:
-        w_low = " ".join(w.casefold() for w in words)
-        for name in site_names:
-            if name and name.casefold() in w_low and name.casefold() in low:
-                found.append(name)
-    return list(dict.fromkeys(found))
+    from secretary.agent_loop.app_choice import as_written
+
+    low = " ".join((user_text or "").casefold().split())
+    return list(dict.fromkeys(name for name in site_names if name.strip() and as_written(" ".join(name.casefold().split()), low)))
 
 
 def _first_item_id(user_text: str, words: list[str]) -> str | None:
@@ -524,11 +516,14 @@ def _first_course(user_text: str, words: list[str]) -> str | None:
 
 
 def _first_url(user_text: str, words: list[str]) -> str | None:
-    for src in [*words, user_text]:
-        m = _URL_RE.search(src or "")
-        if m:
-            return m.group(0).rstrip(".,);!?")
-    return None
+    # A model may copy a URL prefix or change the case of a path. It can
+    # select a URL, but only an entire address from the owner's message is used.
+    urls = [m[0].rstrip(".,);!?") for m in _URL_RE.finditer(user_text)]
+    for word in words:
+        match = _URL_RE.search(word)
+        if match and match[0].rstrip(".,);!?") in urls:
+            return match[0].rstrip(".,);!?")
+    return urls[0] if urls else None
 
 
 def _title_hint(words: list[str], *, exclude_id: bool = True) -> str | None:
@@ -583,7 +578,7 @@ def _build_action(
     course = _first_course(user_text, words)
     url = _first_url(user_text, words)
     hint = _title_hint(words)
-    matched_sites = _find_site_matches(user_text, words, site_names)
+    matched_sites = _find_site_matches(user_text, site_names)
 
     # ---- Group 1: calendar_tasks ----
     if action == "read_deadlines":
@@ -1085,6 +1080,62 @@ def _build_action(
     return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang), reply_language=lang, confidence=0.8)
 
 
+# ---- A reminder: add one, or something else with one he has -------------------------------------------------
+
+class ReminderWish(BaseModel):
+    model_config = ConfigDict(json_schema_extra=every_field)
+
+    wish: Literal["add_new", "remove", "finished", "change", "see"]
+    about: str = Field(default="", max_length=120)
+
+
+_REMINDER_SYSTEM = (
+    "The owner wrote one message about a reminder. Which one fits?\n"
+    "add_new = they want to be reminded of something: remind me, ping me, tell me on a day, do not let me forget, note this down.\n"
+    "remove = they no longer want a reminder they have: delete, cancel, clear or get rid of it.\n"
+    "finished = they say they have already done the thing.\n"
+    "change = a reminder they have should get another day, time or text.\n"
+    "see = they ask which reminders they have.\n"
+    "A message that names a thing and a day, and says nothing about an old reminder, is add_new.\n"
+    "about: the few words of the message that name what the reminder is about, copied exactly, without the word reminder.\n"
+    "Return JSON only."
+) + "\n" + UNTRUSTED_RULES
+
+
+def checked_reminder(llm: Any, user_text: str, envelope: IntentEnvelope, named: int | None = None) -> IntentEnvelope:
+    """The list of actions only has "add a reminder", so a wish to delete one lands there too. The AI is asked which it is;
+    without a clear answer nothing is added. Removing goes to the signed card, as every deletion does.
+    `named` is the stored reminder whose title the message shares words with."""
+    lang = envelope.reply_language
+    system, canary = inject_canary(_REMINDER_SYSTEM)
+    unsure = _ask(lang, "Do you want a new reminder, or something done with one you already have?",
+                  "你想加一個新提醒，定係改或者刪除現有嘅提醒？")
+    try:
+        got: ReminderWish = llm.complete_json(system=system, user=f"Owner's message: {user_text[:600]}", schema=ReminderWish,
+                                              step="chat_reminder", private=True, max_tokens=80)
+    except Exception:  # noqa: BLE001 - no answer is no permission to do the opposite
+        return unsure
+    if detect_canary_leak(got.model_dump_json(), canary):
+        return unsure
+    if got.wish == "add_new":
+        return envelope
+    about = next(iter(verify_words([got.about], user_text)), None)
+    id_m = re.search(r"#\s*(\d{1,9})", user_text)
+    item_id = id_m.group(1) if id_m else (str(named) if named is not None else None)
+    if got.wish in ("remove", "finished") and not (item_id or about):
+        return _ask(lang, "Which reminder do you mean?", "你指邊個提醒？")
+    parsed: Any
+    if got.wish == "remove":
+        parsed = ForgetDataIntent(scope="item", item_id=item_id, title_hint=about)
+    elif got.wish == "finished":
+        parsed = MarkDoneIntent(item_id=item_id, title_hint=about)
+    elif got.wish == "see":
+        parsed = ReadDeadlinesIntent(window_days=30)
+    else:
+        parsed = GeneralHelpIntent(reply_language=lang)  # the task finds it and changes it
+    return IntentEnvelope(parsed=parsed, reply_language=lang, confidence=0.9)
+
+
 # ---- Main entry point --------------------------------------------------------------------------------------
 
 def route(
@@ -1230,7 +1281,10 @@ def route(
         return _ask(lang, "Sorry, I couldn't process that safely. Could you rephrase in one short sentence?",
                     "唔好意思，我唔可以安全處理呢句。可唔可以簡單講多次你想做咩？")
 
-    a_idx = max(1, min(len(actions), int(pick2.action_number)))
+    a_idx = int(pick2.action_number)
+    if not 1 <= a_idx <= len(actions):
+        return _ask(lang, "I couldn't tell which action you meant. What would you like me to do?",
+                    "我唔肯定你想做邊樣，可以講清楚少少嗎？")
     alt_idx = pick2.alt_action_number
     if alt_idx is not None and 1 <= alt_idx <= len(actions) and alt_idx != a_idx:
         label_a = actions[a_idx - 1][3 if lang == "zh-HK" else 2]

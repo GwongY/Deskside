@@ -33,7 +33,7 @@ Open Agent Skills format: YAML front matter (`---`) with `name` and `description
 - Detected by code (`secretary/skills/intents.py`) in English, Cantonese, and Mandarin. Not in the model's `FlatIntentCall` intent list.
 - Drafting (`secretary/skills/draft.py`) passes ONLY fixed instructions and the owner's own message to the local model (never mail, pages, files, past chat, or tool results). Falls back to turning the owner's sentences into numbered steps if the model is off or returns an invalid draft.
 - Shown in full on a T2 `save_skill` card (**Save skill** / **Cancel**), signed over `name`, `skill_text`, and `sha256`, labeled **Stays on this PC** in `safety/outbound_preview.py`.
-- Dashboard: **Skills** section under advanced settings (`routes/skills.py`, `static/js/19_skills.js`) with toggle, View, Edit (proposes a new signed card), Remove, and Download `SKILL.md`.
+- Dashboard: **Skills** section in Settings, For experts (`routes/skills.py`, `static/js/19_skills.js`) with toggle, View, Edit (proposes a new signed card), Remove, and Download `SKILL.md`.
 - Discord: using a skill and listing names are allowed (`discord_detail=minimal` shows only the count). Creating, editing, and removing are desktop-only.
 
 ## Using a Skill

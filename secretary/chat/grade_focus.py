@@ -22,7 +22,7 @@ overview = wants a general list or standing. specific = asks about one assessmen
 use 0 if missing or ambiguous. Never substitute a total for a missing quiz or group assessment.
 latest = most recently graded assessment (row 0 for all courses, course total row to restrict course).
 pass = asks whether they passed. live = explicitly wants to check the source, not stored data.
-unclear = vague grade reference with no unique match. unrelated = changed topic, greetings or thanks.
+unclear = vague grade reference with no unique match. unrelated = changed topic, greetings, thanks, or a fact that is no mark (a fee, a date, a room).
 Use history to resolve 'the other course' or 'the actual number'. Do not repeat an overview for these.
 First determine the question type from the CURRENT message. History can only help choose the row.
 Examples (view, row):

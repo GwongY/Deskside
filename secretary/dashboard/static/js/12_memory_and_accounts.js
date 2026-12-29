@@ -57,7 +57,7 @@ function loadMemory(host) {
       block('Lessons and sender rules', (d.lessons || []).map(function (l) { return row('#' + l.id + ' ' + l.text, forgetBtn('lesson', l.id, 'lesson #' + l.id)); }));
       block('Saved contacts', (d.contacts || []).map(function (c) { return row((c.name ? c.name + ' ' : '') + c.address); }));
       var sp = d.study_prefs;
-      block('Study preferences', sp ? [row(sp.window + ' on ' + sp.days + ', up to ' + sp.max_hours_per_day + ' h a day, ' + sp.block_minutes + '-minute blocks')] : []);
+      block(word('Study preferences', 'Planning preferences'), sp ? [row(sp.window + ' on ' + sp.days + ', up to ' + sp.max_hours_per_day + ' h a day, ' + sp.block_minutes + '-minute blocks')] : []);
       block('Settings you changed', (d.overrides || []).map(function (o) { return row(o.name.replace(/_/g, ' ') + ': ' + String(o.value)); }));
       block('Sites', (d.sites || []).map(function (x) { return row(x.name + ' (' + x.kind + ')' + (x.enabled ? '' : ', off')); }));
       block('Personal details (masked)', (d.personal_details || []).map(function (x) { return row(x.label + ': ' + x.masked); }));
@@ -71,6 +71,7 @@ function loadMemory(host) {
     }).catch(function (e) { loadError(body, e); });
   }
   render();
+  loadFacts(s, status);
 }
 
 /* Account vaults (docs/LOYAL_UPGRADES_SPEC.md B4). Forget asks first with the counts, then deletes for good. */
@@ -133,7 +134,7 @@ function loadAccountVaults(host) {
 }
 
 function loadExperts(host) {
-  var s = sec(host, 'Mail sorting expert', 'Campus experts'), body = el('div'); s.appendChild(body);
+  var s = sec(host, 'Mail sorting expert', word('Campus experts', 'Trained helpers')), body = el('div'); s.appendChild(body);
   getJSON('/api/experts').then(function (d) {
     body.appendChild(el('div', 'muted small', 'Now: ' + (d.value === 'off' ? 'off (the base model does every step)' : d.value) + '. Each step names the expert file by its place in your model server\u2019s --lora list, counted from 0.'));
     var row = el('div', 'pd-row'), inp = el('input', 'field'); inp.type = 'text'; inp.value = d.value === 'off' ? 'triage:1' : d.value;

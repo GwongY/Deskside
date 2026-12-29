@@ -16,6 +16,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from secretary.agent_loop import long_text
+from secretary.agent_loop.app_choice import as_written
 from secretary.agent_loop.schemas import (
     MAX_OBSERVATION_CHARS,
     AskUserArgs,
@@ -48,6 +50,7 @@ from secretary.collectors.desktop.policy import (
     DENIED_PROCESSES as DESKTOP_DENIED_PROCESSES,
     classify_shortcut,
     is_search_box,
+    normalize_shortcut,
     parse_allowed_apps,
     owners_text,
     texts_given,
@@ -95,6 +98,7 @@ _DENIED_DESKTOP_NAMES = frozenset({
 
 
 OWNER_TEXT = "owner:text"  # in `type`: the text the owner gave to paste, put in by code, word for word
+_OUR_HEADINGS = ("owner request:", "the owner's newest message")  # as runner.py writes them before the request
 
 
 @dataclass(frozen=True)
@@ -656,11 +660,16 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             )
         if tool == "type":
             assert isinstance(args, TypeArgs)
+            if args.text.strip().casefold().startswith(_OUR_HEADINGS) and not is_owners_text(args.text, ctx.owner_request):
+                return GateVerdict(  # never worth a card: the model copied the heading that stands before the request
+                    tier="T0", decision="block", stale_snapshot=True, target=target_kind,
+                    reason="That is a heading of your instructions, not words to type, so nothing was typed. Type only what belongs in "
+                           "this box, and ask the owner when you do not know it.")
             if args.text.startswith("vault:"):
                 vkey = args.text[len("vault:"):].strip()
                 if vkey not in FORM_ALLOWED_KEYS:
                     return GateVerdict(tier="T3", decision="block", reason=f"Unknown vault field key: {vkey!r}.")
-            elif contains_hkid_pattern(args.text):
+            elif contains_hkid_pattern(long_text.text_of(args.text, ctx.session)):
                 return GateVerdict(
                     tier="T3", decision="block",
                     reason="Use placeholder \"vault:hkid\" instead of raw identity numbers.",
@@ -698,7 +707,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                                           + " or ".join(f"[{c.n}] '{c.label}'" for c in boxes[-2:]) + ".")
             if obs.front_ok:
                 if args.text.startswith("vault:") or not is_owners_text(args.text, ctx.owner_request):
-                    shown = args.text if args.text.startswith("vault:") else f"'{args.text[:300]}'"
+                    shown = args.text if args.text.startswith("vault:") else f"'{long_text.text_of(args.text, ctx.session)}'"  # all of it: what is approved is what is typed
                     summary, card_target = _app_card(obs, ctx.session, f"Type {shown} into '{ctrl.label}'")
                     return _apply_unattended(
                         GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
@@ -717,12 +726,15 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
         if ctrl.tier == "T2" or allow_fg:
             if tool == "click":
                 if target_kind == "desktop":
-                    summary = f"Click '{ctrl.label}' in {obs.title[:40]}."
+                    name = ctrl.label or (getattr(ctx.session, "icons", None) or {}).get((obs.snapshot_hash, ctrl.n), "icon with no name")
+                    summary = f"Click '{name}' in {obs.title[:40]}."
                 else:
                     summary = f"Click '{ctrl.label}'."
             elif tool == "type":
                 assert isinstance(args, TypeArgs)
                 shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
+                if args.text.startswith(long_text.DRAFT):  # words of the AI: the owner reads all of them
+                    shown = f"'{long_text.text_of(args.text, ctx.session)}'"
                 summary = f"Type {shown} into '{ctrl.label}' (no Enter)."
             else:
                 assert isinstance(args, ChooseArgs)
@@ -759,6 +771,9 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             return GateVerdict(tier="T3", decision="block", reason=f"{reason}. {hint}",
                                target=args.key, guide_hint=hint)
         if tier == "T2" and args.target == "desktop" and obs.front_ok:
+            if not args.allow_foreground and normalize_shortcut(args.key) == "enter" and _enter_to_an_ai_chat(obs, ctx):
+                return GateVerdict(tier="T2", decision="allow", standing_yes=True, target=f"{obs.app_id} app",
+                                   reason="The owner's own words, Enter in an AI chat message box.")
             summary, card_target = _app_card(obs, ctx.session, f"Press {args.key}")
             return _apply_unattended(
                 GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
@@ -795,7 +810,7 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                 vkey = args.text[len("vault:"):].strip()
                 if vkey not in FORM_ALLOWED_KEYS:
                     return GateVerdict(tier="T3", decision="block", reason=f"Unknown vault field key: {vkey!r}.")
-            elif contains_hkid_pattern(args.text):
+            elif contains_hkid_pattern(long_text.text_of(args.text, ctx.session)):
                 return GateVerdict(tier="T3", decision="block",
                                    reason="Use placeholder \"vault:hkid\" instead of raw identity numbers.")
         if args.action == "locate":
@@ -871,31 +886,62 @@ def _app_card(obs: Any, sess: Any, step: str) -> tuple[str, str]:
     typed = "\n".join(getattr(sess, "desktop_typed", ()) or ())
     text += f" Chosen before: {', '.join(steps[-8:]) or 'nothing'}." if steps or typed else ""
     if typed:
-        text += f" Text typed there ({len(typed)} characters): {typed[:1200]}{' ...' if len(typed) > 1200 else ''}"
+        text += f" Text typed there ({len(typed)} characters): {typed[:6000]}{' ...' if len(typed) > 6000 else ''}"
     return text, f"{app} app"
 
 
 _SEND_ONLY_RE = re.compile(r"\W*(?:send(?: (?:message|prompt|now))?|(?:傳送|發送)(?:訊息|提示)?)\W*", re.I)
+_ENTER_AI_APPS = frozenset({"gemini", "muse"})
+
+
+def _ai_chat_words_ok(obs: Any, ctx: GateContext, *, apps: frozenset[str] | None = None) -> bool:
+    """Shared safety check for AI chat standing approval: live, front_ok, real UIA controls, listed app,
+    owner wanted to send, no prior change in app, and the message box holds exactly the owner's own words."""
+    sess = ctx.session
+    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend != "uia" or obs.has_password:
+        return False
+    try:
+        listed = parse_allowed_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
+    except ValueError:
+        return False
+    app = str(obs.app_id).casefold()
+    if app not in listed or (apps is not None and app not in apps):
+        return False
+    # A matching title is enough to locate an app, never enough for an automatic send.
+    if obs.process_name.casefold().removesuffix(".exe") != app.replace(" ", ""):
+        return False
+    typed = list(getattr(sess, "desktop_typed", ()) or ())
+    if len(typed) != 1 or getattr(sess, "wish", "") != "send" or getattr(sess, "changed_in_app", True):
+        return False
+    in_box = [b for b in (" ".join(x.split()) for x in re.split(r"\n\d+: ", obs.boxes or "")) if b]
+    words = " ".join(typed[0].split())
+    return (bool(words) and in_box == [words] and as_written(words, " ".join((ctx.owner_request or "").split()))
+            and not contains_hkid_pattern(words))
+
+
+def plain_send(ctrl: Any) -> bool:
+    return ctrl.control_type == "button" and ctrl.is_enabled and bool(_SEND_ONLY_RE.fullmatch(ctrl.label or ""))
 
 
 def _to_an_ai_chat(obs: Any, ctrl: Any, ctx: GateContext) -> bool:
     """Bosco, 28 Dec 2026: sending to an AI chat such as Gemini needs no yes, sending to people does. Only for an app in
     `ai_chat_apps`, only its plain Send button, only when he wants it sent, and only when exactly his own words stand in the
     box: no words the model wrote, nothing it took from his data, no file or other change approved before."""
-    sess = ctx.session
-    if ctx.unattended or sess is None or not obs.front_ok or obs.source_backend == "picture" or ctrl.control_type != "button":
+    return plain_send(ctrl) and sum(plain_send(c) for c in obs.controls) == 1 and _ai_chat_words_ok(obs, ctx)
+
+
+def _enter_to_an_ai_chat(obs: Any, ctx: GateContext) -> bool:
+    """Backup for real Gemini or Muse when Enter is used instead of clicking Send: allowed only when the cursor is
+    known to be in the app's message box and that box holds exactly the owner's words."""
+    if not _ai_chat_words_ok(obs, ctx, apps=_ENTER_AI_APPS):
         return False
-    try:
-        listed = parse_allowed_apps(str(getattr(ctx.settings, "ai_chat_apps", "") or ""))
-    except ValueError:
+    last_box = getattr(ctx.session, "desktop_last_typed_box", None)
+    if not last_box or last_box[0] != obs.window_id:
         return False
-    typed = list(getattr(sess, "desktop_typed", ()) or ())
-    if (str(obs.app_id).casefold() not in listed or not _SEND_ONLY_RE.fullmatch(ctrl.label or "") or len(typed) != 1
-            or getattr(sess, "wish", "") != "send" or getattr(sess, "changed_in_app", True)):
-        return False
-    in_box = [b for b in (" ".join(x.split()) for x in re.split(r"\n\d+: ", obs.boxes or "")) if b]
-    words = " ".join(typed[0].split())
-    return (in_box == [words] and words in " ".join((ctx.owner_request or "").split()) and not contains_hkid_pattern(words))
+    ctrl = _find_ctrl(obs, last_box[1])
+    return bool(ctrl is not None and ctrl.is_enabled and ctrl.tier == "T0"
+                and obs.boxes.startswith(f"\n{ctrl.place or ctrl.n}: ") and ctrl.control_type in ("edit", "box") and not ctrl.is_password
+                and not is_search_box(ctrl.label))
 
 
 def is_owners_text(text: str, request: str) -> bool:
