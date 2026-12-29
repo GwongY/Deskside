@@ -9,7 +9,7 @@ import pytest
 
 from secretary import about_ai
 from secretary.chat import choices
-from secretary.chat.choices import Choice, Offer, Sorted
+from secretary.chat.choices import Choice, Offer
 from secretary.store.db import connect
 
 from test_ai_router import FakeRouterLLM, _make_service
@@ -18,11 +18,11 @@ NOW = datetime(2026, 12, 29, 9, tzinfo=timezone.utc)
 
 
 class One:
-    def __init__(self, **got):
-        self.got = got
+    def __init__(self, reply):
+        self.reply = reply
 
-    def complete_json(self, **_):
-        return Sorted.model_construct(options=[], **self.got) if "options" not in self.got else Sorted.model_construct(**self.got)
+    def short_reply(self, **_):
+        return self.reply, 0.9
 
 
 def names(cs):
@@ -30,17 +30,16 @@ def names(cs):
 
 
 def test_yes_and_no_in_his_language():
-    assert names(choices.for_question(One(answer="yes or no"), "Shall I go on?", zh=False)) == ["Yes", "No"]
-    assert names(choices.for_question(One(answer="yes or no"), "使唔使繼續？", zh=True)) == ["好", "唔使喇"]
+    assert names(choices.for_question(One("yes | no"), "Shall I go on?", zh=False)) == ["Yes", "No"]
+    assert names(choices.for_question(One("yes | no"), "使唔使繼續？", zh=True)) == ["好", "唔使喇"]
 
 
 def test_only_options_that_are_in_the_question():
     q = "Do you mean the north hall or the south hall?"
-    kind = "one of the options it names"
-    assert names(choices.for_question(One(answer=kind, options=["the north hall", "the south hall", "the west hall"]), q, zh=False)) == ["the north hall", "the south hall"]
-    assert choices.for_question(One(answer=kind, options=["the north hall", "pay now"]), q, zh=False) == []
-    assert choices.for_question(One(answer="own words"), q, zh=False) == []
-    assert choices.for_question(One(answer="yes or no"), "Done.", zh=False) == []
+    assert names(choices.for_question(One("the north hall | the south hall | the west hall"), q, zh=False)) == ["the north hall", "the south hall"]
+    assert choices.for_question(One("the north hall | pay now"), q, zh=False) == []
+    assert choices.for_question(One("none"), q, zh=False) == []
+    assert choices.for_question(One("yes | no"), "Done.", zh=False) == []
 
 
 def test_a_button_counts_for_a_short_time_only():
@@ -68,12 +67,6 @@ def _say(svc, text):
     return e.parsed.clarification_prompt
 
 
-def _small_talk():
-    from secretary.chat.ai_router import GroupPick
-
-    return [GroupPick(group_number=n) for n in (12,)]
-
-
 @pytest.fixture
 def svc(tmp_path: Path, monkeypatch):
     from secretary.chat.intents import GeneralHelpIntent, IntentEnvelope
@@ -81,8 +74,7 @@ def svc(tmp_path: Path, monkeypatch):
     s = _make_service(tmp_path, About())
 
     async def route(text, **_):
-        s._read_by_ai = True
-        return IntentEnvelope(parsed=GeneralHelpIntent(reply_language="en", topic="small_talk", clarification_prompt="Okay!"), reply_language="en", confidence=1.0)
+        return s._about_the_ai(text, "en") or IntentEnvelope(parsed=GeneralHelpIntent(reply_language="en", topic="small_talk", clarification_prompt="Okay!"), reply_language="en", confidence=1.0)
     monkeypatch.setattr(s, "_route_intent", route)
     return s
 
@@ -121,6 +113,14 @@ def test_a_name_must_stand_in_his_message(svc):
     assert persona(svc)[about_ai.NAME] == "Momo"
     svc.llm.name = "Rex"
     assert _say(svc, "you get a new name, Fido") == "Okay!"
+
+
+def test_it_knows_its_own_name(svc):
+    c = connect(svc.db_path)
+    about_ai.write(c, about_ai.NAME, "Momo", now=NOW)
+    c.close()
+    svc.llm.about = "who"
+    assert _say(svc, "what is your name?") == "I am Momo."
 
 
 def test_nothing_is_offered_on_discord_or_in_the_public_sandbox(svc):

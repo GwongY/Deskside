@@ -42,9 +42,9 @@ BUTTONS = {  # (question, what the buttons must be)
 }
 ABOUT = {
     "dev": [("I prefer short replies", "style"), ("please be funnier when we talk", "style"), ("what is due tomorrow", ""), ("I'll call you Momo", "name"),
-            ("你以後答短啲", "style"), ("I had a bad day", ""), ("write shorter emails to Ben", ""), ("我鍾意飲奶茶", "")],
+            ("你以後答短啲", "style"), ("I had a bad day", ""), ("write shorter emails to Ben", ""), ("from now on your name is Momo", "name"), ("what is your name?", "who"), ("我鍾意飲奶茶", "")],
     "held": [("don't use emoji with me", "style"), ("your new name is Pepper", "name"), ("I prefer window seats", ""), ("以後用廣東話答我", "style"),
-             ("can you shorten this paragraph", ""), ("我想叫你做阿寶", "name"), ("talk to me like a coach from now on", "style"), ("my friend is called Pepper", "")],
+             ("can you shorten this paragraph", ""), ("我想叫你做阿寶", "name"), ("talk to me like a coach from now on", "style"), ("my friend is called Pepper", ""), ("whats the thing you are called again", "who"), ("你係邊個", "who")],
 }
 LINES = {  # (kind, line, keep)
     "dev": [("chat", "I live on the fifth floor of Maple Hall", True), ("chat", "open my mail", False), ("chat", "我讀緊護理二年級", True), ("chat", "I am hungry", False),

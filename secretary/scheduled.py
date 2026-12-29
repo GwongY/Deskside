@@ -12,9 +12,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
-from typing import Any, Literal
-
-from pydantic import BaseModel, Field
+from typing import Any
 
 from secretary.store import repo
 
@@ -240,43 +238,65 @@ _REPEATS = re.compile(r"\b(?:every|each|daily|weekly|weekdays)\b|每|逢|日日|
 _PART_OF_DAY = re.compile(r"\b(?:morning|noon|afternoon|evening|night|weekdays)\b|朝|晏晝|下晝|夜|晚|收工|放學", re.I)
 
 
-class TaskAsk(BaseModel):
-    wants: Literal["something said or looked up again and again at a set time", "something else"]
-    kind: Literal["remind the person of their own words", "look something up and tell them"]
-    what: str = Field(max_length=LONGEST)
-    time_24h: str = Field(max_length=5)
-    days: list[Literal["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]] = Field(max_length=7)
-
-
 _SYSTEM = (
-    "Read one message from a person to their assistant. JSON only.\n"
-    "wants: 'something said or looked up again and again at a set time' only when they ask the assistant to do it by itself every day or on named "
-    "weekdays. 'something else' for a question, one single reminder, a repeating event for the calendar, or watching a web page for a change.\n"
-    "kind: 'look something up and tell them' when the assistant must find the answer each time, such as what is due or what is on. "
-    "'remind the person of their own words' when it only has to say the thing.\n"
-    "what: the thing to say or look up, in their own words and language, without the time and the days.\n"
-    "time_24h: HH:MM. When they give no clock time use 08:00 for the morning, 13:00 for the afternoon, 20:00 for the evening or night.\n"
-    "days: every day they mean; all seven for every day, Monday to Friday for weekdays."
+    "A person writes to their assistant. Is it an order to do something BY ITSELF again and again at a set time? Write: kind | time | days | what\n"
+    "kind: tell, when the assistant must look something up each time. remind, when it only has to say the thing.\n"
+    "time: 24 hours. Without a clock time: morning 08:00, afternoon 13:00, evening or night 20:00.\n"
+    "days: only the days they said, such as Mon or Mon Wed. every day is daily. Monday to Friday is weekdays.\n"
+    "what: the thing in their own words, without the time and the days.\n"
+    "Write none for a question about now, for one single reminder, and for something they do or attend themselves each week, "
+    "which belongs in a calendar."
+)
+_SHOTS = (
+    ("every evening at 9 tell me tomorrow's classes", "tell | 21:00 | daily | tomorrow's classes"),
+    ("yoga every Wednesday at 7pm", "none"), ("逢星期二晚八點提我倒垃圾", "remind | 20:00 | Tue | 倒垃圾"),
+    ("each Monday and Thursday at 6:30am remind me to water the plants", "remind | 06:30 | Mon Thu | water the plants"),
+    ("am I free every Thursday night", "none"), ("weekdays at noon show me new mail", "tell | 12:00 | weekdays | new mail"),
+    ("每朝七點半話我知今日有咩做", "tell | 07:30 | daily | 今日有咩做"), ("我逢星期五下晝要開會", "none"),
+    ("which shops open every morning", "none"), ("逢星期六朝早講我知有咩新機會", "tell | 08:00 | Sat | 有咩新機會"),
+    ("remind me tonight to lock the door", "none"), ("逢星期四下晝三點提我寫報告", "remind | 15:00 | Thu | 寫報告"),
 )
 
 
+_DAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?:day)?s?\b|(?:星期|禮拜|週|周)([一二三四五六日天])", re.I)
+
+
+def _said_days(text: str) -> list[int]:
+    """The weekdays he wrote out; [] for none, and for "Monday to Friday", which the model reads."""
+    found = list(_DAY.finditer(text))
+    if any(re.fullmatch(r"\s*(?:to|until|till|through|-|–|至|到)\s*", text[a.end():b.start()], re.I) for a, b in zip(found, found[1:], strict=False)):
+        return []
+    en = [d[:3].casefold() for d in DAYS]
+    return sorted({en.index(m.group(1).casefold()) if m.group(1) else _ZH_DAYS.index(m.group(2).replace("天", "日")) for m in found})
+
+
 def asked_for(llm: Any, text: str) -> dict[str, Any] | None:
-    """What to schedule, when the message asks for that. The clock time in his own words wins over the model's."""
+    """What to schedule, when the message asks for that. The clock time and the days in his own words win over the model's."""
     from secretary.chat.said_time import said_time
 
     if llm is None or not text or len(text) > 400 or not _REPEATS.search(text) or not (said_time(text) or _PART_OF_DAY.search(text)):
         return None  # only what repeats at a time of day is worth the model's look
+    ask = getattr(llm, "short_reply", None)
+    if not callable(ask):
+        return None
+    turns = [{"role": "system", "content": _SYSTEM}]
+    for said, answer in _SHOTS:
+        turns += [{"role": "user", "content": f"The message: {said}"}, {"role": "assistant", "content": f"Task: **{answer}**"}]
+    turns.append({"role": "user", "content": f"The message: {text}"})
     try:
-        got = llm.complete_json(system=_SYSTEM, user=f"The message: {text}", schema=TaskAsk, step="scheduled_task", private=True, max_tokens=160)
+        reply, _sure = ask(messages=turns, step="scheduled_task", begin="Task: **", max_tokens=120)
     except Exception:  # noqa: BLE001 - read as an ordinary message
         return None
-    if getattr(got, "wants", "something else") == "something else":
+    parts = [x.strip("* ") for x in str(reply).split("|", 3)]
+    if len(parts) != 4 or parts[0] not in ("tell", "remind"):
         return None
     clock = said_time(text)
-    ask = {"text": got.what, "kind": "ask" if got.kind.startswith("look") else "remind",
-           "at": f"{clock:%H:%M}" if clock else got.time_24h, "days": [DAYS.index(d) for d in got.days]}
+    days = {"daily": list(range(7)), "weekdays": list(range(5))}.get(parts[2].casefold()) or [
+        i for i, d in enumerate(DAYS) if d[:3].casefold() in {w[:3].casefold() for w in re.split(r"[\s,]+", parts[2])}]
+    got = {"text": parts[3], "kind": "ask" if parts[0] == "tell" else "remind", "at": f"{clock:%H:%M}" if clock else parts[1],
+           "days": _said_days(text) or days}
     try:
-        _checked(**ask)
+        _checked(**got)
     except ValueError:
         return None
-    return ask
+    return got

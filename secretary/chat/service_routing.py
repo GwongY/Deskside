@@ -14,7 +14,7 @@ from typing import Any, Literal
 from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
-from secretary.chat import ai_router, choices, pc_chat, profile_edit, remind_chat, smalltalk
+from secretary.chat import ai_router, choices, pc_chat, profile_edit, remind_chat, smalltalk, threads
 from secretary.chat.local_answers import reminder_due
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
@@ -121,10 +121,7 @@ class RoutingMixin:
         if pressed is not None and pressed.do is not None:
             envelope = self._says(await asyncio.to_thread(pressed.do), "zh-HK" if _ZH_RE.search(user_text) else "en")
         else:
-            self._read_by_ai = False
             envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
-            if via == "chat" and self._read_by_ai:
-                envelope = await asyncio.to_thread(self._about_the_ai, envelope, user_text)
         # "Could you say that again?" is code's own question and wants words, not a button
         self._wants_words = isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and envelope.confidence >= 1.0
         self._last_view = (envelope.parsed.model_dump(exclude={"reply_language"})
@@ -157,19 +154,20 @@ class RoutingMixin:
         return IntentEnvelope(parsed=GeneralHelpIntent(reply_language=lang, clarification_prompt=choices.label(text, 280)),
                               reply_language=lang, confidence=1.0)
 
-    def _about_the_ai(self, envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:
+    def _about_the_ai(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
         """"I prefer short replies": asked before anything about the assistant is changed for good (secretary/about_ai.py)."""
         from secretary import about_ai
 
-        parsed = envelope.parsed
-        if (not isinstance(parsed, GeneralHelpIntent) or parsed.topic not in ("small_talk", "general") or self._waiting_user_task_id
-                or not self._model_ready() or (envelope.confidence >= 1.0 and parsed.topic == "general") or choices.asks(user_text)):
-            return envelope
+        if self._last_via != "chat" or self._waiting_user_task_id or not self._model_ready() or threads.very_short(user_text):
+            return None
         what = about_ai.about(self.llm, user_text)
+        zh = lang == "zh-HK"
+        if what == "who":
+            me = self._with_db(about_ai.read)[about_ai.NAME]
+            return self._says(f"我叫{me}。" if zh else f"I am {me}.", lang)
         name = about_ai.name_in(self.llm, user_text) if what == "name" else ""
         if not what or (what == "name" and not name):
-            return envelope
-        zh = envelope.reply_language == "zh-HK"
+            return None
 
         def change() -> str:
             if name:
@@ -183,7 +181,7 @@ class RoutingMixin:
         no = "唔好意思，我今次照做就得，冇改設定。" if zh else "OK. I changed nothing for later."
         self._ask_which([choices.Choice("以後都係咁" if zh else "Yes, from now on", change), choices.Choice("今次就夠" if zh else "Just this time", lambda: no)])
         return self._says((f"以後叫我「{name}」？" if zh else f"Shall I be called {name} from now on?") if name else
-                          (f"以後都係咁答你？「{said}」" if zh else f"Shall I always do this from now on? “{said}”"), envelope.reply_language)
+                          (f"以後都係咁答你？「{said}」" if zh else f"Shall I always do this from now on? “{said}”"), lang)
 
     def _wants_schedule(self, user_text: str, lang: Literal["en", "zh-HK"]) -> IntentEnvelope | None:
         """"Every morning at eight tell me what is due": shown first, started with one press."""
@@ -842,7 +840,10 @@ class RoutingMixin:
         guard = await self._pre_ai_guards(user_text, lang, offer=offer)
         if guard is not None:
             return guard
-        self._read_by_ai = True  # code had no answer of its own ("stop", an ID number)
+        # both come after the guards and before the router, which knows neither and picks a setting or the profile instead
+        about = await asyncio.to_thread(self._about_the_ai, user_text, lang)
+        if about is not None:
+            return about
         repeated = await asyncio.to_thread(self._wants_schedule, user_text, lang)
         if repeated is not None:
             return repeated

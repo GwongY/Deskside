@@ -75,16 +75,20 @@ def for_task(conn: sqlite3.Connection) -> str:
 
 _SYSTEM = (
     "A person wrote one message to their assistant. Say what it is about: "
-    "style, when they say how the assistant should talk, answer or behave from now on; name, when they give the assistant a name; "
+    "style, when they say how the assistant should talk, answer or behave from now on; name, when they give the assistant itself a new name; "
+    "who, when they ask what the assistant itself is called or who it is; "
     "other, for everything else, such as a question, a task, a feeling or something about themselves."
 )
 _SHOTS = (("answer me in bullet points please", "style"), ("what is on tomorrow", "other"), ("以後講嘢幽默啲", "style"),
           ("I'll call you Robin", "name"), ("my name is Robin", "other"), ("make this email shorter", "other"),
-          ("stop saying sorry all the time", "style"), ("你以後叫小明啦", "name"), ("我好鍾意食麵", "other"), ("too many mails today", "other"))
+          ("stop saying sorry all the time", "style"), ("你以後叫小明啦", "name"), ("我好鍾意食麵", "other"), ("too many mails today", "other"),
+          ("who are you?", "who"), ("你叫咩名", "who"), ("who is my tutor", "other"), ("turn off the sounds", "other"), ("call me Robin", "other"),
+          ("reply to Ann in a friendly way", "other"), ("tell me a joke", "other"), ("you were wrong about item 3", "other"),
+          ("do you have a name", "who"), ("no more alerts after ten please", "other"), ("啲通知好煩", "other"))
 
 
 def about(llm: Any, text: str) -> str:
-    """"style", "name" or "" (anything else, or not sure)."""
+    """"style", "name", "who" or "" (anything else, or not sure)."""
     ask = getattr(llm, "short_reply", None)
     if not callable(ask) or not 0 < len(text.strip()) <= 200:
         return ""
@@ -97,7 +101,7 @@ def about(llm: Any, text: str) -> str:
     except Exception:  # noqa: BLE001 - then it is an ordinary message
         return ""
     word = str(reply).casefold().strip("*. ")
-    return word if word in ("style", "name") and sure >= 0.9 else ""
+    return word if word in ("style", "name", "who") and sure >= 0.9 else ""
 
 
 class Named(BaseModel):

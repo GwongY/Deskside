@@ -126,7 +126,6 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._talk: threads.Talk | None = None  # the one the message being answered goes on from
         self._talk_text: str | None = None  # its words for a task; None = the caller's own context counts
         self._offer: choices.Offer | None = None  # the buttons under the last reply
-        self._read_by_ai = False
         self._wants_words = False
         self.keeps_chat = True  # False in the public sandbox, which strangers share
         self._keep_turn = True  # False: this message or its answer is private and is not kept

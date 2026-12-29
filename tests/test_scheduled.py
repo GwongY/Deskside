@@ -151,13 +151,12 @@ def test_an_open_question_gets_reading_tools_and_nothing_else(tmp_path, monkeypa
 # ---- from the chat ----
 
 class Asked:
-    def __init__(self, **got):
-        self.got, self.calls = got, 0
+    def __init__(self, reply="tell | 20:00 | daily | what is due"):
+        self.reply, self.calls = reply, 0
 
-    def complete_json(self, **_):
+    def short_reply(self, **_):
         self.calls += 1
-        return sc.TaskAsk.model_construct(**{"wants": "something said or looked up again and again at a set time", "kind": "look something up and tell them",
-                                             "what": "what is due", "time_24h": "20:00", "days": list(sc.DAYS), **self.got})
+        return self.reply, 0.9
 
 
 def test_his_own_clock_time_wins():
@@ -172,5 +171,13 @@ def test_the_model_is_not_asked_about_other_messages(text):
 
 
 def test_something_else_or_a_bad_time_is_an_ordinary_message():
-    assert sc.asked_for(Asked(wants="something else"), "gym every Monday at 6pm") is None
-    assert sc.asked_for(Asked(time_24h="soon"), "every morning tell me what is due") is None
+    assert sc.asked_for(Asked("none"), "gym every Monday at 6pm") is None
+    assert sc.asked_for(Asked("tell | soon | daily | what is due"), "every morning tell me what is due") is None
+    assert sc.asked_for(Asked("tell | 08:00 | never | what is due"), "every morning tell me what is due") is None
+    assert sc.asked_for(Asked("remind | 09:00 | Mon Wed | x"), "every Monday and Wednesday morning remind me x")["days"] == [0, 2]
+
+
+@pytest.mark.parametrize("text,days", [("逢星期一朝早九點提我交週記", [0]), ("every Tuesday and Thursdays at 6pm", [1, 3]), ("Wednesday and Saturday", [2, 5]),
+                                       ("禮拜日同星期三", [2, 6]), ("Monday to Friday at 8am", []), ("every day, on my wedding site", [])])
+def test_the_days_he_wrote_out_win(text, days):
+    assert sc._said_days(text) == days
