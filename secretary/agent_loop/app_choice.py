@@ -21,6 +21,7 @@ MAX_APPS = 4
 _KEY = "app_about"
 _MAX_LINE = 120
 _SURE_THEIRS = 0.85  # for a person: "tell Ben when the game is" names something to look up, and there the model is less sure
+_SURE_DOOR = 0.9  # a press to find the place to type: real ones score 0.95 and up, pop-ups and banners 0.46 to 0.81
 _SURE_FIRST = 0.4
 
 _SYSTEM = (
@@ -282,7 +283,7 @@ def door_to_the_box(labels: list[str], llm: Any) -> str:
         reply, sure = ask(messages=turns, step="app_door", begin="Press: **", max_tokens=20)
     except Exception:  # noqa: BLE001 - the planner decides then
         return ""
-    return names.get(" ".join(str(reply).strip("* ").split()), "") if sure >= _SURE_FIRST else ""
+    return names.get(" ".join(str(reply).strip("* ").split()), "") if sure >= _SURE_DOOR else ""
 
 
 _MISSING_SYSTEM = (

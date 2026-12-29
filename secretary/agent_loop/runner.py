@@ -1010,12 +1010,18 @@ def _send_it_now(
     sess, last = state.session, state.ledger.entries[-1] if state.ledger.entries else None
     zh = re.search(r"[\u4e00-\u9fff]", words_about_the_task(state.owner_request))
     if sess.only_his_words and sess.texts_sent and not _waiting_texts(sess):
+        if sess.wish == "wait":  # it was not to be sent to anybody: a button beside the box put it in place
+            return PlannerCall(tool="finish", args={"answer": f"已喺 {state.app} 搞掂：「{sess.texts_sent[-1]}」" if zh else
+                                                    f'Done in {state.app.title()}: "{sess.texts_sent[-1]}"'}, reason="That was all")
         return PlannerCall(tool="finish", args={"answer": f"已傳送到 {state.app}：「{sess.texts_sent[-1]}」" if zh else
                                                 f'Sent to {state.app.title()}: "{sess.texts_sent[-1]}"'}, reason="That was all")
     if state.app and last is not None and last.status == "ok" and (
             sess.his_words or (last.tool == "look" and len(state.ledger.entries) == 1)):
         return _type_it_now(state, ctx)
     if sess.only_his_words and sess.wish == "wait" and last is not None and last.tool == "type" and last.status == "ok" and sess.desktop_typed:
+        obs = sess.last_desktop_obs  # words in a box are not yet in a list: a button beside it may be what puts them there
+        if _send_button(obs) is None and any(c.control_type == "button" and c.is_enabled for c in getattr(obs, "controls", ()) or ()):
+            return None  # the planner takes the next step; a press that sends or deletes still asks first
         sess.asked_unsent = True  # it waits there on purpose
         return PlannerCall(tool="finish", args={"answer": f"文字已放入 {state.app} 的輸入框，未有傳送。" if zh else
                                                 f"The text is in the box in {state.app}. It was not sent."}, reason="Only the box was asked for")

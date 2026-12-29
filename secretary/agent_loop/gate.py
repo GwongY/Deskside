@@ -97,6 +97,7 @@ _DENIED_DESKTOP_NAMES = frozenset({
 
 
 OWNER_TEXT = "owner:text"  # in `type`: the text the owner gave to paste, put in by code, word for word
+_OUR_HEADINGS = ("owner request:", "the owner's newest message")  # as runner.py writes them before the request
 
 
 @dataclass(frozen=True)
@@ -658,6 +659,11 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             )
         if tool == "type":
             assert isinstance(args, TypeArgs)
+            if args.text.strip().casefold().startswith(_OUR_HEADINGS) and not is_owners_text(args.text, ctx.owner_request):
+                return GateVerdict(  # never worth a card: the model copied the heading that stands before the request
+                    tier="T0", decision="block", stale_snapshot=True, target=target_kind,
+                    reason="That is a heading of your instructions, not words to type, so nothing was typed. Type only what belongs in "
+                           "this box, and ask the owner when you do not know it.")
             if args.text.startswith("vault:"):
                 vkey = args.text[len("vault:"):].strip()
                 if vkey not in FORM_ALLOWED_KEYS:
