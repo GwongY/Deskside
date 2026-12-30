@@ -1910,8 +1910,10 @@ def _next_planned_call(
     step_num: int,
     has_custom_planner: bool,
 ) -> PlannerCall | None:
-    """Pop the next queued fast_filter step or propose a batch on an unseen multi-filter page."""
-    obs = getattr(state.session, "last_browser_obs", None)
+    """Pop the next queued fast_filter step or propose a batch on an unseen multi-filter page or desktop form."""
+    b_obs = getattr(state.session, "last_browser_obs", None)
+    d_obs = getattr(state.session, "last_desktop_obs", None)
+    obs = d_obs if (d_obs is not None and (b_obs is None or state.app)) else b_obs
     if state.planned:
         nxt = state.planned.pop(0)
         call, code, _ = fast_filter.bind_step(nxt, obs, state.plan_seen_url)
@@ -1933,12 +1935,13 @@ def _next_planned_call(
     )
     if len(steps) < 2:
         return None
-    call, code, _ = fast_filter.bind_step(steps[0], obs, obs.url)
+    seen = fast_filter.seen_key(obs)
+    call, code, _ = fast_filter.bind_step(steps[0], obs, seen)
     if call is None:
         _record_plan_stop(state, code or "no_match")
         return None
     state.plans_written += 1
-    state.plan_seen_url = obs.url
+    state.plan_seen_url = seen
     state.planned = steps[1:]
     return call
 
