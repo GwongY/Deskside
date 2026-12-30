@@ -1434,7 +1434,12 @@ def build_agent_examples(*, count: int = AGENT_MAX_EXAMPLES, seed: int = 2026122
 
 
 def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229) -> list[dict[str, Any]]:
-    """Generate <=1,200 `apps` training examples (75% app_choice, 25% app_missing) via `app_choice.py`."""
+    """Generate <=1,200 `apps` training examples (75% app_choice, 25% app_missing) via `app_choice.py`.
+
+    Matches live `app_choice.py` + `client.py:short_reply` byte-for-byte:
+    - `app_choice`: `begin="Apps: **"`, `assistant="<apps>**"` (~1/3 `"none**"`)
+    - `app_missing`: `begin="Missing: **"`, `assistant="<missing>**"` (real recorded steps vs. undone wish part)
+    """
     rng = random.Random(seed)
     n_total = min(count, APPS_MAX_EXAMPLES)
     n_choice = min(APPS_CHOICE_TARGET, int(round(n_total * 0.75)))
@@ -1442,35 +1447,74 @@ def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229)
     all_apps = list(TRAIN_APPS.keys())
     examples: list[dict[str, Any]] = []
 
+    # 20 distinct "none" templates across EN, Traditional Chinese, Cantonese, mixed & all 5 owner kinds
     choice_templates_none = [
         lambda p, t, d: f"What is the weather forecast for {d}?",
-        lambda p, t, d: f"幫我解釋一下什麼是複利效應？",
-        lambda p, t, d: f"提醒我聽日朝早八點起身帶遮。",
-        lambda p, t, d: f"Can you summarize the difference between TCP and UDP?",
-        lambda p, t, d: f"Translate 'good morning' into Japanese.",
-        lambda p, t, d: f"Convert 450 HKD to JPY roughly.",
-        lambda p, t, d: f"Write a short thank-you note for {p} about {t}.",
+        lambda p, t, d: "幫我解釋一下什麼是複利效應？",
+        lambda p, t, d: "提醒我聽日朝早八點起身帶遮。",
+        lambda p, t, d: "Can you summarize the difference between TCP and UDP?",
+        lambda p, t, d: "Translate 'good morning' into Japanese.",
+        lambda p, t, d: "Convert 450 HKD to JPY roughly.",
+        lambda p, t, d: f"Write a short thank-you email draft for {p} about {t}.",
         lambda p, t, d: f"幫我諗三個適合 {d} 嘅晚餐菜式。",
+        lambda p, t, d: f"Show my upcoming homework deadlines before {d}.",
+        lambda p, t, d: f"Check my inbox for any email from {p} about {t}.",
+        lambda p, t, d: f"What classes do I have on my timetable on {d}?",
+        lambda p, t, d: "打開靜音時段設定，十點後唔好彈通知。",
+        lambda p, t, d: "幫我睇下我上個月嘅睡眠同健康記錄。",
+        lambda p, t, d: f"Draft an email to {p} asking if {t} is confirmed for {d}.",
+        lambda p, t, d: "How much did I spend on groceries according to my finance summary?",
+        lambda p, t, d: f"Remind me on {d} to renew my library card.",
+        lambda p, t, d: "請幫我檢查一下我的個人資料設定。",
+        lambda p, t, d: f"Any school website updates about {t}?",
+        lambda p, t, d: "多謝你幫手，今日搞掂晒！",
+        lambda p, t, d: f"Explain why {t} usually takes two weeks to process.",
     ]
+    # 20 distinct single-app templates across all 8 TRAIN_APPS in EN / zh-HK / yue / mixed
     choice_templates_single = [
         ("chatterbox", lambda p, t, d: f"Tell {p} the {t} moved to {d}."),
         ("chatterbox", lambda p, t, d: f"問下 {p} 喺 {d} 得唔得閒處理 {t}。"),
+        ("chatterbox", lambda p, t, d: f"Check what {p} replied about {t}."),
+        ("chatterbox", lambda p, t, d: f"請幫我留言給 {p} 確認 {d} 的 {t}。"),
         ("billbook", lambda p, t, d: f"Check if I logged the {t} receipt for {d}."),
+        ("billbook", lambda p, t, d: f"幫我睇下 {t} 張單有冇入落賬簿。"),
+        ("billbook", lambda p, t, d: f"Record the {t} payment from {d} in my household receipts log."),
         ("shiftcal", lambda p, t, d: f"See whether I am free on {d} for {t}."),
+        ("shiftcal", lambda p, t, d: f"睇下我 {d} 返工更表有冇空檔做 {t}。"),
+        ("shiftcal", lambda p, t, d: f"Add my {t} shift on {d} to the rota calendar."),
         ("taskboard", lambda p, t, d: f"Mark the {t} sprint card done before {d}."),
+        ("taskboard", lambda p, t, d: f"幫我喺待辦看板將 {t} 張卡移去已完成。"),
+        ("taskboard", lambda p, t, d: f"Create a new sprint card for {t} due {d}."),
         ("jotpad", lambda p, t, d: f"Jot down a quick note about {t} for {d}."),
+        ("jotpad", lambda p, t, d: f"喺便條紙記低 {d} 要跟進 {t}。"),
         ("sounddeck", lambda p, t, d: f"Play my focus playlist for {t} on {d}."),
+        ("sounddeck", lambda p, t, d: "開我個離線音樂清單播歌。"),
+        ("pagevault", lambda p, t, d: f"Open the local PDF manual for {t}."),
+        ("pagevault", lambda p, t, d: f"幫我打開份 {t} PDF 講義睇下。"),
         ("askbox", lambda p, t, d: f"Ask my local AI helper to rewrite the {t} outline."),
     ]
+    # 20 distinct multi-app templates (2-app and 3-app sequences in usage order)
     choice_templates_multi = [
         ("shiftcal, chatterbox", lambda p, t, d: f"Check my {d} schedule for {t} and then message {p}."),
+        ("shiftcal, chatterbox", lambda p, t, d: f"睇下我 {d} 更表有冇時間做 {t}，再話俾 {p} 知。"),
         ("chatterbox, billbook", lambda p, t, d: f"Read {p}'s message about {t} and log the amount in my bills."),
+        ("chatterbox, billbook", lambda p, t, d: f"睇下 {p} 傳嚟關於 {t} 嘅金額，再記落月結賬簿。"),
         ("chatterbox, taskboard", lambda p, t, d: f"Check what {p} asked about {t} and add it to my to-do board."),
+        ("chatterbox, taskboard", lambda p, t, d: f"查一下 {p} 剛才提到的 {t} 要求，然後建一張待辦卡片。"),
         ("billbook, chatterbox", lambda p, t, d: f"Look up the {t} receipt from {d} and send the total to {p}."),
+        ("billbook, chatterbox", lambda p, t, d: f"搵返 {d} 嗰張 {t} 收據，話俾 {p} 知總數。"),
         ("shiftcal, taskboard, chatterbox", lambda p, t, d: f"Check {t} on {d}, mark it done on the board, and update {p}."),
         ("pagevault, jotpad", lambda p, t, d: f"Read the {t} PDF handout and write a summary note for {d}."),
+        ("pagevault, jotpad", lambda p, t, d: f"打開 {t} 份 PDF 講義，幫我抄重點落便條。"),
         ("shiftcal, billbook", lambda p, t, d: f"Check when {t} was on {d} and verify its receipt."),
         ("taskboard, chatterbox", lambda p, t, d: f"Check the {t} card status and tell {p} before {d}."),
+        ("pagevault, askbox", lambda p, t, d: f"Read the {t} PDF form and ask my local AI helper to simplify it."),
+        ("chatterbox, jotpad", lambda p, t, d: f"See what {p} said about {t} and jot it down in my scratchpad."),
+        ("billbook, jotpad", lambda p, t, d: f"Check the {t} total from {d} in my bills log and note it down."),
+        ("taskboard, sounddeck", lambda p, t, d: f"Close the {t} sprint card and put on my offline podcast."),
+        ("shiftcal, jotpad, chatterbox", lambda p, t, d: f"Check my {d} rota for {t}, jot down the slot, and message {p}."),
+        ("pagevault, chatterbox", lambda p, t, d: f"Look up the {t} rule in the PDF manual and tell {p}."),
+        ("chatterbox, shiftcal", lambda p, t, d: f"Read {p}'s message on {t} and add the booking to my shift calendar for {d}."),
     ]
 
     for idx in range(n_choice):
@@ -1483,21 +1527,24 @@ def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229)
         lines = {a: TRAIN_APPS[a] for a in allowed}
         bucket = idx % 3
         if bucket == 0:
-            req = choice_templates_none[idx % len(choice_templates_none)](person, topic, day)
+            t_idx = (idx // 3) % len(choice_templates_none)
+            req = choice_templates_none[t_idx](person, topic, day)
             ans = "none"
             cat = "none"
-            b_name = f"apps_choice_none_{idx % len(choice_templates_none)}"
+            b_name = f"apps_choice_none_{t_idx}"
         elif bucket == 1:
-            app_id, fn = choice_templates_single[idx % len(choice_templates_single)]
+            t_idx = (idx // 3) % len(choice_templates_single)
+            app_id, fn = choice_templates_single[t_idx]
             if app_id not in allowed:
                 allowed[0] = app_id
                 lines = {a: TRAIN_APPS[a] for a in allowed}
             req = fn(person, topic, day)
             ans = app_id
             cat = "single"
-            b_name = f"apps_choice_single_{app_id}"
+            b_name = f"apps_choice_single_{t_idx}_{app_id}"
         else:
-            ans_str, fn = choice_templates_multi[idx % len(choice_templates_multi)]
+            t_idx = (idx // 3) % len(choice_templates_multi)
+            ans_str, fn = choice_templates_multi[t_idx]
             needed = [x.strip() for x in ans_str.split(",")]
             for k, a in enumerate(needed):
                 if a not in allowed:
@@ -1506,7 +1553,7 @@ def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229)
             req = fn(person, topic, day)
             ans = ans_str
             cat = "multi"
-            b_name = f"apps_choice_multi_{idx % len(choice_templates_multi)}"
+            b_name = f"apps_choice_multi_{t_idx}"
 
         msgs = app_choice.build_apps_needed_messages(req, allowed, lines)
         examples.append(
@@ -1518,24 +1565,53 @@ def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229)
                 "builder": b_name,
                 "seed": seed + idx * 13,
                 "messages": msgs,
-                "begin": "Apps: ",
-                "assistant": ans,
+                "begin": "Apps: **",
+                "assistant": f"{ans}**",
                 "target": ans,
                 "label": "simulated",
             }
         )
 
+    # 15 distinct "nothing missing" templates with realistic code-recorded step logs
     missing_done_templates = [
-        lambda p, t, d: (f"Check {t} on {d} and message {p}.", f"Checked ShiftCal ({t} on {d}); sent message to {p} in ChatterBox."),
-        lambda p, t, d: (f"Log {t} receipt for {d} in BillBook.", f"Opened BillBook and saved {t} receipt for {d}."),
-        lambda p, t, d: (f"Mark {t} done in TaskBoard.", f"Opened TaskBoard and clicked Mark Done on {t}."),
-        lambda p, t, d: (f"Read {p}'s message about {t} and save it in JotPad.", f"Read {p}'s message in ChatterBox and saved {t} in JotPad."),
+        lambda p, t, d: (f"Check {t} on {d} and message {p}.", f'pressed in shiftcal: {d}; sent in chatterbox, chosen there: {p}: "{t} confirmed for {d}"'),
+        lambda p, t, d: (f"Log {t} receipt for {d} in BillBook.", f'pressed in billbook: New Receipt; typed in billbook: "{t} ({d})"; pressed in billbook: Save'),
+        lambda p, t, d: (f"Mark {t} done in TaskBoard.", f'pressed in taskboard: {t}, Mark Done'),
+        lambda p, t, d: (f"Read {p}'s message about {t} and save it in JotPad.", f'pressed in chatterbox: {p}; typed in jotpad: "{t} summary from {p}"'),
+        lambda p, t, d: (f"睇下 {d} 更表同話俾 {p} 知 {t}。", f'pressed in shiftcal: {d}; sent in chatterbox, chosen there: {p}: "{d} {t}"'),
+        lambda p, t, d: (f"Open the {t} PDF and copy the key date into JotPad.", f'pressed in pagevault: {t}.pdf; typed in jotpad: "{t} on {d}"'),
+        lambda p, t, d: (f"Play my focus playlist for {t}.", 'pressed in sounddeck: Focus Playlist, Play'),
+        lambda p, t, d: (f"Ask AskBox to shorten my {t} draft.", f'sent in askbox: "Shorten {t} draft"'),
+        lambda p, t, d: (f"Check the {t} bill and tell {p} the total.", f'pressed in billbook: {t}; sent in chatterbox, chosen there: {p}: "Total paid for {t}"'),
+        lambda p, t, d: (f"將 {t} 卡片標記為完成並通知 {p}。", f'pressed in taskboard: {t}, Done; sent in chatterbox, chosen there: {p}: "{t} done"'),
+        lambda p, t, d: (f"Add {t} on {d} to ShiftCal.", f'pressed in shiftcal: Add Shift; typed in shiftcal: "{t} {d}"; pressed in shiftcal: Save'),
+        lambda p, t, d: (f"Jot down {t} reminder for {d} in JotPad.", f'typed in jotpad: "{t} on {d}"'),
+        lambda p, t, d: (f"Reply to {p} that {t} is ready.", f'sent in chatterbox, chosen there: {p}: "{t} is ready"'),
+        lambda p, t, d: (f"幫我喺 BillBook 記低 {t} 費用。", f'pressed in billbook: Add Entry; typed in billbook: "{t}"; pressed in billbook: Save'),
+        lambda p, t, d: (f"Check {t} on TaskBoard, close it, and play music.", f'pressed in taskboard: {t}, Close; pressed in sounddeck: Play'),
     ]
+    # 20 distinct "missing part" templates: "done" shows real actions, answer is the undone part of the wish
     missing_gap_templates = [
-        lambda p, t, d: (f"Check {t} on {d} and message {p}.", f"Checked ShiftCal ({t} on {d}).", f"message {p}"),
-        lambda p, t, d: (f"Read {p}'s {t} note and log it in BillBook.", f"Read {p}'s message in ChatterBox.", "log in BillBook"),
-        lambda p, t, d: (f"Check {t}, mark it done in TaskBoard, and reply to {p}.", f"Checked {t} and marked it done in TaskBoard.", f"reply to {p}"),
-        lambda p, t, d: (f"Find the {t} PDF and save a summary note in JotPad.", f"Read the {t} PDF in PageVault.", "save summary in JotPad"),
+        lambda p, t, d: (f"Check {t} on {d} and message {p}.", f"pressed in shiftcal: {d}", f"{p} was not messaged"),
+        lambda p, t, d: (f"Read {p}'s {t} note and log it in BillBook.", f"pressed in chatterbox: {p}", f"{t} was not logged in billbook"),
+        lambda p, t, d: (f"Check {t}, mark it done in TaskBoard, and reply to {p}.", f"pressed in taskboard: {t}, Mark Done", f"{p} was not replied to"),
+        lambda p, t, d: (f"Find the {t} PDF and save a summary note in JotPad.", f"pressed in pagevault: {t}.pdf", "summary was not saved in jotpad"),
+        lambda p, t, d: (f"睇下 {d} 更表同話俾 {p} 知 {t}。", f"pressed in shiftcal: {d}", f"did not tell {p}"),
+        lambda p, t, d: (f"Look up {t} in BillBook and send the total to {p}.", f"pressed in billbook: {t}", f"total was not sent to {p}"),
+        lambda p, t, d: (f"Read {p}'s message on {t} and add a card to TaskBoard.", f"pressed in chatterbox: {p}", f"card was not added to taskboard"),
+        lambda p, t, d: (f"Add {t} to ShiftCal and notify {p}.", f'pressed in shiftcal: Add; typed in shiftcal: "{t}"; pressed in shiftcal: Save', f"{p} was not notified"),
+        lambda p, t, d: (f"Check {t} on {d} in ShiftCal and note the time in JotPad.", f"pressed in shiftcal: {d}", "time was not noted in jotpad"),
+        lambda p, t, d: (f"Open the {t} PDF and ask AskBox to rewrite it.", f"pressed in pagevault: {t}.pdf", "askbox was not asked to rewrite it"),
+        lambda p, t, d: (f"Mark {t} done in TaskBoard and start my SoundDeck playlist.", f"pressed in taskboard: {t}, Mark Done", "sounddeck playlist was not started"),
+        lambda p, t, d: (f"Message {p} about {t} and log the expense in BillBook.", f'sent in chatterbox, chosen there: {p}: "{t}"', "expense was not logged in billbook"),
+        lambda p, t, d: (f"Save {t} notes in JotPad and send them to {p}.", f'typed in jotpad: "{t} notes"', f"notes were not sent to {p}"),
+        lambda p, t, d: (f"幫我睇 {t} 份 PDF，再寫摘要去 JotPad。", f"pressed in pagevault: {t}.pdf", "summary was not written in jotpad"),
+        lambda p, t, d: (f"Check {p}'s message about {t}, update ShiftCal for {d}, and reply to {p}.", f"pressed in chatterbox: {p}; pressed in shiftcal: {d}, Save", f"{p} was not replied to"),
+        lambda p, t, d: (f"Log {t} in BillBook and mark its card done in TaskBoard.", f'pressed in billbook: Add; typed in billbook: "{t}"; pressed in billbook: Save', "taskboard card was not marked done"),
+        lambda p, t, d: (f"Tell {p} the {t} time and put on SoundDeck.", f'sent in chatterbox, chosen there: {p}: "{t} on {d}"', "sounddeck was not put on"),
+        lambda p, t, d: (f"查詢 {t} 卡片進度，然後告知 {p}。", f"pressed in taskboard: {t}", f"{p} was not told"),
+        lambda p, t, d: (f"Read {t} in PageVault and message {p} the deadline.", f"pressed in pagevault: {t}.pdf", f"{p} was not messaged the deadline"),
+        lambda p, t, d: (f"Jot down {t} in JotPad and add a TaskBoard card for {d}.", f'typed in jotpad: "{t}"', "taskboard card was not added"),
     ]
 
     for idx in range(n_missing):
@@ -1543,14 +1619,16 @@ def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229)
         topic = _TRAIN_TOPICS[(idx * 5) % len(_TRAIN_TOPICS)]
         day = _TRAIN_DAYS[(idx * 3) % len(_TRAIN_DAYS)]
         if idx % 3 == 0:
-            req, did = missing_done_templates[idx % len(missing_done_templates)](person, topic, day)
+            t_idx = (idx // 3) % len(missing_done_templates)
+            req, did = missing_done_templates[t_idx](person, topic, day)
             ans = "nothing"
             cat = "nothing"
-            b_name = f"apps_missing_nothing_{idx % len(missing_done_templates)}"
+            b_name = f"apps_missing_nothing_{t_idx}"
         else:
-            req, did, ans = missing_gap_templates[idx % len(missing_gap_templates)](person, topic, day)
+            t_idx = idx % len(missing_gap_templates)
+            req, did, ans = missing_gap_templates[t_idx](person, topic, day)
             cat = "missing"
-            b_name = f"apps_missing_gap_{idx % len(missing_gap_templates)}"
+            b_name = f"apps_missing_gap_{t_idx}"
         msgs = app_choice.build_missing_part_messages(req, did)
         examples.append(
             {
@@ -1561,8 +1639,8 @@ def build_apps_examples(*, count: int = APPS_MAX_EXAMPLES, seed: int = 20261229)
                 "builder": b_name,
                 "seed": seed + 50000 + idx * 17,
                 "messages": msgs,
-                "begin": "Still missing: ",
-                "assistant": ans,
+                "begin": "Missing: **",
+                "assistant": f"{ans}**",
                 "target": ans,
                 "label": "simulated",
             }

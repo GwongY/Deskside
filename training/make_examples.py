@@ -62,16 +62,17 @@ MAX_SKELETON_SHARE = 0.02
 _DATE_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?\b"
     r"|\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\b"
+    r"|\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b"
     r"|\d{4}\u5e74\d{1,2}\u6708\d{1,2}\u65e5"
-    r"|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b",
+    r"|\b(?:next\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:\s+(?:morning|afternoon|evening))?\b",
     re.I,
 )
 _CODE_RE = re.compile(r"\b(?:TRN-[A-Z0-9]+|[A-Z]{2,5}\d{3,4}[A-Z]?|HKD\s*\d+|#\d+)\b")
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 _UNTRUSTED_RE = re.compile(r"<<<(?:END-)?UNTRUSTED-[0-9a-f]+[^>]*>>>")
 _KNOWN_NAMES_RE = re.compile(
-    r"\b(?:Winnie|Marcus|Kelvin|Sonia|Gavin|Raymond|Tessa|Derrick|Clara|Owen|Nadia|Felix|"
-    r"Caleb|Irene|Victor|Hannah|Derek|Mabel|Arthur|Joyce|Edwin|Chloe|Simon|Lydia|"
+    r"\b(?:Winnie|Marcus|Auntie Mei|Kelvin|Dr\.\s*Tse|Sonia|Gavin|Raymond|Tessa|Derrick|Clara|Owen|Nadia|Felix|"
+    r"Caleb|Irene|Victor|Hannah|Derek|Mabel|Arthur|Joyce|Edwin|Chloe|Simon|Lydia|Benson|Iris|Natalie|Yuki|"
     r"NorthStar Power|Crestline Fibre|EastBay Waterworks|PeakGas HK|Greenhill Estates|"
     r"Sunnyvale Clinic|HarbourTel Mobile|SilverLine Insurance|Bayview Broadband|"
     r"MetroGrid Energy|CedarPark Management|Oceanic Dental)\b",

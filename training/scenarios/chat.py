@@ -225,6 +225,20 @@ SCENARIO_BANK: tuple[tuple[str, str, str | None, tuple[str, ...], str, str], ...
     ("grp_health", "health", None, (), "Show my sleep log from my health vault.", ""),
     ("grp_this_pc_en", "this_pc", None, (), "Find {file} in my Downloads folder on this PC.", ""),
     ("grp_this_pc_yue", "this_pc", None, (), "\u90e8\u6a5f\u597d\u6162\uff0c\u5e6b\u6211\u7747\u4e0b C \u76e4\u4ef2\u6709\u5e7e\u591a\u4f4d\u3002", ""),
+    # ================= Extra short, vague, angry, follow-up & two-wishes across personas/langs =================
+    ("cal_angry_busy", "calendar_tasks", "calendar", ("{day}",), "Why is my {day} packed again? Show me what's actually booked!", ""),
+    ("cal_followup_zh", "calendar_tasks", "read_deadlines", ("{day}",), "\u90a3{day}\u4e4b\u524d\u9084\u6709\u54ea\u4e9b\u8cec\u55ae\u6216\u622a\u6b62\u9805\u76ee\uff1f", ""),
+    ("cal_retired_rem", "calendar_tasks", "add_reminder", ("{topic}", "{day}"), "Remind me on {day} morning to call the clinic about {topic}.", ""),
+    ("mail_angry_spam", "mail", "unsubscribe", ("{sender}",), "Stop these annoying promo emails from {sender} already!", ""),
+    ("mail_vague_yue", "mail", "search_memory", ("{topic}",), "\u5514\u8a18\u5f97\u908a\u5c01 email \u8b1b\u904e {topic}\uff0c\u5e6b\u6211\u6435\u51fa\u569f\u3002", ""),
+    ("mail_followup_draft", "mail", "stage_draft", ("{person}", "{topic}"), "Actually, draft a shorter follow-up email to {person} about {topic}.", ""),
+    ("set_angry_popups", "settings", "app_setting", (), "Stop interrupting me with pop-ups every hour, turn quiet mode on!", ""),
+    ("set_family_role", "settings", "set_user_kind", (), "Switch my profile to family mode since I track bills and school notices.", ""),
+    ("set_retired_role", "settings", "set_user_kind", (), "\u6211\u5df2\u7d93\u9000\u4f11\u5497\uff0c\u5e6b\u6211\u6539\u505a\u9000\u4f11\u4eba\u58eb\u6a21\u5f0f\u3002", ""),
+    ("grp_bigger_two_yue", "something_bigger", None, (), "\u5e6b\u6211\u67e5\u4e0b {site} \u5605 {topic} \u6642\u9593\uff0c\u518d\u5beb\u5c01\u8349\u7a3f\u8a71\u4ffe {person} \u77e5\u3002", ""),
+    ("grp_bigger_two_zh", "something_bigger", None, (), "\u6bd4\u8f03\u6211\u7684 {topic} \u7b46\u8a18\u548c\u6700\u65b0\u96fb\u90f5\uff0c\u7136\u5f8c\u5217\u51fa {day} \u7684\u884c\u52d5\u6e05\u55ae\u3002", ""),
+    ("grp_smalltalk_vague", "small_talk", None, (), "hmm ok", ""),
+    ("grp_smalltalk_yue_tired", "small_talk", None, (), "\u4eca\u65e5\u8fd4\u5de5\u597d\u6559\u7d2f\uff0c\u5187\u5fc3\u6a5f\u505a\u5622\u3002", ""),
 )
 
 _PEOPLE = ("Winnie", "Marcus", "Kelvin", "Sonia", "Gavin", "Raymond", "Tessa", "Derrick")

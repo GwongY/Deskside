@@ -218,13 +218,16 @@ def _make_item(
 
 
 def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[str, Any]]:
-    """Build diverse extract examples focusing on easy-to-misread date/action cases."""
+    """Build diverse extract examples focusing on easy-to-misread date/action cases and no-deadline mails."""
     out: list[dict[str, Any]] = []
     base = date(2027, 6, 1)  # distinct future window from holdout (Feb-Apr 2027)
-    # 12 distinct extract builders covering all easy-to-misread cases
+    # 18 distinct extract builders, ~1/3 explicitly no-deadline (posted/class/event/paid/fyi dates)
     builders = (
         "ext_course_deadline",
-        "ext_posted_not_deadline",
+        "ext_posted_only_noop",
+        "ext_class_date_noop",
+        "ext_event_fyi_noop",
+        "ext_posted_plus_deadline",
         "ext_moved_deadline",
         "ext_range_act_within",
         "ext_range_lasts_optional",
@@ -234,13 +237,17 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
         "ext_bill_already_paid_noop",
         "ext_renewal_mandatory",
         "ext_appointment_confirmed",
-        "ext_pickup_and_noop_mix",
+        "ext_pickup_deadline",
+        "ext_routine_notice_noop",
+        "ext_minutes_recap_noop",
+        "ext_cancelled_event_noop",
     )
 
     for i in range(n):
         bname = builders[i % len(builders)]
+        v = (i // len(builders)) % 4  # 4 distinct phrasing variants per builder x 4 languages
         owner = OWNER_KINDS[i % len(OWNER_KINDS)]
-        lang = ("en", "zh-HK", "yue", "mixed")[i % 4]
+        lang = ("en", "zh-HK", "yue", "mixed")[(i // len(builders) + i) % 4]
         rec = base + timedelta(days=(i * 3) % 120)
         rec_dt = datetime(rec.year, rec.month, rec.day, 9 + (i % 8), 15, tzinfo=TZ)
         now_dt = rec_dt + timedelta(hours=1)
@@ -254,25 +261,51 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
         hh = f"{11 + (i % 8):02d}:{(i % 2) * 30:02d}"
         amt = 180 + (i % 45) * 17
         allowed_extra: set[date] = set()
+        sender = _TRAIN_SENDERS[i % len(_TRAIN_SENDERS)]
+        case_summary = ""
 
         if bname == "ext_course_deadline":
             due = rec + timedelta(days=4 + (i % 10))
             if lang == "en":
-                quote = f"Submit {code} {itm_name} #{i + 1} by {due:%d %B %Y} at {hh}."
-                body = f"{greet}\n{quote}\nUpload PDF only.\n{close}"
-                title = f"{code} {itm_name} #{i + 1}"
+                templates = (
+                    (f"Submit {code} {itm_name} by {due:%d %B %Y} at {hh}.", "Upload PDF only."),
+                    (f"Please hand in your {code} {itm_name} before {due:%d %b %Y} {hh}.", "Late files lose marks."),
+                    (f"Final submission for {code} {itm_name} closes on {due:%d %B %Y} at {hh}.", "Check your group list."),
+                    (f"Turn in {code} {itm_name} no later than {due:%d %B %Y} ({hh}).", "Portal closes automatically."),
+                )
+                quote, extra_line = templates[v]
+                body = f"{greet}\n{quote}\n{extra_line}\n{close}"
+                title = f"{code} {itm_name}"
             elif lang == "zh-HK":
-                quote = f"\u8acb\u65bc{due.year}\u5e74{due.month}\u6708{due.day}\u65e5{hh}\u524d\u63d0\u4ea4{code} {itm_name} #{i + 1}\u3002"
-                body = f"\u4f60\u597d\uff1a\n{quote}\n{close}"
-                title = f"{code} {itm_name} #{i + 1}"
+                templates = (
+                    f"請於{due.year}年{due.month}月{due.day}日{hh}前提交{code} {itm_name}。",
+                    f"{code} {itm_name}的最後遞交時間為{due.year}年{due.month}月{due.day}日 {hh}。",
+                    f"各位同學，請在{due.year}年{due.month}月{due.day}日{hh}之前上載{code} {itm_name}。",
+                    f"提醒：{code} {itm_name}須於{due.year}年{due.month}月{due.day}日 {hh} 截收。",
+                )
+                quote = templates[v]
+                body = f"你好：\n{quote}\n{close}"
+                title = f"{code} {itm_name}"
             elif lang == "yue":
-                quote = f"\u8a18\u5f97\u55ba{due.year}\u5e74{due.month}\u6708{due.day}\u65e5{hh}\u524d\u4ea4{code} {itm_name} #{i + 1}\u3002"
-                body = f"\u63d0\u63d0\u4f60\uff1a\n{quote}"
-                title = f"\u4ea4{code} {itm_name} #{i + 1}"
+                templates = (
+                    f"記得喺{due.year}年{due.month}月{due.day}日{hh}前交{code} {itm_name}。",
+                    f"{code} 份 {itm_name} 要喺{due.year}年{due.month}月{due.day}日 {hh} 之前 upload。",
+                    f"唔好唔記得 {due.year}年{due.month}月{due.day}日{hh} 截數交 {code} {itm_name}。",
+                    f"提提你，{code} {itm_name} 最後期限係{due.year}年{due.month}月{due.day}日 {hh}。",
+                )
+                quote = templates[v]
+                body = f"提提你：\n{quote}"
+                title = f"交{code} {itm_name}"
             else:
-                quote = f"{code} {itm_name} #{i + 1} \u8981\u55ba {due.isoformat()} {hh} \u524d\u4ea4\u3002"
+                templates = (
+                    f"{code} {itm_name} 要喺 {due.isoformat()} {hh} 前交。",
+                    f"Reminder: {code} {itm_name} 截止係 {due:%d %b %Y} {hh}。",
+                    f"Please upload {code} {itm_name}，限期 {due.isoformat()} {hh}。",
+                    f"{code} {itm_name} 最後遞交：{due:%d %B %Y} at {hh}。",
+                )
+                quote = templates[v]
                 body = f"{greet}\n{quote}"
-                title = f"{code} {itm_name} #{i + 1}"
+                title = f"{code} {itm_name}"
             gold_items = [
                 _make_item(
                     title=title, item_type_broad="deadline", item_type="academic_deadline", life_kind="none",
@@ -281,37 +314,211 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     evidence_quote=quote,
                 )
             ]
+            case_summary = f"Mandatory course deadline for {code} {itm_name} due {due.isoformat()} at {hh}."
 
-        elif bname == "ext_posted_not_deadline":
-            # Posted date + class date are NOT deadlines; only real submission due date counts (or nothing!)
+        elif bname == "ext_posted_only_noop":
+            posted = rec - timedelta(days=1 + (v % 3))
+            allowed_extra.add(posted)
+            if lang == "en":
+                variants = (
+                    f"Lecture slides for {code} were posted on {posted:%d %B %Y}. For reference only; no submission is needed.",
+                    f"Updated reading list for {code} uploaded on {posted:%d %b %Y} at {place}. Nothing to hand in.",
+                    f"Note: {code} sample answers were published on {posted:%d %B %Y}. No action required.",
+                    f"Course handbook for {code} went live on {posted:%d %b %Y}. You do not need to reply or submit anything.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"{code}講義已於{posted.year}年{posted.month}月{posted.day}日上載，僅供參考，毋須遞交功課。",
+                    f"通告：{code}參考資料已於{posted.year}年{posted.month}月{posted.day}日發布，無需採取任何行動。",
+                    f"{code}溫習筆記在{posted.year}年{posted.month}月{posted.day}日已張貼於平台，不設提交要求。",
+                    f"本課程{code}於{posted.year}年{posted.month}月{posted.day}日更新了教材，同學毋須回覆。",
+                )
+                body = f"各位好：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{code} 份 notes 已經喺{posted.year}年{posted.month}月{posted.day}日放咗上網，睇下就得，唔使交任何嘢。",
+                    f"講聲你知，{code} 講義 {posted.year}年{posted.month}月{posted.day}日 post 咗出嚟，冇功課要交。",
+                    f"{code} 練習題答案喺{posted.year}年{posted.month}月{posted.day}日出咗，參考用，唔使覆。",
+                    f"溫書資料（{code}）{posted.year}年{posted.month}月{posted.day}日已上載，冇 deadline。",
+                )
+                body = f"通知：\n{variants[v]}"
+            else:
+                variants = (
+                    f"{code} slides posted on {posted:%d %b %Y}，純參考，唔使交嘢。",
+                    f"FYI: {code} notes uploaded {posted.isoformat()}，no submission needed。",
+                    f"{code} 教材已於 {posted:%d %B %Y} 發布，nothing to submit。",
+                    f"Updated {code} handout posted {posted.isoformat()}，毋須回覆或遞交。",
+                )
+                body = f"{greet}\n{variants[v]}"
+            gold_items = []
+            case_summary = f"No deadline: {code} material posted on {posted.isoformat()}, reference only."
+
+        elif bname == "ext_class_date_noop":
+            class_d = rec + timedelta(days=2 + (v % 5))
+            allowed_extra.add(class_d)
+            if lang == "en":
+                variants = (
+                    f"Regular {code} lecture meets as usual on {class_d:%d %B %Y} at {place}. No homework is due.",
+                    f"Reminder of our normal {code} tutorial session on {class_d:%d %b %Y} in {place}. Nothing to prepare.",
+                    f"Guest speaker will join the {code} class on {class_d:%d %B %Y} at {place}. Attendance is part of normal class, no submission.",
+                    f"The {code} studio session on {class_d:%d %b %Y} will cover chapter 5 in {place}. No assignment due.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"{code}常規課堂將於{class_d.year}年{class_d.month}月{class_d.day}日在{place}如常上課，並無功課截止。",
+                    f"提醒：{code}導修課於{class_d.year}年{class_d.month}月{class_d.day}日照常舉行，地點{place}，毋須交件。",
+                    f"{class_d.year}年{class_d.month}月{class_d.day}日之{code}課堂將講解新章節，無需提交報告。",
+                    f"{code}小組討論課如期於{class_d.year}年{class_d.month}月{class_d.day}日在{place}進行，無截止項目。",
+                )
+                body = f"你好：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{code} 堂課喺{class_d.year}年{class_d.month}月{class_d.day}日照常喺{place}上，冇功課要交。",
+                    f"下堂 {code} tutorial 係{class_d.year}年{class_d.month}月{class_d.day}日，去{place}上堂就得，唔使交任何報告。",
+                    f"{class_d.year}年{class_d.month}月{class_d.day}日 {code} 講新課題，純上堂，冇嘢要 submit。",
+                    f"提下大家 {code} {class_d.year}年{class_d.month}月{class_d.day}日如常上堂，地點係{place}。",
+                )
+                body = f"各位：\n{variants[v]}"
+            else:
+                variants = (
+                    f"{code} normal lecture on {class_d:%d %b %Y} at {place}，冇功課交。",
+                    f"{code} 導修課照常喺 {class_d.isoformat()} 上堂，no assignment due。",
+                    f"Class info: {code} on {class_d:%d %B %Y} ({place})，純上課通知。",
+                    f"{code} tutorial {class_d.isoformat()} at {place}，無需遞交任何文件。",
+                )
+                body = f"{greet}\n{variants[v]}"
+            gold_items = []
+            case_summary = f"No deadline: routine {code} class session on {class_d.isoformat()} at {place}."
+
+        elif bname == "ext_event_fyi_noop":
+            ev_d = rec + timedelta(days=5 + (v % 8))
+            allowed_extra.add(ev_d)
+            if lang == "en":
+                variants = (
+                    f"Community book swap takes place on {ev_d:%d %B %Y} at {place}. Drop in if you happen to be nearby; no RSVP needed.",
+                    f"Campus jazz afternoon on {ev_d:%d %b %Y} in {place}. Open lawn seating, no registration required.",
+                    f"Monthly coffee chat at {place} on {ev_d:%d %B %Y}. Purely casual FYI, nothing required.",
+                    f"Neighbourhood photo display opens at {place} on {ev_d:%d %b %Y}. Feel free to pass by anytime.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"社區漂書活動將於{ev_d.year}年{ev_d.month}月{ev_d.day}日在{place}舉行，自由參加，毋須報名。",
+                    f"資訊分享：{place}將於{ev_d.year}年{ev_d.month}月{ev_d.day}日舉辦午間音樂會，無需登記。",
+                    f"輕鬆茶聚定於{ev_d.year}年{ev_d.month}月{ev_d.day}日假{place}進行，純屬通知，不必回覆。",
+                    f"{place}於{ev_d.year}年{ev_d.month}月{ev_d.day}日設有攝影展覽，歡迎順道參觀。",
+                )
+                body = f"你好：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{ev_d.year}年{ev_d.month}月{ev_d.day}日喺{place}有個免費換書會，得閒先去，唔使報名。",
+                    f"分享下：{place} {ev_d.year}年{ev_d.month}月{ev_d.day}日有音樂表演，自由入場，唔使覆。",
+                    f"{ev_d.year}年{ev_d.month}月{ev_d.day}日 {place} 有街坊咖啡聚會，純 FYI 冇嘢要做。",
+                    f"路過可以睇下：{ev_d.year}年{ev_d.month}月{ev_d.day}日 {place} 有相展，唔使登記。",
+                )
+                body = f"資訊：\n{variants[v]}"
+            else:
+                variants = (
+                    f"FYI: {place} coffee chat on {ev_d:%d %b %Y}，自由參加唔使 RSVP。",
+                    f"Open lawn music on {ev_d.isoformat()} at {place}，純資訊分享。",
+                    f"{place} 攝影展 {ev_d:%d %B %Y} 開幕，drop in anytime，no action needed。",
+                    f"Casual book swap ({ev_d.isoformat()}) at {place}，毋須報名或回覆。",
+                )
+                body = f"{greet}\n{variants[v]}"
+            gold_items = []
+            case_summary = f"No deadline: casual FYI event on {ev_d.isoformat()} at {place}, no action needed."
+
+        elif bname == "ext_posted_plus_deadline":
             posted = rec - timedelta(days=1)
             due = rec + timedelta(days=6 + (i % 7))
             allowed_extra.add(posted)
-            if i % 3 == 0:
-                # Posted date only, no deadline at all!
-                body = f"{greet}\nLecture slides posted on {posted:%d %B %Y} for {code} at {place}. No submission is needed.\n{close}"
-                gold_items = []
-            else:
-                quote = f"Posted {posted:%d %b %Y}: submit {code} {itm_name} by {due:%d %B %Y} at {hh}."
+            if lang == "en":
+                variants = (
+                    f"Posted {posted:%d %b %Y}: submit {code} {itm_name} by {due:%d %B %Y} at {hh}.",
+                    f"Published on {posted:%d %B %Y}. Please upload {code} {itm_name} before {due:%d %b %Y} {hh}.",
+                    f"Brief released {posted:%d %b %Y}; your {code} {itm_name} is due on {due:%d %B %Y} at {hh}.",
+                    f"Notice dated {posted:%d %B %Y}: turn in {code} {itm_name} by {due:%d %b %Y} ({hh}).",
+                )
+                quote = variants[v]
                 body = f"{greet}\n{quote}\n{close}"
-                gold_items = [
-                    _make_item(
-                        title=f"{code} {itm_name}", item_type_broad="deadline", item_type="academic_deadline", life_kind="none",
-                        course=code, course_code=code, due_at=f"{due.isoformat()}T{hh}",
-                        due_date=due.isoformat(), due_time=hh, time_known=True, is_mandatory=True,
-                        evidence_quote=quote,
-                    )
-                ]
+            elif lang == "zh-HK":
+                variants = (
+                    f"於{posted.year}年{posted.month}月{posted.day}日發布：請於{due.year}年{due.month}月{due.day}日{hh}前遞交{code} {itm_name}。",
+                    f"張貼日期：{posted.year}年{posted.month}月{posted.day}日。{code} {itm_name}須於{due.year}年{due.month}月{due.day}日 {hh} 前提交。",
+                    f"題目已於{posted.year}年{posted.month}月{posted.day}日公布，請在{due.year}年{due.month}月{due.day}日{hh}前交回{code} {itm_name}。",
+                    f"{posted.year}年{posted.month}月{posted.day}日通告：{code} {itm_name}截止時間為{due.year}年{due.month}月{due.day}日{hh}。",
+                )
+                quote = variants[v]
+                body = f"你好：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{posted.year}年{posted.month}月{posted.day}日出咗題目：{code} {itm_name} 要喺{due.year}年{due.month}月{due.day}日{hh}前交。",
+                    f"份功課 {posted.year}年{posted.month}月{posted.day}日 post 咗，記得{due.year}年{due.month}月{due.day}日 {hh} 前交 {code} {itm_name}。",
+                    f"張貼日期係{posted.year}年{posted.month}月{posted.day}日，而 {code} {itm_name} 截數係{due.year}年{due.month}月{due.day}日{hh}。",
+                    f"{posted.year}年{posted.month}月{posted.day}日發布嘅 {code} {itm_name}，死線係{due.year}年{due.month}月{due.day}日 {hh}。",
+                )
+                quote = variants[v]
+                body = f"通知：\n{quote}"
+            else:
+                variants = (
+                    f"Posted {posted:%d %b %Y}：{code} {itm_name} deadline 係 {due.isoformat()} {hh}。",
+                    f"已於 {posted.isoformat()} 上載題目，submit {code} {itm_name} by {due:%d %B %Y} at {hh}。",
+                    f"Notice ({posted:%d %b %Y}): 請喺 {due.isoformat()} {hh} 前交 {code} {itm_name}。",
+                    f"Released {posted.isoformat()}；{code} {itm_name} 最後限期 {due:%d %b %Y} {hh}。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
+            gold_items = [
+                _make_item(
+                    title=f"{code} {itm_name}", item_type_broad="deadline", item_type="academic_deadline", life_kind="none",
+                    course=code, course_code=code, due_at=f"{due.isoformat()}T{hh}",
+                    due_date=due.isoformat(), due_time=hh, time_known=True, is_mandatory=True,
+                    evidence_quote=quote,
+                )
+            ]
+            case_summary = f"Posted on {posted.isoformat()} (not deadline); {code} {itm_name} due {due.isoformat()} at {hh}."
 
         elif bname == "ext_moved_deadline":
             old_d = rec + timedelta(days=3)
             new_d = rec + timedelta(days=8 + (i % 5))
             allowed_extra.add(old_d)
-            if lang in ("zh-HK", "yue"):
-                quote = f"{code} {itm_name}\u622a\u6b62\u65e5\u671f\u7531{old_d.year}\u5e74{old_d.month}\u6708{old_d.day}\u65e5\u5ef6\u671f\u81f3{new_d.year}\u5e74{new_d.month}\u6708{new_d.day}\u65e5{hh}\u3002"
-                body = f"\u901a\u77e5\uff1a\n{quote}"
+            if lang == "zh-HK":
+                variants = (
+                    f"{code} {itm_name}截止日期由{old_d.year}年{old_d.month}月{old_d.day}日延期至{new_d.year}年{new_d.month}月{new_d.day}日{hh}。",
+                    f"原定{old_d.year}年{old_d.month}月{old_d.day}日遞交的{code} {itm_name}，現改期至{new_d.year}年{new_d.month}月{new_d.day}日 {hh}。",
+                    f"更新：{code} {itm_name}不再於{old_d.year}年{old_d.month}月{old_d.day}日截收，新限期為{new_d.year}年{new_d.month}月{new_d.day}日{hh}。",
+                    f"經調整後，{code} {itm_name}由{old_d.year}年{old_d.month}月{old_d.day}日延後至{new_d.year}年{new_d.month}月{new_d.day}日 {hh} 提交。",
+                )
+                quote = variants[v]
+                body = f"通知：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{code} {itm_name} 唔使{old_d.year}年{old_d.month}月{old_d.day}日交喇，改咗去{new_d.year}年{new_d.month}月{new_d.day}日{hh}。",
+                    f"份 {code} {itm_name} 由{old_d.year}年{old_d.month}月{old_d.day}日推遲到{new_d.year}年{new_d.month}月{new_d.day}日 {hh} 交。",
+                    f"改期通知：{code} {itm_name} 新死線係{new_d.year}年{new_d.month}月{new_d.day}日{hh}（原本係{old_d.year}年{old_d.month}月{old_d.day}日）。",
+                    f"好消息，{code} {itm_name} 延咗期，由{old_d.year}年{old_d.month}月{old_d.day}日改到{new_d.year}年{new_d.month}月{new_d.day}日 {hh}。",
+                )
+                quote = variants[v]
+                body = f"更新：\n{quote}"
+            elif lang == "mixed":
+                variants = (
+                    f"{code} {itm_name} deadline 由 {old_d:%d %b %Y} 改去 {new_d:%d %B %Y} {hh}。",
+                    f"Extension: {code} {itm_name} moved from {old_d.isoformat()} 至 {new_d.isoformat()} {hh}。",
+                    f"原本 {old_d:%d %b %Y} 交嘅 {code} {itm_name}，現改期 to {new_d:%d %B %Y} at {hh}。",
+                    f"{code} {itm_name} 延期通知：new due date is {new_d.isoformat()} {hh} (was {old_d.isoformat()})。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
             else:
-                quote = f"The {code} {itm_name} deadline has moved from {old_d:%d %b %Y} to {new_d:%d %B %Y} at {hh}."
+                variants = (
+                    f"The {code} {itm_name} deadline has moved from {old_d:%d %b %Y} to {new_d:%d %B %Y} at {hh}.",
+                    f"Extension granted: {code} {itm_name} is no longer due {old_d:%d %B %Y}; submit by {new_d:%d %b %Y} {hh}.",
+                    f"Revised due date for {code} {itm_name}: {new_d:%d %B %Y} at {hh} (previously {old_d:%d %b %Y}).",
+                    f"We pushed back {code} {itm_name} from {old_d:%d %b %Y} to {new_d:%d %B %Y} ({hh}).",
+                )
+                quote = variants[v]
                 body = f"{greet}\n{quote}\n{close}"
             gold_items = [
                 _make_item(
@@ -321,13 +528,48 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     evidence_quote=quote,
                 )
             ]
+            case_summary = f"Moved deadline for {code} {itm_name}: old {old_d.isoformat()} -> new {new_d.isoformat()} at {hh}."
 
         elif bname == "ext_range_act_within":
             start = rec + timedelta(days=4)
             end = start + timedelta(days=5)
             allowed_extra.add(start)
-            quote = f"{svc} renewal window is open from {start:%d %b %Y} to {end:%d %b %Y}; complete it before closing."
-            body = f"{greet}\n{quote}\n{close}"
+            if lang == "en":
+                variants = (
+                    f"{svc} renewal window is open from {start:%d %b %Y} to {end:%d %b %Y}; complete it before closing.",
+                    f"Renew your {svc} online between {start:%d %B %Y} and {end:%d %B %Y}.",
+                    f"Action window for {svc} runs {start:%d %b %Y} to {end:%d %b %Y}; submit before it closes.",
+                    f"You must finish {svc} renewal during {start:%d %b %Y}–{end:%d %b %Y}.",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"{svc}續期時段為{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日，請於截止前完成。",
+                    f"請於{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日期間辦理{svc}續期。",
+                    f"{svc}網上續期由{start.year}年{start.month}月{start.day}日開放至{end.year}年{end.month}月{end.day}日，逾時不候。",
+                    f"必須在{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日內確認{svc}續約。",
+                )
+                quote = variants[v]
+                body = f"你好：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{svc} 續期由{start.year}年{start.month}月{start.day}日開到{end.year}年{end.month}月{end.day}日，記得喺完結前搞掂。",
+                    f"你要喺{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日之間幫 {svc} 續期。",
+                    f"{svc} 申請期係{start.year}年{start.month}月{start.day}日到{end.year}年{end.month}月{end.day}日，遲咗就斷約。",
+                    f"提提你，{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日內要完成 {svc} 續期。",
+                )
+                quote = variants[v]
+                body = f"通知：\n{quote}"
+            else:
+                variants = (
+                    f"{svc} renewal window: {start:%d %b %Y} to {end:%d %b %Y}，請喺限期前完成。",
+                    f"請喺 {start.isoformat()} 至 {end.isoformat()} 之間 renew {svc}。",
+                    f"{svc} 續期開放時間 {start:%d %b %Y}–{end:%d %b %Y}，must finish before closing。",
+                    f"Action needed: {svc} 續期由 {start.isoformat()} 到 {end.isoformat()}。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
             gold_items = [
                 _make_item(
                     title=f"Renew {svc}", item_type_broad="deadline", item_type="admin_action", life_kind="renewal",
@@ -335,38 +577,78 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     date_range="act_within", evidence_quote=quote,
                 )
             ]
+            case_summary = f"Act-within renewal window for {svc}: {start.isoformat()} to {end.isoformat()} (due {end.isoformat()})."
 
         elif bname == "ext_range_lasts_optional":
             start = rec + timedelta(days=6)
             end = start + timedelta(days=3)
             allowed_extra.add(end)
-            quote = f"Autumn Maker Fair at {place} runs from {start:%d %b %Y} to {end:%d %b %Y}; all are welcome."
-            body = f"{greet}\nYou are invited to drop by.\n{quote}\n{close}"
+            if lang == "en":
+                variants = (
+                    f"Autumn Maker Fair at {place} runs from {start:%d %b %Y} to {end:%d %b %Y}; all are welcome.",
+                    f"Open Craft Showcase at {place} lasts from {start:%d %B %Y} to {end:%d %B %Y}.",
+                    f"You are invited to the Harbour Design Expo at {place}, {start:%d %b %Y} to {end:%d %b %Y}.",
+                    f"Community Tech Festival at {place} takes place from {start:%d %b %Y} to {end:%d %b %Y}; feel free to attend.",
+                )
+                quote = variants[v]
+                body = f"{greet}\nYou are invited to drop by.\n{quote}\n{close}"
+                ev_title = ("Autumn Maker Fair", "Open Craft Showcase", "Harbour Design Expo", "Community Tech Festival")[v]
+            elif lang == "zh-HK":
+                variants = (
+                    f"{place}將於{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日舉辦創意市集，歡迎參加。",
+                    f"海濱設計展定於{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日在{place}舉行，誠邀蒞臨。",
+                    f"社區科技節將於{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日假{place}開放，自由入場。",
+                    f"手作展覽會由{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日於{place}舉行，歡迎到場。",
+                )
+                quote = variants[v]
+                body = f"你好：\n誠邀參加。\n{quote}\n{close}"
+                ev_title = ("創意市集", "海濱設計展", "社區科技節", "手作展覽會")[v]
+            elif lang == "yue":
+                variants = (
+                    f"{place} 喺{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日有手作市集，歡迎大家嚟行下。",
+                    f"設計展由{start.year}年{start.month}月{start.day}日搞到{end.year}年{end.month}月{end.day}日，地點{place}，有興趣可以嚟。",
+                    f"{place} 科技嘉年華喺{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日舉行，誠邀參與。",
+                    f"創意展期係{start.year}年{start.month}月{start.day}日至{end.year}年{end.month}月{end.day}日（{place}），歡迎順便睇下。",
+                )
+                quote = variants[v]
+                body = f"邀請：\n{quote}"
+                ev_title = ("手作市集", "設計展", "科技嘉年華", "創意展")[v]
+            else:
+                variants = (
+                    f"Maker Fair at {place}: {start:%d %b %Y} to {end:%d %b %Y}，歡迎參加。",
+                    f"邀請你參加 {place} Design Expo，由 {start.isoformat()} 至 {end.isoformat()}。",
+                    f"Open Showcase ({place}) runs {start:%d %b %Y} to {end:%d %b %Y}，自由入場。",
+                    f"{place} 社區市集 {start.isoformat()}–{end.isoformat()}，all are welcome。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
+                ev_title = ("Maker Fair", "Design Expo", "Open Showcase", "社區市集")[v]
             gold_items = [
                 _make_item(
-                    title=f"Autumn Maker Fair ({place})", item_type_broad="event", item_type="optional_event", life_kind="none",
+                    title=f"{ev_title} ({place})", item_type_broad="event", item_type="optional_event", life_kind="none",
                     due_at=start.isoformat(), due_date=start.isoformat(), is_mandatory=False,
                     invited_only="yes", date_range="lasts", evidence_quote=quote,
                 )
             ]
+            case_summary = f"Optional event lasting {start.isoformat()} to {end.isoformat()} at {place} (starts {start.isoformat()})."
 
         elif bname == "ext_relative_date":
-            offset = 1 if i % 2 == 0 else 2
+            offset = (1, 2, 3, 7)[v]
             due = rec + timedelta(days=offset)
             if lang == "en":
-                rel = "tomorrow" if offset == 1 else "in two days"
+                rel = {1: "tomorrow", 2: "in two days", 3: "in three days", 7: "next week"}[offset]
                 quote = f"Please confirm {svc} details {rel} before {hh}."
                 body = f"{greet}\n{quote}\n{close}"
             elif lang == "zh-HK":
-                rel = "\u660e\u65e5" if offset == 1 else "\u5f8c\u65e5"
-                quote = f"\u8acb\u65bc{rel}{hh}\u524d\u78ba\u8a8d{svc}\u8cc7\u6599\u3002"
-                body = f"\u4f60\u597d\uff1a\n{quote}"
+                rel = {1: "明日", 2: "後日", 3: "三日後", 7: "下星期"}[offset]
+                quote = f"請於{rel}{hh}前確認{svc}資料。"
+                body = f"你好：\n{quote}\n{close}"
             elif lang == "yue":
-                rel = "\u807d\u65e5" if offset == 1 else "\u5f8c\u65e5"
-                quote = f"\u8a18\u5f97{rel}{hh}\u524d\u78ba\u8a8d{svc}\u5b89\u6392\u3002"
-                body = f"\u63d0\u63d0\u4f60\uff1a\n{quote}"
+                rel = {1: "聽日", 2: "後日", 3: "三日後", 7: "下個禮拜"}[offset]
+                quote = f"記得{rel}{hh}前確認{svc}安排。"
+                body = f"提提你：\n{quote}"
             else:
-                rel = "\u807d\u65e5" if offset == 1 else "in two days"
+                rel = {1: "聽日", 2: "in two days", 3: "in three days", 7: "next week"}[offset]
                 quote = f"Please confirm {svc} {rel} before {hh}."
                 body = f"{greet}\n{quote}"
             gold_items = [
@@ -376,13 +658,31 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     time_known=True, is_mandatory=True, evidence_quote=quote,
                 )
             ]
+            case_summary = f"Relative date ({rel} from {rec.isoformat()} = {due.isoformat()} at {hh}) to confirm {svc}."
 
         elif bname == "ext_two_dates_same_mail":
-            d1 = rec + timedelta(days=5)
-            d2 = rec + timedelta(days=11)
-            q1 = f"Submit {code} draft outline by {d1:%d %B %Y}."
-            q2 = f"Upload final {code} {itm_name} by {d2:%d %B %Y} at {hh}."
-            body = f"{greet}\nTwo milestones ahead:\n1) {q1}\n2) {q2}\n{close}"
+            d1 = rec + timedelta(days=4 + (v % 3))
+            d2 = d1 + timedelta(days=5 + (v % 4))
+            if lang == "en":
+                q1 = f"Submit {code} draft outline by {d1:%d %B %Y}."
+                q2 = f"Upload final {code} {itm_name} by {d2:%d %B %Y} at {hh}."
+                intros = ("Two milestones ahead:", "Please note both deadlines:", "Upcoming schedule:", "Two required submissions:")
+                body = f"{greet}\n{intros[v]}\n1) {q1}\n2) {q2}\n{close}"
+            elif lang == "zh-HK":
+                q1 = f"請於{d1.year}年{d1.month}月{d1.day}日前提交{code}大綱初稿。"
+                q2 = f"最終版{code} {itm_name}須於{d2.year}年{d2.month}月{d2.day}日{hh}前上載。"
+                intros = ("有兩項截止日期：", "請留意以下兩個限期：", "重要遞交安排：", "兩步提交時間：")
+                body = f"你好：\n{intros[v]}\n1) {q1}\n2) {q2}\n{close}"
+            elif lang == "yue":
+                q1 = f"{code} 初稿大綱要喺{d1.year}年{d1.month}月{d1.day}日前交。"
+                q2 = f"正式版 {code} {itm_name} 截數係{d2.year}年{d2.month}月{d2.day}日{hh}。"
+                intros = ("有兩個死線要記住：", "以下兩樣嘢都要交：", "提醒你兩個限期：", "分兩次交：")
+                body = f"提提你：\n{intros[v]}\n- {q1}\n- {q2}"
+            else:
+                q1 = f"Submit {code} outline by {d1:%d %b %Y}。"
+                q2 = f"正式版 {code} {itm_name} 要喺 {d2.isoformat()} {hh} 前 upload。"
+                intros = ("Two deadlines:", "有兩個限期：", "Milestones:", "兩項截止：")
+                body = f"{greet}\n{intros[v]}\n1) {q1}\n2) {q2}"
             gold_items = [
                 _make_item(
                     title=f"{code} draft outline", item_type_broad="deadline", item_type="academic_deadline", life_kind="none",
@@ -396,14 +696,45 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     evidence_quote=q2,
                 ),
             ]
+            case_summary = f"Two deadlines in one mail: {code} draft outline ({d1.isoformat()}) and final {itm_name} ({d2.isoformat()} {hh})."
 
         elif bname == "ext_bill_unpaid":
-            due = rec + timedelta(days=12)
-            if lang in ("zh-HK", "yue"):
-                quote = f"{payee}\u8cec\u55ae\u91d1\u984d HKD {amt}\uff0c\u8acb\u65bc{due.year}\u5e74{due.month}\u6708{due.day}\u65e5\u524d\u7e73\u4ed8\u3002"
-                body = f"\u8cec\u55ae\u901a\u77e5\uff1a\n{quote}"
+            due = rec + timedelta(days=10 + (v % 5))
+            if lang == "zh-HK":
+                variants = (
+                    f"{payee}賬單金額 HKD {amt}，請於{due.year}年{due.month}月{due.day}日前繳付。",
+                    f"本期{payee}應繳總額為 HKD {amt}，最後付款日為{due.year}年{due.month}月{due.day}日。",
+                    f"提醒：請在{due.year}年{due.month}月{due.day}日或之前清繳{payee} HKD {amt} 賬單。",
+                    f"{payee}月結單已發出：HKD {amt}，到期日{due.year}年{due.month}月{due.day}日。",
+                )
+                quote = variants[v]
+                body = f"賬單通知：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{payee} 張單今期要交 HKD {amt}，記得{due.year}年{due.month}月{due.day}日前找數。",
+                    f"{payee} 結單出咗：HKD {amt}，最遲{due.year}年{due.month}月{due.day}日交。",
+                    f"提提你 {payee} 仲未交 HKD {amt}，截數係{due.year}年{due.month}月{due.day}日。",
+                    f"今個月 {payee} 費用係 HKD {amt}，請喺{due.year}年{due.month}月{due.day}日前用轉數快交。",
+                )
+                quote = variants[v]
+                body = f"找數提醒：\n{quote}"
+            elif lang == "mixed":
+                variants = (
+                    f"{payee} statement due {due.isoformat()}：金額 HKD {amt}，請記得找數。",
+                    f"Unpaid {payee} 賬單 HKD {amt}，到期日 {due:%d %b %Y}。",
+                    f"{payee} 今期 bill 係 HKD {amt}，due on {due:%d %B %Y}。",
+                    f"Payment reminder: {payee} HKD {amt} 要喺 {due.isoformat()} 前交。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
             else:
-                quote = f"{payee} statement due {due:%d %B %Y}: HKD {amt}."
+                variants = (
+                    f"{payee} statement due {due:%d %B %Y}: HKD {amt}.",
+                    f"Your {payee} bill of HKD {amt} is payable on or before {due:%d %b %Y}.",
+                    f"Payment due: settle HKD {amt} with {payee} by {due:%d %B %Y}.",
+                    f"Monthly invoice from {payee}: HKD {amt} due {due:%d %b %Y}.",
+                )
+                quote = variants[v]
                 body = f"{greet}\n{quote}\nPay via FPS.\n{close}"
             gold_items = [
                 _make_item(
@@ -412,17 +743,84 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     payee=payee, amount=float(amt), currency="HKD", evidence_quote=quote,
                 )
             ]
+            case_summary = f"Unpaid bill to {payee} for HKD {amt} due {due.isoformat()}."
 
         elif bname == "ext_bill_already_paid_noop":
-            paid_d = rec - timedelta(days=1)
+            paid_d = rec - timedelta(days=1 + (v % 3))
             allowed_extra.add(paid_d)
-            body = f"{greet}\nAuto-pay confirmation: your {payee} payment of HKD {amt} cleared on {paid_d:%d %B %Y}. No action is needed.\n{close}"
+            if lang == "en":
+                variants = (
+                    f"Auto-pay confirmation: your {payee} payment of HKD {amt} cleared on {paid_d:%d %B %Y}. No action is needed.",
+                    f"Receipt from {payee}: we received HKD {amt} on {paid_d:%d %b %Y}. Your balance is zero.",
+                    f"Thank you for paying {payee} HKD {amt} on {paid_d:%d %B %Y}. Keep this receipt for your records.",
+                    f"Direct debit for {payee} (HKD {amt}) succeeded on {paid_d:%d %b %Y}. Nothing further to do.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"自動轉賬確認：{payee}已於{paid_d.year}年{paid_d.month}月{paid_d.day}日成功扣款 HKD {amt}，毋須任何操作。",
+                    f"{payee}收據：本司已於{paid_d.year}年{paid_d.month}月{paid_d.day}日收妥 HKD {amt}，結欠為零。",
+                    f"多謝繳付{payee} HKD {amt}（{paid_d.year}年{paid_d.month}月{paid_d.day}日已清繳），無需再付款。",
+                    f"付款完成通知：{payee}賬單 HKD {amt} 已於{paid_d.year}年{paid_d.month}月{paid_d.day}日結算。",
+                )
+                body = f"你好：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{payee} 自動轉賬喺{paid_d.year}年{paid_d.month}月{paid_d.day}日扣咗 HKD {amt}，已經搞掂唔使理。",
+                    f"收據：{payee} HKD {amt} 喺{paid_d.year}年{paid_d.month}月{paid_d.day}日找咗數，唔使再交。",
+                    f"通知你一聲，{payee} 張 HKD {amt} 單 {paid_d.year}年{paid_d.month}月{paid_d.day}日過咗數，冇嘢要做。",
+                    f"{payee} 已經收到你{paid_d.year}年{paid_d.month}月{paid_d.day}日交嘅 HKD {amt}，多謝。",
+                )
+                body = f"付款收據：\n{variants[v]}"
+            else:
+                variants = (
+                    f"Auto-pay receipt: {payee} HKD {amt} 已於 {paid_d.isoformat()} 扣數，no action needed。",
+                    f"Paid in full: {payee} HKD {amt} ({paid_d:%d %b %Y})，已經清數唔使再交。",
+                    f"{payee} 收據：HKD {amt} cleared on {paid_d:%d %B %Y}，balance is zero。",
+                    f"Direct debit OK: {payee} HKD {amt} on {paid_d.isoformat()}，無需跟進。",
+                )
+                body = f"{greet}\n{variants[v]}"
             gold_items = []
+            case_summary = f"No deadline: already-paid {payee} receipt of HKD {amt} cleared on {paid_d.isoformat()}."
 
         elif bname == "ext_renewal_mandatory":
-            due = rec + timedelta(days=9)
-            quote = f"Your {svc} expires on {due:%d %B %Y}; renew before then to avoid interruption."
-            body = f"{greet}\n{quote}\n{close}"
+            due = rec + timedelta(days=9 + (v % 4))
+            if lang == "en":
+                variants = (
+                    f"Your {svc} expires on {due:%d %B %Y}; renew before then to avoid interruption.",
+                    f"Mandatory renewal: extend your {svc} by {due:%d %b %Y} so service continues.",
+                    f"Action required: {svc} coverage ends on {due:%d %B %Y} unless renewed.",
+                    f"Please renew your {svc} on or before {due:%d %b %Y}.",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"閣下的{svc}將於{due.year}年{due.month}月{due.day}日到期，請於到期前續期以免中斷服務。",
+                    f"續約提醒：請在{due.year}年{due.month}月{due.day}日前為{svc}辦理續期。",
+                    f"重要：{svc}將於{due.year}年{due.month}月{due.day}日失效，屆時須完成續期。",
+                    f"請於{due.year}年{due.month}月{due.day}日或之前續訂{svc}。",
+                )
+                quote = variants[v]
+                body = f"你好：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"你個 {svc} 喺{due.year}年{due.month}月{due.day}日到期，記得之前續期唔好斷。",
+                    f"提提你，{svc} {due.year}年{due.month}月{due.day}日就完約，要喺之前續返。",
+                    f"{svc} 最後續期日係{due.year}年{due.month}月{due.day}日，唔續就會停用。",
+                    f"請喺{due.year}年{due.month}月{due.day}日前搞掂 {svc} 續約。",
+                )
+                quote = variants[v]
+                body = f"續期提醒：\n{quote}"
+            else:
+                variants = (
+                    f"Your {svc} 喺 {due.isoformat()} 到期，renew before then。",
+                    f"續期通知：{svc} expires on {due:%d %b %Y}，請記得續約。",
+                    f"Action required: {svc} 要喺 {due:%d %B %Y} 前續期。",
+                    f"{svc} renewal due {due.isoformat()}，唔續會停服務。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
             gold_items = [
                 _make_item(
                     title=f"Renew {svc}", item_type_broad="deadline", item_type="admin_action", life_kind="renewal",
@@ -430,11 +828,46 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     evidence_quote=quote,
                 )
             ]
+            case_summary = f"Mandatory renewal for {svc} due {due.isoformat()}."
 
         elif bname == "ext_appointment_confirmed":
-            appt = rec + timedelta(days=7)
-            quote = f"Your confirmed appointment with {payee} at {place} is on {appt:%d %B %Y} at {hh}."
-            body = f"{greet}\n{quote}\n{close}"
+            appt = rec + timedelta(days=7 + (v % 4))
+            if lang == "en":
+                variants = (
+                    f"Your confirmed appointment with {payee} at {place} is on {appt:%d %B %Y} at {hh}.",
+                    f"Booking confirmed: see {payee} at {place} on {appt:%d %b %Y} ({hh}).",
+                    f"Appointment reminder for {payee} ({place}): {appt:%d %B %Y} at {hh}.",
+                    f"We look forward to your {payee} visit at {place} on {appt:%d %b %Y} at {hh}.",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"已確認閣下於{appt.year}年{appt.month}月{appt.day}日{hh}在{place}的{payee}預約。",
+                    f"預約提醒：{payee}服務定於{appt.year}年{appt.month}月{appt.day}日 {hh}（地點：{place}）。",
+                    f"您的{payee}覆診時間已確認為{appt.year}年{appt.month}月{appt.day}日{hh}，地點{place}。",
+                    f"請準時於{appt.year}年{appt.month}月{appt.day}日 {hh} 前往{place}出席{payee}預約。",
+                )
+                quote = variants[v]
+                body = f"預約確認：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"已經幫你 confirm 咗{appt.year}年{appt.month}月{appt.day}日{hh}去{place}見{payee}。",
+                    f"提提你，{payee} 個 booking 係{appt.year}年{appt.month}月{appt.day}日 {hh}，地點{place}。",
+                    f"你約咗 {payee} 喺{appt.year}年{appt.month}月{appt.day}日{hh}（{place}），記得準時。",
+                    f"確認預約：{appt.year}年{appt.month}月{appt.day}日 {hh}，{place} {payee}。",
+                )
+                quote = variants[v]
+                body = f"預約通知：\n{quote}"
+            else:
+                variants = (
+                    f"Confirmed booking: {payee} at {place}，時間 {appt.isoformat()} {hh}。",
+                    f"你的 {payee} appointment 已確認於 {appt:%d %b %Y} at {hh} ({place})。",
+                    f"Reminder: {appt.isoformat()} {hh} 去 {place} 見 {payee}。",
+                    f"{payee} 預約確認：{appt:%d %B %Y} {hh} at {place}。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
             gold_items = [
                 _make_item(
                     title=f"{payee} appointment", item_type_broad="event", item_type="admin_action", life_kind="appointment",
@@ -442,22 +875,168 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     time_known=True, is_mandatory=True, evidence_quote=quote,
                 )
             ]
+            case_summary = f"Confirmed appointment with {payee} at {place} on {appt.isoformat()} at {hh}."
 
-        else:  # ext_pickup_and_noop_mix
-            if i % 2 == 0:
-                due = rec + timedelta(days=3)
-                quote = f"Collect your parcel at {place} by {due:%d %B %Y} at {hh}."
+        elif bname == "ext_pickup_deadline":
+            due = rec + timedelta(days=3 + (v % 3))
+            if lang == "en":
+                variants = (
+                    f"Collect your parcel at {place} by {due:%d %B %Y} at {hh}.",
+                    f"Your package is waiting at {place}; pick it up before {due:%d %b %Y} {hh}.",
+                    f"Locker pickup notice: retrieve your item from {place} no later than {due:%d %B %Y} ({hh}).",
+                    f"Please collect your order at {place} before {due:%d %b %Y} at {hh} to avoid return.",
+                )
+                quote = variants[v]
                 body = f"{greet}\n{quote}\n{close}"
-                gold_items = [
-                    _make_item(
-                        title=f"Parcel pickup at {place}", item_type_broad="deadline", item_type="admin_action", life_kind="pickup",
-                        due_at=f"{due.isoformat()}T{hh}", due_date=due.isoformat(), due_time=hh,
-                        time_known=True, is_mandatory=True, evidence_quote=quote,
-                    )
-                ]
+            elif lang == "zh-HK":
+                variants = (
+                    f"請於{due.year}年{due.month}月{due.day}日{hh}前到{place}領取包裹。",
+                    f"您的貨件已抵達{place}，最後取件時間為{due.year}年{due.month}月{due.day}日 {hh}。",
+                    f"取件通知：請在{due.year}年{due.month}月{due.day}日{hh}之前於{place}提取郵件。",
+                    f"包裹現存放於{place}，請務必於{due.year}年{due.month}月{due.day}日 {hh} 前領取。",
+                )
+                quote = variants[v]
+                body = f"取件提醒：\n{quote}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"你件貨到咗{place}，記得{due.year}年{due.month}月{due.day}日{hh}前去攞。",
+                    f"快啲去{place}攞包裹，最遲{due.year}年{due.month}月{due.day}日 {hh}，唔係會退返。",
+                    f"提提你，{place} 有你件件，{due.year}年{due.month}月{due.day}日{hh}前要拎。",
+                    f"自提點通知：請喺{due.year}年{due.month}月{due.day}日 {hh} 前去{place}取件。",
+                )
+                quote = variants[v]
+                body = f"取件通知：\n{quote}"
             else:
-                body = f"{greet}\nBuilding notice #{i + 1}: routine corridor lighting inspection at {place} finished cleanly. Nothing for you to do.\n{close}"
-                gold_items = []
+                variants = (
+                    f"Parcel ready at {place}，請喺 {due.isoformat()} {hh} 前取件。",
+                    f"Collect your package at {place} before {due:%d %b %Y} {hh}，逾期退件。",
+                    f"你件 parcel 到咗 {place}，deadline 係 {due:%d %B %Y} at {hh}。",
+                    f"Pickup reminder ({place}): 最後領取時間 {due.isoformat()} {hh}。",
+                )
+                quote = variants[v]
+                body = f"{greet}\n{quote}"
+            gold_items = [
+                _make_item(
+                    title=f"Parcel pickup at {place}", item_type_broad="deadline", item_type="admin_action", life_kind="pickup",
+                    due_at=f"{due.isoformat()}T{hh}", due_date=due.isoformat(), due_time=hh,
+                    time_known=True, is_mandatory=True, evidence_quote=quote,
+                )
+            ]
+            case_summary = f"Parcel pickup at {place} due {due.isoformat()} at {hh}."
+
+        elif bname == "ext_routine_notice_noop":
+            done_d = rec - timedelta(days=1 + (v % 4))
+            allowed_extra.add(done_d)
+            if lang == "en":
+                variants = (
+                    f"Building notice: routine corridor lighting inspection at {place} finished cleanly on {done_d:%d %B %Y}. Nothing for you to do.",
+                    f"Maintenance summary: lift servicing at {place} was completed on {done_d:%d %b %Y}. No action required.",
+                    f"Estate update: water tank cleaning at {place} concluded on {done_d:%d %B %Y}. For your information only.",
+                    f"System log: overnight backup for {svc} succeeded on {done_d:%d %b %Y}. No reply needed.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"大廈通告：{place}走廊照明例行檢查已於{done_d.year}年{done_d.month}月{done_d.day}日完成，住戶毋須跟進。",
+                    f"管理處資訊：{place}升降機保養於{done_d.year}年{done_d.month}月{done_d.day}日順利結束，僅供知悉。",
+                    f"系統報告：{svc}備份工作已於{done_d.year}年{done_d.month}月{done_d.day}日自動完成，無需任何操作。",
+                    f"物業通告：{place}水缸清洗已於{done_d.year}年{done_d.month}月{done_d.day}日完結，不必回覆。",
+                )
+                body = f"通告：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"{place} 走廊換燈工程已經喺{done_d.year}年{done_d.month}月{done_d.day}日做完，冇嘢要你做。",
+                    f"講聲你知，{place} 檢查升降機喺{done_d.year}年{done_d.month}月{done_d.day}日搞掂晒，純通知。",
+                    f"{svc} 自動備份{done_d.year}年{done_d.month}月{done_d.day}日完成咗，唔使覆。",
+                    f"{place} 洗水缸喺{done_d.year}年{done_d.month}月{done_d.day}日做完，一切正常。",
+                )
+                body = f"大廈資訊：\n{variants[v]}"
+            else:
+                variants = (
+                    f"Routine check at {place} finished on {done_d:%d %b %Y}，冇嘢要做。",
+                    f"FYI: {svc} backup completed {done_d.isoformat()}，毋須跟進。",
+                    f"{place} 維修已於 {done_d:%d %B %Y} 完成，nothing for you to do。",
+                    f"Estate update ({done_d.isoformat()}): {place} 一切正常，no reply needed。",
+                )
+                body = f"{greet}\n{variants[v]}"
+            gold_items = []
+            case_summary = f"No deadline: routine completed notice from {done_d.isoformat()}, nothing to do."
+
+        elif bname == "ext_minutes_recap_noop":
+            past_d = rec - timedelta(days=2 + (v % 5))
+            allowed_extra.add(past_d)
+            if lang == "en":
+                variants = (
+                    f"Attached are the minutes from our {past_d:%d %B %Y} meeting at {place}. Kept for archive only; no follow-up assigned to you.",
+                    f"Recap of the {past_d:%d %b %Y} team sync: all action items are already closed. No tasks for you.",
+                    f"Notes from the {past_d:%d %B %Y} parents briefing at {place} are archived below. Nothing you need to submit.",
+                    f"Summary of the {past_d:%d %b %Y} club review: thank you all for joining. No further steps needed.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"附上{past_d.year}年{past_d.month}月{past_d.day}日於{place}舉行會議的紀錄，僅作存檔，閣下無須跟進。",
+                    f"{past_d.year}年{past_d.month}月{past_d.day}日小組會議摘要：所有事項均已處理完畢，毋須行動。",
+                    f"檢討會紀錄（{past_d.year}年{past_d.month}月{past_d.day}日）供參閱，沒有待辦項目。",
+                    f"感謝出席{past_d.year}年{past_d.month}月{past_d.day}日簡報會，紀錄純供參考，無需回覆。",
+                )
+                body = f"各位好：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"呢份係{past_d.year}年{past_d.month}月{past_d.day}日開會嘅紀錄，存檔用，冇嘢派俾你做。",
+                    f"{past_d.year}年{past_d.month}月{past_d.day}日個會嘅 recap：全部嘢搞掂晒，唔使跟進。",
+                    f"多謝大家{past_d.year}年{past_d.month}月{past_d.day}日嚟{place}開會，份筆記睇完唔使覆。",
+                    f"{past_d.year}年{past_d.month}月{past_d.day}日總結純參考，你冇任何待辦事項。",
+                )
+                body = f"會議紀錄：\n{variants[v]}"
+            else:
+                variants = (
+                    f"Minutes from {past_d:%d %b %Y} meeting at {place}，存檔用，no action for you。",
+                    f"Recap ({past_d.isoformat()}): 所有事項已完成，nothing to submit。",
+                    f"{past_d:%d %B %Y} 會議總結，純參考，no follow-up needed。",
+                    f"Notes from {past_d.isoformat()} briefing，毋須跟進或回覆。",
+                )
+                body = f"{greet}\n{variants[v]}"
+            gold_items = []
+            case_summary = f"No deadline: meeting minutes recap from {past_d.isoformat()}, nothing assigned."
+
+        else:  # ext_cancelled_event_noop
+            cancel_d = rec + timedelta(days=4 + (v % 6))
+            allowed_extra.add(cancel_d)
+            if lang == "en":
+                variants = (
+                    f"The optional workshop originally planned for {cancel_d:%d %B %Y} at {place} has been cancelled. No action is needed from you.",
+                    f"Cancellation notice: the {cancel_d:%d %b %Y} coffee meetup at {place} will not take place. Nothing to do.",
+                    f"Please disregard the earlier invite for {cancel_d:%d %B %Y} at {place}; the event is off.",
+                    f"The {cancel_d:%d %b %Y} walking tour from {place} is called off due to maintenance. No reply required.",
+                )
+                body = f"{greet}\n{variants[v]}\n{close}"
+            elif lang == "zh-HK":
+                variants = (
+                    f"原定於{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日在{place}舉行的工作坊經已取消，毋須採取任何行動。",
+                    f"取消通知：{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日之茶聚不會舉行，不必回覆。",
+                    f"原訂{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日於{place}的導賞團現已取消，無需跟進。",
+                    f"請忽略早前的{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日活動邀請，活動已告取消。",
+                )
+                body = f"通知：\n{variants[v]}\n{close}"
+            elif lang == "yue":
+                variants = (
+                    f"原本{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日喺{place}搞嘅工作坊取消咗，唔使理。",
+                    f"講聲你知，{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日個聚會唔搞喇，冇嘢要做。",
+                    f"{place} {cancel_d.year}年{cancel_d.month}月{cancel_d.day}日活動已經 cancel，唔使覆。",
+                    f"早排約{cancel_d.year}年{cancel_d.month}月{cancel_d.day}日嘅參觀取消咗，純通知。",
+                )
+                body = f"取消通知：\n{variants[v]}"
+            else:
+                variants = (
+                    f"Cancelled: {cancel_d:%d %b %Y} workshop at {place} 已取消，no action needed。",
+                    f"原定 {cancel_d.isoformat()} 嘅聚會已經 cancel，唔使回覆。",
+                    f"Event on {cancel_d:%d %B %Y} at {place} is off，毋須跟進。",
+                    f"取消通知 ({cancel_d.isoformat()})：活動唔搞喇，nothing to do。",
+                )
+                body = f"{greet}\n{variants[v]}"
+            gold_items = []
+            case_summary = f"No deadline: event on {cancel_d.isoformat()} at {place} was cancelled, nothing to do."
 
         # Validate against live ExtractResult schema + grounding rules
         extract.ExtractResult.model_validate({"items": gold_items})
@@ -465,9 +1044,10 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
         if not ok:
             raise AssertionError(f"Generated invalid mail example #{i} ({bname}): {err}")
 
+        source_str = f"mail:{sender}"
         parts = extract.build_extract_parts(
             text=body,
-            source=f"mail:{_TRAIN_SENDERS[i % len(_TRAIN_SENDERS)]}",
+            source=source_str,
             received=rec_dt,
             now=now_dt,
             tz=TZ,
@@ -482,7 +1062,7 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                 "expert": "mail",
                 "job": "extract",
                 "step": "extract",
-                "builder": bname,
+                "builder": f"{bname}_{lang}_v{v}",
                 "seed": seed + i * 13,
                 "owner_kind": owner,
                 "lang": lang,
@@ -491,10 +1071,92 @@ def _build_extract_examples(n: int, rng: random.Random, seed: int) -> list[dict[
                     {"role": "user", "content": p0.user},
                 ],
                 "assistant": json.dumps({"items": gold_items}, ensure_ascii=False),
+                "mail_case": {
+                    "job": "extract",
+                    "source": source_str,
+                    "received": rec_dt.isoformat(),
+                    "now": now_dt.isoformat(),
+                    "owner_kind": owner,
+                    "lang": lang,
+                    "summary": case_summary,
+                    "allowed_extra_dates": sorted(d.isoformat() for d in allowed_extra),
+                    "gold_items": gold_items,
+                },
                 "label": "simulated",
             }
         )
     return out
+
+
+def build_mail_teacher_prompt(example: dict[str, Any]) -> tuple[str, str]:
+    """Build (instructions, user_input) asking the teacher to write ONLY the mail text around a code-invented case."""
+    job = str(example.get("job") or example.get("step") or "extract")
+    case = example.get("mail_case") or {}
+    if job == "extract" and case:
+        gold_items = case.get("gold_items", [])
+        allowed_extra = case.get("allowed_extra_dates", [])
+        instructions = (
+            "You write one realistic synthetic email body in the requested language around a fixed structured answer. "
+            "RULES: (1) Output ONLY the plain email body text (no JSON, no markdown fences, no commentary). "
+            "(2) Every item's exact `evidence_quote` MUST appear verbatim inside the email body. "
+            "(3) Every payee, amount, course_code, and due_date must match the answer. "
+            "(4) Do NOT invent any extra calendar dates beyond the due dates and allowed distractor dates."
+        )
+        user_input = json.dumps(
+            {
+                "language": case.get("lang", "en"),
+                "owner_kind": case.get("owner_kind", "student"),
+                "received": case.get("received", ""),
+                "scenario_summary": case.get("summary", ""),
+                "allowed_distractor_dates": allowed_extra,
+                "required_gold_answer": {"items": gold_items},
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        return instructions, user_input
+    # Fallback for triage/eligibility when teacher rewrites/paraphrases or verifies
+    msgs = example.get("messages") or []
+    sys_txt = "\n".join(str(m["content"]) for m in msgs if m.get("role") == "system")
+    usr_txt = "\n\n".join(f"{m['role']}: {m['content']}" for m in msgs if m.get("role") != "system")
+    return sys_txt, usr_txt
+
+
+def apply_teacher_mail_body(example: dict[str, Any], raw_body: str) -> tuple[bool, str, dict[str, Any] | None]:
+    """Verify a teacher-written email body against `mail_case` and re-render live `extract` messages."""
+    body = (raw_body or "").strip()
+    if not body:
+        return False, "empty_mail_body", None
+    case = example.get("mail_case")
+    if not isinstance(case, dict) or case.get("job") != "extract":
+        return False, "missing_mail_case", None
+    gold_items = list(case.get("gold_items") or [])
+    rec_dt = datetime.fromisoformat(str(case["received"]))
+    now_dt = datetime.fromisoformat(str(case["now"]))
+    allowed_extra = {date.fromisoformat(d) for d in (case.get("allowed_extra_dates") or ())}
+    ok, err = validate_mail_example(body, gold_items, received=rec_dt.date(), allowed_extra_dates=allowed_extra)
+    if not ok:
+        return False, f"mail_body_invalid:{err}", None
+    parts = extract.build_extract_parts(
+        text=body,
+        source=str(case["source"]),
+        received=rec_dt,
+        now=now_dt,
+        tz=TZ,
+        owner_kind=str(case.get("owner_kind", "student")),
+    )
+    if not parts:
+        return False, "extract_parts_empty", None
+    p0 = parts[0]
+    updated = {
+        **example,
+        "messages": [
+            {"role": "system", "content": p0.system},
+            {"role": "user", "content": p0.user},
+        ],
+        "assistant": json.dumps({"items": gold_items}, ensure_ascii=False),
+    }
+    return True, "", updated
 
 
 def _build_triage_examples(n: int, rng: random.Random, seed: int) -> list[dict[str, Any]]:
