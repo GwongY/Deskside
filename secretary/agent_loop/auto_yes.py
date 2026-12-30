@@ -17,7 +17,7 @@ ASKS_RE = re.compile(
     r"delete|remove|erase|discard|clear|empty|reset|replace|overwrite|trash|bin|format|uninstall|wipe|cut|"
     r"pay|buy|order|purchase|checkout|cart|donate|bid|subscribe|unsubscribe|upgrade|trial|plan|premium|pro|"
     r"agree|accept|allow|grant|approve|confirm|authori[sz]e|consent|yes|ok|okay|go|proceed|continue|"
-    r"reserve|register|enrol+|apply|join|follow|unfollow|like|vote|report|block|sign|log ?(?:in|out)|leave|decline|reject|"
+    r"reserve|register|enrol+|apply(?!\s+filters?\b)|join|follow|unfollow|like|vote|report|block|sign|log ?(?:in|out)|leave|decline|reject|"
     r"transfer|merge|push|deploy|commit|restart|reboot|shut ?down|public|everyone|assign|request|connect|link|import)\b"
     r"|傳送|發送|發出|寄出|提交|發佈|發布|分享|回覆|轉寄|留言|上載|上傳|附加|邀請|致電|通話|刪|移除|清除|清空|重設|取代|覆寫|捨棄"
     r"|付款|購買|訂購|結帳|捐|訂閱|升級|同意|接受|允許|批准|確認|確定|授權|繼續|預約|預訂|登記|註冊|報名|申請|加入|追蹤|讚好|投票|舉報|封鎖"

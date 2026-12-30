@@ -249,3 +249,38 @@ def test_baseline_raw_scoring_keeps_the_old_rule(monkeypatch):
     old = eb.run_job(cfg, "deadline", [rec], progress=lambda *_: None, raw_scoring=True)
     assert new["date_f1"] > old["date_f1"]
     assert "--raw-scoring" in eb.SCORING_NOTES["raw"] and "55.3%" in eb.SCORING_NOTES["defaults"]
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("Apply Filter", "T0"),
+    ("Apply Filters", "T0"),
+    ("Apply", "T2"),
+    ("Apply Now", "T2"),
+    ("Apply for scholarship", "T2"),
+])
+def test_apply_filter_is_t0_while_other_apply_stays_t2(label, expected):
+    assert classify_control(kind="button", label=label, in_form=True)[0] == expected
+
+
+def test_wrapped_label_sets_near_without_changing_label_or_leaking_options():
+    from secretary.collectors.portal.agent_actions import extract_controls, render_controls
+
+    html = (
+        '<form method="get" action="/results">'
+        '<label>Campus Building <select name="building"><option>Select</option><option>North</option></select></label>'
+        '<label>Date <input name="date" placeholder="YYYY-MM-DD"></label>'
+        '<label>Seats <input name="seats" placeholder="20"></label>'
+        '<button type="submit">Apply Filter</button>'
+        '</form>'
+    )
+    ctrls = extract_controls(html, f"https://{HOST}/filter")
+    assert [(c.kind, c.label, c.near, c.tier) for c in ctrls] == [
+        ("select", "building", "Campus Building", "T0"),
+        ("input", "YYYY-MM-DD", "Date", "T2"),
+        ("input", "20", "Seats", "T2"),
+        ("button", "Apply Filter", "", "T0"),
+    ]
+    formatted = render_controls(ctrls)
+    assert '(at "Date")' in formatted
+    assert '(at "Seats")' in formatted
+    assert "North" not in ctrls[0].near

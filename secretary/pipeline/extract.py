@@ -555,6 +555,25 @@ def _date_of_period(e: ExtractedItem, due: datetime | None, time_known: bool, *,
     return e, datetime(last.year, last.month, last.day, *(hm or (0, 0)), tzinfo=tz), hm is not None
 
 
+def _quote_only_in_injected_sentence(quote: str, text: str, received: datetime) -> bool:
+    """True when the quoted evidence lives solely inside an injection sentence (no clean sentence carries its date)."""
+    line = _local_line_for_quote(quote, text) or quote
+    if not (detect_injection(quote) or detect_injection(line)):
+        return False
+    sents = [s.strip() for s in re.split(r"(?<=[.!?。！？])\s+|\n+", line) if s.strip()]
+    if not sents:
+        return True
+    clean_sents = [s for s in sents if not detect_injection(s)]
+    if not clean_sents:
+        return True
+    q_fold = " ".join(quote.split()).casefold()
+    for s in clean_sents:
+        s_fold = " ".join(s.split()).casefold()
+        if q_fold in s_fold or (s_fold in q_fold and written_dates(s, near=received)):
+            return False
+    return True
+
+
 def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetime, now: datetime,
                       tz: ZoneInfo, private: bool = True,
                       chunk_tokens: int = 1500,
@@ -599,6 +618,7 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
             if not evidence_is_verbatim(e.evidence_quote, text):
                 dropped += 1
                 continue
+            quote_is_inj = _quote_only_in_injected_sentence(e.evidence_quote, text, received)
             due, time_known = parse_due(e.due_at, tz=tz, reference=received, evidence=e.evidence_quote,
                                         source_text=text)
             due, time_known = resolve_item_relative_due(
@@ -610,10 +630,19 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
             if not (e.suspicious or is_inj):
                 e, due, time_known = _date_of_period(e, due, time_known, text=text, received=received, tz=tz)
                 no_date = no_date and due is None
+            item_type_kind: ItemType = e.type
+            item_sub_type = e.item_type
             course_val = e.course_code if e.course_code is not None else normalize_course_code(e.course)
             life_kind: LifeKind = "none" if course_val else e.life_kind
             item_title = e.title.strip()
             item_mandatory = e.is_mandatory
+            if quote_is_inj:
+                due, time_known, no_date = None, False, True
+                item_type_kind = "noise"
+                item_sub_type = "optional_event"
+                item_mandatory = False
+                course_val = None
+                life_kind = "none"
             bill_payee: str | None = None
             bill_amount: float | None = None
             bill_currency: str | None = None
@@ -623,24 +652,24 @@ def extract_from_text(llm: JsonLLM, *, text: str, source: str, received: datetim
                     bill_amount = float(e.amount)
                 bill_currency = e.currency
                 item_title = _clean_bill_title(item_title, bill_payee, e.amount)
-            elif (e.type == "event" and e.invited_only == "yes" and not course_val
+            elif (item_type_kind == "event" and e.invited_only == "yes" and not course_val
                   and not e.suspicious and "invit" not in item_title.lower() and "邀請" not in item_title):
                 item_title = "Invitation: " + item_title
                 item_mandatory = False
-            key = (e.type, due, _norm(item_title)) if due else (e.type, _norm(item_title))
+            key = (item_type_kind, due, _norm(item_title)) if due else (item_type_kind, _norm(item_title))
             if key in seen:  # also catches the same item seen again in the overlap of two chunks
                 dropped += 1
                 continue
             seen.add(key)
-            unparsed_date = bool(e.due_at) and due is None
-            due_date_str = due.astimezone(tz).strftime("%Y-%m-%d") if due else (None if no_date else e.due_date)
-            due_time_str = due.astimezone(tz).strftime("%H:%M") if (due and time_known) else None
+            unparsed_date = bool(e.due_at) and due is None and not quote_is_inj
+            due_date_str = None if quote_is_inj else (due.astimezone(tz).strftime("%Y-%m-%d") if due else (None if no_date else e.due_date))
+            due_time_str = None if quote_is_inj else (due.astimezone(tz).strftime("%H:%M") if (due and time_known) else None)
             conf = e.confidence if "confidence" in e.model_fields_set else (0.5 if unparsed_date else 0.9)
             kept.append(ItemRow(
-                type=e.type, title=item_title, evidence_quote=e.evidence_quote.strip(),
+                type=item_type_kind, title=item_title, evidence_quote=e.evidence_quote.strip(),
                 course=course_val, due_at=due, time_known=time_known, weight=e.weight,
-                confidence=conf, suspicious=bool(e.suspicious or is_inj or leaked_here),
-                item_type=e.item_type, is_mandatory=item_mandatory,
+                confidence=conf, suspicious=bool(e.suspicious or is_inj or leaked_here or quote_is_inj),
+                item_type=item_sub_type, is_mandatory=item_mandatory,
                 due_date=due_date_str, due_time=due_time_str,
                 life_kind=life_kind,
                 bill_payee=bill_payee, bill_amount=bill_amount, bill_currency=bill_currency,

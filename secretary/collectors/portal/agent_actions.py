@@ -71,7 +71,7 @@ BOOK_ACTION_PAT = (
     r"|\b(?:to|quick|instant)\s+book\b|\b(?:pre|re)-?book\b)"
 )
 _T2_FORCE_RE = re.compile(
-    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|reserve|"
+    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply(?!\s+filters?\b)|add|join|reserve|"
     r"upload|send|save)\b|"
     + BOOK_ACTION_PAT
     + r"|提交|確認|确认|註冊|注册|報名|报名|選課|选课|加入|預約|预约|申請|申请|上載|上传",
@@ -79,7 +79,7 @@ _T2_FORCE_RE = re.compile(
 )
 _T0_BUTTON_RE = re.compile(
     r"\b(next|prev|previous|more|load\s*more|show\s*more|expand|collapse|view|details?|open|search|"
-    r"find|filter|sort|refresh|reset\s*filter|page\s*\d+|go|apply\s*filter|close|dismiss|back|all|"
+    r"find|filter|sort|refresh|reset\s*filter|page\s*\d+|go|apply\s*filters?|close|dismiss|back|all|"
     r"academic|semesters?|terms?|gpa|grades?|credits?|timetables?|schedules?|courses?|timeslots?|"
     r"announcements?|notices?|deadlines?|calendars?|dashboard|home|menu|modules?|assignments?|"
     r"activity\s*stream|organi[sz]ations?|tools|syllabus|content)\b|"
@@ -239,7 +239,12 @@ def classify_control(
             return "T2", "submit button requires approval"
         if _VIEW_BUTTON_RE.fullmatch(label) and not in_form and not danger_hit(label, extra=extra_danger):
             return "T0", ""
-        if _T0_BUTTON_RE.search(label) and not danger_hit(label, extra=extra_danger):
+        label_for_danger = (
+            re.sub(r"\bapply\s+filters?\b", "filter", label, flags=re.I)
+            if not any("apply" in w.casefold() for w in extra_danger)
+            else label
+        )
+        if _T0_BUTTON_RE.search(label) and not danger_hit(label_for_danger, extra=extra_danger):
             return "T0", ""
         if _SHOW_BUTTON_RE.fullmatch(label) and not in_form and not danger_hit(label, extra=extra_danger):
             return "T0", ""
@@ -264,6 +269,7 @@ class _ControlParser(HTMLParser):
         self._heading = ""  # text of the last heading, and of the table row being read
         self._heading_buf: list[str] | None = None
         self._row: list[str] | None = None
+        self._label_buf: list[str] | None = None
         self._stack: list[dict[str, Any]] = []
         self._select: dict[str, Any] | None = None
         self._in_option = False
@@ -291,6 +297,13 @@ class _ControlParser(HTMLParser):
             kind=kind, label=clean_label, url=url, type_attr=type_attr,
             name=name, in_form=self._form > 0, extra_danger=self.extra_danger,
         )
+        label_near = ""
+        if kind in ("input", "select", "checkbox", "radio") and self._label_buf is not None:
+            cand = _clean(" ".join(self._label_buf)).replace(clean_label, "").strip(" :：")
+            if cand and _fold(cand) != _fold(clean_label):
+                label_near = cand
+        row_near = _clean(" ".join(self._row or [])).replace(clean_label, "").strip()
+        near = (label_near or row_near or self._heading)[:60]
         self.controls.append(InteractiveControl(
             n=len(self.controls) + 1,
             kind=kind,
@@ -305,7 +318,7 @@ class _ControlParser(HTMLParser):
             frame_url=self.frame_url,
             tier=tier,
             block_reason=reason,
-            near=(_clean(" ".join(self._row or [])).replace(clean_label, "").strip() or self._heading)[:60],
+            near=near,
         ))
 
     def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ANN001
@@ -329,6 +342,9 @@ class _ControlParser(HTMLParser):
             self._heading_buf = []
         elif t == "tr":
             self._row = []
+        if t == "label":
+            self._label_buf = []
+            return
         if t == "form":
             self._form += 1
             return
@@ -379,6 +395,8 @@ class _ControlParser(HTMLParser):
             self._heading_buf.append(data)
         if self._row is not None:
             self._row.append(data)
+        if self._label_buf is not None and not self._in_option and self._select is None:
+            self._label_buf.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -394,6 +412,9 @@ class _ControlParser(HTMLParser):
             self._heading, self._heading_buf = _clean(" ".join(self._heading_buf)), None
         elif t in ("tr", "table"):
             self._row = None
+        if t == "label":
+            self._label_buf = None
+            return
         if t == "form" and self._form > 0:
             self._form -= 1
             return
@@ -623,7 +644,10 @@ def render_controls(controls: Iterable[InteractiveControl]) -> str:
     copies = Counter((c.kind, _fold(c.label)) for c in controls)
     for c in controls:
         tag = f"[{c.n}] ({c.kind}, {c.tier}) {c.label}"
-        if getattr(c, "near", "") and copies[(c.kind, _fold(c.label))] > 1:
+        if getattr(c, "near", "") and (
+            copies[(c.kind, _fold(c.label))] > 1
+            or (c.kind in ("input", "select") and _fold(c.near) not in _fold(c.label))
+        ):
             tag += f' (at "{c.near}")'
         if c.options:
             tag += f"  options={list(c.options[:8])}"
