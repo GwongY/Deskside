@@ -1,4 +1,4 @@
-"""Deterministic multi-agent state machine for Campus Secretary."""
+"""Deterministic multi-agent state machine for Deskside."""
 
 from .graph import (
     AgentGraph,

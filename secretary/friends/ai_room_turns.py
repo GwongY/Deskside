@@ -147,7 +147,7 @@ def resolve_member_ref(
     if not ref:
         return None
     low = ref.casefold()
-    if low in ("local", "local ai", "local_ai", "my ai", "secretary", "campus secretary"):
+    if low in ("local", "local ai", "local_ai", "my ai", "deskside", "secretary", "campus secretary"):
         return LOCAL_MEMBER_KEY if local_ai_enabled else "__unknown__"
     for a in ais:
         if a.get("removed_at"):

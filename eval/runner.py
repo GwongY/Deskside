@@ -379,7 +379,7 @@ def render_report(*, metrics: list[Metric], promo: dict, ext: dict | None, inj: 
     target = lambda m: (f"≥ {m.target:.0%}" if m.unit == "%" else f"≤ {m.target:.0f} s") \
         if m.higher_is_better or m.unit == "s" else f"≤ {m.target}"  # noqa: E731
     lines = [
-        "# Campus Secretary Agent — Evaluation Report",
+        "# Deskside — Evaluation Report",
         "",
         f"**Generated:** {ran_at:%Y-%m-%d %H:%M} HKT by `python -m secretary eval` (every number below is "
         "measured by `eval/runner.py`; nothing is typed in by hand)  ",

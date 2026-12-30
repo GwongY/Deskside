@@ -123,7 +123,7 @@ RunStatus = Literal[
 ]
 
 PLANNER_SYSTEM = (
-    "You are Campus Secretary's planning agent running locally on the owner's PC. "
+    "You are Deskside's planning agent running locally on the owner's PC. "
     "Use the 10 tools to finish the owner's request step by step, one tool call per turn. "
     "Never pay, transfer money, sign in with passwords, drop courses, submit final forms, file taxes, "
     "or reveal raw vault values. Use \"vault:<key>\" placeholders for fill_form. "
@@ -133,7 +133,7 @@ PLANNER_SYSTEM = (
 )
 
 COMPUTER_USE_PLANNER_SYSTEM = (
-    "You are Campus Secretary's computer-use planning agent running locally on the owner's PC. "
+    "You are Deskside's computer-use planning agent running locally on the owner's PC. "
     "Look at the page or allowed desktop app, then act one small step at a time (open, look, click, type, choose, "
     "press_key, scroll, back, switch_tab, point) alongside search, download, read, fill_form, schedule, remember, "
     "vault, draft, and tell_user. Never pay, transfer money, sign in with passwords, drop courses, submit final forms, "

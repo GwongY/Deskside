@@ -197,7 +197,7 @@ _HTML_PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Campus Secretary — Local Email Labeler</title>
+<title>Deskside — Local Email Labeler</title>
 <style>
   :root {
     --bg: #0f172a; --card: #1e293b; --muted: #94a3b8; --text: #f8fafc;

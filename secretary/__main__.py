@@ -209,7 +209,7 @@ def format_doctor_report(rep: dict[str, Any]) -> str:
         else gpu.get("detail", "unavailable")
     )
     lines = [
-        "=== Campus Secretary Doctor ===",
+        "=== Deskside Doctor ===",
         f"[{'OK' if st['local_only'] else 'FAIL'}] Local-Only LLM Guard: {st['endpoint']} (model={st['model']})",
         f"[{'UP' if st['reachable'] else 'WARN'}] Local model: {'reachable' if st['reachable'] else 'offline'}",
         f"[{'OK' if gpu.get('available') else 'INFO'}] GPU VRAM: {gpu_str}",

@@ -443,10 +443,10 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                         raw_q,
                         flags=re.IGNORECASE,
                     ).strip(" :,-")
-                    body = cleaned or "Hello,\n\n(Drafted via Campus Secretary)"
+                    body = cleaned or "Hello,\n\n(Drafted via Deskside)"
                 first_line = body.splitlines()[0].strip()[:80]
                 subject = (first_line if first_line and not first_line.startswith("Hello,")
-                           else "Message from Campus Secretary")[:200]
+                           else "Message from Deskside")[:200]
                 return self._signed_send_prep(conn, "0", to, cc, sources, subject, body, now)
             row = repo.item_with_source(conn, int(target))
             if not row or row["status"] != "active":

@@ -351,7 +351,7 @@ def study_plan_ics(entries: list[IcsEntry], *, now: datetime) -> bytes:
     from secretary.pipeline.actions import _ics_text
 
     stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Campus Secretary Agent//Study plan//EN",
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Deskside//Study plan//EN",
              "CALSCALE:GREGORIAN", "METHOD:PUBLISH"]
     for e in sorted(entries, key=lambda e: (e.start, e.uid)):
         s = e.start.astimezone(timezone.utc)

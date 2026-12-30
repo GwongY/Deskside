@@ -41,7 +41,7 @@ _ALSO_DENIED = frozenset({
 _TERMINAL_BOX_RE = re.compile(r"\bterminal\b|\bconsole\b|\bcommand line\b|終端|命令列", re.I)
 _ADDRESS_BAR_RE = re.compile(r"omnibox|urlbar|address and search bar|網址", re.I)
 _OURS = ("campus-secretary",)
-_OUR_TITLE_RE = re.compile(r"^Campus Secretary(?: \(Local Only\))?(?:$| [-\u2013\u2014] )")
+_OUR_TITLE_RE = re.compile(r"^(?:Deskside|Campus Secretary)(?: \(Local Only\))?(?:$| [-\u2013\u2014] )")
 
 
 @dataclass(frozen=True)

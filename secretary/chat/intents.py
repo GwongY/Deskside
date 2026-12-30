@@ -1547,7 +1547,7 @@ def detect_portal_goal(text: str) -> RunPortalGoalIntent | None:
 
 def build_intent_router_system_prompt(today_iso: str) -> str:
     return (
-        "You are the Campus Secretary local intent router for one person in Hong Kong, who may be a student.\n"
+        "You are the Deskside local intent router for one person in Hong Kong, who may be a student.\n"
         f"Current date (HKT): {today_iso}.\n"
         "Understand the user's message (English, Cantonese, or mixed) by meaning and map it to one JSON object matching FlatIntentCall.\n"
         "Hard safety rules:\n"

@@ -550,7 +550,7 @@ def create_dashboard_app(
             if locker is not None:
                 locker.cancel()
 
-    app = FastAPI(title="Campus Secretary Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
+    app = FastAPI(title="Deskside Local Workspace", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
     if not sandbox_public:
         app.add_middleware(VaultLockGuard, data_dir=data_dir)
@@ -725,6 +725,6 @@ def serve_dashboard(db_path: Path | str, *, host: str = "127.0.0.1", port: int =
     assert_loopback_bind(host)
     if sys.platform == "win32":
         logging.getLogger("asyncio").addFilter(_DropWinConnReset())
-    print(f"Campus Secretary workspace: http://{host}:{port}/", flush=True)
+    print(f"Deskside workspace: http://{host}:{port}/", flush=True)
     uvicorn.run(create_dashboard_app(db_path, settings=settings, llm=llm), host=host, port=port,
                 log_level="warning")

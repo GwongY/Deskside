@@ -4,9 +4,9 @@ const path = require('path'), pptxgen = require('pptxgenjs'), React = require('r
 const { renderToStaticMarkup } = require('react-dom/server'), sharp = require('sharp'), fa = require('react-icons/fa');
 const { applyTheme } = require(process.argv[3]);
 const OUT = process.argv[2];
-const THEME = { name: 'Campus Secretary', headFontFace: 'Calibri', bodyFontFace: 'Calibri', colors: { dk1: '0B1730', lt1: 'FFFFFF', dk2: '46566E', lt2: 'EDF3F7',
+const THEME = { name: 'Deskside', headFontFace: 'Calibri', bodyFontFace: 'Calibri', colors: { dk1: '0B1730', lt1: 'FFFFFF', dk2: '46566E', lt2: 'EDF3F7',
   accent1: '0E7480', accent2: '14305C', accent3: 'F2A93B', accent4: 'B83A34', accent5: '8FD6D3', accent6: '9A5B00', hlink: '0E7480', folHlink: '46566E' } };
-const pres = new pptxgen(); pres.layout = 'LAYOUT_WIDE'; pres.title = 'Campus Secretary: proposal'; pres.author = 'Bosco Leung';
+const pres = new pptxgen(); pres.layout = 'LAYOUT_WIDE'; pres.title = 'Deskside: proposal'; pres.author = 'Bosco Leung';
 pres.theme = { headFontFace: 'Calibri', bodyFontFace: 'Calibri' };
 const C = pres.SchemeColor, HEX = THEME.colors;
 const ph = (name, type, x, y, w, h, o) => ({ placeholder: { options: { name, type, x, y, w, h, margin: 0, ...o }, text: '' } });
@@ -14,7 +14,7 @@ pres.defineSlideMaster({ title: 'DARK', background: { color: HEX.dk1 }, objects:
   ph('title', 'title', 0.7, 1.5, 6.2, 1.9, { fontSize: 50, bold: true, color: C.background1, align: 'left', valign: 'bottom' }),
   ph('body', 'body', 0.7, 3.65, 5.9, 1.3, { fontSize: 22, color: C.accent5, align: 'left', valign: 'top' })] });
 pres.defineSlideMaster({ title: 'LIGHT', background: { color: 'FFFFFF' }, slideNumber: { x: 12.25, y: 6.98, w: 0.5, h: 0.3, fontSize: 11, color: C.text2, align: 'right' }, objects: [
-  { text: { text: 'Campus Secretary  |  OC-SS-1022', options: { x: 0.6, y: 6.98, w: 6, h: 0.3, margin: 0, fontSize: 11, color: C.text2 } } },
+  { text: { text: 'Deskside  |  OC-SS-1022', options: { x: 0.6, y: 6.98, w: 6, h: 0.3, margin: 0, fontSize: 11, color: C.text2 } } },
   ph('title', 'title', 0.6, 0.42, 12.1, 0.8, { fontSize: 36, bold: true, color: C.text1, align: 'left', valign: 'middle' })] });
 
 const icon = async (I, hex) => 'image/png;base64,' + (await sharp(Buffer.from(renderToStaticMarkup(React.createElement(I, { color: '#' + hex, size: 256 })))).png().toBuffer()).toString('base64');
@@ -33,7 +33,7 @@ const slide = (title, sec, notes, master = 'LIGHT') => { cur = pres.addSlide({ m
 (async () => {
   ['The need', 'The product', 'Trust and results', 'What next'].forEach(t => pres.addSection({ title: t }));
 
-  slide('Campus Secretary', 'The need', 'Entry number from the organiser: OC-SS-1022. The picture is the real app with made-up data.', 'DARK');
+  slide('Deskside', 'The need', 'Entry number from the organiser: OC-SS-1022. The picture is the real app with made-up data.', 'DARK');
   cur.addText('An AI helper that lives on your own PC, does small jobs for you, and asks before it matters.', { placeholder: 'body' });
   T([{ text: 'Bosco Leung', options: { bold: true, breakLine: true } }, { text: 'Solo entry, Year 1, The Hong Kong Polytechnic University', options: { breakLine: true } },
     { text: 'Hong Kong AI Agents Challenge 2026/27, Student Stream, OC-SS-1022' }], .7, 5.7, 6, 1.1, { fontSize: 15, color: C.background1 });

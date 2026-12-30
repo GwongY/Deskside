@@ -697,7 +697,7 @@ def cmd_export(
             events.append(body)
 
     pack = (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Campus Secretary Agent//EN\r\nCALSCALE:GREGORIAN\r\n"
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Deskside//EN\r\nCALSCALE:GREGORIAN\r\n"
         + "\r\n".join(events)
         + "\r\nEND:VCALENDAR\r\n"
     ).encode("utf-8")

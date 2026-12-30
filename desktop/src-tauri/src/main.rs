@@ -1,4 +1,4 @@
-// Campus Secretary desktop shell: starts the local Python workspace on 127.0.0.1 and shows it.
+// Deskside desktop shell: starts the local Python workspace on 127.0.0.1 and shows it.
 // The page is served by the backend (same origin), so LoopbackGuard, CSP and WebSockets behave
 // exactly as in a browser. The workspace page gets no Tauri IPC (remote content, see capabilities).
 // GUI subsystem in every build: a console-subsystem exe makes Windows open a terminal window next to the
@@ -249,7 +249,7 @@ fn macos_app_menu<R: tauri::Runtime>(handle: &AppHandle<R>) -> tauri::Result<Men
     use tauri::menu::{PredefinedMenuItem, Submenu};
     let app_menu = Submenu::with_items(
         handle,
-        "Campus Secretary",
+        "Deskside",
         true,
         &[
             &PredefinedMenuItem::about(handle, None, None)?,
@@ -288,13 +288,13 @@ fn macos_app_menu<R: tauri::Runtime>(handle: &AppHandle<R>) -> tauri::Result<Men
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open", "Open Campus Secretary", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", "Open Deskside", true, None::<&str>)?;
     let reload_item = MenuItem::with_id(app, "reload", "Reload Workspace", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Campus Secretary", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Deskside", true, None::<&str>)?;
     let tray_menu = Menu::with_items(app, &[&open_item, &reload_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("Campus Secretary (local only)")
+        .tooltip("Deskside (local only)")
         .menu(&tray_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main_window(app),
@@ -416,7 +416,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("failed to build the Campus Secretary desktop app");
+        .expect("failed to build the Deskside desktop app");
 
     let exit_state = Arc::clone(&backend_state);
     app.run(move |app_handle, event| match event {

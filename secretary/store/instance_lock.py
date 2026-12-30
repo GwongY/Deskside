@@ -94,7 +94,7 @@ def acquire_db_lock(db_path: Path | str, role: str | None = None) -> DbLock:
         pid = _read_pid(path)
         who = f" (process {pid})" if pid else ""
         raise DatabaseInUse(
-            f"Another Campus Secretary is already using this database{who}. "
+            f"Another Deskside is already using this database{who}. "
             "Close it first, or point this copy at a different DB_PATH."
         ) from None
     fh.seek(0)

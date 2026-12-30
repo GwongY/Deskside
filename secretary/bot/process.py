@@ -20,7 +20,8 @@ from secretary.procutil import NO_WINDOW, app_command, app_folder, detached_kwar
 
 STATE_NAME = "discord-bot.json"
 LOG_NAME = "discord-bot.log"
-AUTOSTART_NAME = "Campus Secretary background.cmd"
+AUTOSTART_NAME = "Deskside background.cmd"
+_OLD_AUTOSTART_NAME = "Campus Secretary background.cmd"
 MAC_AGENT = "app.campus-secretary.background"  # the macOS login item
 
 
@@ -124,7 +125,7 @@ def autostart_on(*, env: dict[str, str] | None = None) -> bool | None:
     if agent is not None:
         return agent.exists()
     folder = startup_folder(env)
-    return None if folder is None else (folder / AUTOSTART_NAME).exists()
+    return None if folder is None else ((folder / AUTOSTART_NAME).exists() or (folder / _OLD_AUTOSTART_NAME).exists())
 
 
 def set_autostart(enable: bool, *, env: dict[str, str] | None = None, python: str | None = None) -> tuple[int, str]:
@@ -138,13 +139,16 @@ def set_autostart(enable: bool, *, env: dict[str, str] | None = None, python: st
     if folder is None:
         return 1, "Start at sign-in is only available on Windows and Mac."
     target = folder / AUTOSTART_NAME
+    old_target = folder / _OLD_AUTOSTART_NAME
     if not enable:
         target.unlink(missing_ok=True)
+        old_target.unlink(missing_ok=True)
         return 0, "It no longer starts when you sign in to Windows."
     folder.mkdir(parents=True, exist_ok=True)
+    old_target.unlink(missing_ok=True)
     command = app_command("background", python=_quiet_python(python))
     target.write_text("@echo off\r\nchcp 65001 >nul\r\n"
-                      "rem Campus Secretary: mail checks and reminders in the background, without the AI loaded.\r\n"
+                      "rem Deskside: mail checks and reminders in the background, without the AI loaded.\r\n"
                       "rem Turn off in Settings, or delete this file.\r\n"
                       f'start "" /D "{app_folder()}" "{command[0]}" {" ".join(command[1:])}\r\n',
                       encoding="utf-8", newline="")

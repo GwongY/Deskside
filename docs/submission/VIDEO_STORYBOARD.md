@@ -19,7 +19,7 @@ Aim for 2:50. Everything on screen is made up, and the video says so. Record the
 
 | Time | On screen | You say | Words on the picture |
 | --- | --- | --- | --- |
-| 0:00–0:15 | Home page, slowly down to Coming up | "My deadlines were spread over mail, course sites and portals. So I built a helper that lives on my own PC." | Campus Secretary. All data here is made up |
+| 0:00–0:15 | Home page, slowly down to Coming up | "My deadlines were spread over mail, course sites and portals. So I built a helper that lives on my own PC." | Deskside. All data here is made up |
 | 0:15–0:40 | Press the title of an item: the message it came from opens. Then Schedule with the clash warning | "It reads each message on my PC, finds the date and keeps the sentence it came from. It also sees when two things clash." | Read on this PC |
 | 0:40–1:10 | A full-screen document in front. Hold the talk key: "Write a shopping list in Notepad." Keep typing in your document, then show Notepad | "I hold one key and talk. It works in the background while I go on typing. It reads the buttons of the app. It does not watch my screen." | No screenshots sent anywhere |
 | 1:10–1:30 | Say or type "Send hi to Gemini". Show the message in the Gemini app | "It can use other apps, even another AI. Only the words I gave it go there." | Works in ordinary Windows apps |
@@ -37,5 +37,5 @@ Aim for 2:50. Everything on screen is made up, and the video says so. Record the
 
 ## Sending the entry (Bosco does this)
 - To `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`, before **Sun 3 Jan 2027, 23:59 HKT**.
-- Attach: `Campus_Secretary_Proposal.pptx`, a copy of the student ID, `RESOURCE_DISCLOSURE.md` if allowed, and the video or a link to it.
+- Attach: `Deskside_Proposal.pptx`, a copy of the student ID, `RESOURCE_DISCLOSURE.md` if allowed, and the video or a link to it.
 - Open a video link once in a private window to see that others can watch it.

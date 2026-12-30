@@ -135,7 +135,7 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         rows = [_field("Friend", args.get("friend_name") or args.get("friend_id") or ""),
                 _field("Reply to", args.get("reply_to") or ""),
                 _field("Message", args.get("text") or "")]
-        return _result("Sent to the connected friend's Campus Secretary over A2A.", True, rows,
+        return _result("Sent to the connected friend's Deskside over A2A.", True, rows,
                        "Only this exact text goes out after passing the outbound privacy guard.")
 
     if kind == "friend_group_send_draft":

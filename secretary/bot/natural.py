@@ -76,9 +76,9 @@ _TEXT = {
     "notes": ("Open the desktop app to search your notes.", "請打開桌面版搜尋你嘅筆記。"),
     "minimal": ("Discord is on minimal detail, so I won't show items here. Open the desktop app to review and approve this.",
                 "Discord 而家係精簡模式，唔會喺度顯示項目。請打開桌面版查看同批准。"),
-    "pair": ("Hi! To use this bot, open Campus Secretary on your PC and approve this pairing code: {code}. "
+    "pair": ("Hi! To use this bot, open Deskside on your PC and approve this pairing code: {code}. "
              "It works for 15 minutes.",
-             "你好！請喺你部電腦打開 Campus Secretary，批准呢個配對碼：{code}。15 分鐘內有效。"),
+             "你好！請喺你部電腦打開 Deskside，批准呢個配對碼：{code}。15 分鐘內有效。"),
     "decline": ("Sorry, I only chat with my owner.", "唔好意思，我只會同我嘅主人傾偈。"),
     "form": ("Forms with personal details are filled in the desktop app's Ask chat, so they never leave your PC.",
              "有個人資料嘅表格要喺桌面版 Ask 對話入面填，咁啲資料就唔會離開你部電腦。"),

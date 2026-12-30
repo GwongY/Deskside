@@ -1,4 +1,4 @@
-"""Concrete agent nodes and factory wiring for Campus Secretary's multi-agent graph."""
+"""Concrete agent nodes and factory wiring for Deskside's multi-agent graph."""
 
 from __future__ import annotations
 

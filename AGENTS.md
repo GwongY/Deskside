@@ -1,4 +1,4 @@
-# AGENTS.md — Campus Secretary Agent Guidelines
+# AGENTS.md — Deskside Guidelines
 
 This document provides conventions, operational commands, and architectural guardrails for AI coding assistants working in this repository.
 
@@ -6,7 +6,7 @@ This document provides conventions, operational commands, and architectural guar
 
 ## 1. Project Overview & Environment
 
-- **Project:** Campus Secretary Agent (Hong Kong AI Agents Challenge 2026/27 - Student Stream solo entry by Bosco Leung).
+- **Project:** Deskside (formerly Campus Secretary Agent; Hong Kong AI Agents Challenge 2026/27 - Student Stream solo entry by Bosco Leung).
 - **Goal:** Local-first autonomous agent reading a student's campus communications (school Outlook, read on the web in Agent Chrome or through Gmail forwarding; school sites such as Canvas, Blackboard, Moodle and any portal, for any Hong Kong university), extracting deadlines with local LLM, filtering promo spam, providing 4-tier safety gates, and serving via Discord bot.
 - **Python Version:** 3.12 (Virtual environment at `.venv`)
 - **Shell / OS:** PowerShell / Windows 11. Run Python tools directly with `.venv\Scripts\python.exe`.

@@ -346,7 +346,7 @@ def create_trial_app(*, results_csv: Path = DEFAULT_RESULTS_CSV, temp_dir: Path 
     db_path = _init_trial_db(work_dir)
     sessions: dict[str, dict[str, Any]] = {}
 
-    app = FastAPI(title="Campus Secretary User Trial", docs_url=None, redoc_url=None)
+    app = FastAPI(title="Deskside User Trial", docs_url=None, redoc_url=None)
     app.state.trial_db_path = db_path
     app.state.trial_temp_dir = work_dir
     app.state.results_csv = results_csv
@@ -766,7 +766,7 @@ _TRIAL_HTML = """<!doctype html>
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the isolated Campus Secretary user trial app.")
+    parser = argparse.ArgumentParser(description="Run the isolated Deskside user trial app.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8770)
     parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS_CSV)

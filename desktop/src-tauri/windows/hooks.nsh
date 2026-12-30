@@ -14,6 +14,8 @@
 !macro NSIS_HOOK_POSTUNINSTALL
   ; an update runs the old uninstaller too: keep "start at sign-in" then
   ${If} $UpdateMode <> 1
+    Delete "$SMSTARTUP\Deskside background.cmd"
+    Delete "$SMSTARTUP\Deskside Chrome.cmd"
     Delete "$SMSTARTUP\Campus Secretary background.cmd"
     Delete "$SMSTARTUP\Campus Secretary Chrome.cmd"
   ${EndIf}

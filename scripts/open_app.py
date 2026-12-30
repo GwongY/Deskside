@@ -1,6 +1,6 @@
 """One click: start the local AI model, open the desktop app, and free the graphics card when the app quits.
 
-Run by the "Campus Secretary" desktop shortcut with pythonw, so no console window shows. Windows only.
+Run by the "Deskside" desktop shortcut with pythonw, so no console window shows. Windows only.
   pythonw scripts/open_app.py                open the app with its AI
   python  scripts/open_app.py --shortcut     put the shortcut on this user's desktop
 
@@ -27,8 +27,8 @@ from secretary.llm import on_demand, vision  # noqa: E402
 from secretary.llm.client import server_status  # noqa: E402
 from secretary.procutil import NO_WINDOW  # noqa: E402
 
-NAME = "Campus Secretary"
-WINDOW_TITLE = "Campus Secretary (Local Only)"
+NAME = "Deskside"
+WINDOW_TITLE = "Deskside (Local Only)"
 APP = "campus-secretary-desktop.exe"
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -82,7 +82,7 @@ def make_shortcut() -> int:
     ps = ("$d=[Environment]::GetFolderPath('Desktop');$s=(New-Object -ComObject WScript.Shell).CreateShortcut("
           "(Join-Path $d ($env:CS_NAME+'.lnk')));$s.TargetPath=$env:CS_PY;$s.Arguments=$env:CS_ARGS;"
           "$s.WorkingDirectory=$env:CS_ROOT;$s.IconLocation=$env:CS_ICON;"
-          "$s.Description='Open Campus Secretary with its local AI';$s.Save();$s.FullName")
+          "$s.Description='Open Deskside with its local AI';$s.Save();$s.FullName")
     env = {**os.environ, "CS_NAME": NAME, "CS_PY": str(ROOT / ".venv" / "Scripts" / "pythonw.exe"),
            "CS_ARGS": f'"{Path(__file__).resolve()}"', "CS_ROOT": str(ROOT),
            "CS_ICON": str(ROOT / "desktop" / "src-tauri" / "icons" / "icon.ico")}

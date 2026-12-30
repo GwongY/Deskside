@@ -1,4 +1,4 @@
-# Campus Secretary desktop app (Tauri v2, Windows + macOS)
+# Deskside desktop app (Tauri v2, Windows + macOS)
 
 A thin native shell: it starts the local Python workspace on `127.0.0.1` (port 8765, or a free port
 if that is taken), waits for `/health`, then shows `http://127.0.0.1:<port>/` in the window. The close

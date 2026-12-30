@@ -54,7 +54,7 @@ async def send_a2a_message(
     rpc_url = f"{addr}/a2a"
     card = AgentCard(
         name="Friend",
-        description="Campus Secretary Friend",
+        description="Deskside Friend",
         version="1",
         supported_interfaces=[
             AgentInterface(url=rpc_url, protocol_binding="JSONRPC", protocol_version="1.0")

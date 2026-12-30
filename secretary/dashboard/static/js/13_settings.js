@@ -244,7 +244,7 @@ function loadMailAccount(host) {
   [[word('In your school Outlook: Settings, Mail, Forwarding: forward your mail to your Gmail and keep a copy.', 'Use the Gmail you already have. Mail in another inbox? Turn on forwarding to it there.')],
    ['In your Google Account, turn on 2-Step Verification (Security). Google only makes app passwords after that.'],
    ['Open Google\u2019s App passwords page: ', true, 'myaccount.google.com/apppasswords'],
-   ['Name it Campus Secretary and press Create. Google shows 16 letters in four groups.'],
+   ['Name it Deskside and press Create. Google shows 16 letters in four groups.'],
    ['Copy them into App password below, type your Gmail address, press Test connection, then Save and Confirm.']].forEach(function (st) {
     var li = el('li', null, st[0]);
     if (st[1]) { guideLink = el('a', null, st[2]); guideLink.target = '_blank'; guideLink.rel = 'noopener noreferrer'; li.appendChild(guideLink); }

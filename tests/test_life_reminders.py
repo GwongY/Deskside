@@ -302,7 +302,7 @@ def test_blocked_by_windows_is_said() -> None:
         got = toaster.show_toast(tag="t", lines=["a", "b"])
         if got == (False, None):  # not Windows
             return
-        assert got[0] is ok and (ok or "Campus Secretary" in got[1])
+        assert got[0] is ok and (ok or "Deskside" in got[1])
 
 
 def test_a_dentist_visit_gets_no_study_hours(tmp_path) -> None:

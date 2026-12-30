@@ -191,7 +191,7 @@ def build_listener_app(
     )
     card = AgentCard(
         name=f"{name}'s AI",
-        description="Campus Secretary",
+        description="Deskside",
         version="1",
         supported_interfaces=[
             AgentInterface(url=f"http://127.0.0.1:{port}/a2a", protocol_binding="JSONRPC", protocol_version="1.0")

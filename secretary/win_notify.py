@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-APP_NAME = "Campus Secretary"
+APP_NAME = "Deskside"
 APP_ID = "CampusSecretary.Reminders"  # so Windows shows the app's name and not "Command Prompt"
 DESKTOP_EXE = "campus-secretary-desktop.exe"
 REMINDER_GROUP = "campus_secretary_reminders"
@@ -30,7 +30,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 BLOCKED_HINT = (
     "Windows is blocking notifications. Turn them on in "
-    "Settings > System > Notifications > Campus Secretary."
+    "Settings > System > Notifications > Deskside."
 )
 
 

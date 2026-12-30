@@ -368,7 +368,7 @@ def bill_reminder_ics(bill: BillDue, *, now: datetime | None = None) -> str:
     amount = f" (HKD {bill.amount_hkd:,.2f})" if bill.amount_hkd is not None else ""
     uid = uuid.uuid5(uuid.NAMESPACE_URL, f"bill|{bill.biller}|{bill.due_date}|{bill.amount_hkd}")
     lines = [
-        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Campus Secretary Agent//Finance//EN", "CALSCALE:GREGORIAN",
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Deskside//Finance//EN", "CALSCALE:GREGORIAN",
         "BEGIN:VEVENT",
         f"UID:bill-{uid}@campus-secretary.local",
         f"DTSTAMP:{stamp:%Y%m%dT%H%M%SZ}",

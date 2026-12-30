@@ -40,14 +40,14 @@ def test_doctor_checks_and_cli(tmp_path, monkeypatch, capsys):
     assert rep["sqlite"]["audit_chain_ok"] is True
 
     text = cli.format_doctor_report(rep)
-    assert "Campus Secretary Doctor" in text
+    assert "Deskside Doctor" in text
     assert "RTX 4070 Ti SUPER" in text
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DB_PATH", str(db_path))
     monkeypatch.setenv("DATA_LABEL", "simulated")
     assert cli.main(["doctor"]) == 0
-    assert "Campus Secretary Doctor" in capsys.readouterr().out
+    assert "Deskside Doctor" in capsys.readouterr().out
 
 
 def test_dashboard_refuses_non_loopback_and_serves_traces_and_retry(tmp_path):
@@ -76,7 +76,7 @@ def test_dashboard_refuses_non_loopback_and_serves_traces_and_retry(tmp_path):
 
     client = TestClient(create_dashboard_app(db_path))
     assert client.get("/health").json()["bind"] == "127.0.0.1"
-    assert "<title>Campus Secretary</title>" in client.get("/").text
+    assert "<title>Deskside</title>" in client.get("/").text
     traces = client.get("/api/traces").json()
     assert traces["chain_valid"] is True and traces["total_entries"] == 1
     assert len(client.get("/api/quarantine").json()["items"]) == 1

@@ -25,7 +25,7 @@ def _run(client, s, chaos=False):
 
 def test_health_and_ui(client):
     assert client.get("/health").text == "ok"
-    assert "Campus Secretary" in client.get("/").text
+    assert "Deskside" in client.get("/").text
 
 
 def test_inbox_scenarios_land_where_expected(client):

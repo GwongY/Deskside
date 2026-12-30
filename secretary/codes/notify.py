@@ -32,7 +32,7 @@ class WindowsCodeNotifier(WindowsToaster):
         on_copy: Callable[[str], bool],
         is_foreground_fn: Callable[[], bool] | None = None,
     ) -> None:
-        super().__init__(app_name="Campus Secretary", group=self.GROUP)
+        super().__init__(app_name="Deskside", group=self.GROUP)
         self._on_copy = on_copy
         self._is_foreground = is_foreground_fn or is_app_window_foreground
 

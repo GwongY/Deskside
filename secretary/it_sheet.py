@@ -99,7 +99,7 @@ def build_it_sheet(conn: sqlite3.Connection, settings: Settings, *, now: datetim
 def render_markdown(sheet: dict[str, Any]) -> str:
     on_off = "on" if sheet["offline_mode"] else "off"
     lines = [
-        "# Campus Secretary: security notes for university IT",
+        "# Deskside: security notes for university IT",
         "",
         f"Generated {sheet['generated_at']} from the running app (version {sheet['app_version']}). "
         "The assistant runs on the student's own Windows PC. It reads the student's mail and course pages with "
@@ -137,6 +137,6 @@ def render_markdown(sheet: dict[str, Any]) -> str:
 def render_html(sheet: dict[str, Any]) -> str:
     """A plain printable page: the Markdown, escaped, in a <pre>. No scripts, no remote resources."""
     body = html.escape(render_markdown(sheet))
-    return ("<!doctype html><meta charset=\"utf-8\"><title>Campus Secretary: notes for university IT</title>"
+    return ("<!doctype html><meta charset=\"utf-8\"><title>Deskside: notes for university IT</title>"
             "<style>body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:2em auto;padding:0 1em}"
             "pre{white-space:pre-wrap}</style><pre>" + body + "</pre>")

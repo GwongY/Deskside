@@ -1,4 +1,4 @@
-"""Pydantic v2 state schemas and safety invariants for Campus Secretary agents."""
+"""Pydantic v2 state schemas and safety invariants for Deskside agents."""
 
 from __future__ import annotations
 

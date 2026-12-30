@@ -30,7 +30,7 @@ def generate_ics_export(
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Campus Secretary Agent//EN",
+        "PRODID:-//Deskside//EN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         "BEGIN:VEVENT",
@@ -108,7 +108,7 @@ def item_ics(*, item_id: int, title: str, course: str | None, due_at: datetime, 
         when = [f"DTSTART;VALUE=DATE:{day:%Y%m%d}",
                 f"DTEND;VALUE=DATE:{date.fromordinal(day.toordinal() + 1):%Y%m%d}"]
     lines = [
-        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Campus Secretary Agent//EN", "CALSCALE:GREGORIAN",
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Deskside//EN", "CALSCALE:GREGORIAN",
         "BEGIN:VEVENT",
         f"UID:item-{item_id}@campus-secretary.local",  # same item -> same UID: re-adding updates, not duplicates
         f"DTSTAMP:{now.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",

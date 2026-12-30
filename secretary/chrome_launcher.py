@@ -25,7 +25,8 @@ from typing import Any, Callable
 
 from secretary.procutil import NO_WINDOW, detached_kwargs
 
-AUTOSTART_NAME = "Campus Secretary Chrome.cmd"
+AUTOSTART_NAME = "Deskside Chrome.cmd"
+_OLD_AUTOSTART_NAME = "Campus Secretary Chrome.cmd"
 
 
 def cdp_port(cdp_url: str) -> int:
@@ -251,7 +252,7 @@ def autostart_script(chrome: Path, profile_dir: Path, port: int) -> str:
     args = chrome_args(chrome, profile_dir, port)
     quoted = " ".join(f'"{a}"' for a in args)
     return ("@echo off\r\n"
-            "rem Campus Secretary: start the agent Chrome at sign-in so Canvas/Blackboard stay signed in.\r\n"
+            "rem Deskside: start the agent Chrome at sign-in so Canvas/Blackboard stay signed in.\r\n"
             "rem Remove with: python -m secretary chrome --remove-autostart\r\n"
             f'start "" {quoted}\r\n')
 
@@ -261,9 +262,14 @@ def set_autostart(settings: Any, enable: bool, *, env: dict[str, str] | None = N
     if folder is None:
         return 1, "Start at sign-in is only available on Windows."
     target = folder / AUTOSTART_NAME
+    old_target = folder / _OLD_AUTOSTART_NAME
     if not enable:
-        if target.exists():
-            target.unlink()
+        removed = False
+        for p in (target, old_target):
+            if p.exists():
+                p.unlink()
+                removed = True
+        if removed:
             return 0, f"Removed {target}."
         return 0, "Start at sign-in was not set up."
     chrome = find_chrome(settings.chrome_path, env=env)
@@ -272,6 +278,7 @@ def set_autostart(settings: Any, enable: bool, *, env: dict[str, str] | None = N
     profile = Path(settings.chrome_profile_dir)
     profile.mkdir(parents=True, exist_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
+    old_target.unlink(missing_ok=True)
     target.write_text(autostart_script(chrome, profile, cdp_port(settings.chrome_cdp_url)), encoding="utf-8")
     return 0, f"The agent Chrome now starts when you sign in to Windows ({target})."
 

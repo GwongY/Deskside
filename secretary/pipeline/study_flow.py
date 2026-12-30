@@ -298,7 +298,7 @@ def approve(conn: sqlite3.Connection, settings: Settings, *, plan_id: int, signe
             index[int(r["item_id"])] = index.get(int(r["item_id"]), 0) + 1
             due = _dt(r["due_at"], settings) if r["due_at"] else None
             due_text = (due.strftime("%a %d %b %H:%M") if r["time_known"] else due.strftime("%a %d %b")) if due else "?"
-            desc = (f"Planned by Campus Secretary for the deadline on {due_text}. "
+            desc = (f"Planned by Deskside for the deadline on {due_text}. "
                     f"Block {index[int(r['item_id'])]} of {counts[int(r['item_id'])]}.")
         entries.append(IcsEntry(uid=r["uid"], sequence=int(r["ics_sequence"]),
                                 start=_dt(r["start_at"], settings), end=_dt(r["end_at"], settings),

@@ -50,7 +50,7 @@ _EXAMPLES_EN = (
 )
 _EXAMPLES_ZH = "可以問我：「今個禮拜有咩要交？」、「幫我排溫書時間表」、「有冇比賽或者實習？」或者「幫我擬封信問lecturer」。"
 
-GREETING_EN = f"Hi! I'm your Campus Secretary. {_EXAMPLES_EN}"
+GREETING_EN = f"Hi! I'm Deskside. {_EXAMPLES_EN}"
 GREETING_ZH = f"你好！我係你嘅校園秘書。{_EXAMPLES_ZH}"
 THANKS_EN = "You're welcome! Ask me anything else about your deadlines, study plan, opportunities or finance vault."
 THANKS_ZH = "唔使客氣！仲有咩關於死線、溫書、機會或者財務嘅嘢都可以問我。"
@@ -58,7 +58,7 @@ THANKS_ZH = "唔使客氣！仲有咩關於死線、溫書、機會或者財務�
 _THANKS = re.compile(r"thank|thx|\bty\b|多謝|多谢|唔該|唔该|謝謝|谢谢", re.IGNORECASE)
 
 SYSTEM = (
-    "You are Campus Secretary, a friendly study assistant for a Hong Kong university student, "
+    "You are Deskside, a friendly study assistant for a Hong Kong university student, "
     "running privately on the student's own computer.\n"
     "The student's message did not ask for any of your tools. Reply to it conversationally in one "
     "to three short sentences, then, if it fits, suggest one thing you can help with: upcoming "

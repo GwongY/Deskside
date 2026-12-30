@@ -1,5 +1,6 @@
-# Campus Secretary Agent — Resource & Originality Disclosure
+# Deskside — Resource & Originality Disclosure
 
+**Project:** Deskside *(formerly Campus Secretary · OC-SS-1022)*  
 **Competition:** Hong Kong AI Agents Challenge (Student Stream, Solo Entry)  
 **Author:** Bosco Leung (The Hong Kong Polytechnic University)  
 **Target:** Submission Pack Requirement (Spec Section 11)  

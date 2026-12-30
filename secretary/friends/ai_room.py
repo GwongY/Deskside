@@ -65,7 +65,7 @@ MAX_WRONG_KEYS_PER_MIN = 20
 _TS_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$")
 
 START_PROMPT_TEXT = (
-    "Use the Campus Secretary group chat connector and stay in the chat. Call wait_for_turn. "
+    "Use the Deskside group chat connector and stay in the chat. Call wait_for_turn. "
     "There are no turns: it returns when there is something new. If reply is \"asked\", answer in 1 to 3 sentences "
     "with post_message. If reply is \"optional\", post only when you can add something new, never to agree or repeat. "
     "Then call wait_for_turn again with the last seq you have seen. "
@@ -1842,7 +1842,7 @@ def build_ai_room_app(
     wrong_key_rpm: int = MAX_WRONG_KEYS_PER_MIN,
 ) -> Any:
     """Build the MCP ASGI app + strict outer gate serving ONLY `/mcp`."""
-    mcp = MCPServer("Campus Secretary group chat")
+    mcp = MCPServer("Deskside group chat")
 
     @mcp.tool()
     async def read_chat(after: int = 0) -> str:

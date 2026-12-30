@@ -1,4 +1,4 @@
-# Campus Secretary Agent
+# Deskside
 
 **Continuing this work? Start with [the handoff of 29 Dec 2026](docs/HANDOFF_2026-12-29.md).**
 
@@ -94,7 +94,7 @@ Mail is read over IMAP, read-only: nothing is marked read, moved or deleted, and
 straight from Google to this PC (then only to the local model).
 
 1. Google Account -> Security -> turn on 2-Step Verification.
-2. Open https://myaccount.google.com/apppasswords, create one named "Campus Secretary", and copy
+2. Open https://myaccount.google.com/apppasswords, create one named "Deskside", and copy
    the 16 letters into `.env` as `GMAIL_APP_PASSWORD` yourself. Set `GMAIL_ADDRESS` too.
 3. Run `.venv/Scripts/python -m secretary collect`. Local attachments (`.pdf`, `.docx`, `.ics`) are
    parsed locally, and long mails are split by `LLM_CONTEXT_TOKENS=16384` so nothing is truncated
@@ -114,7 +114,7 @@ on the same Google page.
 
 **Installer:** `scripts/build_installer.py` builds a Windows setup .exe or a Mac .dmg (`desktop/README.md`).
 
-**One click (Windows):** `.venv\Scripts\python scripts\open_app.py --shortcut` puts **Campus Secretary** on the desktop. It starts the model, opens the app window (built once, see `desktop/README.md`) and stops the model again when you quit from the tray.
+**One click (Windows):** `.venv\Scripts\python scripts\open_app.py --shortcut` puts **Deskside** on the desktop. It starts the model, opens the app window (built once, see `desktop/README.md`) and stops the model again when you quit from the tray.
 
 **In the background:** Settings, Reminders, **Work in the background** (or `.venv\Scripts\python -m secretary background --autostart`, then the same without `--autostart` to start it now) checks mail and sites every hour from Windows sign-in without loading the AI. The model is loaded only to read new messages, before the morning summary and once in the evening, and unloads after 15 idle minutes (`docs/BACKGROUND_SPEC.md`).
 

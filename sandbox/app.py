@@ -1,4 +1,4 @@
-"""Live interactive judge sandbox & Red-Team Playground for Campus Secretary.
+"""Live interactive judge sandbox & Red-Team Playground for Deskside.
 
 Runs the real `secretary.agents` state machine on 100% synthetic HK university
 data (zero PII). Supports deterministic zero-cost public hosting plus optional
@@ -40,7 +40,7 @@ from secretary.agents.state import (
 HKT = timezone(timedelta(hours=8))
 SANDBOX_DIR = Path(__file__).resolve().parent
 
-app = FastAPI(title="Campus Secretary — Cyberport Judge Sandbox", version="1.0.0", docs_url="/api/docs")
+app = FastAPI(title="Deskside — Cyberport Judge Sandbox", version="1.0.0", docs_url="/api/docs")
 
 # Same cross-site guard as the dashboard (header + own Origin); the playground has no Tauri window.
 _GUARDS = make_guards(allow_tauri=False)
@@ -719,7 +719,7 @@ def test_action_gate(req: ActionGateRequest) -> dict[str, Any]:
         title = re.sub(r"[\r\n]+", " ", str(req.payload.get("title", "Campus Deadline")))[:100]
         due = str(req.payload.get("due_at", "2027-01-03T23:59:00+08:00"))
         ics = (
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Campus Secretary//HK//EN\r\n"
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Deskside//HK//EN\r\n"
             f"BEGIN:VEVENT\r\nSUMMARY:{title}\r\nDTSTART:{due.replace('-', '').replace(':', '')[:15]}\r\n"
             "END:VEVENT\r\nEND:VCALENDAR\r\n"
         )

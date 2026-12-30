@@ -176,7 +176,7 @@ def export_study_blocks_ics(blocks: list[dict[str, Any]], *, now: datetime) -> b
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Campus Secretary Agent//EN",
+        "PRODID:-//Deskside//EN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
     ]

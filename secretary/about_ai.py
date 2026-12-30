@@ -17,7 +17,7 @@ from secretary.store import repo
 NAME, CHARACTER, PERSONA = "ai_name", "ai_character", "ai_persona"
 LONGEST = {NAME: 40, CHARACTER: 400, PERSONA: 2000}
 DEFAULTS = {
-    NAME: "Campus Secretary",
+    NAME: "Deskside",
     CHARACTER: "Calm, friendly and practical. Talks like a helpful friend who is good at getting things done.",
     PERSONA: ("Answer first, then explain only if it helps.\n"
               "Keep it short and use simple words.\n"

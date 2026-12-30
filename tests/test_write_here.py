@@ -18,7 +18,7 @@ class Screen:
 
     def __init__(self) -> None:
         self.windows = {
-            OURS: Spot(OURS, "campus-secretary-desktop.exe", "Campus Secretary (Local Only)"),
+            OURS: Spot(OURS, "campus-secretary-desktop.exe", "Deskside (Local Only)"),
             MAIL: Spot(MAIL, "chrome.exe", "Compose - Mail - Google Chrome", "Chrome_WidgetWin_1"),
             NOTES: Spot(NOTES, "notepad.exe", "Untitled - Notepad", "Notepad"),
             SHELL: Spot(SHELL, "windowsterminal.exe", "PowerShell", "CASCADIA_HOSTING_WINDOW_CLASS"),
