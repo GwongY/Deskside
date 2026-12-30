@@ -742,6 +742,16 @@ class SafeDesktopSurface:
 
         put = self.backend.add_text_background if add else self.backend.set_value_background
         ok_bg = ctrl.supports_background and put(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
+        if ok_bg and obs.front_ok and not self.mouse_ok and val.strip() and obs.source_backend != PICTURE and not ctrl.is_password:
+            res = self._measure_after(obs.window_id, obs, before_fg, before_cursor, used_foreground=False)
+            if self._fill_landed(obs, self.last_obs, ctrl, val, res.changed):
+                return res
+            # Silent drop: ValuePattern reported ok, but the box value did not update. Try post_text before returning.
+            if (add or not (ctrl.value or "").strip()) and self.backend.post_text(
+                obs.window_id, idx, ctrl.automation_id, ctrl.label, val
+            ):
+                return self._measure_after(obs.window_id, obs, before_fg, before_cursor, used_foreground=False)
+            return res
         if not ok_bg and obs.front_ok and not self.mouse_ok:
             ok_bg = self.backend.post_text(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         if not ok_bg:
@@ -754,6 +764,42 @@ class SafeDesktopSurface:
             used_fg = True
             self.backend.set_value_foreground(obs.window_id, idx, ctrl.automation_id, ctrl.label, val)
         return self._measure_after(obs.window_id, obs, before_fg, before_cursor, used_foreground=used_fg)
+
+    @staticmethod
+    def _fill_landed(
+        before_obs: DesktopObservation,
+        after_obs: DesktopObservation | None,
+        ctrl: DesktopControl,
+        val: str,
+        changed: bool,
+    ) -> bool:
+        """Zero-LLM read-back: True unless the target box visibly kept its old value and never received `val`."""
+        if after_obs is None:
+            return True
+        needle = " ".join(val.split())[:80].casefold()
+        if not needle:
+            return True
+        if needle in " ".join((after_obs.text or "").split()).casefold():
+            return True
+        matches = [
+            c for c in after_obs.controls
+            if c.control_type == ctrl.control_type
+            and (
+                (ctrl.automation_id and c.automation_id == ctrl.automation_id)
+                or (not ctrl.automation_id and ctrl.label and c.label == ctrl.label)
+            )
+        ]
+        if len(matches) != 1:
+            matches = [c for c in after_obs.controls if c.index == ctrl.index and c.control_type == ctrl.control_type]
+        if len(matches) == 1:
+            after_val = " ".join((matches[0].value or "").split()).casefold()
+            before_val = " ".join((ctrl.value or "").split()).casefold()
+            if needle in after_val:
+                return True
+            if after_val != before_val:
+                return True
+            return False
+        return changed
 
     def choose(
         self,
