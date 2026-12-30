@@ -48,7 +48,7 @@ DESKTOP_FORM_SYSTEM = (
     "Use each control's exact visible label in `name`. "
     "For `combobox` controls use `tool='choose'` and an exact listed option in `option`. "
     "For `edit`/`box` controls use `tool='type'` and the text in `text` (only text the owner asked for; never invent details). "
-    "If a plain T0 button applies or saves the form without sending/deleting/paying, you may end with one `tool='click'` step. "
+    "If a listed `- button name=...` applies or saves the form without sending/deleting/paying, you may end with one `tool='click'` step for that exact button (never the window title or an unlisted control). "
     "Return an empty `steps` list if you are unsure, if a detail is missing, or if only one control needs input."
 )
 
@@ -288,6 +288,13 @@ def propose(
         else:
             return []
         steps = list(getattr(parsed, "steps", ()) or ())
+        if desktop:
+            safe_buttons = {
+                fold(c.label)
+                for c in (obs.controls or ())
+                if _is_safe_button(c) and getattr(c, "control_type", "") == "button"
+            }
+            steps = [s for s in steps if s.tool != "click" or fold(s.name) in safe_buttons]
         return steps if len(steps) >= 2 else []
     except Exception:  # noqa: BLE001 - optional speedup; fall back to normal planner
         return []

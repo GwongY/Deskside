@@ -131,3 +131,25 @@ def test_desktop_vault_step_stops_if_window_title_changes() -> None:
     call, code, _ = fast_filter.bind_step(step, obs2, fast_filter.seen_key(obs1))
     assert call is None
     assert code == "vault_page_changed"
+
+
+def test_desktop_propose_drops_unlisted_click_target(tmp_path: Path) -> None:
+    class _HallucinatingLLM:
+        def complete_planner_turn(self, **kwargs):
+            return FilterFillPlan(steps=[
+                FilterStep(tool="type", name="To", text="Ben"),
+                FilterStep(tool="type", name="Subject", text="Hi"),
+                FilterStep(tool="click", name="Compose"),  # window title, not a listed T0 button
+            ]), ""
+
+    obs = _d_obs(
+        title="Compose",
+        controls=(
+            DesktopControl(n=1, control_type="edit", label="To", tier="T0"),
+            DesktopControl(n=2, control_type="edit", label="Subject", tier="T0"),
+            DesktopControl(n=3, control_type="button", label="Send", tier="T2"),
+        ),
+    )
+    ctx = _ctx(tmp_path, _HallucinatingLLM(), obs)
+    steps = fast_filter.propose(_HallucinatingLLM(), ctx, obs, step="t_drop")
+    assert [(s.tool, s.name) for s in steps] == [("type", "To"), ("type", "Subject")]
