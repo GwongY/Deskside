@@ -56,7 +56,7 @@ _QUIET_MS = 120  # a short page that is loaded, asks for nothing and does not ch
 _QUIET_STEP_MS = 40
 _ALMOST_EMPTY = 40  # characters: a page with less than this may still be starting, so it gets the whole wait
 _PAGE_SIZE_JS = "() => [document.readyState, document.getElementsByTagName('*').length, (document.body?.innerText || '').length]"
-_SHOWS_LOADING_JS = ("() => /^[^\\p{L}\\n]*(loading|please wait|\u8f09\u5165\u4e2d|\u52a0\u8f09\u4e2d|\u8b80\u53d6\u4e2d|\u52a0\u8f7d\u4e2d"
+_SHOWS_LOADING_JS = ("() => /^[^\\p{L}\\n]*(loading(?:\\s+[a-z0-9_-]+){0,3}|please wait|\u8f09\u5165\u4e2d|\u52a0\u8f09\u4e2d|\u8b80\u53d6\u4e2d|\u52a0\u8f7d\u4e2d"
                      "|\u8f7d\u5165\u4e2d)[^\\p{L}\\n]*$/imu.test(document.body?.innerText || '')")
 _LOADING_WAIT_MS = 4_000  # how long a page that says "Loading..." is given to show what it loads
 _ARIA_WAIT_MS = 1_500  # cap aria_snapshot so slow SPAs don't stall every step
