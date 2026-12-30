@@ -403,19 +403,35 @@ class SafeDesktopSurface:
                 clean_text = "\n".join(dict.fromkeys(
                     n.label for i, n in enumerate(tree.nodes)
                     if i not in out_of_view and n.label and n.control_type in ("text", "document", "listitem")))
-        numbers = _numbers(tree.nodes[:_MAX_CONTROLS.get(tree.backend, 100)])
+        raw_nodes = tree.nodes[:_MAX_CONTROLS.get(tree.backend, 100)]
+        numbers = _numbers(raw_nodes)
+        box_label_counts = Counter(
+            " ".join((n.label or "").split()).casefold()
+            for n in raw_nodes
+            if (n.control_type in ("edit", "box", "combobox")
+                or (n.source == PICTURE and (looks_like_a_box(n.label) or self._is_typed_text(n.label))))
+            and (n.label or "").strip()
+        )
         controls: list[DesktopControl] = []
         has_pw, boxes = False, ""
-        for idx, node in enumerate(tree.nodes[:_MAX_CONTROLS.get(tree.backend, 100)], 1):
+        for idx, node in enumerate(raw_nodes, 1):
             if idx - 1 in out_of_view:
                 continue  # the others keep their numbers: a press finds its button by them
             kind = node.control_type
             if node.source == PICTURE and (looks_like_a_box(node.label) or self._is_typed_text(node.label)):
                 kind = "box"
+            label = node.label or ""
+            if kind in ("edit", "box", "combobox") and not node.is_password and node.rect is not None:
+                norm_lbl = " ".join(label.split()).casefold()
+                needs_spatial = (not norm_lbl) or (box_label_counts.get(norm_lbl, 0) > 1) or (node.source == PICTURE)
+                if needs_spatial:
+                    nearby = self._spatial_box_label(node, raw_nodes)
+                    if nearby and nearby.casefold() not in norm_lbl:
+                        label = f"{nearby}: {label}" if label.strip() else nearby
             tier, block_reason = classify_desktop_control(
                 app_id=app_id,
                 control_type=kind,
-                label=node.label,
+                label=label,
                 automation_id=node.automation_id,
                 is_password=node.is_password,
                 extra_danger=self.extra_danger,
@@ -425,12 +441,12 @@ class SafeDesktopSurface:
                 has_pw = True
             elif node.value and tier == "T0" and app_id not in ALLOWED_APP_IDS:  # never from a box the owner fills in himself
                 boxes += f"\n{idx}: {node.value}"
-                clean_text += f"\nIn the box '{node.label or 'without a name'}': {node.value}"
+                clean_text += f"\nIn the box '{label or 'without a name'}': {node.value}"
             controls.append(DesktopControl(
                 n=numbers.get(idx, idx),
                 place=idx if numbers else 0,
                 control_type=kind,
-                label=(node.label or "")[:120],
+                label=label[:120],
                 automation_id=(node.automation_id or "")[:80],
                 rect=node.rect,
                 is_password=node.is_password,
@@ -455,6 +471,45 @@ class SafeDesktopSurface:
             front_ok=self.may_use_front(app_id),
             boxes=boxes,
         )
+
+    def _spatial_box_label(self, node: RawDesktopNode, nodes: tuple[RawDesktopNode, ...]) -> str:
+        """Return the closest short text label directly above or to the left of an unlabeled/generic input box."""
+        rect = node.rect
+        if rect is None:
+            return ""
+        best_dist: float | None = None
+        best_label = ""
+        for cand in nodes:
+            if cand is node or cand.rect is None or cand.is_password:
+                continue
+            if cand.source == PICTURE:
+                if looks_like_a_box(cand.label) or self._is_typed_text(cand.label):
+                    continue
+            elif cand.control_type != "text":
+                continue
+            text = " ".join((cand.label or "").split()).strip(" :：")
+            if not (1 <= len(text) <= 40) or len(text.split()) > 5 or text.isdigit():
+                continue
+            cr = cand.rect
+            dist: float | None = None
+            # Directly above: candidate sits above the box and overlaps or aligns horizontally
+            v_gap = rect.top - (cr.top + cr.height)
+            top_diff = rect.top - cr.top
+            if (-6 <= v_gap <= 60 and top_diff > 0):
+                h_overlap = min(cr.left + cr.width, rect.left + rect.width) - max(cr.left, rect.left)
+                left_diff = abs(cr.left - rect.left)
+                if h_overlap > 0 or left_diff <= 50:
+                    dist = max(0, v_gap) + 0.25 * left_diff
+            # Directly to the left: same row and within 180px left of the box
+            if dist is None:
+                cy_diff = abs(cr.center[1] - rect.center[1])
+                h_gap = rect.left - (cr.left + cr.width)
+                if cy_diff <= 22 and -6 <= h_gap <= 180 and cr.left < rect.left:
+                    dist = max(0, h_gap) + 0.5 * cy_diff
+            if dist is not None and (best_dist is None or dist < best_dist):
+                best_dist = dist
+                best_label = text
+        return best_label
 
     def observe(self, app_or_window_id: str) -> DesktopObservation:
         win = self.resolve_window(app_or_window_id)
