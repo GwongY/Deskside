@@ -1323,7 +1323,8 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext, cancel_token: 
         )
         for i, c in enumerate(editable[:box_check.MAX_BOXES], 1)
     ]
-    review = box_check.review_boxes(ctx.llm, state.owner_request, states, name=name, people=people)
+    given = tuple(t for t in (sess.words_for_them, sess.his_words) if t and t.strip())
+    review = box_check.review_boxes(ctx.llm, state.owner_request, states, name=name, people=people, given_texts=given)
     if not review.fixes and not review.missing:
         return False, ""
     changed = False

@@ -48,6 +48,26 @@ _ABOUT_SYSTEM = ("These are the words on the first screen of a Windows app. Say 
 
 _PARTS = re.compile(r"[,;，；。]|\b(?:and )?then\b|\band\b|再|之後|然後", re.I)
 _last: tuple[Any, Any, tuple[str, ...]] | None = None  # the chat asks first, then the task: one call
+_micro_cache: list[tuple[Any, tuple[Any, ...], Any]] = []  # small per-llm cache for repeated micro-judge calls
+_MICRO_CACHE_MAX = 24
+
+
+def _cache_get(llm: Any, key: tuple[Any, ...]) -> tuple[bool, Any]:
+    for ref, k, val in _micro_cache:
+        if ref() is llm and k == key:
+            return True, val
+    return False, None
+
+
+def _cache_put(llm: Any, key: tuple[Any, ...], val: Any) -> None:
+    try:
+        ref = weakref.ref(llm)
+    except TypeError:
+        return
+    _micro_cache[:] = [(r, k, v) for r, k, v in _micro_cache if r() is not None and not (r() is llm and k == key)]
+    _micro_cache.append((ref, key, val))
+    if len(_micro_cache) > _MICRO_CACHE_MAX:
+        del _micro_cache[:-_MICRO_CACHE_MAX]
 
 
 def added_apps(allowed: Any) -> list[str]:
@@ -156,6 +176,9 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
 def wants_writing(request: str, llm: Any) -> bool:
     """Something has to be written down or told to somebody, so an answer alone does not finish the task."""
     said = " ".join(words_about_the_task(request).split())[:600]
+    hit, cached = _cache_get(llm, ("wants_writing", said))
+    if hit:
+        return bool(cached)
     try:
         reply, _sure = llm.short_reply(messages=[
             {"role": "system", "content": "An owner tells his assistant what he wants. Say what the end result is: a text written somewhere or "
@@ -172,7 +195,9 @@ def wants_writing(request: str, llm: Any) -> bool:
             step="app_writes", begin="Result: **", max_tokens=1)
     except Exception:  # noqa: BLE001 - only a reminder
         return False
-    return reply.casefold().startswith("text")
+    out = reply.casefold().startswith("text")
+    _cache_put(llm, ("wants_writing", said), out)
+    return out
 
 
 _SEND_SHOTS = (
@@ -187,6 +212,9 @@ def sending(request: str, given: str, llm: Any) -> str:
     if not given or not callable(ask) or given not in request:
         return ""
     said = " ".join(request.replace(given, "[text]").split())[:400]
+    hit, cached = _cache_get(llm, ("sending", said))
+    if hit:
+        return str(cached)
     turns = [{"role": "system", "content": "An owner has a text put into an app. Say what happens to it then: send, when it is meant to reach a "
               "person or an AI now, or wait, when it only has to stand there or he looks at it first."}]
     for wish, answer in _SEND_SHOTS:
@@ -197,7 +225,9 @@ def sending(request: str, given: str, llm: Any) -> str:
     except Exception:  # noqa: BLE001 - only a reminder
         return ""
     word = str(reply).casefold().strip("*. ")
-    return word if word in ("send", "wait") and sure >= 0.9 else ""
+    out = word if word in ("send", "wait") and sure >= 0.9 else ""
+    _cache_put(llm, ("sending", said), out)
+    return out
 
 
 _FIRST_SYSTEM = (
@@ -361,6 +391,10 @@ def screen_state(request: str, buttons: list[str], llm: Any) -> str:
     if not callable(ask) or not names:
         return "other"
     said = " ".join(words_about_the_task(request).split())[:300]
+    key = ("screen_state", said, tuple(names[:40]))
+    hit, cached = _cache_get(llm, key)
+    if hit:
+        return str(cached)
     turns = [{"role": "system", "content": _STATE_SYSTEM}]
     for req, shown, state in _STATE_SHOTS:
         turns += [{"role": "user", "content": f"Request: {req}\nButtons: {wrap_untrusted(shown, 'app-buttons')}"},
@@ -371,9 +405,9 @@ def screen_state(request: str, buttons: list[str], llm: Any) -> str:
     except Exception:  # noqa: BLE001 - fall back to the planner
         return "other"
     word = str(reply).strip("* .").casefold()
-    if word in ("ready", "busy", "other") and float(sure) >= 0.55:
-        return word
-    return "other"
+    out = word if word in ("ready", "busy", "other") and float(sure) >= 0.55 else "other"
+    _cache_put(llm, key, out)
+    return out
 
 
 _POPUP_SYSTEM = (
