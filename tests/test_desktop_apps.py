@@ -1004,3 +1004,105 @@ def test_refresh_by_handle_ignores_matching_titles_and_closed_windows(tmp_path):
 def test_english_app_name_can_touch_cantonese_but_not_an_english_word():
     assert names_app("gemini", "用Gemini問今日係咩日子")
     assert not names_app("gemini", "open GeminiTools")
+
+
+def _obs_with(controls, *, app_id="ledgerpad", title="LedgerPad", backend="picture"):
+    from secretary.collectors.desktop.policy import DesktopObservation
+
+    return DesktopObservation(
+        window_id=f"win_{app_id}",
+        app_id=app_id,
+        title=title,
+        process_name=f"{app_id}.exe",
+        folder_path="",
+        snapshot_hash="abcd1234",
+        controls=tuple(controls),
+        text="",
+        source_backend=backend,
+        front_ok=True,
+    )
+
+
+def test_fill_form_in_open_app_redirects_to_type():
+    from secretary.agent_loop.runner import AgentTaskState, _fill_form_in_open_app
+    from secretary.agent_loop.schemas import FillFormArgs
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+
+    placeholder = DesktopControl(1, "text", "Entry details", "", rect=Rect(30, 580, 300, 610), tier="T0")
+    save_btn = DesktopControl(2, "button", "Save Item", "", rect=Rect(700, 580, 820, 610), tier="T2")
+    state = AgentTaskState(task_id="t1", owner_request="add code into ledgerpad", app="ledgerpad")
+    state.session.task_apps = ("harbourchat", "ledgerpad")
+    state.session.last_desktop_obs = _obs_with([placeholder, save_btn])
+
+    msg = _fill_form_in_open_app(FillFormArgs(kind="web", target="LedgerPad", fields={"item": "X1"}), state)
+    assert "fill_form is only for PDF files and website forms" in msg
+    assert "[1]" in msg and "type" in msg
+
+    web_msg = _fill_form_in_open_app(FillFormArgs(kind="web", target="https://portal.example.edu/form", fields={"a": "1"}), state)
+    assert web_msg == ""
+
+
+def test_into_the_box_allows_picture_placeholder_beside_t2_button():
+    from secretary.agent_loop.runner import AgentTaskState, _into_the_box
+    from secretary.agent_loop.schemas import TypeArgs
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+
+    placeholder = DesktopControl(1, "text", "New task title", "", rect=Rect(40, 580, 260, 610), tier="T0")
+    add_btn = DesktopControl(2, "button", "Add Task", "", rect=Rect(700, 580, 820, 610), tier="T2")
+    plain_label = DesktopControl(3, "text", "Header info", "", rect=Rect(40, 120, 260, 150), tier="T0")
+    state = AgentTaskState(task_id="t2", owner_request="save note", app="briefdesk")
+    state.session.task_apps = ("harbourchat", "briefdesk")
+    state.session.last_desktop_obs = _obs_with([plain_label, placeholder, add_btn], app_id="briefdesk", title="BriefDesk")
+
+    args_ok, err_ok = _into_the_box(TypeArgs(target="desktop", n=1, text="ABC", snapshot_hash="abcd1234"), state)
+    assert err_ok == "" and args_ok.n == 1
+
+    _args_no, err_no = _into_the_box(TypeArgs(target="desktop", n=3, text="ABC", snapshot_hash="abcd1234"), state)
+    assert "is not a text box" in err_no
+
+
+def test_button_beside_empty_box_catches_picture_row_and_uia_multi_box_but_not_standalone():
+    from secretary.agent_loop.runner import AgentTaskState, _button_beside_an_empty_box
+    from secretary.agent_loop.schemas import ClickArgs
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+
+    mark_done = DesktopControl(1, "button", "Mark Done", "", rect=Rect(40, 280, 160, 310), tier="T2")
+    placeholder = DesktopControl(2, "text", "New task title", "", rect=Rect(40, 580, 260, 610), tier="T0")
+    add_btn = DesktopControl(3, "button", "Add Task", "", rect=Rect(700, 580, 820, 610), tier="T2")
+    state = AgentTaskState(task_id="t3", owner_request="save", app="briefdesk")
+    state.session.task_apps = ("harbourchat", "briefdesk")
+    state.session.last_desktop_obs = _obs_with([mark_done, placeholder, add_btn], app_id="briefdesk", title="BriefDesk")
+
+    assert _button_beside_an_empty_box(ClickArgs(target="desktop", n=1, snapshot_hash="abcd1234"), state) == ""
+    warn = _button_beside_an_empty_box(ClickArgs(target="desktop", n=3, snapshot_hash="abcd1234"), state)
+    assert "nothing has been typed into [2]" in warn
+
+    # Per-app suppression: warning in app 1 does not silence app 2
+    state.session.asked_empty_apps.add("briefdesk")
+    assert _button_beside_an_empty_box(ClickArgs(target="desktop", n=3, snapshot_hash="abcd1234"), state) == ""
+
+    b1 = DesktopControl(1, "edit", "Title", "", rect=Rect(40, 100, 300, 130), tier="T0", value="")
+    b2 = DesktopControl(2, "edit", "Notes", "", rect=Rect(40, 160, 300, 190), tier="T0", value="")
+    save = DesktopControl(3, "button", "Save", "", rect=Rect(40, 220, 120, 250), tier="T2")
+    state.session.last_desktop_obs = _obs_with([b1, b2, save], app_id="notesapp", title="Notes", backend="uia")
+    warn_uia = _button_beside_an_empty_box(ClickArgs(target="desktop", n=3, snapshot_hash="abcd1234"), state)
+    assert "[1]" in warn_uia and "[2]" in warn_uia
+
+    # Wide-gap T2-labeled placeholder left of a right-side action button IS caught; close side-by-side buttons are NOT
+    ph_t2 = DesktopControl(1, "text", "Add expense entry", "", rect=Rect(40, 580, 176, 598), tier="T2")
+    save_right = DesktopControl(2, "text", "Save Entry", "", rect=Rect(700, 580, 780, 598), tier="T2")
+    btn_a = DesktopControl(3, "text", "Play", "", rect=Rect(300, 170, 332, 188), tier="T2")
+    btn_b = DesktopControl(4, "text", "Remove", "", rect=Rect(420, 170, 468, 188), tier="T2")
+    state.session.last_desktop_obs = _obs_with([btn_a, btn_b, ph_t2, save_right], app_id="ledgerpad", title="LedgerPad")
+    assert _button_beside_an_empty_box(ClickArgs(target="desktop", n=4, snapshot_hash="abcd1234"), state) == ""
+    warn_gap = _button_beside_an_empty_box(ClickArgs(target="desktop", n=2, snapshot_hash="abcd1234"), state)
+    assert "nothing has been typed into [1]" in warn_gap
+
+
+def test_app_choice_matches_space_and_underscore_variants(monkeypatch):
+    from secretary.agent_loop import app_choice
+
+    monkeypatch.setattr(app_choice, "_last", None)
+    assert app_choice.apps_needed("open the helper", "alpha_ai,notes", _Picker("Alpha AI")) == ("alpha_ai",)
+
+

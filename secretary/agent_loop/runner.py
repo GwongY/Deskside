@@ -149,6 +149,7 @@ COMPUTER_USE_PLANNER_SYSTEM = (
     "If a requested form, link, or control is not on the current page, navigate to it (open/click) first. "
     "When filling a form, act on the visible fields you already have (using vault:<key> for saved vault keys or visible "
     "dropdown options) rather than running repeated empty searches; sensitive fields pause safely for owner approval before Submit. "
+    "fill_form is only for PDF files and approved website forms; for an open Windows app, use type into its text boxes and then click its save/add button. "
     "When look already shows the requested answer (file name, notice text, blank field), call finish directly with 1-2 "
     "concise positive evidence items pointing to that observation step. "
     "The answer goes straight to the owner: start with what was found, in plain words. Do not write about steps, "
@@ -417,7 +418,21 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
         # that has something to do is not done because the page shows it.
         form = FinishCall if quick is not None and smart_planner and _is_question(ctx.owner_request) else PlannerCall
         if hasattr(llm, "complete_planner_turn"):
+            thinking_expert = bool(getattr(ctx.settings, "llm_planner_thinking_expert", False))
+            try:
+                import inspect as _inspect
+                _params = _inspect.signature(llm.complete_planner_turn).parameters
+                _supports_use_expert = (
+                    "use_expert" in _params
+                    or any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in _params.values())
+                )
+            except (TypeError, ValueError):
+                _supports_use_expert = False
+
             def _turn(think: bool, **more: Any) -> tuple[PlannerCall, dict[str, Any]]:
+                extra = dict(more)
+                if _supports_use_expert:
+                    extra["use_expert"] = True if not think else thinking_expert
                 return llm.complete_planner_turn(
                     messages=messages,
                     schema=PlannerCall if think else form,
@@ -430,7 +445,7 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
                     thinking_stop=thinking_stop if think else 0,
                     model_override=model_override,
                     base_url_override=base_url_override,
-                    **more,
+                    **extra,
                 )
 
             if not think:
@@ -1152,7 +1167,7 @@ def _missing_in_apps(state: AgentTaskState, ctx: ToolContext) -> str:
     if not (state.app or sess.task_apps) or not callable(getattr(ctx.llm, "short_reply", None)) or text_to_paste(state.owner_request) or (
             len(sess.task_apps) < 2 and not (sess.task_apps and not named_apps(state.owner_request, sess.task_apps))):
         return ""
-    if _is_question(words_about_the_task(state.owner_request)) and not wants_writing(state.owner_request, ctx.llm):
+    if not wants_writing(state.owner_request, ctx.llm):
         return ""
     return missing_part(state.owner_request, _done_in_apps(sess), ctx.llm)
 
@@ -1170,17 +1185,85 @@ def _not_one_of_the_apps(args: Any, state: AgentTaskState) -> str:
             + (", ".join(a for a in sess.task_apps if a not in sess.apps_seen) or "none") + ".")
 
 
-def _button_beside_an_empty_box(args: Any, state: AgentTaskState) -> str:
-    """"Add item" or "Send" pressed while the only text box is still empty: said once before the owner gets a card for nothing."""
+def _row_box_beside(obs: Any, ctrl: Any) -> list[Any]:
+    """In a picture-read window, controls on the same horizontal row to the left of `ctrl`.
+    A T2-labeled placeholder separated by a wide gap (>= 120px) from a right-side action button also counts."""
+    if obs is None or ctrl is None or obs.source_backend != "picture" or ctrl.rect is None:
+        return []
+    found = [
+        c for c in obs.controls
+        if c is not ctrl and c.rect is not None
+        and c.control_type in ("text", "box", "edit") and not is_search_box(c.label)
+        and abs(c.rect.top - ctrl.rect.top) <= 20 and c.rect.left < ctrl.rect.left
+        and (c.tier != "T2" or ctrl.rect.left - c.rect.right >= 120)
+    ]
+    return sorted(found, key=lambda c: c.rect.left)
+
+
+def _has_t2_button_beside(obs: Any, ctrl: Any) -> bool:
+    """In a picture-read window, True when a T2 action button sits on the same row to the right of `ctrl`."""
+    if obs is None or ctrl is None or obs.source_backend != "picture" or ctrl.rect is None:
+        return False
+    return any(
+        c is not ctrl and c.rect is not None and c.tier == "T2"
+        and abs(c.rect.top - ctrl.rect.top) <= 20 and ctrl.rect.left < c.rect.left
+        for c in obs.controls
+    )
+
+
+def _fill_form_in_open_app(args: Any, state: AgentTaskState) -> str:
+    """When the target is an open Windows app, redirect `fill_form` to `type` into that app's boxes."""
     obs, sess = state.session.last_desktop_obs, state.session
-    if args.target != "desktop" or obs is None or sess.asked_empty or sess.desktop_typed or not sess.task_apps:
+    target = str(getattr(args, "target", "") or "").strip()
+    target_cf = target.casefold()
+    kind = str(getattr(args, "kind", "") or "")
+    names = {str(a).casefold() for a in (*sess.task_apps, state.app) if a}
+    if obs is not None:
+        for attr in ("app_id", "title"):
+            val = str(getattr(obs, attr, "") or "").strip().casefold()
+            if val:
+                names.add(val)
+    is_url = target_cf.startswith(("http://", "https://"))
+    matches_app = bool(target_cf and any(target_cf == n or (len(n) >= 3 and (n in target_cf or target_cf in n)) for n in names))
+    if not (matches_app or (state.app and obs is not None and kind == "web" and not is_url)):
+        return ""
+    if obs is not None:
+        boxes = [c for c in obs.controls if c.control_type in ("box", "edit") and not is_search_box(c.label)]
+        if not boxes and obs.source_backend == "picture":
+            boxes = [c for c in obs.controls if c.control_type == "text" and not is_search_box(c.label) and _has_t2_button_beside(obs, c) and (c.tier != "T2" or any(b is not c and b.rect is not None and b.tier == "T2" and abs(b.rect.top - c.rect.top) <= 20 and b.rect.left - c.rect.right >= 120 for b in obs.controls))]
+        if boxes:
+            listed_boxes = ", ".join(f"[{b.n}] '{b.label[:30]}'" for b in boxes[:4])
+            return (f"Not run: fill_form is only for PDF files and website forms, not open Windows apps like {obs.app_id}. "
+                    f"Use type into the box(es) of this window ({listed_boxes}), then click its save/add button.")
+    where = f" ({', '.join(sess.task_apps)})" if sess.task_apps else ""
+    return (f"Not run: fill_form is only for PDF files and website forms, not open Windows apps{where}. "
+            "Call look on the target Windows app first, use type into its text box, and then click its save/add button.")
+
+
+def _button_beside_an_empty_box(args: Any, state: AgentTaskState) -> str:
+    """"Add item" or "Send" pressed while the box beside it is still empty: said once per app before a card for nothing."""
+    obs, sess = state.session.last_desktop_obs, state.session
+    if args.target != "desktop" or obs is None or obs.app_id in sess.asked_empty_apps or sess.desktop_typed or not sess.task_apps:
         return ""
     ctrl = next((c for c in obs.controls if c.n == args.n), None)
     boxes = [c for c in obs.controls if c.control_type in ("box", "edit") and not is_search_box(c.label)]
-    if ctrl is None or ctrl.tier != "T2" or ctrl in boxes or len(boxes) != 1:
+    if ctrl is None or ctrl.tier != "T2" or ctrl in boxes:
         return ""
-    return (f"Not pressed yet: nothing has been typed into [{boxes[0].n}] in this window. If something has to be written, added or told, "
-            f"type it into [{boxes[0].n}] first. If '{ctrl.label[:40]}' needs no text, do the same step again.")
+    if obs.source_backend == "picture":
+        adjacent = _row_box_beside(obs, ctrl)
+        if adjacent:
+            box = adjacent[-1]
+        elif len(boxes) == 1 and (ctrl.rect is None or boxes[0].rect is None or abs(boxes[0].rect.top - ctrl.rect.top) <= 20):
+            box = boxes[0]
+        else:
+            return ""
+        return (f"Not pressed yet: nothing has been typed into [{box.n}] in this window. If something has to be written, added or told, "
+                f"type it into [{box.n}] first. If '{ctrl.label[:40]}' needs no text, do the same step again.")
+    if not boxes or any((getattr(b, "value", "") or "").strip() for b in boxes):
+        return ""
+    nums = ", ".join(f"[{b.n}]" for b in boxes[:3])
+    return (f"Not pressed yet: nothing has been typed into {nums} in this window. If something has to be written, added or told, "
+            f"type it into {nums} first. If '{ctrl.label[:40]}' needs no text, do the same step again.")
 
 
 def _into_the_box(args: Any, state: AgentTaskState) -> tuple[Any, str]:
@@ -1193,8 +1276,8 @@ def _into_the_box(args: Any, state: AgentTaskState) -> tuple[Any, str]:
     boxes = [c for c in obs.controls if c.control_type == "box" and not is_search_box(c.label)]
     if len(boxes) == 1 and not sess.desktop_typed:
         return args.model_copy(update={"n": boxes[0].n}), ""
-    if boxes or len(sess.task_apps) < 2:
-        return args, ""  # run_type names them
+    if boxes or len(sess.task_apps) < 2 or _has_t2_button_beside(obs, ctrl):
+        return args, ""  # run_type names them, or a T2 action button sits on the same row to its right
     sess.not_boxes.add(ctrl.label)
     return args, (f"Nothing was typed: [{ctrl.n}] is not a text box, and no text box is shown here now. First open the place to write in, such as "
                   "the chat of the person or a new entry. If it is a box all the same, do the same step again.")
@@ -2275,9 +2358,17 @@ def _run_steps(
             state.last_call_sig = None
             state.messages.append({"role": "user", "content": other})
             continue
+        app_form = _fill_form_in_open_app(valid_args, state) if tool_name == "fill_form" else ""
+        if app_form:
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": app_form})
+            continue
         empty = _button_beside_an_empty_box(valid_args, state) if tool_name == "click" and state.app else ""
         if empty:
             state.session.asked_empty = True
+            if state.session.last_desktop_obs is not None:
+                state.session.asked_empty_apps.add(state.session.last_desktop_obs.app_id)
             state.steps_taken = step_num
             state.last_call_sig = None
             state.messages.append({"role": "user", "content": empty})

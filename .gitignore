@@ -44,3 +44,6 @@ eval/chat_live_*.log
 
 # an old proposal kept on this PC only (docs/HANDOFF.md)
 proactive_kit/
+
+# generated holdout Set 2 JSONLs stay out of git
+eval/expert_holdout/data_set2/

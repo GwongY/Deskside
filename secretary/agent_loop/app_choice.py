@@ -26,23 +26,68 @@ _SURE_DOOR = 0.9  # a press to find the place to type: real ones score 0.95 and 
 _SURE_FIRST = 0.4
 
 _SYSTEM = (
-    "The owner says what he wants. You name the apps on his PC that have to be opened for it, in the order they are used, or none.\n"
-    "The assistant itself, without any app, has his mail, deadlines, homework, tasks, reminders, calendar, class timetable, grades, "
-    "spending, sleep and health, settings, school websites and email drafts, and it can chat and explain.\n"
-    "A wish to tell or text somebody needs a messaging app. A fact that has to be found first may need another app before it.")
+    "The owner says what he wants. List ONLY the Windows apps from the list below that must be opened for it, "
+    "in the exact order they must be opened, or reply none.\n"
+    "Order rule: ALWAYS put an app where information must be read, checked, or found FIRST, before any app where "
+    "that information is written, saved, logged, marked done, or sent — even if the owner mentions the person, note, "
+    "or destination earlier in the sentence.\n"
+    "Two steps can mix a website with a listed app: if the request checks a website/portal AND asks to message/tell a person "
+    "or save/write the result in a listed app, pick that listed app (do NOT reply none).\n"
+    "Chats and conversations with a person or group are NEVER in the assistant's own mail: when the owner wants to find, "
+    "read, or check a message, chat, or conversation (in any language, even when no app is named or the apps have no descriptions yet), "
+    "pick the messaging app from the list instead of none.\n"
+    "Reply none ONLY when NO listed app is needed at all: general knowledge, explanation, translation, conversion, brainstorming, "
+    "drafting short text without sending/saving it in an app, or purely assistant-native questions (mail, deadlines, homework, "
+    "reminders, calendar, class timetable, study plan, grades, spending, sleep/health, settings, casual chat).")
 _A = {"pingo": "messages with friends: Joe, Hiking team", "trip map": "routes and walking times", "paint pad": "drawing",
       "plant care": "when each plant needs water"}
 _B = {"gym log": "training sessions and weights", "radio one": "radio stations", "pingo": "messages with friends: Joe, Hiking team",
       "scribble": "quick notes"}
-_SHOTS = ((_A, "let Joe know how long the walk to the station takes", "trip map, pingo"), (_B, "what is due on Monday?", "none"),
-          (_B, "text the hiking team that I am late", "pingo"), (_A, "thanks", "none"),
-          (_B, "write down how much I lifted last time", "gym log, scribble"), (_A, "邊盆植物今日要淋水？", "plant care"), (_A, "話俾 Joe 知行去車站要幾耐", "trip map, pingo"),
-          (_B, "remind me to buy bread", "none"), (_B, "I want to hear the news", "radio one"),
-          (_A, "message Joe which plants need water on Friday", "plant care, pingo"), (_B, "plan my study for next week", "none"),
-          (_B, "話俾 Hiking team 知我上次操咗幾重，之後開收音機", "gym log, pingo, radio one"), (_B, "write an email to my teacher", "none"),
-          (_B, "look on the club website when the hall opens and message Joe", "pingo"), (_A, "message Joe where my interview is", "pingo"),
-          (_B, "Joe asked me to get something, note down what", "pingo, scribble"), (_A, "what did the hiking team decide?", "pingo"),
-          (_B, "check how much I lifted, tell Joe about it and put the radio on", "gym log, pingo, radio one"))
+_C = {"pingo": "messages with friends: Joe, Sam", "scribble": "quick notes", "coin book": "bills, receipts, and totals",
+      "ask pal": "local AI chat helper", "day plan": "work shifts and room bookings"}
+_SHOTS = (
+    (_A, "let Joe know how long the walk to the station takes", "trip map, pingo"),
+    (_B, "what is due on Monday?", "none"),
+    (_C, "explain what compound interest is", "none"),
+    (_C, "translate good morning into Japanese", "none"),
+    (_C, "draft a short thank-you note for Sam", "none"),
+    (_C, "give me three ideas for dinner tonight", "none"),
+    (_C, "我聽日有咩堂？", "none"),
+    (_C, "幫我排下星期溫習計劃", "none"),
+    (_C, "check my university website for when registration closes", "none"),
+    (_C, "look on the school portal when the hall opens and message Joe", "pingo"),
+    (_C, "how much is the fee on the website? save it in a note", "scribble"),
+    (_C, "睇下校網幾時開門，再話俾 Sam 知", "pingo"),
+    (_B, "text the hiking team that I am late", "pingo"),
+    (_A, "thanks", "none"),
+    (_B, "write down how much I lifted last time", "gym log, scribble"),
+    (_A, "邊盆植物今日要淋水？", "plant care"),
+    (_A, "話俾 Joe 知行去車站要幾耐", "trip map, pingo"),
+    (_B, "remind me to buy bread at 6", "none"),
+    (_B, "I want to hear the news", "radio one"),
+    (_A, "message Joe which plants need water on Friday", "plant care, pingo"),
+    (_C, "in scribble, write down the code Sam sent in pingo", "pingo, scribble"),
+    (_C, "read Sam's message in pingo and save it in coin book", "pingo, coin book"),
+    (_C, "check what Joe asked about the camp and put it in scribble", "pingo, scribble"),
+    (_C, "先在 pingo 睇 Joe 嘅留言，再記落 scribble", "pingo, scribble"),
+    (_C, "問下 Joe 聽日得唔得閒", "pingo"),
+    (_C, "check the receipt total in coin book and tell Joe on pingo", "coin book, pingo"),
+    (_C, "find a room in day plan, tell Sam on pingo, and then start the radio", "day plan, pingo"),
+    (_C, "check the shift in day plan, log it in coin book, and update Joe", "day plan, coin book, pingo"),
+    (_C, "check the booking status in day plan and tell Sam", "day plan, pingo"),
+    (_B, "話俾 Hiking team 知我上次操咗幾重，之後開收音機", "gym log, pingo, radio one"),
+    (_B, "write an email to my teacher", "none"),
+    (_A, "message Joe where my interview is", "pingo"),
+    (_B, "Joe asked me to get something, note down what", "pingo, scribble"),
+    (_A, "what did the hiking team decide?", "pingo"),
+    (_B, "check how much I lifted, tell Joe about it and put the radio on", "gym log, pingo, radio one"),
+    ({"talker": "", "pad": ""}, "In pad, note down what Sam sent in talker.", "talker, pad"),
+    ({"talker": "", "pad": "", "coin book": ""}, "Find the current door pin from Ben's chat and tell me.", "talker"),
+    ({"talker": "", "pad": ""}, "從 Ben 的對話找出最新的票號（不要看舊紀錄），並告訴我。", "talker"),
+    ({"talker": "", "pad": ""}, "幫我喺幾個對話入面搵返 Ben 講嘅新號碼，唔好睇錯人。", "talker"),
+    (_C, "喺通訊程式揀 Sam 嗰個對話，睇下集合時間係幾點。", "pingo"),
+    (_C, "揀啱 Sam 個 chat 搵最新 ticket 號碼話我知。", "pingo"),
+)
 _ABOUT_SYSTEM = ("These are the words on the first screen of a Windows app. Say in at most 12 words what the owner uses it for and which "
                  "people, places or things it lists.")
 
@@ -113,6 +158,27 @@ def listed(apps: Any, lines: dict[str, str]) -> str:
 
 # ---- which ones
 
+def build_apps_needed_messages(
+    said: str,
+    apps: list[str],
+    lines: dict[str, str] | None = None,
+    *,
+    max_chars: int = 600,
+) -> list[dict[str, str]]:
+    """Build the exact message list sent for `app_choice` (shared by live code and training data)."""
+    lines = lines or {}
+    turns = [{"role": "system", "content": _SYSTEM}]
+    for shown, wish, answer in _SHOTS:
+        turns += [{"role": "user", "content": f"Apps:\n{listed(shown, shown)}\n\nThe owner: {wish}"},
+                  {"role": "assistant", "content": f"Apps: **{answer}**"}]
+    turns.append({"role": "user", "content": f"Apps:\n{wrap_untrusted(listed(apps, lines), 'app-list')}\n\nThe owner: {said[:max_chars]}"})
+    return turns
+
+
+def _norm_app_key(name: str) -> str:
+    return re.sub(r"[\s_]+", "", str(name).casefold())
+
+
 def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | None = None) -> tuple[str, ...]:
     """The apps this request is about in the order of use. Without a model: the ones the owner named."""
     global _last
@@ -124,16 +190,13 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
     cached = _last  # another task may replace the entry between the check and the return
     if cached is not None and cached[0]() is llm and cached[1] == key:
         return cached[2]
-    turns = [{"role": "system", "content": _SYSTEM}]
-    for shown, wish, answer in _SHOTS:
-        turns += [{"role": "user", "content": f"Apps:\n{listed(shown, shown)}\n\nThe owner: {wish}"},
-                  {"role": "assistant", "content": f"Apps: **{answer}**"}]
-    turns.append({"role": "user", "content": f"Apps:\n{wrap_untrusted(listed(apps, lines), 'app-list')}\n\nThe owner: {said[:600]}"})
+    turns = build_apps_needed_messages(said, apps, lines, max_chars=600)
     try:
         reply, _sure = ask(messages=turns, step="app_choice", begin="Apps: **", max_tokens=40)
     except Exception:  # noqa: BLE001 - only the named apps then
         return tuple(named[:MAX_APPS])
-    picked = [p for p in (" ".join(x.split()) for x in str(reply).casefold().strip("*. ").split(",")) if p in apps]
+    norm_map = {_norm_app_key(a): a for a in apps}
+    picked = [norm_map[k] for k in (_norm_app_key(x.strip("*. ")) for x in str(reply).split(",")) if k in norm_map]
     parts = [x.strip() for x in _PARTS.split(said) if len(x.strip()) >= 4]
     if picked and len(parts) >= 3 and len(picked) < len(parts):  # of three things in one sentence the middle one gets lost
         for part in parts[:MAX_APPS]:
@@ -142,8 +205,9 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
                 more, _sure = ask(messages=turns, step="app_choice", begin="Apps: **", max_tokens=40)
             except Exception:  # noqa: BLE001 - the first answer stands
                 break
-            first = str(more).casefold().strip("*. ").split(",")[0].strip()
-            if first in apps and first not in picked:
+            first_key = _norm_app_key(str(more).split(",")[0].strip("*. "))
+            first = norm_map.get(first_key, "")
+            if first and first not in picked:
                 picked.append(first)
     needed = tuple(dict.fromkeys(picked if set(named) <= set(picked) else [*named, *picked]))[:MAX_APPS]
     try:
@@ -202,16 +266,21 @@ def sending(request: str, given: str, llm: Any) -> str:
 
 _FIRST_SYSTEM = (
     "An owner wants something in one app on his PC. Say what comes first.\n"
-    "to NAME: WORDS - his words are to be sent. NAME is who gets them: the app itself, or the person or group he names.\n"
-    "box: WORDS - his words only have to stand in the box, not sent.\n"
-    "open - a new chat, a page, a list or a button comes before.\n"
-    "other - he asks what is there, his own words are not given, or something of his has to be looked up first, such as his mail, a file or a date.\n"
+    "to NAME: WORDS - his exact words are to be sent. NAME is who gets them: the app itself, or the person or group he names.\n"
+    "box: WORDS - his exact words only have to stand in the box, not sent.\n"
+    "open - explicitly starting a new chat, choosing a page/tab/folder, or pressing a setting/button comes before typing or sending.\n"
+    "other - he asks what is there, reads/checks a message before replying, his own words are not given, or something has to be looked up first.\n"
     "Copy WORDS exactly as he wrote them.")
 _FIRST_SHOTS = (
     ("buddy", "send hello to buddy", "to buddy: hello"), ("pingo", "tell Joe on pingo I am late", "to Joe: I am late"),
     ("buddy", "ask buddy what a black hole is", "to buddy: what a black hole is"), ("buddy", "open buddy, start a new chat and ask: [text]", "open"),
+    ("buddy", "打開 buddy，開啟新對話並傳送「[text]」", "open"), ("buddy", "幫我開 buddy 開個新對話，發「[text]」", "open"),
+    ("pingo", "open pingo, select Joe's chat, read his note, and reply [text]", "open"),
+    ("pingo", "打開 pingo，點選 Joe 的對話，查看內容並回覆「[text]」", "open"),
+    ("pingo", "check Joe's message in pingo and reply [text]", "other"),
     ("buddy", "paste this in buddy but do not send it: [text]", "box: [text]"), ("buddy", "what did buddy say about my essay?", "other"),
     ("pingo", "message Ann: [text]", "to Ann: [text]"), ("buddy", "open buddy and say good night", "to buddy: good night"),
+    ("buddy", "open buddy and say hello", "to buddy: hello"),
     ("pingo", "text the hiking team on pingo see you at 6", "to the hiking team: see you at 6"), ("buddy", "write a poem about rain and give it to buddy", "other"),
     ("buddy", "用 buddy 問點樣整麵包", "to buddy: 點樣整麵包"), ("buddy", "ask buddy: [text]", "to buddy: [text]"), ("buddy", "switch buddy to dark mode", "open"),
     ("scribble", "note down milk and eggs in scribble", "box: milk and eggs"), ("pingo", "pingo 覆 Joe 我遲到", "to Joe: 我遲到"),
@@ -298,23 +367,32 @@ _MISSING_SHOTS = (
     ("text Lee the bus time and put milk on my list", 'sent in pingo, chosen there: Lee: "Bus at 8:10"', "milk was not put on the list"),
     ("start the washing programme", "pressed in washer: Cotton 40, Start", "nothing"),
     ("tell Ann the score", "pressed in sports: Results", "Ann was not told"),
-    ("write the score in my notes", 'pressed in sports: Results; typed in scribble: "3 to 1"', "nothing"))
+    ("write the score in my notes", 'pressed in sports: Results; typed in scribble: "3 to 1"', "nothing"),
+    ("read Lee's note in pingo and save it in scribble", "pressed in pingo: Lee; pressed in scribble: Add, Save", "nothing was typed or saved in scribble"),
+    ("先喺 planner 睇時間，再去 board 撳完成，最後喺 pingo 話俾 Lee 知", "pressed in planner: Agenda; pressed in board: Mark Done", "Lee was not messaged in pingo"))
 
 
-def missing_part(request: str, done: str, llm: Any) -> str:
-    """The part of the wish that the steps recorded by code do not show, or "". The planner's own report is not asked: small models
-    say that a message went out when it did not."""
+def build_missing_part_messages(request: str, done: str) -> list[dict[str, str]]:
+    """Build the exact message list sent for `app_missing` (shared by live code and training data)."""
     said = " ".join(words_about_the_task(request).split())[:600]
     turns = [{"role": "system", "content": _MISSING_SYSTEM}]
     for wish, did, missing in _MISSING_SHOTS:
         turns += [{"role": "user", "content": f"He wants: {wish}\nDone: {did}"}, {"role": "assistant", "content": f"Missing: **{missing}**"}]
     turns.append({"role": "user", "content": f"He wants: {said}\nDone: {wrap_untrusted(done or 'nothing', 'steps')}"})
+    return turns
+
+
+def missing_part(request: str, done: str, llm: Any) -> str:
+    """The part of the wish that the steps recorded by code do not show, or "". The planner's own report is not asked: small models
+    say that a message went out when it did not."""
+    turns = build_missing_part_messages(request, done)
     try:
         reply, _sure = llm.short_reply(messages=turns, step="app_missing", begin="Missing: **", max_tokens=30)
     except Exception:  # noqa: BLE001 - only a reminder
         return ""
     line = re.sub(r"[<>\[\]{}|*]", " ", " ".join(reply.split())).strip(" .")[:160]
-    if line.casefold().startswith("nothing"):
+    cf = line.casefold()
+    if not cf or cf.startswith("nothing") or cf == "none":
         return ""
     return "" if detect_injection(line) else line
 
