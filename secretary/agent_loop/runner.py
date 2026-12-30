@@ -405,9 +405,10 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
             page_before = page_now
             if same_page >= 2 and thinking and not last_try:
                 think, same_page = True, 0
-        # In an app there are no links to pick, and "is it answered already?" says nothing when something has to be done.
+        # In an app action task, "is it answered already?" does not apply, but fast_pick can still click a sure T0 control.
         in_app = getattr(getattr(ctx, "session", None), "last_desktop_obs", None) is not None and not _is_question(ctx.owner_request)
-        quick = None if in_app else fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
+        quick = fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
+                                 allow_answered=not in_app,
                                  model_override=model_override, base_url_override=base_url_override)
         if quick is not None and quick.call is not None:
             picks_in_a_row += 1
@@ -1477,7 +1478,8 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext, cancel_token: 
         )
         for i, c in enumerate(editable[:box_check.MAX_BOXES], 1)
     ]
-    review = box_check.review_boxes(ctx.llm, state.owner_request, states, name=name, people=people)
+    given = tuple(t for t in (sess.words_for_them, sess.his_words) if t and t.strip())
+    review = box_check.review_boxes(ctx.llm, state.owner_request, states, name=name, people=people, given_texts=given)
     if not review.fixes and not review.missing:
         return False, ""
     changed = False
@@ -2065,8 +2067,10 @@ def _next_planned_call(
     step_num: int,
     has_custom_planner: bool,
 ) -> PlannerCall | None:
-    """Pop the next queued fast_filter step or propose a batch on an unseen multi-filter page."""
-    obs = getattr(state.session, "last_browser_obs", None)
+    """Pop the next queued fast_filter step or propose a batch on an unseen multi-filter page or desktop form."""
+    b_obs = getattr(state.session, "last_browser_obs", None)
+    d_obs = getattr(state.session, "last_desktop_obs", None)
+    obs = d_obs if (d_obs is not None and (b_obs is None or state.app)) else b_obs
     if state.planned:
         nxt = state.planned.pop(0)
         call, code, _ = fast_filter.bind_step(nxt, obs, state.plan_seen_url)
@@ -2088,12 +2092,13 @@ def _next_planned_call(
     )
     if len(steps) < 2:
         return None
-    call, code, _ = fast_filter.bind_step(steps[0], obs, obs.url)
+    seen = fast_filter.seen_key(obs)
+    call, code, _ = fast_filter.bind_step(steps[0], obs, seen)
     if call is None:
         _record_plan_stop(state, code or "no_match")
         return None
     state.plans_written += 1
-    state.plan_seen_url = obs.url
+    state.plan_seen_url = seen
     state.planned = steps[1:]
     return call
 
