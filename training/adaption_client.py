@@ -126,8 +126,8 @@ class AdaptionTeacherClient:
             hosted = {m.id for m in self._client.models.list(type="hosted")}
             if hosted and self.model not in hosted and self.fallback_model in hosted:
                 self.model = self.fallback_model
-        except Exception:  # noqa: BLE001 - keep configured model if listing fails transiently
-            pass
+        except Exception as exc:  # noqa: BLE001 - keep configured model if listing fails transiently
+            print(f"[adaption] model list check skipped ({type(exc).__name__}); using {self.model}", flush=True)
         return self._client
 
     async def complete_with_model(

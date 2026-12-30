@@ -239,7 +239,7 @@ def _validate_teacher_reply(expert: str, example: dict[str, Any], raw_reply: str
         cleaned = txt.strip("* \n\r\t")
         if not cleaned or len(cleaned) > 120:
             return False, "invalid_apps_reply", ""
-        return True, "", cleaned
+        return True, "", f"{cleaned}**"
     # JSON experts: agent, mail, chat
     try:
         parsed = json.loads(txt)
@@ -315,9 +315,19 @@ async def run_teacher_send(
         ex_id = str(ex["id"])
         if ex_id in done_ids or stop_budget:
             return
-        msgs = ex.get("messages") or []
-        sys_txt = "\n".join(str(m["content"]) for m in msgs if m.get("role") == "system")
-        usr_txt = "\n\n".join(f"{m['role']}: {m['content']}" for m in msgs if m.get("role") != "system")
+        use_mail_body_teacher = (
+            expert == "mail"
+            and ex.get("job") == "extract"
+            and isinstance(ex.get("mail_case"), dict)
+        )
+        if use_mail_body_teacher:
+            from training.scenarios.mail import apply_teacher_mail_body, build_mail_teacher_prompt
+
+            sys_txt, usr_txt = build_mail_teacher_prompt(ex)
+        else:
+            msgs = ex.get("messages") or []
+            sys_txt = "\n".join(str(m["content"]) for m in msgs if m.get("role") == "system")
+            usr_txt = "\n\n".join(f"{m['role']}: {m['content']}" for m in msgs if m.get("role") != "system")
         async with sem:
             if stop_budget:
                 return
@@ -347,14 +357,24 @@ async def run_teacher_send(
                     last_reason = f"api_error:{type(exc).__name__}"
                     continue
 
-                ok, reason, norm = _validate_teacher_reply(expert, ex, raw)
-                if ok:
-                    row = {**ex, "assistant": norm, "teacher_model": model_name, "teacher_attempt": attempt + 1}
-                    kept.append(row)
-                    with ckpt_path.open("a", encoding="utf-8", newline="\n") as fh:
-                        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    return
-                last_reason = reason
+                if use_mail_body_teacher:
+                    ok, reason, updated = apply_teacher_mail_body(ex, raw)
+                    if ok and updated is not None:
+                        row = {**updated, "teacher_model": model_name, "teacher_attempt": attempt + 1}
+                        kept.append(row)
+                        with ckpt_path.open("a", encoding="utf-8", newline="\n") as fh:
+                            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        return
+                    last_reason = reason
+                else:
+                    ok, reason, norm = _validate_teacher_reply(expert, ex, raw)
+                    if ok:
+                        row = {**ex, "assistant": norm, "teacher_model": model_name, "teacher_attempt": attempt + 1}
+                        kept.append(row)
+                        with ckpt_path.open("a", encoding="utf-8", newline="\n") as fh:
+                            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        return
+                    last_reason = reason
 
             refused_reasons[last_reason] += 1
             ref_row = {"id": ex_id, "expert": expert, "reason": last_reason}
