@@ -65,27 +65,93 @@ def answered_question(request: str) -> str:
             "link's name or a mention that it is somewhere else does not count. Reply yes or no.")
 
 
+_DESKTOP_CLICK_TYPES = ("button", "hyperlink", "tabitem", "listitem", "menuitem", "treeitem")
+_DESKTOP_BOX_TYPES = ("edit", "box", "combobox")
+
+
+def desktop_controls_to_offer(session: Any) -> list[tuple[str, int]]:
+    """(label, control_n) of plain T0, enabled, not-yet-pressed clickable controls in the active desktop window."""
+    obs = getattr(session, "last_desktop_obs", None)
+    if (obs is None or getattr(session, "needs_reconcile", False)
+            or getattr(obs, "has_password", False) or getattr(session, "unread", False)
+            or getattr(session, "desktop_typed", ())):
+        return []
+    controls = getattr(obs, "controls", ()) or ()
+    if sum(1 for c in controls if getattr(c, "control_type", "") in _DESKTOP_BOX_TYPES and not getattr(c, "is_password", False)) >= 2:
+        return []
+    pressed = {" ".join(str(x).split()).casefold() for x in (getattr(session, "desktop_steps", ()) or ())}
+    out: list[tuple[str, int]] = []
+    for c in controls:
+        if (getattr(c, "control_type", "") not in _DESKTOP_CLICK_TYPES
+                or not getattr(c, "is_enabled", True)
+                or getattr(c, "tier", "T0") != "T0"
+                or getattr(c, "is_password", False)):
+            continue
+        label = " ".join(str(getattr(c, "label", "") or "").split())
+        if not (1 <= len(label) <= 60) or label.casefold() in pressed:
+            continue
+        out.append((label, int(c.n)))
+    return out[:MAX_LINKS]
+
+
+def desktop_question(request: str, controls: list[tuple[str, int]]) -> str:
+    listed = "\n".join(name for name, _n in controls)
+    return ("Quick choice. Do not write a tool call now.\n"
+            f"Safe buttons and items on this app screen:\n{wrap_untrusted(listed, source='app:controls')}\n"
+            f"The owner asked: {request.strip()[:500]}\n"
+            "If clicking one of these is clearly the next step toward the owner's goal, reply with "
+            "that item's name exactly as listed.\n"
+            f"If something else is needed (typing into a box, another app, waiting, or answering now), reply {NONE}.\n"
+            "Reply with that alone.")
+
+
+def _is_desktop_turn(session: Any, last_content: str) -> bool:
+    obs = getattr(session, "last_desktop_obs", None)
+    snap = str(getattr(obs, "snapshot_hash", "") or "")
+    return bool(obs is not None and snap and f"hash={snap}" in last_content)
+
+
 def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_a_row: int = 0,
+           allow_answered: bool = True,
            model_override: str | None = None, base_url_override: str | None = None) -> FastChoice | None:
-    """The fast choice for this step, or None when the planner should think."""
+    """The fast choice for this step (browser link or T0 desktop control), or None when the planner should think."""
     ask = getattr(llm, "short_reply", None)
     session = getattr(ctx, "session", None)
     if (not callable(ask) or session is None or not ctx.computer_use or ctx.mode != "live" or in_a_row >= MAX_IN_A_ROW
             or not getattr(ctx.settings, "agent_fast_pick", True) or not messages
             or not _PAGE_RESULT_RE.match(str(messages[-1].get("content") or ""))):
         return None
-    links = links_to_offer(session)
     last = messages[-1]
+    last_content = str(last.get("content") or "")
 
     def put(text: str, begin: str) -> tuple[str, float]:
-        reply, sure = ask(messages=[*messages[:-1], {**last, "content": f"{last['content']}\n\n{text}"}], step=step,
+        reply, sure = ask(messages=[*messages[:-1], {**last, "content": f"{last_content}\n\n{text}"}], step=step,
                           begin=begin, model_override=model_override, base_url_override=base_url_override)
         return " ".join(str(reply).split()).strip("\"'`*.").casefold(), float(sure)
 
     try:
-        reply, sure = ("", 0.0) if getattr(session, "lead", "") else put(answered_question(ctx.owner_request), "Reply: **")  # first: a menu link also fits a page it led to
-        if reply == "yes" and sure >= SURE_ANSWERED:
-            return FastChoice()
+        if allow_answered and not getattr(session, "lead", ""):
+            reply, sure = put(answered_question(ctx.owner_request), "Reply: **")  # first: a menu link also fits a page it led to
+            if reply == "yes" and sure >= SURE_ANSWERED:
+                return FastChoice()
+
+        if _is_desktop_turn(session, last_content):
+            d_ctrls = desktop_controls_to_offer(session)
+            if not d_ctrls:
+                return None
+            reply, sure = put(desktop_question(ctx.owner_request, d_ctrls), "Choice: **")
+            found = [(name, n) for name, n in d_ctrls if name.casefold() == reply]
+            if sure >= SURE and len(found) == 1:
+                name, ctrl_n = found[0]
+                d_obs = session.last_desktop_obs
+                return FastChoice(PlannerCall(
+                    tool="click",
+                    args={"target": "desktop", "n": ctrl_n, "snapshot_hash": d_obs.snapshot_hash},
+                    reason=f"Click {name}"[:240],
+                ))
+            return None
+
+        links = links_to_offer(session)
         obs = getattr(session, "last_browser_obs", None)
         controls = getattr(obs, "controls", ()) or ()
         if sum(1 for c in controls if getattr(c, "kind", "") in ("input", "select")) >= 2:

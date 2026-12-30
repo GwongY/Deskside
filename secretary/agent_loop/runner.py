@@ -404,9 +404,10 @@ def _default_planner(ctx: ToolContext, goes_back: Callable[[str, int], bool] | N
             page_before = page_now
             if same_page >= 2 and thinking and not last_try:
                 think, same_page = True, 0
-        # In an app there are no links to pick, and "is it answered already?" says nothing when something has to be done.
+        # In an app action task, "is it answered already?" does not apply, but fast_pick can still click a sure T0 control.
         in_app = getattr(getattr(ctx, "session", None), "last_desktop_obs", None) is not None and not _is_question(ctx.owner_request)
-        quick = None if in_app else fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
+        quick = fast_pick.choose(llm, messages, ctx, step=f"agent_pick_{step_num}", in_a_row=picks_in_a_row,
+                                 allow_answered=not in_app,
                                  model_override=model_override, base_url_override=base_url_override)
         if quick is not None and quick.call is not None:
             picks_in_a_row += 1
