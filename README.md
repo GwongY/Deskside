@@ -2,11 +2,7 @@
 
 **Continuing this work? Start with [the handoff of 29 Dec 2026](docs/HANDOFF_2026-12-29.md).**
 
-A local-first agent that reads campus mail and course pages (your school Outlook, Canvas, Blackboard, Moodle or any school portal, for
-any Hong Kong university), extracts
-deadlines and events with a small local LLM (Nanbeige 4.3 3B), stores them in SQLite and sends you a Discord
-daily digest, 48-hour alerts and slash commands. Every extracted item must carry a verbatim evidence
-quote from the source text, and untrusted page text is treated as data, never as instructions.
+A local-first personal desktop AI agent for everyday people in Hong Kong (Student, Working, Parent/Family, Retired, or Other — chosen on first launch or anytime in chat, adapting the interface automatically; school modules hide for non-students). It reads mail, WhatsApp Web, and web portals read-only (Outlook, Gmail IMAP, WhatsApp Web, everyday portals, and for students Canvas, Blackboard, Moodle, or any Hong Kong university portal), extracts deadlines, bills, appointments, and scam warnings (including pasted messages and local screenshot OCR checks) with a small local LLM (Nanbeige 4.3 3B), runs background Windows computer use and local Cantonese/English voice (`Qwen3-ASR 0.6B`), stores everything in SQLite, and sends optional Discord digests and alerts. Every extracted item must carry a verbatim evidence quote from the source text, and untrusted page text is treated as data, never as instructions.
 
 ## Computer use on Windows
 
@@ -174,9 +170,9 @@ Benchmarks: `eval/model_comparison_multi.md`.
 
 The collect reads the sites listed under **Settings, Sites** on the dashboard, in the agent Chrome
 window where you signed in yourself. A new install has no sites: add your own by name and start address, pick a
-preset (each Hong Kong university's learning site, PolyU eStudent, Outlook), or say "add my HKU Moodle" in chat
+preset (WhatsApp, Outlook, each Hong Kong university's learning site, PolyU eStudent), or say "add my HKU Moodle" in chat
 (the app asks which school if you don't say; it never assumes one). The kind (canvas, moodle, blackboard,
-brightspace, generic, outlook) is
+brightspace, generic, outlook, whatsapp) is
 guessed from the address and can be changed. Adding or switching off a site from that form needs no
 approval card. **Edit** on a site changes its name, start address, kind, hosts, page budget, time limit
 or on/off; a change that adds a host (allowed or sign-in) shows the signed approval card first, the
@@ -190,7 +186,7 @@ signed-in session (assignments, announcements, calendar, to-do list, unread inbo
 assignment you submitted on Canvas closes its deadline here. Moodle sites are read through Moodle's own
 read methods (upcoming deadlines, calendar, enrolled courses, notifications; a fixed list of four, sent
 as GET), or from the dashboard timeline and the upcoming-events page when the site does not answer them.
-Blackboard uses the page reader. A `generic` site (eStudent, library, hall portals) is read by the
+Blackboard uses the page reader. A `whatsapp` site (`web.whatsapp.com`, `secretary/collectors/portal/whatsapp_web.py`) reads recent chats strictly read-only in Agent Chrome (never sends messages or clicks links/attachments), extracts deadlines, bills, and appointments, masks OTPs, and runs the same scam and risky-attachment checks (including `.bat` files) as mail. A `generic` site (eStudent, library, hall portals) is read by the
 portal reader below. A `brightspace` site is stored but not read yet. `secretary doctor` shows each
 site's last result.
 
@@ -438,11 +434,11 @@ device / Stays on this PC** box with exactly what goes where.
 **Discord minimal mode** ("discord minimal", "Discord 只講數字", or Settings): Discord stores what the
 bot sends, so in minimal mode alerts and replies carry counts only, no titles, senders or quotes.
 
-## Message warnings
+## Message warnings & screenshot scam check
 
-Every mail is checked on this PC by fixed rules (no model, no network): hidden instructions aimed at
+Every mail and WhatsApp Web message is checked on this PC by fixed rules (no model, no network): hidden instructions aimed at
 an AI, a sender or link that imitates PolyU, a bank or a courier, link text that points elsewhere,
-requests for a password, OTP or card details, urgency threats, and risky attachments. Reasons are
+requests for a password, OTP or card details, urgency threats, and risky attachments (including `.bat`, `.cmd`, `.exe`, `.vbs`, `.ps1`, `.scr`, `.lnk`, `.msi`, `.hta`, and `.apk` filenames in attachments or message text, even with double extensions like `receipt.pdf.bat`, which flag immediately as `scam` even when the local model is off). On **Home**, the **Is this a scam?** box also supports **Check screenshot** (file picker or `Ctrl+V` image paste via `POST /api/scam-check-image`): screenshots are decoded in memory with zero disk writes and zero cloud calls, read with local OCR (Windows OCR or loopback OCR), and checked by the same scam and risky-file rules. Reasons are
 shown in plain words. A high warning marks the mail's items suspicious and sends you one Discord DM
 (at most 5 a day, link hosts not clickable). "This is fine" on the dashboard clears it for that mail.
 A look-alike sender alone is only a medium warning, unless it imitates PolyU or comes with another
@@ -524,7 +520,7 @@ re-import the statements from `data/vault_drop/`. The finance panel shows this n
 
 ## The chat: just type
 
-The app opens on the chat. There is nothing to learn first; **Set up mail, websites and reminders** is a link under the greeting.
+The app opens on **Home**, with the shared message box below and **Ask** in the sidebar. Behind the single chat:
 
 - **Each question starts its own thread.** You see one chat, but an old subject does not colour the answer to a new one. When your
   message goes on from an earlier one ("how much was that flight?"), that talk is shared again. The local AI decides; when it is

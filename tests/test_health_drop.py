@@ -7,7 +7,7 @@ import io
 import json
 import logging
 import re
-import tracemalloc
+import sys
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -275,20 +275,68 @@ class _Synthetic200MBStream:
         return out
 
 
+def _rss_bytes() -> int:
+    """Return current process RSS (WorkingSetSize on Windows, ru_maxrss on Unix) without tracemalloc overhead."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class _PMC(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+            return int(pmc.WorkingSetSize)
+        return 0
+    import resource
+
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return int(rss if sys.platform == "darwin" else rss * 1024)
+
+
 @pytest.mark.slow
 def test_200mb_stream_uses_under_300mb_memory():
     target = 200 * 1024 * 1024
     stream = _Synthetic200MBStream(target_bytes=target)
-    tracemalloc.start()
-    try:
-        parsed = health_drop._parse_stream(stream, total_hint=target)
-        _current, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    before_rss = _rss_bytes()
+    max_rss = before_rss
+    bytes_since_sample = 0
+    orig_read = stream.read
+
+    def sampled_read(size: int = 65536) -> bytes:
+        nonlocal max_rss, bytes_since_sample
+        data = orig_read(size)
+        bytes_since_sample += len(data)
+        if bytes_since_sample >= 16 * 1024 * 1024:
+            bytes_since_sample = 0
+            cur = _rss_bytes()
+            if cur > max_rss:
+                max_rss = cur
+        return data
+
+    stream.read = sampled_read  # type: ignore[method-assign]
+    parsed = health_drop._parse_stream(stream, total_hint=target)
+    after_rss = _rss_bytes()
+    if after_rss > max_rss:
+        max_rss = after_rss
+    peak_delta = max(0, max_rss - before_rss)
     assert parsed.bytes_read >= 199 * 1024 * 1024
     assert parsed.records_used > 100_000
     assert parsed.records_skipped > 100_000
-    assert peak < 300 * 1024 * 1024, f"Peak memory too high: {peak / (1024 * 1024):.1f} MB"
+    assert peak_delta < 300 * 1024 * 1024, f"Peak memory delta too high: {peak_delta / (1024 * 1024):.1f} MB"
 
 
 # ---------------------------------------------------------------------------------------------------

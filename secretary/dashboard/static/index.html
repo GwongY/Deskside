@@ -17,8 +17,8 @@
   <header class="sidebar">
     <div class="brand">Deskside</div>
     <nav id="nav" aria-label="Views">
-      <button type="button" data-view="home"><span data-icon="home"></span><span>Home</span></button>
-      <button type="button" data-view="ask" id="nav-ask" aria-current="page"><span data-icon="message"></span><span>Ask</span><i class="dot"></i></button>
+      <button type="button" data-view="home" aria-current="page"><span data-icon="home"></span><span>Home</span></button>
+      <button type="button" data-view="ask" id="nav-ask"><span data-icon="message"></span><span>Ask</span><i class="dot"></i></button>
       <button type="button" data-view="schedule"><span data-icon="calendar"></span><span>Schedule</span></button>
       <button type="button" data-view="vault"><span data-icon="lock"></span><span>Vault</span></button>
       <button type="button" data-view="friends"><span data-icon="users"></span><span>Friends</span></button>
@@ -47,10 +47,12 @@
               <h3>Is this a scam?</h3>
               <button type="button" class="btn icon" id="scam-check-close" aria-label="Close scam check"><span data-icon="x"></span></button>
             </div>
-            <p class="muted small">Works for SMS, WhatsApp, or email. Stays on this PC only and is not saved.</p>
-            <textarea class="field scam-textarea" id="scam-check-input" rows="6" maxlength="20000" placeholder="Paste the message here" aria-label="Paste the message here"></textarea>
+            <p class="muted small">Works for SMS, WhatsApp, email, or a screenshot (paste or choose an image). Stays on this PC only and is not saved.</p>
+            <textarea class="field scam-textarea" id="scam-check-input" rows="6" maxlength="20000" placeholder="Paste the message here — or press Ctrl+V with a screenshot" aria-label="Paste the message or screenshot here"></textarea>
+            <input type="file" id="scam-check-file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
             <div class="pd-btns">
               <button type="button" class="btn primary" id="scam-check-run">Check message</button>
+              <button type="button" class="btn" id="scam-check-img-btn">Check screenshot</button>
               <button type="button" class="btn" id="scam-check-clear">Clear</button>
               <span class="muted small" id="scam-check-status" role="status" aria-live="polite"></span>
             </div>
@@ -96,7 +98,6 @@
               <button type="button" class="chip" data-ask="Make me a study plan">Make me a study plan</button>
               <button type="button" class="chip" data-ask="What can you do?">What can you do?</button>
             </div>
-            <button type="button" class="linkish" id="hello-setup">Set up mail, websites and reminders</button>
           </div>
         </div>
         <div class="talk-bar" id="talk-bar" hidden>

@@ -44,7 +44,7 @@ from secretary.agent_loop.browser_steps import (
     UncertainActionError,
 )
 from secretary.agent_loop import auto_yes, box_check, fast_filter, fast_pick, lead_there, long_text, schemas
-from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, screen_state, sending, named_apps, wants_writing
+from secretary.agent_loop.app_choice import about as about_apps, added_apps, apps_needed, as_written, listed, missing_part, door_to_the_box, his_own_words, popup_dismiss, screen_state, sending, named_apps, wants_writing
 from secretary.agent_loop.fast_commands import parse_simple_computer_command
 from secretary.agent_loop.gate import OWNER_TEXT, clean_observation, evaluate_call, plain_send
 from secretary.agent_loop.input_guard import PauseController, UserActivityMonitor
@@ -1037,13 +1037,52 @@ def _type_it_now(state: AgentTaskState, ctx: ToolContext) -> PlannerCall | None:
     pressed = {c.casefold() for c in sess.desktop_steps}
     doors = [c for c in controls if c.control_type in ("button", "hyperlink", "tabitem", "listitem", "menuitem")
              and c.label.strip() and c.label.casefold() not in pressed]
+    door_key = tuple(c.label for c in doors)
+    if door_key in sess.no_door_screens:
+        return None
     door = door_to_the_box([c.label for c in doors], ctx.llm) if len(pressed) < 2 else ""
     hit = [c for c in doors if c.label == door]
     if len(hit) != 1:
-        sess.his_words = ""  # the planner looks for it
+        sess.no_door_screens.add(door_key)  # keep his_words for when a pop-up closes and the box shows
         return None
     return PlannerCall(tool="click", args={"n": hit[0].n, "target": "desktop", "snapshot_hash": obs.snapshot_hash},
                        reason="To the place to write in")
+
+
+def _dismiss_popup_now(state: AgentTaskState, ctx: ToolContext) -> PlannerCall | None:
+    """When a covering pop-up shows only a short message and buttons (no input box or list), dismiss it with a T0 button."""
+    sess, obs = state.session, state.session.last_desktop_obs
+    if (not state.app or obs is None or not obs.front_ok or obs.source_backend == "picture"
+            or obs.has_password or sess.unread or obs.snapshot_hash in sess.popup_checked
+            or len(obs.controls) > 8):
+        return None
+    blocking = ("edit", "box", "combobox", "document", "listitem", "menuitem", "tabitem", "treeitem")
+    if any(c.control_type in blocking for c in obs.controls):
+        return None
+    if not any(c.control_type == "text" for c in obs.controls):
+        return None
+    pressed = {x.casefold() for x in sess.desktop_steps}
+    safe_btns = [
+        c for c in obs.controls
+        if c.control_type in ("button", "hyperlink") and c.is_enabled and c.tier == "T0"
+        and c.label.strip() and c.label.casefold() not in pressed
+    ]
+    if not safe_btns:
+        return None
+    sess.popup_checked.add(obs.snapshot_hash)
+    all_btn_labels = [
+        c.label for c in obs.controls
+        if c.control_type in ("button", "hyperlink") and c.is_enabled and c.label.strip()
+    ]
+    msg = obs.text or " ".join(c.label for c in obs.controls if c.control_type == "text" and c.label.strip())
+    choice = popup_dismiss(msg, all_btn_labels, ctx.llm)
+    if not choice:
+        return None
+    hit = [c for c in safe_btns if c.label == choice]  # code guarantees only a T0 button can be pressed
+    if len(hit) != 1:
+        return None
+    return PlannerCall(tool="click", args={"n": hit[0].n, "target": "desktop", "snapshot_hash": obs.snapshot_hash},
+                       reason="Close pop-up")
 
 
 def _send_it_now(
@@ -1063,6 +1102,10 @@ def _send_it_now(
                                                     f'Done in {state.app.title()}: "{sess.texts_sent[-1]}"'}, reason="That was all")
         return PlannerCall(tool="finish", args={"answer": f"已傳送到 {state.app}：「{sess.texts_sent[-1]}」" if zh else
                                                 f'Sent to {state.app.title()}: "{sess.texts_sent[-1]}"'}, reason="That was all")
+    if last is not None and last.status == "ok":
+        dismiss = _dismiss_popup_now(state, ctx)
+        if dismiss is not None:
+            return dismiss
     if state.app and last is not None and last.status == "ok" and (
             sess.his_words or (last.tool == "look" and len(state.ledger.entries) == 1)):
         return _type_it_now(state, ctx)
@@ -1415,7 +1458,7 @@ def _check_and_fix_boxes(state: AgentTaskState, ctx: ToolContext, cancel_token: 
 def _whole_text(args: Any, state: AgentTaskState, ctx: ToolContext) -> tuple[Any, str]:
     """A text the AI words itself is written in full by the long-text writer; an address nobody gave is asked about."""
     if args.text.startswith(("owner:", "vault:")) or ("@" not in args.text and (
-            state.session.only_his_words or len(args.text) < long_text.SHORT and "\n" not in args.text)):
+            state.session.only_his_words or long_text.is_short(args.text))):
         return args, ""
     conn = connect(ctx.db_path)
     try:
@@ -2486,6 +2529,35 @@ def _run_steps(
                 # Small models stop here and say that it was sent. What is in the box is a fact; what to do is theirs to read.
                 state.session.asked_unsent = True
                 then = sending(state.owner_request, text_to_paste(state.owner_request), ctx.llm) if len(texts_given(state.owner_request)) == 1 else ""
+                obs_now = state.session.last_desktop_obs
+                if then == "wait" and _send_button(obs_now) is None:
+                    nav_labels = {"back", "cancel", "close", "discard", "home", "dismiss", "not now", "no", "skip"}
+                    action_btns = [
+                        c for c in getattr(obs_now, "controls", ()) or ()
+                        if c.control_type == "button" and c.is_enabled and c.label.strip()
+                        and c.label.strip().casefold() not in nav_labels
+                        and (c.tier == "T0" or (
+                            auto_yes.is_on(ctx.settings, ctx.via)
+                            and auto_yes._button_ok(c.label, state.owner_request, website=False)
+                        ))
+                    ]
+                    if action_btns:
+                        state.last_call_sig = None
+                        entry = LedgerEntry(
+                            step=step_num, tool="finish", args_summary={}, tier="T0", status="not_checked",
+                            observation="Finish not accepted yet: the text is still in the box beside an action button.",
+                            timing_ms=timing_ms,
+                        )
+                        state.ledger.append(entry)
+                        _audit_step(ctx, state.task_id, entry)
+                        _emit(on_event, {"type": "step_finished", "step": step_num, "tool": "finish", "tier": "T0",
+                                         "status": "not_checked", "observation": entry.observation, "steps": state.ledger.to_dicts()})
+                        btn_list = ", ".join(f"[{b.n}] '{b.label}'" for b in action_btns[:6])
+                        state.messages.append({"role": "user", "content": (
+                            f"The text is still sitting in the box and no button was pressed after typing. If a button here ({btn_list}) "
+                            "adds or saves it, click that button now. If the text only needs to stay in the box, call finish again."
+                        )})
+                        continue
             else:
                 then = "wait"
             if then != "wait":

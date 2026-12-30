@@ -106,8 +106,10 @@ def _zero_bytearray(buf: bytearray) -> None:
         buf[i] = 0
 
 
-def _derive_master(passphrase: str, salt: bytes, *, n: int = _SCRYPT_N, r: int = _SCRYPT_R,
+def _derive_master(passphrase: str, salt: bytes, *, n: int | None = None, r: int = _SCRYPT_R,
                    p: int = _SCRYPT_P) -> bytes:
+    if n is None:
+        n = _SCRYPT_N
     return hashlib.scrypt(
         passphrase.encode("utf-8"),
         salt=salt,

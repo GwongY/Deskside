@@ -187,3 +187,62 @@ def test_an_empty_post_editor_opens_without_a_card_but_nothing_is_published(tmp_
         assert app.boxes == {"Headline": "Lost cat"} and out.status == "done"
     else:
         assert not app.pressed and out.status == "waiting_approval"
+
+
+def test_cjk_short_check_distinguishes_titles_from_post_drafts():
+    assert long_text.is_short("Rain")
+    assert long_text.is_short("大嶼山行山")
+    assert not long_text.is_short("我哋去大嶼山行山，唔好出住")
+    assert not long_text.is_short("喺 Corner 寫篇帖，講我哋去大嶼山行山，唔好出住")
+
+
+def test_cantonese_post_draft_expands_and_drops_raw_request_sketch():
+    from secretary.collectors.desktop.policy import DesktopControl, DesktopObservation
+
+    obs = DesktopObservation(
+        window_id="w", app_id="corner", process_name="corner.exe", title="Corner", folder_path="", text="",
+        front_ok=True, controls=(
+            DesktopControl(n=1, control_type="edit", label="Headline", tier="T0"),
+            DesktopControl(n=2, control_type="edit", label="What do you want to share?", tier="T0"),
+        ),
+    )
+    sess = ComputerUseSession(last_desktop_obs=obs)
+    written = "大家好！我哋今個週末去大嶼山行山，一齊欣賞風景啦。"
+    llm = Llm(box="What do you want to share?", written=written)
+    ask = "喺 Corner 寫篇帖，講我哋去大嶼山行山，唔好出住"
+    args = TypeArgs(target="desktop", n=2, text="我哋去大嶼山行山，唔好出住", snapshot_hash=obs.snapshot_hash)
+    final, problem = long_text.hand_over(args, ask, sess, llm)
+    assert problem == "" and long_text.text_of(final.text, sess) == written
+    assert "A first sketch" not in llm.prompt
+
+
+def test_compose_strips_echoed_header_and_retries_verbatim_request():
+    from types import SimpleNamespace
+
+    ask = "喺 Corner 寫篇帖，講我哋去大嶼山行山，唔好出住"
+    good = "大家好！我哋今個週末一齊去大嶼山行山，沿途風景好靚，記得帶水同著舒服嘅行山鞋。"
+    box = SimpleNamespace(label="What do you want to share?", text="", marked="")
+
+    class HeaderLLM:
+        def __init__(self):
+            self.systems = []
+
+        def complete_json(self, *, system, schema, **_):
+            self.systems.append(system)
+            return schema(text=f"{ask}\n\n{good}")
+
+    h = HeaderLLM()
+    assert write_here.write(h, ask, box, compose=True) == good
+    assert "NEVER repeat the owner's request" in h.systems[0]
+
+    class RetryLLM:
+        def __init__(self):
+            self.n = 0
+
+        def complete_json(self, *, schema, **_):
+            self.n += 1
+            return schema(text=ask if self.n == 1 else good)
+
+    r = RetryLLM()
+    assert write_here.write(r, ask, box, compose=True) == good
+    assert r.n == 2

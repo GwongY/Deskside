@@ -64,10 +64,17 @@ _T3_ACTION_RE = re.compile(
 )
 # Never automatic, whatever kind of control or other words it has: these change something on the site
 # (sign up, add a course, accept an offer, send a form). They pause for an exact-call owner approval (T2).
+BOOK_ACTION_PAT = (
+    r"(?:(?:^|[:|–—•·]|\s[-/]\s)\s*(?:please\s+)?book\b"
+    r"(?!\s+(?:is|was|are|were|has|have|due|loan|loans|return|returns|list|lists|club|"
+    r"chapter|chapters|title|titles|review|reviews|store|shop|fair|shelf|catalogue|catalog)\b)"
+    r"|\b(?:to|quick|instant)\s+book\b|\b(?:pre|re)-?book\b)"
+)
 _T2_FORCE_RE = re.compile(
-    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|(?<!-)book|reserve|"
+    r"\b(submit|confirm|register|enrol|enroll|accept|decline|swap|apply|add|join|reserve|"
     r"upload|send|save)\b|"
-    r"提交|確認|确认|註冊|注册|報名|报名|選課|选课|加入|預約|预约|申請|申请|上載|上传",
+    + BOOK_ACTION_PAT
+    + r"|提交|確認|确认|註冊|注册|報名|报名|選課|选课|加入|預約|预约|申請|申请|上載|上传",
     re.I,
 )
 _T0_BUTTON_RE = re.compile(
@@ -209,7 +216,7 @@ def classify_control(
     if label and detect_injection(label):
         return "T3", "label reads like an instruction to an AI"
     title = _is_title_of_a_page(kind, label, url, in_form)
-    if kind not in ("input", "select") and not title and _T2_FORCE_RE.search(f"{label} {name}"):
+    if kind not in ("input", "select") and not title and any(_T2_FORCE_RE.search(p) for p in (label, name) if p):
         return "T2", "changes something on the site (submit/register/add), so it needs your approval"
 
     if kind in ("link", "tab", "menuitem", "treeitem"):

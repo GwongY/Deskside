@@ -93,6 +93,8 @@ class ComputerUseSession:
     pressed_in_vain: set[tuple[str, str, str, str]] = field(default_factory=set)  # an app took these presses and nothing happened
     judged_labels: dict[str, bool] = field(default_factory=dict)  # buttons in another language: named by the owner or not
     not_boxes: set[str] = field(default_factory=set)  # labels the planner was told once are not text boxes
+    no_door_screens: set[tuple[str, ...]] = field(default_factory=set)  # screens where no button led to the text box
+    popup_checked: set[str] = field(default_factory=set)  # snapshot hashes already checked for a covering pop-up
     asked_named: set[str] = field(default_factory=set)  # named by the owner, on the screen, and pointed out to the planner once
     asked_order: list[int] = field(default_factory=list)  # told that something the owner named comes before typing, after this many presses
     asked_leaving: int = -1  # told once for each text: it still waits in its box, and something else was about to be pressed

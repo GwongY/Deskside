@@ -565,7 +565,7 @@ def unchecked_scam_raw_ids(conn: sqlite3.Connection, *, now: datetime, limit: in
     rows = conn.execute(
         """SELECT r.id FROM raw_item r JOIN source s ON s.id = r.source_id
            LEFT JOIN scam_check sc ON sc.raw_item_id = r.id
-           WHERE s.kind = 'outlook' AND (sc.raw_item_id IS NULL OR sc.status = 'not_checked')
+           WHERE s.kind IN ('outlook', 'whatsapp') AND (sc.raw_item_id IS NULL OR sc.status = 'not_checked')
              AND r.fetched_at >= ?
            ORDER BY r.id DESC LIMIT ?""",
         (utc_iso(now - timedelta(days=SCAM_CHECK_DAYS)), limit),

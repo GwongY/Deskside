@@ -1,13 +1,13 @@
-# Campus Secretary Agent — Architecture
+# Deskside — Architecture
 
 ## 1. Local-First Privacy Boundary
 
 ```mermaid
 flowchart TD
-    OUT["School Outlook on the web (Agent Chrome, read actions only) or Gmail read-only IMAP"] --> PC
-    LMS["Canvas / Blackboard / Moodle / any school portal (Agent Chrome CDP 9333, ReadOnlyPage)"] --> PC
+    OUT["Outlook on the web (Agent Chrome, read actions only) or Gmail read-only IMAP"] --> PC
+    LMS["Web portals (Canvas / Blackboard / Moodle / everyday sites via Agent Chrome CDP 9333, ReadOnlyPage)"] --> PC
 
-    subgraph PC["Student Local PC (127.0.0.1 Trust Zone)"]
+    subgraph PC["Owner's Local PC (127.0.0.1 Trust Zone)"]
         direction TB
         PREP["Canonical Normalizer & Hidden-Content Stripper"]
         LLM["Local LLM (llama-server 127.0.0.1:8080, nanbeige4.3-3b-q4_k_m)"]
@@ -100,7 +100,7 @@ stateDiagram-v2
 
 ```mermaid
 sequenceDiagram
-    participant U as Student (workspace / desktop)
+    participant U as Owner (workspace / desktop)
     participant R as AG-UI router (POST /api/ag-ui)
     participant M as Local LLM / keyword fallback
     participant S as UnifiedChatService

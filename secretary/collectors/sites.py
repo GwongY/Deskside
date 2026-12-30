@@ -16,11 +16,12 @@ from urllib.parse import urlsplit
 from secretary.collectors.cdp import EXPIRED_HOSTS
 from secretary.safety.allowlist import normalize_host
 
-KINDS = ("canvas", "moodle", "blackboard", "brightspace", "generic", "outlook")
+KINDS = ("canvas", "moodle", "blackboard", "brightspace", "generic", "outlook", "whatsapp")
 # Outlook on the web (any school or work account, and personal outlook.live.com): read by
 # portal/outlook_web.py, which lets through only Outlook's own read requests.
 OUTLOOK_HOSTS = ("outlook.office.com", "outlook.office365.com", "outlook.live.com", "outlook.cloud.microsoft")
 OUTLOOK_SIGNIN = ("login.live.com", "login.microsoftonline.com")
+WHATSAPP_HOSTS = ("web.whatsapp.com",)
 DEFAULT_PAGE_BUDGET = 40
 DEFAULT_TIME_LIMIT_S = 90
 MAX_NAME_LEN = 40
@@ -167,6 +168,8 @@ def detect_kind(start_url: str) -> str:
     labels = host.split(".")
     if host in OUTLOOK_HOSTS:
         return "outlook"
+    if host in WHATSAPP_HOSTS:
+        return "whatsapp"
     if "canvas" in host or "instructure.com" in host:
         return "canvas"
     if "moodle" in host or path.startswith("/moodle"):
@@ -221,6 +224,9 @@ GENERAL_PORTALS: tuple[dict, ...] = (
      "kind": "outlook", "start_url": "https://outlook.office.com/mail/",
      "names": ("outlook", "outlook web", "outlook on the web", "school email", "school mail", "email", "mail",
                "webmail", "owa")},
+    {"school": "", "university": "WhatsApp", "code": "WhatsApp", "label": "WhatsApp", "display": "WhatsApp",
+     "kind": "whatsapp", "start_url": "https://web.whatsapp.com/",
+     "names": ("whatsapp", "whatsapp web", "wa")},
 )
 
 

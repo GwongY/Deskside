@@ -7,6 +7,7 @@ attachment, and hidden-AI-instruction helpers from `secretary.safety.phishing`.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from email.utils import parseaddr
@@ -194,6 +195,47 @@ def _extract_attachments(meta: dict[str, Any]) -> list[AttachmentFact]:
     return out
 
 
+# Risky executable/script/installer extensions that scammers send over WhatsApp, SMS, or email
+# (excludes web page extensions like .html/.htm/.com/.js to avoid false positives on URLs/domains).
+_TEXT_RISKY_EXTS = (
+    "bat|cmd|exe|scr|vbs|vbe|ps1|lnk|msi|hta|wsf|pif|reg|dll|apk|jar|iso|img|jse"
+)
+_URL_STRIP_RE = re.compile(r"https?://\S+|www\.\S+|\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}\b", re.I)
+_TEXT_FILE_RE = re.compile(
+    rf"(?<![A-Za-z0-9_./\\-])([\w\u3400-\u9fff\u4e00-\u9fff\-\(\)]{{1,80}}?\.(?:[a-z0-9]{{2,5}}\.)?(?:{_TEXT_RISKY_EXTS}))(?![A-Za-z0-9_])",
+    re.I,
+)
+
+
+def _extract_text_attachments(subject: str, body: str, existing: list[AttachmentFact]) -> list[AttachmentFact]:
+    """Detect dangerous executable/script filenames mentioned in chat text, WhatsApp file cards, or OCR."""
+    cleaned = _URL_STRIP_RE.sub(" ", f"{subject}\n{body}")
+    seen = {a.name.casefold() for a in existing}
+    out: list[AttachmentFact] = []
+    for m in _TEXT_FILE_RE.finditer(cleaned):
+        raw_name = m.group(1).strip(" \t\r\n\"'()[]<>「」『』,;:!?")
+        if not raw_name or len(raw_name) > 120:
+            continue
+        key = raw_name.casefold()
+        if key in seen:
+            continue
+        why = phishing.attachment_risk(raw_name)
+        if not why:
+            continue
+        seen.add(key)
+        parts = raw_name.lower().rstrip(". ").split(".")
+        ext = parts[-1].strip() if len(parts) > 1 else ""
+        out.append(AttachmentFact(
+            name=raw_name[:120],
+            ext=ext[:16],
+            is_program_or_risky=True,
+            risk_reason=why,
+        ))
+        if len(existing) + len(out) >= phishing.MAX_ATTACHMENTS:
+            break
+    return out
+
+
 def collect_facts(
     sender: str = "",
     subject: str = "",
@@ -239,6 +281,7 @@ def collect_facts(
 
     links = _extract_links(body_s, subject_s, meta_dict, sender_domain, known_domains)
     attachments = _extract_attachments(meta_dict)
+    attachments.extend(_extract_text_attachments(subject_s, body_s, attachments))
 
     sig = phishing._injection_signal(f"{subject_s}\n{body_s}")
     has_hidden_ai = sig is not None and sig[0] == "hidden_instructions"

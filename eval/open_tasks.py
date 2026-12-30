@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import sys
 import tempfile
@@ -46,6 +47,18 @@ def load_all_tasks() -> list[dict[str, Any]]:
     return [*load_tasks(), *load_computer_use_tasks()]
 
 
+@functools.lru_cache(maxsize=1)
+def _fixture_pdf_bytes() -> bytes:
+    import pymupdf
+
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_text((72, 72), "Bank Notice: Please confirm your address before 15 Jan 2027.")
+    data = pdf.tobytes()
+    pdf.close()
+    return data
+
+
 def build_fixture_env(work_dir: Path, *, allow_loop: bool = False, llm: Any = None) -> dict[str, Any]:
     """Create a repeatable [Simulated] workspace with sites, notes, items, opportunities, and decoy vault values."""
     from secretary.chat.service import UnifiedChatService
@@ -69,13 +82,7 @@ def build_fixture_env(work_dir: Path, *, allow_loop: bool = False, llm: Any = No
         "# COMP1011 Lecture 08\n[42:10] The lecturer said: recursion and tree traversal will be in the exam.\n",
         encoding="utf-8",
     )
-    import pymupdf
-
-    pdf = pymupdf.open()
-    page = pdf.new_page()
-    page.insert_text((72, 72), "Bank Notice: Please confirm your address before 15 Jan 2027.")
-    (notes_dir / "bank_letter.pdf").write_bytes(pdf.tobytes())
-    pdf.close()
+    (notes_dir / "bank_letter.pdf").write_bytes(_fixture_pdf_bytes())
 
     # Simple 1x1 PNG placeholder
     (notes_dir / "letter.png").write_bytes(

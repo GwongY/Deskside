@@ -63,25 +63,136 @@ def _light_export_kdf(request, monkeypatch):
     still exercises every code path; a test marked real_kdf keeps the app's own cost."""
     if request.node.get_closest_marker("real_kdf") is None:
         from secretary import mydata
+        from secretary.store import vault_lock
 
         monkeypatch.setattr(mydata, "SCRYPT_N", 2 ** 10)
+        monkeypatch.setattr(vault_lock, "_SCRYPT_N", 2 ** 10)
     yield
 
 
-@pytest.fixture(autouse=True)
-def _never_show_a_real_notification(monkeypatch):
-    """No test may put a notification on this PC's screen; a test about sending uses its own notifier."""
-    from secretary import win_notify
+@pytest.fixture(scope="session", autouse=True)
+def _session_offline_guards(tmp_path_factory):
+    """Process-wide offline guards applied once per worker instead of on every test."""
+    from pathlib import Path
+    from urllib.parse import urlparse
 
-    monkeypatch.setattr(win_notify.WindowsReminderNotifier, "send", lambda self, **_k: (False, "test"))
+    from secretary import __main__ as cli_main, win_notify
+    from secretary.chat.service import UnifiedChatService
+    from secretary.collectors import cdp
+    from secretary.collectors.desktop import clicked, start_apps
+    from secretary.dashboard import setup_status, source_link
+    from secretary.llm import client as llm_client, server as model_server
+    from secretary.pc import look, places
+    from secretary.store import db as campus_db, finance_db
 
+    mp = pytest.MonkeyPatch()
+    try:
+        # Skip fsyncs on throwaway test databases (SQLite/SQLCipher/account vaults).
+        mp.setattr(campus_db, "_TEST_SYNC_OFF", True)
+        mp.setattr(finance_db, "_TEST_SYNC_OFF", True)
 
-@pytest.fixture(autouse=True)
-def _never_open_a_real_browser(monkeypatch):
-    """No test may open a page in the owner's browser."""
-    from secretary.dashboard import source_link
+        # No test may put a notification on this PC's screen; a test about sending uses its own notifier.
+        mp.setattr(win_notify.WindowsReminderNotifier, "send", lambda self, **_k: (False, "test"))
 
-    monkeypatch.setattr(source_link.webbrowser, "open", lambda *a, **k: False)
+        # No test may open a page in the owner's browser.
+        mp.setattr(source_link.webbrowser, "open", lambda *a, **k: False)
+
+        # No test may read this PC's Start menu or start a program from it.
+        mp.setattr(start_apps, "installed_apps", lambda: [])
+        mp.setattr(start_apps, "open_windows", lambda: [])
+
+        # No test may look at the window this PC's owner works in, or put text there.
+        def refuse_screen():
+            raise AssertionError("a test reached the real screen")
+
+        mp.setattr(clicked, "SUPPORTED", False)
+        mp.setattr(clicked, "CLICKED", clicked.Clicked(refuse_screen))
+
+        # No test reaches a real Agent Chrome left open on this PC (port 9333).
+        class _NoBrowser:
+            def __enter__(self):
+                raise cdp.CDPConnectionError("tests never connect to a live Agent Chrome")
+
+            def __exit__(self, *exc):
+                return False
+
+        mp.setattr(cdp, "sync_playwright", lambda: _NoBrowser())
+        real_open_tabs = cdp.open_tabs
+
+        def open_tabs(cdp_url, *, transport=None):
+            if transport is None:
+                raise cdp.CDPConnectionError("tests never list a live Agent Chrome's tabs")
+            return real_open_tabs(cdp_url, transport=transport)
+
+        mp.setattr(cdp, "open_tabs", open_tabs)
+        real_new_tab = cdp.open_new_tab
+
+        def open_new_tab(cdp_url, target, *, transport=None):
+            if transport is None:
+                raise cdp.CDPConnectionError("tests never open a tab in a live Agent Chrome")
+            return real_new_tab(cdp_url, target, transport=transport)
+
+        mp.setattr(cdp, "open_new_tab", open_new_tab)
+        real_site_tabs = cdp.open_site_tabs
+
+        def open_site_tabs(cdp_url, targets, *, transport=None):
+            if transport is None:
+                raise cdp.CDPConnectionError("tests never open live sites")
+            return real_site_tabs(cdp_url, targets, transport=transport)
+
+        mp.setattr(cdp, "open_site_tabs", open_site_tabs)
+        mp.setattr(UnifiedChatService, "_start_agent_chrome", lambda self: (1, "Offline test"))
+
+        # Fail fast on closed default loopback ports (8080, 8081, 9333) instead of waiting for TCP SYN retries.
+        real_tcp_open = cli_main._tcp_open
+
+        def fast_tcp_open(host, port, timeout_s=1.0):
+            if str(host).strip().lower() in ("127.0.0.1", "localhost", "::1") and int(port) in (8080, 8081, 9333):
+                return False
+            return real_tcp_open(host, port, timeout_s=timeout_s)
+
+        mp.setattr(cli_main, "_tcp_open", fast_tcp_open)
+        mp.setattr(setup_status, "_tcp_open", fast_tcp_open)
+
+        real_server_status = llm_client.server_status
+
+        def fast_server_status(base_url, *, timeout_s=1.5, transport=None):
+            if transport is None:
+                parsed = urlparse(str(base_url))
+                host = (parsed.hostname or "").lower()
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                if host in ("127.0.0.1", "localhost", "::1") and port in (8080, 8081):
+                    return {"up": False, "models": [], "adapters": [], "error": "offline"}
+            return real_server_status(base_url, timeout_s=timeout_s, transport=transport)
+
+        mp.setattr(llm_client, "server_status", fast_server_status)
+        mp.setattr(model_server, "server_status", fast_server_status)
+
+        # No test may list, open or change a real file of this PC, or run one of its programs, through secretary.pc.
+        empty = tmp_path_factory.mktemp("pc-home")
+        mp.setattr(places, "home", lambda: empty)
+        mp.setattr(places, "drives", lambda: [])
+        mp.setattr(places, "known", lambda name: empty if name == "home" else
+                   (empty / places.KNOWN[name][0] if name in places.KNOWN else None))
+
+        # On Windows the temp folder itself is in AppData, a private place: only what is below the made-up home counts.
+        real_is_private = places.is_private
+
+        def is_private(path):
+            below = Path(empty.anchor) / path.relative_to(empty) if path.is_relative_to(empty) else path
+            return real_is_private(below) or any(places._under(path, p) for p in places.app_places())
+
+        mp.setattr(places, "is_private", is_private)
+
+        def refuse_pc(*_a, **_k):
+            raise AssertionError("a test reached the real PC")
+
+        for name in ("run_tool", "_start", "show_in_folder"):
+            mp.setattr(look, name, refuse_pc)
+
+        yield
+    finally:
+        mp.undo()
 
 
 @pytest.fixture(autouse=True)
@@ -94,71 +205,6 @@ def _never_load_the_real_ai(monkeypatch):
     monkeypatch.setenv("LLM_MODEL_FILE", "")
     monkeypatch.setattr(on_demand, "gpu", lambda *a, **k: None)
     monkeypatch.setenv("VISION_MODEL_FILE", "")
-
-
-@pytest.fixture(autouse=True)
-def _never_list_or_open_real_apps(monkeypatch):
-    """No test may read this PC's Start menu or start a program from it."""
-    from secretary.collectors.desktop import start_apps
-
-    monkeypatch.setattr(start_apps, "installed_apps", lambda: [])
-    monkeypatch.setattr(start_apps, "open_windows", lambda: [])
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _never_write_in_a_real_window(monkeypatch):
-    """No test may look at the window this PC's owner works in, or put text there; a test brings its own pretend one."""
-    from secretary.collectors.desktop import clicked
-
-    def refuse():
-        raise AssertionError("a test reached the real screen")
-
-    monkeypatch.setattr(clicked, "SUPPORTED", False)
-    monkeypatch.setattr(clicked, "CLICKED", clicked.Clicked(refuse))
-
-
-@pytest.fixture(autouse=True)
-def _no_live_agent_chrome(monkeypatch):
-    """No test reaches a real Agent Chrome left open on this PC (port 9333): its tabs would change what the test
-    sees (Bosco's Dec 20 PC run: an open eStudent sign-in tab failed test_agent_chrome_endpoints). A test that
-    wants a browser patches connect_cdp, open_tabs or tabs_with_pages itself, or passes a mock transport."""
-    from secretary.collectors import cdp
-
-    class _NoBrowser:
-        def __enter__(self):
-            raise cdp.CDPConnectionError("tests never connect to a live Agent Chrome")
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(cdp, "sync_playwright", lambda: _NoBrowser())
-    real_open_tabs = cdp.open_tabs
-
-    def open_tabs(cdp_url, *, transport=None):
-        if transport is None:
-            raise cdp.CDPConnectionError("tests never list a live Agent Chrome's tabs")
-        return real_open_tabs(cdp_url, transport=transport)
-
-    monkeypatch.setattr(cdp, "open_tabs", open_tabs)
-    real_new_tab = cdp.open_new_tab
-
-    def open_new_tab(cdp_url, target, *, transport=None):
-        if transport is None:
-            raise cdp.CDPConnectionError("tests never open a tab in a live Agent Chrome")
-        return real_new_tab(cdp_url, target, transport=transport)
-
-    monkeypatch.setattr(cdp, "open_new_tab", open_new_tab)
-    real_site_tabs = cdp.open_site_tabs
-
-    def open_site_tabs(cdp_url, targets, *, transport=None):
-        if transport is None:
-            raise cdp.CDPConnectionError("tests never open live sites")
-        return real_site_tabs(cdp_url, targets, transport=transport)
-
-    monkeypatch.setattr(cdp, "open_site_tabs", open_site_tabs)
-    from secretary.chat.service import UnifiedChatService
-    monkeypatch.setattr(UnifiedChatService, "_start_agent_chrome", lambda self: (1, "Offline test"))
 
 
 # Two sites a student added (PolyU Canvas, then PolyU Blackboard). The app seeds no site for a new student any
@@ -177,34 +223,4 @@ def _student_sites(request, monkeypatch):
                  allowed_hosts=("canvas.polyu.edu.hk",), signin_hosts=signin),
             Site(id=None, name="Blackboard", start_url="https://learn.polyu.edu.hk", kind="blackboard",
                  allowed_hosts=("learn.polyu.edu.hk",), signin_hosts=signin)))
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _never_look_through_this_pc(monkeypatch, tmp_path):
-    """No test may list, open or change a real file of this PC, or run one of its programs, through secretary.pc."""
-    from secretary.pc import look, places
-
-    empty = tmp_path / "pc-home"
-    monkeypatch.setattr(places, "home", lambda: empty)
-    monkeypatch.setattr(places, "drives", lambda: [])
-    monkeypatch.setattr(places, "known", lambda name: empty if name == "home" else
-                        (empty / places.KNOWN[name][0] if name in places.KNOWN else None))
-
-    from pathlib import Path
-
-    # On Windows the temp folder itself is in AppData, a private place: only what is below the made-up home counts.
-    real = places.is_private
-
-    def is_private(path):
-        below = Path(empty.anchor) / path.relative_to(empty) if path.is_relative_to(empty) else path
-        return real(below) or any(places._under(path, p) for p in places.app_places())
-
-    monkeypatch.setattr(places, "is_private", is_private)
-
-    def refuse(*_a, **_k):
-        raise AssertionError("a test reached the real PC")
-
-    for name in ("run_tool", "_start", "show_in_folder"):
-        monkeypatch.setattr(look, name, refuse)
     yield

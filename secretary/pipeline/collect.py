@@ -32,6 +32,7 @@ from secretary.collectors.portal.links import danger_words_from
 from secretary.collectors.portal.outlook_web import collect_outlook_web
 from secretary.collectors.portal.reader import collect_generic
 from secretary.collectors.portal.teach import RecipeError, parse_recipe
+from secretary.collectors.portal.whatsapp_web import collect_whatsapp_web
 from secretary.collectors.registry import CollectorRegistry, default_registry
 from secretary.collectors.sites import Site, SiteRunReport, host_of
 from secretary.safety.allowlist import normalize_host
@@ -55,7 +56,7 @@ from secretary.store import repo
 from secretary.store.db import connect
 
 
-MAIL_KINDS = ("outlook",)  # course pages (Canvas, Blackboard) are never promo-filtered
+MAIL_KINDS = ("outlook", "whatsapp")  # course pages (Canvas, Blackboard) are never promo-filtered
 
 
 MUTE_AFTER = 3  # "Not relevant" taps on one sender, with nothing ever kept from it
@@ -351,6 +352,7 @@ def site_registry() -> CollectorRegistry:
     reg.register("moodle", collect_moodle)
     reg.register("generic", collect_generic)
     reg.register("outlook", collect_outlook_web)  # Outlook on the web: mail read in Agent Chrome, read requests only
+    reg.register("whatsapp", collect_whatsapp_web)  # WhatsApp Web: chats read in Agent Chrome, read-only
     return reg
 
 

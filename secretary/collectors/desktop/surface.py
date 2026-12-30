@@ -670,6 +670,7 @@ class SafeDesktopSurface:
 
         this = (obs.window_id, ctrl.label, ctrl.automation_id, obs.snapshot_hash)
         shows = ctrl.tier == "T0" and ctrl.control_type not in ("checkbox", "radiobutton")
+        web = False
         ways = [by_name]
         if obs.front_ok and approved and (allow_foreground or self.mouse_ok):
             ways = []  # the yes was for the owner's own cursor: one press, the one that works
@@ -696,6 +697,8 @@ class SafeDesktopSurface:
             # The app said yes and nothing is different. Showing something may be tried the other way at once; what needs a card
             # may have worked unseen, so it is tried the other way only after a new card.
             self.pressed_in_vain.add(this)
+            if way is by_click and web:  # Chromium received the click even when an occluded window did not repaint
+                return last
             if not shows or looked is None or look(obs.window_id) != looked:
                 return last
         if last is not None and not (self.mouse_ok and shows):

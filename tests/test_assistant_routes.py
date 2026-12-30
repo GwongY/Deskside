@@ -48,3 +48,14 @@ def test_everything_can_be_seen_and_changed(app):
     assert post("/api/scheduled", do="save", text="x", kind="ask", at="late", days=[0]).status_code == 400
     assert post("/api/scheduled", do="delete", id=task["id"]).json()["ok"]
     assert client.get("/api/approval-history").json() == {"rows": [], "more": False}
+
+
+def test_app_opens_on_home_and_keeps_first_start_guide(app):
+    client, _svc = app
+    html = client.get("/").text
+    assert '<button type="button" data-view="home" aria-current="page">' in html
+    assert 'id="nav-ask" aria-current="page"' not in html
+    assert "var h = (location.hash || '').replace('#', '') || 'home';" in html
+    assert "showView(VIEWS.indexOf(h) < 0 ? 'home' : h);" in html
+    assert "getJSON('/api/first-start').then(function (d) { if (d.show) Guide.open(0); })" in html
+    assert "hello-setup" not in html
