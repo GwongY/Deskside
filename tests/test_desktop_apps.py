@@ -703,6 +703,21 @@ def test_a_press_that_opens_nothing_is_done_the_other_way(tmp_path, web):
     assert backend.log == ([] if web else [("name", "Task")]) + [("click", "Task")]  # a web app gets the click at once, and only one
 
 
+def test_a_covered_web_window_is_not_pressed_twice_when_it_does_not_repaint(tmp_path):
+    s, backend, obs = _stubborn(tmp_path, web=True)
+    backend.post_click = lambda *a: (backend.log.append(("click", a[-1])) or True)
+    done = s.click(obs.window_id, number(obs, "Task"), expected_hash=obs.snapshot_hash)
+    assert not done.changed and not done.used_foreground
+    assert backend.log == [("click", "Task")]
+
+
+def test_a_web_window_falls_back_to_name_when_post_click_returns_false(tmp_path):
+    s, backend, obs = _stubborn(tmp_path, web=True)
+    backend.post_click = lambda *a: (backend.log.append(("click", a[-1])) or False)
+    s.click(obs.window_id, number(obs, "Task"), expected_hash=obs.snapshot_hash)
+    assert backend.log == [("click", "Task"), ("name", "Task")]
+
+
 def test_a_step_that_needs_a_card_is_never_pressed_twice_for_one_yes(tmp_path, monkeypatch):
     from secretary.collectors.desktop import surface as surface_mod
 

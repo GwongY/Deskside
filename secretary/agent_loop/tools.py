@@ -1385,7 +1385,9 @@ def ignored_click(args: Any, sess: ComputerUseSession) -> str:
     if not isinstance(args, ClickArgs) or args.target != "desktop" or obs is None or not obs.front_ok or not sess.pressed_in_vain:
         return ""
     c = next((c for c in obs.controls if c.n == args.n), None)
-    if c is None or (obs.window_id, c.label, c.automation_id, obs.snapshot_hash) not in sess.pressed_in_vain:
+    if c is None or (c.control_type in ("text", "document") and obs.source_backend != "picture"):
+        return ""
+    if (obs.window_id, c.label, c.automation_id, obs.snapshot_hash) not in sess.pressed_in_vain:
         return ""
     return cursor_question(obs.app_id, f"my click on '{c.label[:60]}'")
 
@@ -1534,6 +1536,23 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
             return ToolResult(text=f"[{ctrl.n}] '{ctrl.label}' is a text box and is ready. " + (
                 f"The owner also asked for '{left[0]}': click [{n}] first." if left else f"Call type on [{ctrl.n}] next."),
                 sources=[f"desktop:{obs.app_id}"])
+        if (obs.front_ok and obs.source_backend != "picture" and ctrl.control_type in ("text", "document")
+                and not names_label(ctrl.label, words_about_the_task(ctx.owner_request))):
+            has_box = any(c.control_type in ("edit", "combobox", "box") for c in obs.controls)
+            buttons = ", ".join(
+                f"[{c.n}] {c.label}" for c in obs.controls
+                if c.control_type in ("button", "hyperlink") and c.n != ctrl.n
+            )[:300]
+            if not has_box and buttons:
+                raise ToolExecutionError(
+                    f"[{ctrl.n}] '{ctrl.label[:60]}' is only text to read, not a button or text box. "
+                    "This window shows no text box now. A message may lie over the app: click what closes it "
+                    f"without agreeing to anything. Here: {buttons}."
+                )
+            raise ToolExecutionError(
+                f"[{ctrl.n}] '{ctrl.label[:60]}' is only text to read: nothing happens when it is pressed. "
+                "Choose a button, link, list item, or text box."
+            )
         _mouse_was_allowed(args, sess, ctx, obs, approved)
         sess.desktop_last_typed_box = None
         try:

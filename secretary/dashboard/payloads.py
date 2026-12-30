@@ -252,3 +252,12 @@ class ScamCheckPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(..., min_length=1, max_length=20000)
     lang: Literal["en", "zh-HK"] = "en"
+
+
+class ScamCheckImagePayload(BaseModel):
+    """Uploaded or pasted screenshot (base64) for local OCR + scam check (never stored)."""
+
+    model_config = ConfigDict(extra="forbid")
+    image_b64: str = Field(..., min_length=16, max_length=14_000_000)
+    mime: Literal["image/png", "image/jpeg", "image/webp", "image/bmp"] = "image/png"
+    lang: Literal["en", "zh-HK"] = "en"

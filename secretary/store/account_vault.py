@@ -141,16 +141,22 @@ def open_vault(path: Path, *, create: bool = True) -> Any | None:
         conn = finance_db._sqlcipher.connect(str(path), timeout=30)
         conn.row_factory = finance_db._sqlcipher.Row
         finance_db._apply_key(conn, vault_lock.require_account_db_key(data_dir, path.stem))
+        if finance_db._TEST_SYNC_OFF:
+            conn.execute("PRAGMA synchronous = OFF")
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # a wrong key fails here
     elif encrypted():
         conn = finance_db._sqlcipher.connect(str(path), timeout=30)
         conn.row_factory = finance_db._sqlcipher.Row
         finance_db._apply_key(conn, _key(path))
+        if finance_db._TEST_SYNC_OFF:
+            conn.execute("PRAGMA synchronous = OFF")
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # a wrong key fails here
     else:
         conn = sqlite3.connect(str(path), timeout=30)
         conn.row_factory = sqlite3.Row
-    conn.executescript(VAULT_SCHEMA)
+        if finance_db._TEST_SYNC_OFF:
+            conn.execute("PRAGMA synchronous = OFF")
+    conn.executescript("BEGIN;\n" + VAULT_SCHEMA + "\nCOMMIT;")
     conn.commit()
     return conn
 

@@ -409,6 +409,10 @@ def _migrate_plaintext_to_sqlcipher(path: Path, key_hex: str) -> None:
 
 # --- connection ---------------------------------------------------------------------------------
 
+# Set to True by tests/conftest.py to skip fsyncs on throwaway test databases.
+_TEST_SYNC_OFF = False
+
+
 def connect(path: Path | str | None = None) -> Any:
     """sqlite3-compatible connection (a sqlcipher3 one when encryption is on); rows support r["col"]."""
     p = Path(path) if path is not None else default_path()
@@ -426,8 +430,10 @@ def connect(path: Path | str | None = None) -> Any:
             conn = _sqlcipher.connect(str(p), timeout=30)
             conn.row_factory = _sqlcipher.Row
             _apply_key(conn, key_hex)
+            if _TEST_SYNC_OFF:
+                conn.execute("PRAGMA synchronous = OFF")
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # wrong key fails loudly here
-            conn.executescript(SCHEMA)
+            conn.executescript("BEGIN;\n" + SCHEMA + "\nCOMMIT;")
             conn.commit()
             return conn
 
@@ -438,14 +444,18 @@ def connect(path: Path | str | None = None) -> Any:
         conn = _sqlcipher.connect(str(p), timeout=30)
         conn.row_factory = _sqlcipher.Row
         _apply_key(conn, key_hex)
+        if _TEST_SYNC_OFF and not in_memory:
+            conn.execute("PRAGMA synchronous = OFF")
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()  # wrong key fails loudly here
-        conn.executescript(SCHEMA)
+        conn.executescript("BEGIN;\n" + SCHEMA + "\nCOMMIT;")
         conn.commit()
         return conn
 
     conn = sqlite3.connect(str(p), timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
+    if _TEST_SYNC_OFF and not in_memory:
+        conn.execute("PRAGMA synchronous = OFF")
+    conn.executescript("BEGIN;\n" + SCHEMA + "\nCOMMIT;")
     conn.commit()
     return conn
 

@@ -15,7 +15,7 @@
 | **Qwen3-ASR 0.6B** | Local `llama-server`, on the processor | Turns the owner's speech into words while the talk key is held | Runs on the PC. Sound and text are not saved. |
 | **Fara 1.5 4B** (optional) | Local `llama-server` | Points at a place in a window when an app lists no buttons | Runs on the PC, only when a task needs it. |
 | **Qwen4-35B-A3B Compact** (no longer used) | Local Strata | Default model during development, 8 to 22 Dec 2026. Results that name it in `eval/` were measured with it | **100% Local GPU Execution.** |
-| **Trained versions of Nanbeige** (not part of this entry) | Planned | Training on made-up examples has not been done; the entry uses the plain model | No real student mail is used for training. |
+| **Trained versions of Nanbeige** (not part of this entry) | Planned | Training on made-up examples has not been done; the entry uses the plain model | No real personal or student mail is used for training. |
 | **Rule-Based Heuristic Classifiers** | In-house Python algorithms | Promo filtering, hidden-content/canary/homoglyph injection defense, eligibility & date normalization | Deterministic, offline execution with zero latency and zero token cost. |
 
 ---
@@ -27,7 +27,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 | Library | Version | Licence | Purpose |
 |---|---|---|---|
 | **Python** | 3.12 | PSF Licence | Core programming runtime |
-| **Playwright** | $\ge 1.45$ | Apache 2.0 | Connects over CDP to the student's authenticated Chrome profile |
+| **Playwright** | $\ge 1.45$ | Apache 2.0 | Connects over CDP to the owner's authenticated Chrome profile |
 | **discord.py** | $\ge 2.4$ | MIT Licence | Discord bot interface and interaction tree |
 | **pydantic** | $\ge 2.6$ | MIT Licence | Schema validation for structured LLM outputs |
 | **pydantic-settings**| $\ge 2.2$ | MIT Licence | Environment and secret configuration |
@@ -45,7 +45,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 
 ### 3.1 Role of Applicant
 * **Sole Author & Architect:** Bosco Leung designed the entire system architecture, data models, permission tiers (T0–T3, plus T2S owner-approved email sending), verbatim evidence quote validation algorithm, and prompt injection defense mechanism.
-* **Domain Problem Definition:** Formulated specifically to resolve the acute academic scheduling pain points of Hong Kong university students juggling clinical placements, labs, and hackathons.
+* **Domain Problem Definition:** Formulated to solve everyday personal administration, scheduling, scam protection, and background desktop automation for ordinary people in Hong Kong (adaptive first-start modes for Student, Working, Parent/Family, Retired, and Other).
 
 ### 3.2 AI Coding Assistance
 * **Tools Used:** Anthropic Claude (Opus / Sonnet) & Google DeepMind Antigravity Coding Agents were utilized as autonomous development assistants for drafting tests, generating boilerplate implementations, and verifying TDD tasks.

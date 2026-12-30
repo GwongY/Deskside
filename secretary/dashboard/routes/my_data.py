@@ -15,8 +15,8 @@ from secretary import lessons, mydata, requestlog, timeline, undo
 from secretary.bot import commands
 from secretary.dashboard.parts import DashboardParts
 from secretary.dashboard.payloads import (
-    ConfirmPayload, ExportPayload, FixDatePayload, ItemTextPayload, MyDataDeletePayload, ScamCheckPayload,
-    WipePayload, _one_line,
+    ConfirmPayload, ExportPayload, FixDatePayload, ItemTextPayload, MyDataDeletePayload,
+    ScamCheckImagePayload, ScamCheckPayload, WipePayload, _one_line,
 )
 from secretary.pipeline import mail_warn, scam_check
 from secretary.pipeline.collect import MUTE_AFTER
@@ -287,6 +287,33 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             llm = None
         result = await asyncio.to_thread(scam_check.check_pasted_text, llm, body.text)
         return {"ok": True, **scam_check.format_result(result, lang=body.lang)}
+
+    @app.post("/api/scam-check-image", dependencies=[Depends(guard_mutation)])
+    async def api_scam_check_image(body: ScamCheckImagePayload) -> dict[str, Any]:
+        """Check an uploaded or pasted screenshot using local OCR + scam check. Never stored anywhere."""
+        from secretary.pipeline import scam_image  # noqa: PLC0415
+
+        llm = parts.llm
+        if llm is not None and callable(getattr(llm, "offline", None)) and llm.offline():
+            llm = None
+        try:
+            raw = scam_image.decode_base64_image(body.image_b64, body.mime)
+            result, extracted = await asyncio.to_thread(
+                scam_image.check_screenshot,
+                llm,
+                raw,
+                mime=body.mime,
+                ocr_base_url=getattr(settings, "ocr_base_url", "") or "",
+            )
+        except scam_image.ScreenshotError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        lang = "zh-HK" if any("\u4e00" <= ch <= "\u9fff" for ch in extracted) else body.lang
+        return {
+            "ok": True,
+            "extracted_text": extracted[:600],
+            "lang": lang,
+            **scam_check.format_result(result, lang=lang),
+        }
 
     @app.get("/api/lessons")
     def api_lessons() -> dict[str, Any]:

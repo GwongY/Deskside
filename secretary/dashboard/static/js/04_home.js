@@ -328,9 +328,52 @@ var homeTimer = 0;
     out.appendChild(card);
     out.hidden = false;
   }
+  var imgBtn = $('scam-check-img-btn'), imgFile = $('scam-check-file');
+  function checkImageFile(file) {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) { status.textContent = 'Screenshot must be under 10 MB.'; return; }
+    var mime = file.type || 'image/png';
+    if (['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].indexOf(mime) < 0) {
+      status.textContent = 'Use a PNG, JPEG, WEBP, or BMP screenshot.'; return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var dataUrl = String(reader.result || '');
+      if (runBtn) runBtn.disabled = true;
+      if (imgBtn) imgBtn.disabled = true;
+      status.textContent = 'Reading screenshot on this PC...';
+      sendJSON('POST', '/api/scam-check-image', {image_b64: dataUrl, mime: mime, lang: 'en'}).then(function (r) {
+        if (runBtn) runBtn.disabled = false;
+        if (imgBtn) imgBtn.disabled = false;
+        status.textContent = '';
+        if (r.httpOk === false) { status.textContent = r.detail || r.message || 'Could not check that screenshot.'; return; }
+        renderScamResult(r);
+      }).catch(function (e) {
+        if (runBtn) runBtn.disabled = false;
+        if (imgBtn) imgBtn.disabled = false;
+        status.textContent = 'Could not check that screenshot: ' + e.message;
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+  if (imgBtn && imgFile) {
+    imgBtn.onclick = function () { imgFile.value = ''; imgFile.click(); };
+    imgFile.onchange = function () { if (imgFile.files && imgFile.files[0]) checkImageFile(imgFile.files[0]); };
+  }
+  box.addEventListener('paste', function (ev) {
+    var items = ev.clipboardData && ev.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type && items[i].type.indexOf('image/') === 0) {
+        ev.preventDefault();
+        checkImageFile(items[i].getAsFile());
+        return;
+      }
+    }
+  });
   if (runBtn) runBtn.onclick = function () {
     var txt = (inp && inp.value || '').trim();
-    if (!txt) { status.textContent = 'Paste a message first.'; return; }
+    if (!txt) { status.textContent = 'Paste a message or screenshot first.'; return; }
     var hasZh = /[\u4e00-\u9fff]/.test(txt);
     runBtn.disabled = true; status.textContent = 'Checking on this PC...';
     sendJSON('POST', '/api/scam-check', {text: txt, lang: hasZh ? 'zh-HK' : 'en'}).then(function (r) {

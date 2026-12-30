@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from secretary.agent_loop.long_text import unknown_addresses
-from secretary.chat.write_here import _EMOJI_RE, _MARKDOWN_RE, MAX_TOKENS
+from secretary.chat.write_here import _EMOJI_RE, _MARKDOWN_RE, MAX_TOKENS, _norm_echo
 from secretary.llm.client import every_field
 from secretary.safety.untrusted import detect_injection, wrap_untrusted
 
@@ -127,6 +127,8 @@ def review_boxes(
             continue
         cleaned = _clean_text(f.text, words=request, label=box.label, known_seen=known_seen, contacts=contacts)
         if cleaned is None or cleaned == (box.value or "").strip():
+            continue
+        if box.large and cleaned and _norm_echo(cleaned) == _norm_echo(request):
             continue
         fixes.append(BoxFix(n=f.n, text=cleaned))
 

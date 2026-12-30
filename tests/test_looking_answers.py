@@ -134,10 +134,14 @@ NEWS = f"https://{HOST}/courses/7/announcements/31"
 @pytest.mark.parametrize(("label", "url", "tier"), [
     ("Reminder: Open-Book Quiz on Monday", f"https://{HOST}/x", "T0"),
     ("Closed-book test", f"https://{HOST}/x", "T0"),
+    ("Library: your book is due on Monday", f"https://{HOST}/x", "T0"),
+    ("Book list", f"https://{HOST}/x", "T0"),
     ("Final call: students should register for the career talk", NEWS, "T0"),
     ("Please read: how to apply for an exchange place", f"https://{HOST}/courses/7/discussion_topics/8", "T0"),
     ("Register for the career talk this Friday now", NEWS, "T2"),  # it starts with the action
     ("Book a study room", NEWS, "T2"),
+    ("Book now", f"https://{HOST}/x", "T2"),
+    ("Click to book", f"https://{HOST}/x", "T2"),
     ("Career talk: register here", NEWS, "T2"),  # short: may be the button itself
     ("Final call: students should register for the career talk", f"https://{HOST}/talks/31", "T2"),
     ("Final call: students should register for the career talk", NEWS + "?do=register", "T2"),

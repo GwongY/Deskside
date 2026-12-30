@@ -34,7 +34,7 @@ class Llm:
 
 
 @pytest.fixture
-def pc(tmp_path):
+def pc(tmp_path, monkeypatch):
     """A made-up home folder."""
     home = tmp_path / "pc-home"
     for name in ("Desktop", "Downloads", "Documents", "Pictures", "AppData/Local/Vault", ".ssh"):
@@ -46,6 +46,17 @@ def pc(tmp_path):
         f.write_bytes(b"x" * size)
         at = (NOW - timedelta(days=days)).timestamp()
         os.utime(f, (at, at))
+    monkeypatch.setattr(places, "home", lambda: home)
+    monkeypatch.setattr(places, "drives", lambda: [])
+    monkeypatch.setattr(places, "known", lambda name: home if name == "home" else
+                        (home / places.KNOWN[name][0] if name in places.KNOWN else None))
+    orig_is_private = places.is_private
+
+    def is_private(path):
+        below = Path(home.anchor) / path.relative_to(home) if path.is_relative_to(home) else path
+        return orig_is_private(below)
+
+    monkeypatch.setattr(places, "is_private", is_private)
     return home
 
 

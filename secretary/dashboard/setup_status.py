@@ -42,8 +42,9 @@ def first_start(settings: Settings, conn: sqlite3.Connection) -> dict[str, bool]
 
 
 def setup_status(settings: Settings, conn: sqlite3.Connection, *,
-                 tcp_probe: Callable[[str, int], bool] = _tcp_open,
+                 tcp_probe: Callable[[str, int], bool] | None = None,
                  sandbox_public: bool = False) -> dict[str, Any]:
+    probe = _tcp_open if tcp_probe is None else tcp_probe
     checks: list[dict[str, Any]] = []
     student = user_kind.is_student(conn)  # others: websites are optional and the school rows go
 
@@ -55,7 +56,7 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
                              "Set the AI address back to this PC in Advanced settings"))
     else:
         host, port = _parse_host_port(settings.llm_base_url, 8080)
-        up = tcp_probe(host, port)
+        up = probe(host, port)
         if on_demand.turned_off(settings) and on_demand.available(settings):
             checks.append(_check("model", "AI on this PC", "ok", "Set up. You turned it off, so new mail waits. Turn it on in Settings, AI"))
         elif not up and on_demand.available(settings):
@@ -111,7 +112,7 @@ def setup_status(settings: Settings, conn: sqlite3.Connection, *,
         checks.append(_check("lms", browser, "off", SANDBOX_DETAIL))
     else:
         host, port = _parse_host_port(settings.chrome_cdp_url, 9333)
-        up = tcp_probe(host, port)
+        up = probe(host, port)
         checks.append(_check("lms", browser, "ok" if up else "warn",
                              "Chrome is reachable" if up else "Chrome is not reachable",
                              "" if up else "Settings -> Agent Chrome: press Start Agent Chrome"))

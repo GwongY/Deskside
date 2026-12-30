@@ -141,6 +141,8 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         self._health_reply: str | None = None  # the last reply naming a typed number: never kept as chat context
         self._route_context = ""
         self._grade_context = False
+        self._calendar_context = False
+        self._last_opp_id: int | None = None
         self._grade_unrelated = False  # the last question read as one about marks was about something else
         self._grade_unclear = False  # the last marks question named no stored mark
         self._last_open: tuple[str, ...] = ()
@@ -245,6 +247,7 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
         if at != 0:  # what only the newest talk was about does not belong to this message
             self._recent_turns, self._last_view, self._last_open, self._calendar_draft = [], None, (), None
             self._grade_context, self._grade_offer = False, None
+            self._calendar_context, self._last_opp_id = False, None
             if self._waiting_user_task_id:
                 self._drop_waiting_question()  # it asked something, and he asks something else now
         if at is None:
@@ -289,10 +292,38 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
                 intent.model_copy(update={"opp_id": str(opp.id), "title_hint": None})).summary_text)
         return [button(x.opp) for x in (fit or shown)[:choices.MOST]]
 
+    def _has_open_opportunities(self) -> bool:
+        try:
+            conn = connect(self.db_path)
+            try:
+                return bool(open_opportunities.open_list(conn, now=self._now().astimezone(self.settings.tz)))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return False
+
+    def _recent_opp_id(self, conn: sqlite3.Connection, now: datetime) -> int | None:
+        shown = open_opportunities.open_list(conn, now=now.astimezone(self.settings.tz))
+        if self._last_opp_id is not None and any(x.opp.id == self._last_opp_id for x in shown):
+            return self._last_opp_id
+        if self._route_context:
+            ctx_low = self._route_context.casefold()
+            hits = [
+                x.opp.id for x in shown
+                if x.opp.id is not None and (
+                    re.search(rf"(?<![\w#])#{x.opp.id}\b", self._route_context)
+                    or (len(x.opp.name.strip()) >= 3 and x.opp.name.strip().casefold() in ctx_low)
+                )
+            ]
+            if len(hits) == 1:
+                return hits[0]
+        return None
+
     def forget_chat(self) -> None:
         """The chat was cleared: nothing of it is used for the next message either."""
         self._talks, self._talk, self._talk_text, self._recent_turns, self._last_reply = [], None, None, [], ""
         self._last_view, self._last_open, self._route_context, self._offer = None, (), "", None
+        self._calendar_context, self._last_opp_id = False, None
 
     def _says_chinese(self) -> bool:
         return any("一" <= c <= "鿿" for c in self._last_user_text or "")
@@ -977,18 +1008,25 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
 
             if isinstance(intent_obj, (ShowOpportunityIntent, MarkInterestedIntent)):
                 oid = resolve_opp_id(conn, intent_obj.opp_id, intent_obj.title_hint)
+                if oid is None and not intent_obj.opp_id and not intent_obj.title_hint:
+                    oid = self._recent_opp_id(conn, now)
                 if oid is None:
                     self._ask_which(self._opportunity_choices(conn, intent_obj, now))
-                    return self._text_result(
-                        "Which opportunity do you mean?" if self._offer else
-                        "Which opportunity do you mean? Give its #number from the opportunities list, or its name.",
-                        "opportunity")
+                    if isinstance(intent_obj, MarkInterestedIntent) and intent_obj.not_for_me and self._offer:
+                        msg = "你想拎走邊個機會？" if self._says_chinese() else "Which opportunity should I take off your list?"
+                    else:
+                        msg = ("Which opportunity do you mean?" if self._offer else
+                               "Which opportunity do you mean? Give its #number from the opportunities list, or its name.")
+                    return self._text_result(msg, "opportunity")
                 if isinstance(intent_obj, ShowOpportunityIntent):
+                    self._last_opp_id = oid
                     return self._text_result(commands.cmd_opp(conn, oid), "opportunity")
                 if intent_obj.not_for_me:
                     opp = repo.get_opportunity(conn, oid)
                     if open_opportunities.skip(conn, oid, now=now, tz=self.settings.tz) is None:
                         return self._text_result("I could not take that one off your list.", "opportunity")
+                    if self._last_opp_id == oid:
+                        self._last_opp_id = None
                     return self._text_result(f"OK. I took {opp.name} off your list. Say undo to bring it back.", "opportunity")
                 return self._text_result(commands.cmd_interested(conn, oid, now=now), "interested")
 

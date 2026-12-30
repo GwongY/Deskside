@@ -1201,8 +1201,8 @@ class Win32DesktopBackend:
         return found
 
     def is_web(self, window_id: str) -> bool:
-        """Built with Chromium (Gemini, Slack, Teams, Electron): there a sent click does what a hand does, and it is one click."""
-        return self._class_of(self._hwnd_from_id(window_id)).startswith("Chrome_")
+        """Built with Chromium or hosting a web page (Gemini, Muse, Slack, Teams, new Outlook): there a sent click does what a hand does, and it is one click."""
+        return self._shows_a_page(self._hwnd_from_id(window_id))
 
     def _press_at(self, target: int, at: int) -> None:
         ctypes, u = self._ctypes, self._user32

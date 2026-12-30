@@ -25,6 +25,7 @@ function hideLockScreen() {
 function bootUnlocked() {
   if (appBooted) { route(); return; }
   appBooted = true;
+  getJSON('/api/first-start').then(function (d) { if (d.show) Guide.open(0); }).catch(function () {});
   loadUserKind();
   route(); placeLenses();
   layoutStrip();
@@ -66,7 +67,6 @@ if ($('lock-form')) {
 }
 
 $('home-setup').onclick = function () { Guide.open(0); };
-$('hello-setup').onclick = function () { Guide.open(0); };
 
 /* ---------------------------------------------------------------- transports: WebSocket first, polling fallback */
 function wsUrl(path) { return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path; }

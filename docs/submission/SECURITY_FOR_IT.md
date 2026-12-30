@@ -1,4 +1,4 @@
-# Campus Secretary: security notes for university IT
+# Deskside: security notes for IT
 
 Generated 2026-12-25T11:19+08:00 from the running app (version 0.1.0). The assistant runs on the student's own Windows PC. It reads the student's mail and course pages with the student's own access and a local AI model. The app itself never calls a cloud AI service; if the student explicitly enables optional AI group chat (`AI_ROOM_ENABLED=true`, off by default) and opens Tailscale Funnel on port 8771, outside AIs with per-AI keys can read and post only in that one group's chat.
 

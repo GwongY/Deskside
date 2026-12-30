@@ -18,6 +18,11 @@ from secretary.safety.untrusted import wrap_untrusted
 
 DRAFT = "draft:"
 SHORT = 25  # a name, a month or a price the planner types stays as it is
+
+
+def is_short(text: str) -> bool:
+    """Short titles, names or dates stay as typed; CJK characters carry more per character than ASCII."""
+    return "\n" not in text and sum(4 if "\u3400" <= c <= "\u9fff" else 1 for c in text) < SHORT
 SURE = 0.6
 _ADDRESS_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
@@ -138,7 +143,7 @@ def hand_over(args: TypeArgs, request: str, session: Any, llm: Any, *, name: str
     from secretary.collectors.desktop.clicked import Spot
 
     draft = args.text
-    if draft.startswith(("owner:", "vault:", DRAFT)) or len(draft) < SHORT and "\n" not in draft or not wanted(request, session, llm):
+    if draft.startswith(("owner:", "vault:", DRAFT)) or is_short(draft) or not wanted(request, session, llm):
         return args, ""
     obs = session.last_desktop_obs if args.target == "desktop" else session.last_browser_obs
     ctrl = next((c for c in getattr(obs, "controls", ()) or () if c.n == args.n), None)
@@ -150,14 +155,17 @@ def hand_over(args: TypeArgs, request: str, session: Any, llm: Any, *, name: str
         if at == where and value and "".join(text.split())[:60] in "".join(value.split()):
             return args, "Nothing was typed: the text you wrote is in that box already, whole. Go on with what is still to do, or finish."
     box = SimpleNamespace(label=ctrl.label, text=value, marked="")
+    sketch = "" if " ".join(draft.split()).casefold() in " ".join(request.split()).casefold() else draft
     text = ""
     for _ in range(2):  # a small model breaks its form now and then
         try:
-            text = write_here.write(llm, request, box if ctrl.label or value else Spot(0), name=name, draft=draft)
+            text = write_here.write(llm, request, box if ctrl.label or value else Spot(0), name=name, draft=sketch, compose=True)
             break
         except Exception:  # noqa: BLE001 - then the short draft is typed, as before
             continue
     if not text.strip():
+        if write_here._echoes_request(draft, request):
+            return args, "Nothing was typed: write the actual text the owner asked for, not his request itself."
         return args, ""
     return args.model_copy(update={"text": remember_draft(session, text)}), ""
 

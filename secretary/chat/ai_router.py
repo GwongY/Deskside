@@ -762,11 +762,13 @@ def _build_action(
             return IntentEnvelope(parsed=ListOpportunitiesIntent(), reply_language=lang, confidence=0.95)
         return IntentEnvelope(parsed=ShowOpportunityIntent(opp_id=item_id, title_hint=hint), reply_language=lang, confidence=0.95)
 
-    if action in ("mark_interested", "scout_opportunity"):
+    if action == "mark_interested":
+        return IntentEnvelope(parsed=MarkInterestedIntent(opp_id=item_id, title_hint=hint), reply_language=lang, confidence=0.95)
+
+    if action == "scout_opportunity":
         if item_id is None and hint is None:
             return _ask(lang, "Which opportunity do you mean? Give me its #number.", "你指邊個機會？話我知佢個 #編號。")
-        made = MarkInterestedIntent if action == "mark_interested" else ScoutOpportunityIntent
-        return IntentEnvelope(parsed=made(opp_id=item_id, title_hint=hint), reply_language=lang, confidence=0.95)
+        return IntentEnvelope(parsed=ScoutOpportunityIntent(opp_id=item_id, title_hint=hint), reply_language=lang, confidence=0.95)
 
     if action == "verification_code":
         from secretary.chat.routing import _VCODE_REFUSAL

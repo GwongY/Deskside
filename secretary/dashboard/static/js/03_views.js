@@ -57,9 +57,9 @@ function showView(name) {
   requestAnimationFrame(function () { placeLenses(); updateWarm(); Water.redraw(); });
 }
 function route() {
-  var h = (location.hash || '').replace('#', '') || 'ask';  // the chat is what opens
+  var h = (location.hash || '').replace('#', '') || 'home';
   if (h === 'trust') h = 'privacy';
-  showView(VIEWS.indexOf(h) < 0 ? 'ask' : h);
+  showView(VIEWS.indexOf(h) < 0 ? 'home' : h);
 }
 nav.addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) location.hash = '#' + b.dataset.view; });
 segKeys(nav, function () { return $$('#nav button'); }, function () { return nav.querySelector('[aria-current="page"]') || nav.querySelector('button'); },

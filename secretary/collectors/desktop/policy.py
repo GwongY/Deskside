@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from secretary.collectors.portal.agent_actions import _T3_ACTION_RE, _T3_FIELD_RE, Tier
+from secretary.collectors.portal.agent_actions import BOOK_ACTION_PAT, _T3_ACTION_RE, _T3_FIELD_RE, Tier
 from secretary.safety.untrusted import detect_injection
 
 ALLOWED_APP_IDS: tuple[str, ...] = ("explorer", "outlook", "pdf", "word")
@@ -99,15 +99,17 @@ CAPTION_BUTTONS = frozenset({"minimize", "minimise", "maximize", "maximise", "re
 # In an app the owner added: words on a button that changes, sends or agrees to something. Always a card. Everything else
 # there only opens or shows something (a chat, a playlist, a tab), like a plain link on a page.
 _APP_T2_RE = re.compile(
-    r"^\W*(?!\d+\W*$)(?:[a-z0-9]{1,2}|\w)\W*$|"  # "Go", "OK", or one character: too short to tell (a number in a table is fine)
-    r"\b(?:go|done|order|checkout|donate|bid|vote|like|follow|unfollow|block|report|mute|leave|retry|restart|reboot|shut ?down|"
+    r"^\W*(?!\d+\W*$)(?:[a-z0-9]{1,2}|\w)\W*$|^\W*rate\W*$|"  # "Go", "OK", "Rate", or one character (a number in a table is fine)
+    r"\brate\s+(?:now|us|this|it|app|the\s+app)\b|"
+    + BOOK_ACTION_PAT
+    + r"|\b(?:go|done|order|checkout|donate|bid|vote|like|follow|unfollow|block|report|mute|leave|retry|restart|reboot|shut ?down|"
     r"merge|push|commit|deploy|copy|cut|paste|undo|redo|edit|switch account|log ?out|sign ?out|log ?in|sign ?in|record|"
     r"dial|ring|video call|voice call|always|got it|proceed|finish|complete|request|register|enrol+|assign|download|link|sync|back ?up|"
     r"erase|empty|discard|reject|decline|dismiss|unlock|lock|set as|make|change|manage|trial|plan|premium|pro)\b|"
     r"\b(?:send|submit|post|publish|share|upload|reply|forward|save|export|print|add|insert|import|allow|accept|agree|grant|"
-    r"approve|confirm|enable|disable|turn (?:on|off)|connect|disconnect|run|start|stop|execute|create|invite|call|join|book|"
+    r"approve|confirm|enable|disable|turn (?:on|off)|connect|disconnect|run|start|stop|execute|create|invite|call|join|"
     r"upgrade|subscribe|update|apply|replace|rename|move|archive|clear|reset|close|quit|exit|yes|ok|continue)\b"
-    r"|傳送|發送|提交|發佈|分享|上載|回覆|轉寄|儲存|匯出|列印|新增|允許|接受|同意|確認|啟用|停用|連接|執行|開始|停止|建立|邀請|升級|訂閱|更新|套用|關閉|繼續|確定",
+    r"|傳送|發送|提交|發佈|分享|上載|回覆|轉寄|儲存|匯出|列印|新增|允許|接受|同意|確認|啟用|停用|連接|執行|開始|停止|建立|邀請|升級|訂閱|更新|套用|關閉|繼續|確定|評分",
     re.IGNORECASE,
 )
 # The grey words inside an empty text box.

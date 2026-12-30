@@ -4,7 +4,7 @@ Use this guide when running the 5–10 person trial on your PC. Each session tak
 
 ## Before the person arrives
 
-1. Close your own email, browser tabs with personal accounts, and the main Campus Secretary dashboard so nothing personal is visible.
+1. Close your own email, browser tabs with personal accounts, and the main Deskside dashboard so nothing personal is visible.
 2. Start the isolated trial server in PowerShell from the repository root:
    ```powershell
    .\.venv\Scripts\python.exe scripts/trial.py

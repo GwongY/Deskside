@@ -211,3 +211,13 @@ def test_review_cannot_edit_in_preview_guide_or_read_only_modes(tmp_path):
                           session=sess, desktop_surface=surface)
         assert _check_and_fix_boxes(state, ctx) == (False, "")
     assert not app.boxes["Body"] and not llm.calls
+
+
+def test_review_skips_fix_that_echoes_request_into_large_box():
+    from secretary.agent_loop import box_check
+
+    ask = "喺 Corner 寫篇帖，講我哋去大嶼山行山，唔好出住"
+    llm = _FakeReviewLlm(BoxReview(fixes=[BoxFix(n=1, text=ask)]))
+    boxes = [box_check.BoxState(n=1, label="What do you want to share?", value="", large=True)]
+    review = box_check.review_boxes(llm, ask, boxes)
+    assert review.fixes == []

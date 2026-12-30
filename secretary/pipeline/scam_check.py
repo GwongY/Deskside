@@ -255,7 +255,21 @@ def check_message(
         conn=conn, exclude_raw_item_id=exclude_raw_item_id, known_domains=known_domains,
     )
 
+    raises = _plain_fact_raises(facts)
+    raised_codes = tuple(code for code, _ in raises)
     if llm is None:
+        if raises:
+            risky_name = next((a.name for a in facts.attachments if a.is_program_or_risky), "")
+            return ScamCheckResult(
+                status="checked",
+                verdict="scam",
+                pretends_to_be="none",
+                wants="open a file" if facts.has_program_attachment else "nothing",
+                reason=raises[0][1],
+                quote=(risky_name or facts.hidden_ai_evidence or "")[:200],
+                raised_by=raised_codes,
+                facts=facts,
+            )
         return ScamCheckResult(
             status="not_checked",
             verdict="not_checked",
@@ -365,14 +379,18 @@ def check_message(
         final_verdict = "scam"
         if not final_reason or judgement.verdict == "no_signs":
             final_reason = raises[0][1]
-        if not final_quote and facts.hidden_ai_evidence:
-            final_quote = facts.hidden_ai_evidence[:200]
+        if not final_quote:
+            risky_name = next((a.name for a in facts.attachments if a.is_program_or_risky), "")
+            final_quote = (risky_name or facts.hidden_ai_evidence or "")[:200]
+    final_wants = judgement.wants
+    if facts.has_program_attachment and final_wants == "nothing":
+        final_wants = "open a file"
 
     return ScamCheckResult(
         status="checked",
         verdict=final_verdict,
         pretends_to_be=_clean_ws(judgement.pretends_to_be)[:100] or "none",
-        wants=judgement.wants,
+        wants=final_wants,
         reason=final_reason,
         quote=final_quote,
         raised_by=raised_codes,

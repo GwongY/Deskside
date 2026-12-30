@@ -14,7 +14,7 @@ from typing import Any, Literal
 from secretary import requestlog, user_kind
 from secretary.bot import messages
 from secretary import explain
-from secretary.chat import ai_router, choices, pc_chat, profile_edit, remind_chat, smalltalk, threads
+from secretary.chat import ai_router, calendar_chat, choices, pc_chat, profile_edit, remind_chat, smalltalk, threads
 from secretary.chat.local_answers import reminder_due
 from secretary.chat.admin_intents import (
     ADMIN_CARD_INTENTS, CAPABILITIES_RE, TAB_PRESET, detect_admin_change,
@@ -118,16 +118,19 @@ class RoutingMixin:
         self._route_context = recent_context.strip()[-1200:] or self._recent_context_text()
         offer, self._grade_offer = self._grade_offer, None
         grade_context, self._grade_context = self._grade_context, False
+        calendar_context, self._calendar_context = self._calendar_context, False
         if pressed is not None and pressed.do is not None:
             envelope = self._says(await asyncio.to_thread(pressed.do), "zh-HK" if _ZH_RE.search(user_text) else "en")
         else:
-            envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer)
+            envelope = await self._route_intent(user_text, grade_context=grade_context, offer=offer, calendar_context=calendar_context)
         # "Could you say that again?" is code's own question and wants words, not a button
         self._wants_words = isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "general" and envelope.confidence >= 1.0
         self._last_view = (envelope.parsed.model_dump(exclude={"reply_language"})
                            if isinstance(envelope.parsed, _SAVED_VIEWS) else None)
         if isinstance(envelope.parsed, (ShowGradesIntent, RunPortalGoalIntent)):
             self._grade_context = True
+        if isinstance(envelope.parsed, CalendarIntent):
+            self._calendar_context = True
         redact = personal_detail.contains_hkid_pattern(user_text)
         is_health = health_pipe.is_health_question(user_text) or (
             isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health"
@@ -833,7 +836,8 @@ class RoutingMixin:
                 return self._says("你講緊邊一個？" if lang == "zh-HK" else "Which one do you mean?", lang)
         return IntentEnvelope(parsed=got[0], reply_language=lang, confidence=1.0) if got else None
 
-    async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
+    async def _route_intent_ai_first(self, user_text: str, *, grade_context=False, offer=None,
+                                     calendar_context=False) -> IntentEnvelope:
         """AI-first routing: the safety and control guards, then the 3 groups still read by code, then the local AI."""
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
 
@@ -919,8 +923,27 @@ class RoutingMixin:
             return an_app
         if isinstance(envelope.parsed, GeneralHelpIntent) and envelope.parsed.topic == "health":
             self._skip_remember_turn = True
+        opp_wish_decided = False
+        if (
+            isinstance(envelope.parsed, GeneralHelpIntent)
+            and envelope.confidence >= 1.0
+            and envelope.parsed.topic in ("small_talk", "general")
+            and self._model_ready()
+            and not greeting_reply(user_text, lang)
+            and not self._waiting_user_task_id
+        ):
+            if calendar_context and self._route_context and await asyncio.to_thread(
+                calendar_chat.is_followup, self.llm, user_text, self._route_context
+            ):
+                envelope = IntentEnvelope(parsed=CalendarIntent(text=user_text[:600]), reply_language=lang, confidence=1.0)
+            elif await asyncio.to_thread(self._has_open_opportunities):
+                wish = await asyncio.to_thread(open_opportunities.wish_or_other, self.llm, user_text, self._route_context)
+                if wish in ("drop", "keep"):
+                    envelope = IntentEnvelope(parsed=MarkInterestedIntent(not_for_me=(wish == "drop")),
+                                              reply_language=lang, confidence=1.0)
+                    opp_wish_decided = True
         parsed = envelope.parsed
-        if isinstance(parsed, MarkInterestedIntent) and not user_text.lstrip().startswith("/"):
+        if isinstance(parsed, MarkInterestedIntent) and not opp_wish_decided and not user_text.lstrip().startswith("/"):
             wish = await asyncio.to_thread(open_opportunities.wish, self.llm, user_text)
             if wish == "drop":
                 envelope = IntentEnvelope(parsed=parsed.model_copy(update={"not_for_me": True}), reply_language=lang, confidence=1.0)
@@ -1016,7 +1039,8 @@ class RoutingMixin:
             result += f" ({row['graded_at'][:10]})"
         return result[:280]
 
-    async def _route_intent(self, user_text: str, *, grade_context=False, offer=None) -> IntentEnvelope:
+    async def _route_intent(self, user_text: str, *, grade_context=False, offer=None,
+                            calendar_context=False) -> IntentEnvelope:
         lang: Literal["en", "zh-HK"] = "zh-HK" if _ZH_RE.search(user_text) else "en"
         if not self._model_ready():
             guard = await self._pre_ai_guards(user_text, lang, offer=offer)
@@ -1024,7 +1048,7 @@ class RoutingMixin:
                 return guard
             return await self._route_when_ai_off(user_text, lang)
         return await self._route_intent_ai_first(
-            user_text, grade_context=grade_context, offer=offer)
+            user_text, grade_context=grade_context, offer=offer, calendar_context=calendar_context)
 
     @staticmethod
     def _vet_profile_edit(envelope: IntentEnvelope, user_text: str) -> IntentEnvelope:

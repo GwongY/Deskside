@@ -146,6 +146,8 @@ def is_encrypted_db(path: Path | str) -> bool:
 
 # True inside a scheduled task (secretary/scheduled.py): every database opened there can be read and not written.
 READ_ONLY: ContextVar[bool] = ContextVar("db_read_only", default=False)
+# Set to True by tests/conftest.py to skip fsyncs on throwaway test databases.
+_TEST_SYNC_OFF = False
 
 
 def connect(path: Path | str) -> sqlite3.Connection:
@@ -172,22 +174,26 @@ def _connect(path: Path | str) -> sqlite3.Connection:
             conn = finance_db._sqlcipher.connect(str(p), timeout=30)
             conn.row_factory = finance_db._sqlcipher.Row
             finance_db._apply_key(conn, key_hex)
+            if _TEST_SYNC_OFF:
+                conn.execute("PRAGMA synchronous = OFF")
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
             from secretary.store import account_vault
 
             account_vault.register(conn, p)
             conn.execute("PRAGMA foreign_keys = ON")
             _enable_wal(conn)
-            conn.executescript(SCHEMA)
+            conn.executescript("BEGIN;\n" + SCHEMA + "\nCOMMIT;")
             _migrate(conn)
             return conn
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
+    if _TEST_SYNC_OFF and not in_memory:
+        conn.execute("PRAGMA synchronous = OFF")
     from secretary.store import account_vault  # vault_body(id, body_text): bodies kept in per-account vaults
     account_vault.register(conn, path)
     conn.execute("PRAGMA foreign_keys = ON")
     if not in_memory:
         _enable_wal(conn)  # bot thread and collector thread can share the file
-    conn.executescript(SCHEMA)
+    conn.executescript("BEGIN;\n" + SCHEMA + "\nCOMMIT;")
     _migrate(conn)
     return conn
