@@ -70,6 +70,32 @@ def _clean_text(text: str, *, words: str, label: str, known_seen: str, contacts:
     return cleaned
 
 
+def all_boxes_exact(request: str, boxes: list[BoxState], *, given_texts: tuple[str, ...] = ()) -> bool:
+    """True when every box is already filled with either pre-existing owner text or an exact text the owner gave.
+
+    In that case there is no empty box, no AI-composed draft to audit, and nothing `review_boxes` would fix,
+    so we can skip the `box_review` LLM call and keep the planner's KV cache warm.
+    """
+    if not boxes:
+        return True
+    from secretary.collectors.desktop.policy import texts_given  # noqa: PLC0415
+
+    allowed = {
+        " ".join(t.split()).casefold()
+        for t in (*texts_given(request or ""), *given_texts)
+        if t and t.strip()
+    }
+    for b in boxes[:MAX_BOXES]:
+        val = " ".join((b.value or "").split())
+        if not val:
+            return False
+        if b.owners:
+            continue
+        if not allowed or val.casefold() not in allowed:
+            return False
+    return True
+
+
 def review_boxes(
     llm: Any,
     request: str,
@@ -78,10 +104,13 @@ def review_boxes(
     name: str = "",
     people: dict[str, str] | None = None,
     extra_known: str = "",
+    given_texts: tuple[str, ...] = (),
 ) -> BoxReview:
     """Ask the local AI once what is missing, wrong, or misplaced across `boxes`.
     Returns an empty `BoxReview()` on unavailable/failing models so initial fills stay intact."""
     if llm is None or not callable(getattr(llm, "complete_json", None)) or not boxes:
+        return BoxReview()
+    if all_boxes_exact(request, boxes, given_texts=given_texts):
         return BoxReview()
     items = boxes[:MAX_BOXES]
     lines = []
