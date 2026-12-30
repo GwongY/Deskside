@@ -280,6 +280,25 @@ def test_mail_class_vs_deadline_includes_lecture_event_item():
         assert items[1]["due_date"] != items[0]["due_date"]
 
 
+def test_grade_chat_item_ignores_legacy_expected_actions_for_single_step_groups():
+    for grp, legacy in (
+        ("app_help", ["app_help", "settings_guide"]),
+        ("small_talk", ["small_talk"]),
+        ("scam_check", ["scam_check"]),
+        ("something_bigger", ["agent_loop"]),
+        ("pc_apps", ["agent_loop"]),
+    ):
+        item = {"id": f"chat_{grp}", "group": grp, "expected_actions": legacy}
+        res = grade_chat_item(item, pred_group=grp, pred_action=None)
+        assert res["group_ok"] is True
+        assert res["action_ok"] is True
+        assert res["passed"] is True
+    # Multi-step groups still require matching pred_action
+    multi_item = {"id": "chat_mail", "group": "mail", "expected_actions": ["show_digest"]}
+    assert grade_chat_item(multi_item, pred_group="mail", pred_action=None)["passed"] is False
+    assert grade_chat_item(multi_item, pred_group="mail", pred_action="show_digest")["passed"] is True
+
+
 def test_full_offline_pipeline_fake_model_resume_failed_and_report(tmp_path: Path):
     """Prove the full path offline: tasks in -> runner -> resume -> graders -> decisions -> report out."""
     holdout_dir = tmp_path / "holdout"

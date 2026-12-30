@@ -871,7 +871,7 @@ def grade_chat_item(
     norm_pred_group = normalize_chat_group(pred_group) if pred_group else ""
     group_ok = norm_pred_group == expected_group
     expected_actions = item.get("expected_actions") or []
-    if expected_actions:
+    if expected_actions and expected_group in ai_router.GROUP_ACTIONS:
         action_ok = bool(pred_action and pred_action in expected_actions)
     else:
         action_ok = True

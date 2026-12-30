@@ -33,12 +33,12 @@ _SYSTEM = (
     "or destination earlier in the sentence.\n"
     "Two steps can mix a website with a listed app: if the request checks a website/portal AND asks to message/tell a person "
     "or save/write the result in a listed app, pick that listed app (do NOT reply none).\n"
-    "Chats and conversations with a person or group are NEVER in the assistant's own mail: when the owner wants to find, "
-    "read, or check a message, chat, or conversation (in any language, even when no app is named or the apps have no descriptions yet), "
-    "pick the messaging app from the list instead of none.\n"
+    "Chats and conversations with another person or group are NEVER in the assistant's own mail: when the owner wants to find, "
+    "read, or check a message, chat, or conversation with another person or group (in any language, even when no app is named or "
+    "the apps have no descriptions yet), pick the messaging app from the list instead of none.\n"
     "Reply none ONLY when NO listed app is needed at all: general knowledge, explanation, translation, conversion, brainstorming, "
     "drafting short text without sending/saving it in an app, or purely assistant-native questions (mail, deadlines, homework, "
-    "reminders, calendar, class timetable, study plan, grades, spending, sleep/health, settings, casual chat).")
+    "reminders, calendar, class timetable, study plan, grades, spending, sleep/health, settings, casual chat with this assistant).")
 _A = {"pingo": "messages with friends: Joe, Hiking team", "trip map": "routes and walking times", "paint pad": "drawing",
       "plant care": "when each plant needs water"}
 _B = {"gym log": "training sessions and weights", "radio one": "radio stations", "pingo": "messages with friends: Joe, Hiking team",
@@ -391,15 +391,29 @@ def door_to_the_box(labels: list[str], llm: Any) -> str:
 
 
 _MISSING_SYSTEM = (
-    "An owner told his assistant what he wants. You compare it with the list of everything the assistant really did. Nothing else was "
-    "done. Name the part of his wish that is missing in the list, or say nothing.")
+    "An owner told his assistant what he wants. Compare the wish with the list of everything the assistant really did. "
+    "Nothing else was done. Name the specific part of his wish that is missing from the list, or reply nothing.\n"
+    "Rules:\n"
+    "- Read, check, find, or look-up wishes are complete once the relevant app, tab, chat, or item was opened/pressed: reply nothing.\n"
+    "- Start, play, toggle, or mark-done wishes are complete once that action button was pressed: reply nothing.\n"
+    "- Write, note, log, or save wishes are NOT complete from button presses alone: Done must show typed (or saved) text in that app.\n"
+    "- Send, message, tell, reply, or ask wishes are NOT complete if Done only shows pressed or typed: Done must show sent to that person or app.\n"
+    "- Multi-part wishes require EVERY requested step, app, and recipient to appear in Done; if any part is missing, name that missing part concisely.\n"
+    "- When every part of the wish is covered by Done, reply nothing.")
 _MISSING_SHOTS = (
     ("text Lee the bus time and put milk on my list", 'sent in pingo, chosen there: Lee: "Bus at 8:10"', "milk was not put on the list"),
     ("start the washing programme", "pressed in washer: Cotton 40, Start", "nothing"),
     ("tell Ann the score", "pressed in sports: Results", "Ann was not told"),
+    ("tell Ann the score", 'pressed in sports: Results; typed in pingo, chosen there: Ann: "3 to 1"', "message to Ann was not sent"),
     ("write the score in my notes", 'pressed in sports: Results; typed in scribble: "3 to 1"', "nothing"),
+    ("check what Lee sent in pingo", "pressed in pingo: Chats, Lee", "nothing"),
+    ("check the receipt total in coin book", "pressed in coin book: Receipts", "nothing"),
     ("read Lee's note in pingo and save it in scribble", "pressed in pingo: Lee; pressed in scribble: Add, Save", "nothing was typed or saved in scribble"),
-    ("先喺 planner 睇時間，再去 board 撳完成，最後喺 pingo 話俾 Lee 知", "pressed in planner: Agenda; pressed in board: Mark Done", "Lee was not messaged in pingo"))
+    ("read Lee's note in pingo and save it in scribble", 'pressed in pingo: Lee; typed in scribble: "Room 402"', "nothing"),
+    ("先喺 planner 睇時間，再去 board 撳完成，最後喺 pingo 話俾 Lee 知", "pressed in planner: Agenda; pressed in board: Mark Done", "Lee was not messaged in pingo"),
+    ("先喺 planner 睇時間，再喺 pingo 話俾 Lee 知", 'pressed in planner: Agenda; sent in pingo, chosen there: Lee: "3pm"', "nothing"),
+    ("check how much I lifted and put the radio on", "pressed in gym log: History; pressed in radio one: Play", "nothing"),
+    ("log the grocery bill in coin book and tell Sam", 'typed in coin book: "Groceries 120"; pressed in pingo: Sam', "message to Sam was not sent"))
 
 
 def build_missing_part_messages(request: str, done: str) -> list[dict[str, str]]:

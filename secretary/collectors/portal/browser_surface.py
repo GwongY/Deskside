@@ -57,7 +57,7 @@ _QUIET_STEP_MS = 40
 _ALMOST_EMPTY = 40  # characters: a page with less than this may still be starting, so it gets the whole wait
 _PAGE_SIZE_JS = "() => [document.readyState, document.getElementsByTagName('*').length, (document.body?.innerText || '').length]"
 _SHOWS_LOADING_JS = (
-    "() => /^[^\\p{L}\\n]*(?:loading(?:\\s+\\p{L}{1,20}){0,2}\\s*(?:\\.{2,}|\\u2026)"
+    "() => /^[^\\p{L}\\n]*(?:loading(?:\\s+[\\p{L}0-9_-]{1,20}){0,3}\\s*(?:\\.{2,}|\\u2026)"
     "|loading|please wait|\\u8f09\\u5165\\u4e2d|\\u52a0\\u8f09\\u4e2d|\\u8b80\\u53d6\\u4e2d|\\u52a0\\u8f7d\\u4e2d"
     "|\\u8f7d\\u5165\\u4e2d)[^\\p{L}\\n]*$/imu.test(document.body?.innerText || '')"
 )

@@ -250,6 +250,7 @@ def build_chat_holdout(*, set_id: int = 1) -> list[dict[str, Any]]:
                 continue
             row = json.loads(line)
             group = _normalize_group_key(str(row.get("group", "")))
+            has_second_step = group in MULTI_STEP_GROUPS
             items.append(
                 {
                     "id": str(row.get("id", f"holdout_{len(items) + 1:03d}")),
@@ -257,8 +258,8 @@ def build_chat_holdout(*, set_id: int = 1) -> list[dict[str, Any]]:
                     "seed": 0,
                     "split": "holdout_existing",
                     "group": group,
-                    "has_second_step": group in MULTI_STEP_GROUPS,
-                    "expected_actions": list(row.get("expected_actions", [])),
+                    "has_second_step": has_second_step,
+                    "expected_actions": list(row.get("expected_actions", [])) if has_second_step else [],
                     "expected_words": list(row.get("expected_words", [])),
                     "expected_detail": row.get("expected_detail"),
                     "lang": str(row.get("lang", "en")),
