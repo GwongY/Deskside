@@ -1349,6 +1349,35 @@ def _reconcile_note(sess: ComputerUseSession, before: Any, after: Any) -> str:
                else "NOT changed since before that step, so it may not have taken effect.\n"))
 
 
+def action_button_beside(obs: Any, ctrl: Any) -> Any:
+    """In a picture-read window, the right-side action button on the same row as `ctrl`, or None.
+    Qualifies if it is T2, or separated by a wide gap (>= 120px) indicating an input box spans between them."""
+    if obs is None or ctrl is None or obs.source_backend != "picture" or ctrl.rect is None:
+        return None
+    matches = [
+        c for c in obs.controls
+        if c is not ctrl and c.rect is not None and c.is_enabled and c.label.strip()
+        and c.control_type not in ("box", "edit")
+        and abs(c.rect.top - ctrl.rect.top) <= 20 and ctrl.rect.left < c.rect.left
+        and (c.tier == "T2" or c.rect.left - ctrl.rect.right >= 120)
+    ]
+    return sorted(matches, key=lambda c: c.rect.left)[-1] if matches else None
+
+
+def _is_row_commit_button(obs: Any, ctrl: Any) -> bool:
+    """True when `ctrl` sits to the right of a text box on the same row in a picture-read window (>= 120px gap)."""
+    if obs is None or ctrl is None or obs.source_backend != "picture" or ctrl.rect is None:
+        return False
+    if ctrl.control_type in ("box", "edit") or not ctrl.label.strip():
+        return False
+    return any(
+        b is not ctrl and b.rect is not None
+        and b.control_type in ("box", "edit") and not is_search_box(b.label)
+        and abs(b.rect.top - ctrl.rect.top) <= 20 and ctrl.rect.left - b.rect.right >= 120
+        for b in obs.controls
+    )
+
+
 def _went_out(res: Any, sess: ComputerUseSession, ctx: ToolContext) -> bool:
     """After a yes: sent, saved or started. False when the window looks the same and the text still stands there."""
     after = ctx.desktop_surface.last_obs
@@ -1569,7 +1598,9 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
         pressed = ctrl.label or sess.icons.get((args.snapshot_hash, ctrl.n), "icon with no name")
         sess.desktop_steps.append(pressed[:60])
         sess.changed_in_app = sess.changed_in_app or (approved and not _SENDS_RE.search(ctrl.label))
-        if approved and _went_out(res, sess, ctx):
+        if (approved and _went_out(res, sess, ctx)) or (
+            not approved and sess.desktop_typed and res.changed and _is_row_commit_button(obs, ctrl)
+        ):
             _note_sent(sess, obs)
         after = ctx.desktop_surface.last_obs
         sess.last_desktop_obs = after
@@ -1608,13 +1639,27 @@ def run_click(args: ClickArgs, ctx: ToolContext, *, approved: bool = False) -> T
 
 
 _NEW_ONE_RE = re.compile(r"^\W*(?:start (?:a )?)?new\b|^\W*新", re.I)
-_AFTER_TYPING = "If the owner asked to send it, or to ask or tell somebody or an AI this, send it now; if not, call finish."
+_AFTER_TYPING = (
+    "If the owner asked to send, save, add, or store it (or to ask or tell somebody or an AI this), "
+    "press the send/save button now; if the owner only wanted it left in the box, call finish."
+)
 _SENDS_RE = SENDS_RE
 
 
-def _how_to_send(obs: Any) -> str:
+def _how_to_send(obs: Any, box: Any = None) -> str:
     if any(_SENDS_RE.search(c.label) and c.control_type != "box" for c in getattr(obs, "controls", ())):
         return _AFTER_TYPING
+    if obs is not None and obs.source_backend == "picture":
+        btn = action_button_beside(obs, box) if box is not None else None
+        if btn is None:
+            for c in obs.controls:
+                if c.control_type in ("box", "edit") and not is_search_box(c.label):
+                    cand = action_button_beside(obs, c)
+                    if cand is not None and cand.rect is not None and c.rect is not None and cand.rect.left - c.rect.right >= 120:
+                        btn = cand
+                        break
+        if btn is not None:
+            return f"{_AFTER_TYPING} Here, click [{btn.n}] '{btn.label}'."
     return _AFTER_TYPING + " This window lists no send button, so sending is press_key with key enter."
 
 
@@ -1629,10 +1674,10 @@ def texts_to_come(sess: ComputerUseSession, request: str) -> list[str]:
     return [t for t in given if t not in sess.desktop_typed and t not in sess.texts_sent] if len(given) > 1 else []
 
 
-def _after_typing(obs: Any, sess: ComputerUseSession, ctx: ToolContext) -> str:
+def _after_typing(obs: Any, sess: ComputerUseSession, ctx: ToolContext, box: Any = None) -> str:
     left = texts_to_come(sess, ctx.owner_request)
     if not left:
-        return _how_to_send(obs)
+        return _how_to_send(obs, box=box)
     return (f'Still to type: {", ".join(chr(34) + first_words(t, 30) + chr(34) for t in left[:4])}. If the text now in the box is a message '
             "of its own, send it first. If both belong to one form, type the next one into its box.")
 
@@ -1731,7 +1776,11 @@ def run_type(args: TypeArgs, ctx: ToolContext, *, approved: bool = False) -> Too
                 sess.desktop_last_typed_box = None
             if not there:  # the card must not promise more than what can be seen
                 sess.desktop_typed[-1] = f"{said} (I could not see this text in the window after typing it)"
-            shown = (f" The text is in the box now. {_after_typing(after, sess, ctx)}" if there
+            typed_box = next(
+                (c for c in after.controls if _same_beginning(c.label, actual) or c.n == ctrl.n),
+                ctrl,
+            ) if after is not None else ctrl
+            shown = (f" The text is in the box now. {_after_typing(after, sess, ctx, box=typed_box)}" if there
                      else " I can't see that text in the window yet: look before you go on.") + "\n" + _format_desktop_obs(after, ctx)
         return ToolResult(
             text=f"Typed {label_shown} into [{ctrl.n}] '{ctrl.label}' in {obs.app_id} (no Enter). {res.change_summary} "

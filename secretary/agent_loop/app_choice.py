@@ -209,7 +209,7 @@ def apps_needed(request: str, allowed: Any, llm: Any, lines: dict[str, str] | No
             first = norm_map.get(first_key, "")
             if first and first not in picked:
                 picked.append(first)
-    needed = tuple(dict.fromkeys(picked if set(named) <= set(picked) else [*named, *picked]))[:MAX_APPS]
+    needed = tuple(dict.fromkeys([*picked, *[a for a in named if a not in picked]]))[:MAX_APPS]
     try:
         _last = (weakref.ref(llm), key, needed)
     except TypeError:  # some adapters do not support weak references

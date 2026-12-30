@@ -71,7 +71,7 @@ from secretary.agent_loop.facts import NOT_SEEN, WRONG_TODAY, right_today
 from secretary.agent_loop.repeats import asks_about_repeats, asks_if_they_agree, compare_repeats, with_comparison
 from secretary.agent_loop.owner_only import owner_only_request
 from secretary.agent_loop.read_only import wants_preview_first, wants_read_only
-from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, execute_tool, ignored_click, named_and_waiting, texts_to_come, upcoming_lines
+from secretary.agent_loop.tools import BrowserOfflineError, ToolContext, ToolExecutionError, _SENDS_RE, _after_typing, _how_to_send, _read_vault_values, action_button_beside, execute_tool, ignored_click, named_and_waiting, texts_to_come, upcoming_lines
 from secretary.collectors.portal.agent_actions import SSO_REASON
 from secretary.collectors.portal.browser_surface import ActionRefused, SiteLoadError
 from secretary.agent_loop.named_days import day_note
@@ -623,7 +623,8 @@ def _apps_note(expected: tuple[str, ...], may_use: tuple[str, ...], lines: dict[
             "app set to its name: it is opened for you, and the numbers of its look count from then on. First find each fact that is asked "
             "or needed in the app that has it, then use exactly that fact where it belongs. A text you write yourself is one short message, in "
             "the owner's language, that tells the reader the facts themselves (place, name, time), read in a step; never the owner's request. "
-            "A text box is listed as (box). To send what is in the box, click the send button, or if none is listed use press_key with enter: the owner is asked first. Never send when the owner did not ask "
+            "A text box is listed as (box). In a note, record, or tracker app, a text box may appear as a placeholder line beside a Save/Add/Store button—type the read fact into it and click that button. "
+            "To send what is in the box, click the send button, or if none is listed use press_key with enter: the owner is asked first. Never send when the owner did not ask "
             "for it. Call finish when every part is done.")
     if sites:
         note += (' For something on a website of the Configured Sites, call open and use target "browser" there. A fact about the '
@@ -1158,20 +1159,62 @@ def _send_it_now(
                        reason="Send the owner's text")
 
 
+_NAV_LABELS = frozenset({"back", "cancel", "close", "discard", "home", "dismiss", "not now", "no", "skip"})
+
+
+def _commit_button(obs: Any, sess: ComputerUseSession | None = None, *, settings: Any = None, via: str = "", request: str = "") -> Any:
+    """The button that sends/saves what is in the box: plain Send first, then a picture-read row-right action button,
+    then a single enabled non-navigation action button in a UIA window."""
+    send = _send_button(obs)
+    if send is not None:
+        return send
+    if obs is None:
+        return None
+    if obs.source_backend == "picture":
+        last_box = getattr(sess, "desktop_last_typed_box", None) if sess is not None else None
+        if last_box and last_box[0] == obs.window_id:
+            typed_ctrl = next((c for c in obs.controls if c.n == last_box[1]), None)
+            btn = action_button_beside(obs, typed_ctrl)
+            if btn is not None:
+                return btn
+        for c in obs.controls:
+            if c.control_type in ("box", "edit") and not is_search_box(c.label):
+                btn = action_button_beside(obs, c)
+                if btn is not None and btn.rect is not None and c.rect is not None and btn.rect.left - c.rect.right >= 120:
+                    return btn
+        for c in obs.controls:
+            if c.control_type == "text" and not is_search_box(c.label):
+                btn = action_button_beside(obs, c)
+                if btn is not None and btn.rect is not None and c.rect is not None and btn.rect.left - c.rect.right >= 120:
+                    return btn
+        return None
+    action_btns = [
+        c for c in getattr(obs, "controls", ()) or ()
+        if c.control_type == "button" and c.is_enabled and c.label.strip()
+        and c.label.strip().casefold() not in _NAV_LABELS
+        and (c.tier == "T0" or (
+            settings is not None and auto_yes.is_on(settings, via)
+            and auto_yes._button_ok(c.label, request, website=False)
+        ))
+    ]
+    return action_btns[0] if len(action_btns) == 1 else None
+
+
 def _still_in_the_box(state: AgentTaskState, *, wanted: bool = False) -> str:
     obs = state.session.last_desktop_obs
-    send = _send_button(obs)
-    how = f"click with n {send.n} ('{send.label}')" if send else "press_key with key enter"
+    btn = _commit_button(obs, state.session)
+    how = f"click with n {btn.n} ('{btn.label}')" if btn else "press_key with key enter"
     said, given = state.owner_request, text_to_paste(state.owner_request)
     if given:  # its beginning only: with nothing there, "ask gemini ''" reads as if nothing was asked
         said = said.replace(given, first_words(given))
     said = " ".join(said.split())[:300]
     if wanted:
-        return (f"The text is still in the box: nothing was sent. The owner wants it sent; his words were: {said}\n"
+        return (f"The text is still in the box: nothing was sent or saved. The owner wants it submitted; his words were: {said}\n"
                 f"Call {how} now. He is asked first, so do not ask him yourself.")
-    return (f"The text is still in the box: nothing was sent. The owner's words were: {said}\nIf that asks an AI or a person something, or "
-            f"says to send, call {how} now (the owner is asked first). If the owner "
-            "only wanted it pasted, call finish and say that it waits in the box, not sent.")
+    return (f"The text is still in the box: nothing was sent or saved. The owner's words were: {said}\n"
+            f"If that asks to send, save, add, record, or store it (or asks an AI or a person something), "
+            f"call {how} now (the owner is asked first). If the owner only wanted it left in the box, "
+            "call finish and say that it waits in the box, not sent.")
 
 
 def _parts_not_opened(state: AgentTaskState) -> list[str]:
@@ -1273,7 +1316,7 @@ def _fill_form_in_open_app(args: Any, state: AgentTaskState) -> str:
     if obs is not None:
         boxes = [c for c in obs.controls if c.control_type in ("box", "edit") and not is_search_box(c.label)]
         if not boxes and obs.source_backend == "picture":
-            boxes = [c for c in obs.controls if c.control_type == "text" and not is_search_box(c.label) and _has_t2_button_beside(obs, c) and (c.tier != "T2" or any(b is not c and b.rect is not None and b.tier == "T2" and abs(b.rect.top - c.rect.top) <= 20 and b.rect.left - c.rect.right >= 120 for b in obs.controls))]
+            boxes = [c for c in obs.controls if c.control_type == "text" and not is_search_box(c.label) and action_button_beside(obs, c) is not None and (c.tier != "T2" or any(b is not c and b.rect is not None and b.tier == "T2" and abs(b.rect.top - c.rect.top) <= 20 and b.rect.left - c.rect.right >= 120 for b in obs.controls))]
         if boxes:
             listed_boxes = ", ".join(f"[{b.n}] '{b.label[:30]}'" for b in boxes[:4])
             return (f"Not run: fill_form is only for PDF files and website forms, not open Windows apps like {obs.app_id}. "
@@ -1281,6 +1324,35 @@ def _fill_form_in_open_app(args: Any, state: AgentTaskState) -> str:
     where = f" ({', '.join(sess.task_apps)})" if sess.task_apps else ""
     return (f"Not run: fill_form is only for PDF files and website forms, not open Windows apps{where}. "
             "Call look on the target Windows app first, use type into its text box, and then click its save/add button.")
+
+
+def _clicking_empty_picture_box(args: Any, state: AgentTaskState) -> str:
+    """In a picture-read window, clicking a text box or a placeholder left of a wide-gap action button (>= 120px)
+    should tell the planner to call type instead of burning a T2 card (matching UIA edit controls)."""
+    obs, sess = state.session.last_desktop_obs, state.session
+    if args.target != "desktop" or obs is None or obs.source_backend != "picture" or sess.desktop_typed:
+        return ""
+    ctrl = next((c for c in obs.controls if c.n == args.n), None)
+    if ctrl is None:
+        return ""
+    is_box = ctrl.control_type == "box"
+    if not is_box and ctrl.control_type == "text" and not is_search_box(ctrl.label):
+        btn = action_button_beside(obs, ctrl)
+        has_left_sibling = ctrl.rect is not None and any(
+            o is not ctrl and o is not btn and o.rect is not None
+            and abs(o.rect.top - ctrl.rect.top) <= 20
+            and o.rect.right <= ctrl.rect.left
+            and ctrl.rect.left - o.rect.right < 120
+            for o in obs.controls
+        )
+        is_box = (
+            btn is not None and btn.tier == "T2" and btn.rect is not None and ctrl.rect is not None
+            and btn.rect.left - ctrl.rect.right >= 120
+            and not has_left_sibling
+        )
+    if not is_box:
+        return ""
+    return f"[{ctrl.n}] '{ctrl.label}' is a text box and is ready. Call type on [{ctrl.n}] next."
 
 
 def _button_beside_an_empty_box(args: Any, state: AgentTaskState) -> str:
@@ -1319,8 +1391,8 @@ def _into_the_box(args: Any, state: AgentTaskState) -> tuple[Any, str]:
     boxes = [c for c in obs.controls if c.control_type == "box" and not is_search_box(c.label)]
     if len(boxes) == 1 and not sess.desktop_typed:
         return args.model_copy(update={"n": boxes[0].n}), ""
-    if boxes or len(sess.task_apps) < 2 or _has_t2_button_beside(obs, ctrl):
-        return args, ""  # run_type names them, or a T2 action button sits on the same row to its right
+    if boxes or len(sess.task_apps) < 2 or action_button_beside(obs, ctrl) is not None:
+        return args, ""  # run_type names them, or an action button sits on the same row to its right
     sess.not_boxes.add(ctrl.label)
     return args, (f"Nothing was typed: [{ctrl.n}] is not a text box, and no text box is shown here now. First open the place to write in, such as "
                   "the chat of the person or a new entry. If it is a box all the same, do the same step again.")
@@ -2407,6 +2479,12 @@ def _run_steps(
             state.last_call_sig = None
             state.messages.append({"role": "user", "content": app_form})
             continue
+        pic_box = _clicking_empty_picture_box(valid_args, state) if tool_name == "click" and state.app else ""
+        if pic_box:
+            state.steps_taken = step_num
+            state.last_call_sig = None
+            state.messages.append({"role": "user", "content": pic_box})
+            continue
         empty = _button_beside_an_empty_box(valid_args, state) if tool_name == "click" and state.app else ""
         if empty:
             state.session.asked_empty = True
@@ -2530,12 +2608,12 @@ def _run_steps(
                 state.session.asked_unsent = True
                 then = sending(state.owner_request, text_to_paste(state.owner_request), ctx.llm) if len(texts_given(state.owner_request)) == 1 else ""
                 obs_now = state.session.last_desktop_obs
+                commit_btn = _commit_button(obs_now, state.session, settings=ctx.settings, via=ctx.via, request=state.owner_request)
                 if then == "wait" and _send_button(obs_now) is None:
-                    nav_labels = {"back", "cancel", "close", "discard", "home", "dismiss", "not now", "no", "skip"}
-                    action_btns = [
+                    action_btns = [commit_btn] if commit_btn is not None else [
                         c for c in getattr(obs_now, "controls", ()) or ()
                         if c.control_type == "button" and c.is_enabled and c.label.strip()
-                        and c.label.strip().casefold() not in nav_labels
+                        and c.label.strip().casefold() not in _NAV_LABELS
                         and (c.tier == "T0" or (
                             auto_yes.is_on(ctx.settings, ctx.via)
                             and auto_yes._button_ok(c.label, state.owner_request, website=False)

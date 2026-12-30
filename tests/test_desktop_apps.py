@@ -1121,3 +1121,118 @@ def test_app_choice_matches_space_and_underscore_variants(monkeypatch):
     assert app_choice.apps_needed("open the helper", "alpha_ai,notes", _Picker("Alpha AI")) == ("alpha_ai",)
 
 
+def test_into_the_box_allows_picture_placeholder_beside_t0_wide_gap_button():
+    from secretary.agent_loop.runner import AgentTaskState, _into_the_box
+    from secretary.agent_loop.schemas import TypeArgs
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+
+    placeholder = DesktopControl(1, "text", "Note body", "", rect=Rect(38, 582, 118, 600), tier="T0")
+    keep_btn = DesktopControl(2, "text", "Keep Note", "", rect=Rect(704, 582, 776, 600), tier="T0")
+    header = DesktopControl(3, "text", "Active Entry", "", rect=Rect(38, 140, 140, 158), tier="T0")
+    state = AgentTaskState(task_id="t4", owner_request="store code", app="tallybook")
+    state.session.task_apps = ("quaymsg", "tallybook")
+    state.session.last_desktop_obs = _obs_with([header, placeholder, keep_btn], app_id="tallybook", title="TallyBook")
+
+    args_ok, err_ok = _into_the_box(TypeArgs(target="desktop", n=1, text="QXQ-1", snapshot_hash="abcd1234"), state)
+    assert err_ok == "" and args_ok.n == 1
+    _args_no, err_no = _into_the_box(TypeArgs(target="desktop", n=3, text="QXQ-1", snapshot_hash="abcd1234"), state)
+    assert "is not a text box" in err_no
+
+
+def test_how_to_send_and_still_in_box_name_row_save_button():
+    from secretary.agent_loop.runner import AgentTaskState, _still_in_the_box
+    from secretary.agent_loop.tools import _how_to_send
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+
+    typed_box = DesktopControl(1, "box", "QXQ-123", "", rect=Rect(38, 582, 94, 600), tier="T0")
+    keep_btn = DesktopControl(2, "text", "Keep Note", "", rect=Rect(704, 582, 776, 600), tier="T0")
+    obs = _obs_with([typed_box, keep_btn], app_id="tallybook", title="TallyBook")
+
+    hint = _how_to_send(obs, box=typed_box)
+    assert "click [2] 'Keep Note'" in hint
+    assert "press_key with key enter" not in hint
+    assert "save" in hint
+
+    state = AgentTaskState(task_id="t5", owner_request="read code and save in tallybook", app="tallybook")
+    state.session.last_desktop_obs = obs
+    state.session.desktop_last_typed_box = (obs.window_id, 1)
+    reminder = _still_in_the_box(state)
+    assert "click with n 2 ('Keep Note')" in reminder
+    assert "press_key with key enter" not in reminder
+
+
+def test_run_click_clears_desktop_typed_for_t0_row_commit_button(tmp_path):
+    from types import SimpleNamespace as NS
+
+    from secretary.agent_loop.browser_steps import ComputerUseSession
+    from secretary.agent_loop.schemas import ClickArgs
+    from secretary.agent_loop.tools import ToolContext, run_click
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+    from secretary.collectors.desktop.surface import DesktopActionResult
+    from secretary.config import Settings
+
+    typed_box = DesktopControl(1, "box", "QXQ-123", "", rect=Rect(38, 582, 94, 600), tier="T0")
+    keep_btn = DesktopControl(2, "text", "Keep Note", "", rect=Rect(704, 582, 776, 600), tier="T0")
+    before = _obs_with([typed_box, keep_btn], app_id="tallybook", title="TallyBook")
+    after = _obs_with([DesktopControl(1, "text", "Saved: QXQ-123", "", rect=Rect(38, 250, 150, 268), tier="T0")], app_id="tallybook", title="TallyBook")
+
+    class FakeSurface:
+        last_obs = before
+
+        def click(self, window_id, n, *, expected_hash, approved, allow_foreground):
+            self.last_obs = after
+            return DesktopActionResult(changed=True, new_snapshot_hash="new12345", change_summary="saved")
+
+    sess = ComputerUseSession()
+    sess.last_desktop_obs = before
+    sess.desktop_typed = ["QXQ-123"]
+    from datetime import datetime, timezone
+
+    ctx = ToolContext(
+        db_path=tmp_path / "sec.db",
+        settings=Settings(_env_file=None),
+        llm=NS(),
+        now_fn=lambda: datetime.now(timezone.utc),
+        owner_request="save QXQ-123",
+        session=sess,
+        desktop_surface=FakeSurface(),
+        computer_use=True,
+        mode="live",
+    )
+    run_click(ClickArgs(target="desktop", n=2, snapshot_hash="abcd1234"), ctx, approved=False)
+    assert sess.desktop_typed == []
+    assert sess.texts_sent == ["QXQ-123"]
+
+
+def test_app_choice_preserves_picked_order_when_partial(monkeypatch):
+    from secretary.agent_loop import app_choice
+
+    monkeypatch.setattr(app_choice, "_last", None)
+    # Destination app ("notes") named earlier than unread source ("chat"), but model picked "chat" first.
+    result = app_choice.apps_needed("In notes, save what Ben sent", "notes,chat", _Picker("chat"))
+    assert result == ("chat", "notes")
+
+
+def test_clicking_empty_picture_box_redirects_to_type_without_card():
+    from secretary.agent_loop.runner import AgentTaskState, _clicking_empty_picture_box
+    from secretary.agent_loop.schemas import ClickArgs
+    from secretary.collectors.desktop.policy import DesktopControl, Rect
+
+    ph_t2 = DesktopControl(1, "text", "Add expense entry", "", rect=Rect(40, 580, 176, 598), tier="T2")
+    save_btn = DesktopControl(2, "text", "Save Entry", "", rect=Rect(700, 580, 780, 598), tier="T2")
+    box_ctrl = DesktopControl(3, "box", "Ask helper", "", rect=Rect(365, 582, 500, 600), tier="T0")
+    state = AgentTaskState(task_id="t6", owner_request="save code", app="ledgerpad")
+    state.session.last_desktop_obs = _obs_with([ph_t2, save_btn, box_ctrl], app_id="ledgerpad", title="LedgerPad")
+
+    msg = _clicking_empty_picture_box(ClickArgs(target="desktop", n=1, snapshot_hash="abcd1234"), state)
+    assert msg == "[1] 'Add expense entry' is a text box and is ready. Call type on [1] next."
+    assert _clicking_empty_picture_box(ClickArgs(target="desktop", n=2, snapshot_hash="abcd1234"), state) == ""
+    assert "Call type on [3] next." in _clicking_empty_picture_box(
+        ClickArgs(target="desktop", n=3, snapshot_hash="abcd1234"), state
+    )
+    state.session.desktop_typed = ["APP-1"]
+    assert _clicking_empty_picture_box(ClickArgs(target="desktop", n=1, snapshot_hash="abcd1234"), state) == ""
+
+
+
+
