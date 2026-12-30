@@ -120,7 +120,12 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     def make() -> Parts:
         from secretary.voice.windows import make_parts
 
-        return make_parts(ear_mod.Ear(settings), data_dir / "bubble-place.json")
+        return make_parts(
+            ear_mod.Ear(settings),
+            data_dir / "bubble-place.json",
+            tts_url=str(getattr(settings, "voice_tts_url", "") or ""),
+            tts_model=str(getattr(settings, "voice_tts_model", "") or ""),
+        )
 
     def read_yes(text: str) -> str:
         return consent.read(text, getattr(parts.chat_service, "llm", None))

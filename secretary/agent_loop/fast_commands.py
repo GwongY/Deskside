@@ -37,12 +37,35 @@ _SIMPLE_COMMANDS: tuple[tuple[re.Pattern[str], PlannerCall], ...] = (
 )
 
 
-def parse_simple_computer_command(text: str) -> PlannerCall | None:
-    """Return a PlannerCall for an unambiguous simple navigation command, else None."""
+_BROWSER_APPS: frozenset[str] = frozenset({
+    "chrome", "chrome.exe", "msedge", "msedge.exe", "edge",
+    "firefox", "firefox.exe", "brave", "brave.exe",
+    "arc", "arc.exe", "opera", "opera.exe", "vivaldi", "vivaldi.exe",
+})
+_BROWSER_ONLY_TOOLS: frozenset[str] = frozenset({"back", "switch_tab"})
+_STOP_RE = re.compile(r"^(?:stop|cancel|abort|停止|取消|停)$", re.IGNORECASE)
+
+
+def is_instant_stop_command(text: str) -> bool:
+    """True when `text` is a short, unambiguous stop/cancel command."""
+    cleaned = " ".join((text or "").strip().rstrip(".!。！").split())
+    return bool(cleaned and _STOP_RE.match(cleaned))
+
+
+def parse_simple_computer_command(text: str, *, focused_app: str | None = None) -> PlannerCall | None:
+    """Return a PlannerCall for an unambiguous simple navigation command, else None.
+
+    When `focused_app` is provided, browser-only shortcuts (`back`, `switch_tab`) match only if
+    the focused window is a recognized browser; otherwise they return None so the planner handles them.
+    """
     cleaned = " ".join((text or "").strip().rstrip(".!。！").split())
     if not cleaned:
         return None
     for pattern, call in _SIMPLE_COMMANDS:
         if pattern.match(cleaned):
+            if focused_app is not None and call.tool in _BROWSER_ONLY_TOOLS:
+                app_norm = focused_app.strip().casefold()
+                if app_norm not in _BROWSER_APPS:
+                    return None
             return PlannerCall(tool=call.tool, args=dict(call.args), reason=call.reason)
     return None

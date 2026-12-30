@@ -187,20 +187,31 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
     def api_about_you() -> dict[str, Any]:
         """Who the owner said he is (secretary/user_kind.py); None until he is asked. The sandbox shows the student app."""
         if sandbox_public:
-            return {"user_kind": "student"}
+            return {"user_kind": "student", "show_study_tools": True}
         conn = connect(db_path)
         try:
-            return {"user_kind": user_kind.stored(conn)}
+            return {"user_kind": user_kind.stored(conn), "show_study_tools": user_kind.show_study_tools(conn)}
         finally:
             conn.close()
 
     @app.post("/api/about-you", dependencies=[Depends(guard_mutation)])
     def api_about_you_set(body: AboutYouPayload) -> dict[str, Any]:
         _no_my_data_in_sandbox()
+        if body.user_kind is None and body.show_study_tools is None:
+            raise HTTPException(status_code=422, detail="Provide user_kind or show_study_tools.")
         conn = connect(db_path)
         try:
-            message = user_kind.set_kind(conn, body.user_kind, now=_now())
-            return {"ok": True, "user_kind": user_kind.stored(conn), "message": message}
+            message = ""
+            if body.user_kind is not None:
+                message = user_kind.set_kind(conn, body.user_kind, now=_now())
+            if body.show_study_tools is not None:
+                message = user_kind.set_study_tools(conn, body.show_study_tools, now=_now())
+            return {
+                "ok": True,
+                "user_kind": user_kind.stored(conn),
+                "show_study_tools": user_kind.show_study_tools(conn),
+                "message": message,
+            }
         finally:
             conn.close()
 

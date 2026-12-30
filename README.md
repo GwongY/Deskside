@@ -2,13 +2,16 @@
 
 **Continuing this work? Start with [the handoff of 29 Dec 2026](docs/HANDOFF_2026-12-29.md).**
 
-A local-first personal desktop AI agent for everyday people in Hong Kong (Student, Working, Parent/Family, Retired, or Other — chosen on first launch or anytime in chat, adapting the interface automatically; school modules hide for non-students). It reads mail, WhatsApp Web, and web portals read-only (Outlook, Gmail IMAP, WhatsApp Web, everyday portals, and for students Canvas, Blackboard, Moodle, or any Hong Kong university portal), extracts deadlines, bills, appointments, and scam warnings (including pasted messages and local screenshot OCR checks) with a small local LLM (Nanbeige 4.3 3B), runs background Windows computer use and local Cantonese/English voice (`Qwen3-ASR 0.6B`), stores everything in SQLite, and sends optional Discord digests and alerts. Every extracted item must carry a verbatim evidence quote from the source text, and untrusted page text is treated as data, never as instructions.
+A local-first personal desktop AI agent for everyday people in Hong Kong (Student, Working, Parent/Family, Retired, or Other — chosen on first launch or anytime in chat, with an English / 繁體中文 UI switch and an independent **Study tools** toggle for part-time learners). It reads mail, WhatsApp Web, and web portals read-only (Outlook, Gmail IMAP, WhatsApp Web, everyday portals, and for students Canvas, Blackboard, Moodle, or any Hong Kong university portal), extracts deadlines, bills, appointments, and scam warnings (including pasted messages, disguised Windows command payloads, and local screenshot OCR checks) with a small local LLM (Nanbeige 4.3 3B), runs background Windows computer use and local Cantonese/English voice (`Qwen3-ASR 0.6B`, plus an optional loopback local neural TTS hook), stores everything in SQLite (with optional int8 hybrid notes search), and sends optional Discord digests and alerts. Every extracted item must carry a verbatim evidence quote from the source text, and untrusted page text is treated as data, never as instructions.
 
 ## Computer use on Windows
 
 With **Turn on talking** enabled in Settings, the assistant can work in an ordinary app you name.
-It tries background input first. It asks before sending to people. In a listed AI chat, only your
-own words qualify for automatic sending. If a send cannot be confirmed, check the app before retrying.
+It tries background input first, checks window focus and `(index, name)` control identity before acting,
+blackouts password fields in memory before any vision fallback, releases all modifier keys on `Esc`×2
+or physical user input, and stops with a click-through highlight cue before T3 actions (Pay, Transfer,
+Submit, Sign in). In a listed AI chat, only your own words qualify for automatic sending. If a send
+cannot be confirmed, check the app before retrying. See `docs/FIVE_REPO_UPGRADES_SPEC.md` and `docs/SKILL.md`.
 
 For offline checks, run `python -m eval.cu_harness` in the project environment. It uses a simulated
 window and model. See the [review and Windows checks](docs/HANDOFF_2026-12-29.md#computer-use-review).
@@ -49,8 +52,9 @@ Keys in `.env` (see `.env.example` for defaults):
 | `GMAIL_QUERY`, `GMAIL_MAX_MESSAGES` | which mail to read (Gmail search syntax) and how many per run |
 | `EMAIL_SEND_MODE` | `off` (default: text drafts only), `drafts` (approved mail goes to Outlook Drafts) or `send` |
 | `OUTLOOK_SEND_ACCOUNT`, `EMAIL_SEND_MAX_PER_DAY` | the classic-Outlook account to send from (your school address) and the daily limit (5) |
-| `NOTES_DIR` | folder of your own `.md`, `.txt` and `.pdf` notes to search. The agent only reads it. Empty = notes search off |
+| `NOTES_DIR` | folder of your own `.md`, `.txt` and `.pdf` notes to search (FTS5 + optional local int8 hybrid search). The agent only reads it. Empty = notes search off |
 | `NOTES_IN_DISCORD` | `false` (default): a notes question in Discord gets "open the desktop app". `true`: Discord shows the file name and location only, never a snippet or an answer |
+| `VOICE_TTS_URL`, `VOICE_TTS_MODEL` | optional loopback-only (`127.0.0.1`) OpenAI-compatible local TTS server (e.g. Qwen3-TTS HK Cantonese or CosyVoice3); falls back automatically to Windows SAPI when empty or offline |
 
 ## Agent Chrome (Canvas, Blackboard, Moodle)
 
@@ -122,6 +126,7 @@ By hand: start the model first (see **The model** below), then use the commands.
 .venv/Scripts/python -m secretary collect                          # fetch pages, extract, store
 .venv/Scripts/python -m secretary --now 2026-11-25T09:00+08:00 digest   # print the digest as of a given time
 .venv/Scripts/python -m secretary bot                              # run the Discord bot (collect + digest loops)
+.venv/Scripts/python -m secretary status --plain                   # concise key=value status (model, Chrome, egress, approvals, notes; zero secrets)
 .venv/Scripts/python -m secretary doctor                           # verify the model, GPU VRAM, CDP 9333, .env, SQLite FTS5 & audit_chain
 .venv/Scripts/python -m secretary dashboard                        # localhost-only workspace (dashboard + chat API) at http://127.0.0.1:8765/
 .venv/Scripts/python -m secretary eval                             # measure every metric -> eval/report.md (~1-5 min)

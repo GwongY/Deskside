@@ -331,27 +331,28 @@ var homeTimer = 0;
   var imgBtn = $('scam-check-img-btn'), imgFile = $('scam-check-file');
   function checkImageFile(file) {
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) { status.textContent = 'Screenshot must be under 10 MB.'; return; }
+    if (file.size > 10 * 1024 * 1024) { status.textContent = tr('Screenshot must be under 10 MB.'); return; }
     var mime = file.type || 'image/png';
     if (['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].indexOf(mime) < 0) {
-      status.textContent = 'Use a PNG, JPEG, WEBP, or BMP screenshot.'; return;
+      status.textContent = tr('Use a PNG, JPEG, WEBP, or BMP screenshot.'); return;
     }
     var reader = new FileReader();
     reader.onload = function () {
       var dataUrl = String(reader.result || '');
       if (runBtn) runBtn.disabled = true;
       if (imgBtn) imgBtn.disabled = true;
-      status.textContent = 'Reading screenshot on this PC...';
-      sendJSON('POST', '/api/scam-check-image', {image_b64: dataUrl, mime: mime, lang: 'en'}).then(function (r) {
+      status.textContent = tr('Reading screenshot on this PC...');
+      var reqLang = (typeof uiLang !== 'undefined' && uiLang === 'zh-HK') ? 'zh-HK' : 'en';
+      sendJSON('POST', '/api/scam-check-image', {image_b64: dataUrl, mime: mime, lang: reqLang}).then(function (r) {
         if (runBtn) runBtn.disabled = false;
         if (imgBtn) imgBtn.disabled = false;
         status.textContent = '';
-        if (r.httpOk === false) { status.textContent = r.detail || r.message || 'Could not check that screenshot.'; return; }
+        if (r.httpOk === false) { status.textContent = tr(r.detail || r.message || 'Could not check that screenshot.'); return; }
         renderScamResult(r);
       }).catch(function (e) {
         if (runBtn) runBtn.disabled = false;
         if (imgBtn) imgBtn.disabled = false;
-        status.textContent = 'Could not check that screenshot: ' + e.message;
+        status.textContent = tr('Could not check that screenshot: ' + e.message);
       });
     };
     reader.readAsDataURL(file);
@@ -373,16 +374,17 @@ var homeTimer = 0;
   });
   if (runBtn) runBtn.onclick = function () {
     var txt = (inp && inp.value || '').trim();
-    if (!txt) { status.textContent = 'Paste a message or screenshot first.'; return; }
+    if (!txt) { status.textContent = tr('Paste a message or screenshot first.'); return; }
     var hasZh = /[\u4e00-\u9fff]/.test(txt);
-    runBtn.disabled = true; status.textContent = 'Checking on this PC...';
-    sendJSON('POST', '/api/scam-check', {text: txt, lang: hasZh ? 'zh-HK' : 'en'}).then(function (r) {
+    var reqLang = (hasZh || (typeof uiLang !== 'undefined' && uiLang === 'zh-HK')) ? 'zh-HK' : 'en';
+    runBtn.disabled = true; status.textContent = tr('Checking on this PC...');
+    sendJSON('POST', '/api/scam-check', {text: txt, lang: reqLang}).then(function (r) {
       runBtn.disabled = false; status.textContent = '';
-      if (r.httpOk === false) { status.textContent = r.message || 'Could not check that message.'; return; }
-      r.lang = hasZh ? 'zh-HK' : 'en';
+      if (r.httpOk === false) { status.textContent = tr(r.message || 'Could not check that message.'); return; }
+      r.lang = reqLang;
       renderScamResult(r);
     }).catch(function (e) {
-      runBtn.disabled = false; status.textContent = 'Could not check that message: ' + e.message;
+      runBtn.disabled = false; status.textContent = tr('Could not check that message: ' + e.message);
     });
   };
 })();

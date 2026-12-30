@@ -200,6 +200,8 @@ def _plain_fact_raises(facts: MessageFacts) -> list[tuple[str, str]]:
             raises.append(("program_attachment", f"It has a risky attachment ({bad_att.name}: {bad_att.risk_reason})."))
         else:
             raises.append(("program_attachment", "It has a program or risky file attached."))
+    if facts.has_obfuscated_command:
+        raises.append(("obfuscated_command", "This message contains a disguised Windows command that tries to hide what it runs."))
     return raises
 
 
@@ -264,9 +266,9 @@ def check_message(
                 status="checked",
                 verdict="scam",
                 pretends_to_be="none",
-                wants="open a file" if facts.has_program_attachment else "nothing",
+                wants="open a file" if (facts.has_program_attachment or facts.has_obfuscated_command) else "nothing",
                 reason=raises[0][1],
-                quote=(risky_name or facts.hidden_ai_evidence or "")[:200],
+                quote=(risky_name or facts.obfuscated_command_evidence or facts.hidden_ai_evidence or "")[:200],
                 raised_by=raised_codes,
                 facts=facts,
             )
@@ -381,7 +383,7 @@ def check_message(
             final_reason = raises[0][1]
         if not final_quote:
             risky_name = next((a.name for a in facts.attachments if a.is_program_or_risky), "")
-            final_quote = (risky_name or facts.hidden_ai_evidence or "")[:200]
+            final_quote = (risky_name or facts.obfuscated_command_evidence or facts.hidden_ai_evidence or "")[:200]
     final_wants = judgement.wants
     if facts.has_program_attachment and final_wants == "nothing":
         final_wants = "open a file"

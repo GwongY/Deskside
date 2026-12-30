@@ -133,6 +133,41 @@ def _still_shown(seen: DesktopObservation, live: DesktopObservation, control_n: 
     return len(before & {c.label for c in live.controls}) >= 0.8 * len(before)
 
 
+def verify_control_target(
+    seen: DesktopObservation,
+    live: DesktopObservation,
+    control_n: int,
+    *,
+    expected_label: str = "",
+    active_window_id: str | None = None,
+    require_focus: bool = False,
+) -> tuple[bool, str]:
+    """Verify both window focus and `(index, name)` identity before acting on a control (U1.2).
+
+    Returns `(True, "ok")` when the target control is still present with matching label and focus,
+    else `(False, reason)` where reason is `"focus_shifted"`, `"missing_control"`, or `"control_mismatch"`.
+    """
+    if require_focus and active_window_id is not None and str(active_window_id) != str(seen.window_id):
+        return False, "focus_shifted"
+    seen_ctrl = next((c for c in seen.controls if c.n == control_n), None)
+    live_ctrl = next((c for c in live.controls if c.n == control_n), None)
+    if seen_ctrl is None or live_ctrl is None:
+        return False, "missing_control"
+
+    def _norm(s: str) -> str:
+        return " ".join((s or "").split()).casefold()
+
+    seen_lbl = _norm(seen_ctrl.label)
+    live_lbl = _norm(live_ctrl.label)
+    if seen_lbl and live_lbl != seen_lbl:
+        return False, "control_mismatch"
+    if expected_label and live_lbl != _norm(expected_label):
+        return False, "control_mismatch"
+    if seen.source_backend == PICTURE and not _still_shown(seen, live, control_n):
+        return False, "control_mismatch"
+    return True, "ok"
+
+
 def _under_headings(nodes: Iterable[RawDesktopNode]) -> str:
     """A grid of three or more columns and lines, such as a week: what stands under each heading. Read line by line, the names and
     the days come apart. Only cells that stand exactly below each other count."""

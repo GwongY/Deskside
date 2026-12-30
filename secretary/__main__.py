@@ -484,6 +484,50 @@ def run_pairing(settings: Settings, action: str, value: str | None, *, out: Any 
     return 2
 
 
+def format_plain_status(settings: Settings, *, tcp_probe: Any = _tcp_open) -> str:
+    """Stable key=value status lines for `secretary status --plain` (U4.1). Never emits secrets or mail bodies."""
+    model_host, model_port = _parse_host_port(settings.llm_base_url, 8080)
+    cdp_host, cdp_port = _parse_host_port(settings.chrome_cdp_url, 9333)
+    model_up = bool(tcp_probe(model_host, model_port)) if is_local(settings.llm_base_url) else False
+    chrome_up = bool(tcp_probe(cdp_host, cdp_port))
+    pending_approvals = 0
+    notes_indexed = 0
+    last_collect = "none"
+    if Path(settings.db_path).is_file():
+        conn = connect(settings.db_path)
+        try:
+            try:
+                row = conn.execute("SELECT COUNT(*) FROM pending_action WHERE status = 'pending'").fetchone()
+                pending_approvals = int(row[0]) if row else 0
+            except Exception:  # noqa: BLE001
+                pending_approvals = 0
+            try:
+                row = conn.execute("SELECT COUNT(*) FROM note_meta").fetchone()
+                notes_indexed = int(row[0]) if row else 0
+            except Exception:  # noqa: BLE001
+                notes_indexed = 0
+            try:
+                row = conn.execute("SELECT MAX(fetched_at) FROM raw_item").fetchone()
+                if row and row[0]:
+                    last_collect = str(row[0])
+            except Exception:  # noqa: BLE001
+                last_collect = "none"
+        finally:
+            conn.close()
+    lines = [
+        "app=Deskside",
+        f"model_local_only={'true' if is_local(settings.llm_base_url) else 'false'}",
+        f"model_server_up={'true' if model_up else 'false'}",
+        f"chrome_cdp_up={'true' if chrome_up else 'false'}",
+        f"egress_enforce={'true' if settings.egress_enforce else 'false'}",
+        f"offline_mode={'true' if settings.offline_mode else 'false'}",
+        f"pending_approvals={pending_approvals}",
+        f"notes_indexed={notes_indexed}",
+        f"last_collect_at={last_collect}",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -491,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="secretary")
     parser.add_argument("--now", help="ISO time to use instead of the clock (naive = local timezone)")
-    parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "dashboard", "privacy-report",
+    parser.add_argument("command", choices=["collect", "digest", "bot", "eval", "doctor", "status", "dashboard", "privacy-report",
                                             "restore", "chrome", "it-sheet", "vaults", "transcribe", "pairing",
                                             "portal-capture", "portal-check", "background", "background-worker"])
     parser.add_argument("file", nargs="?", help="restore: the My data export (.json, .zip or .secretary-export) to "
@@ -518,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="chrome / background: also start it when you sign in to Windows")
     parser.add_argument("--remove-autostart", action="store_true",
                         help="chrome / background: stop starting it at Windows sign-in")
+    parser.add_argument("--plain", action="store_true",
+                        help="status: output concise key=value lines with no secrets or message text")
     args = parser.parse_args(argv)
 
     settings = Settings()
@@ -548,6 +594,9 @@ def main(argv: list[str] | None = None) -> int:
         return code
     if args.command == "pairing":
         return run_pairing(settings, args.file or "list", args.value)
+    if args.command == "status":
+        print(format_plain_status(settings))
+        return 0
     if args.command == "doctor":
         rep = run_doctor(settings)
         print(format_doctor_report(rep))

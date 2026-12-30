@@ -59,12 +59,15 @@ function aiSetupBox(host, opts) {
 /* "Who are you?": asked once in the guide for a new user; after that it is changed by telling the AI ("I'm not a student").
    Someone who is not a student does not see the school parts. Nothing is deleted. */
 var KINDS = [['student', 'Student'], ['working', 'Working'], ['family', 'Parent or family'], ['retired', 'Retired'], ['other', 'Something else']];
-function applyUserKind(kind) {
-  if (S.userKind === (kind || null)) return;
-  var was = isStudent(); S.userKind = kind || null;
+function applyUserKind(kind, showStudyTools) {
+  var nextKind = kind === undefined ? S.userKind : (kind || null);
+  var nextStudy = typeof showStudyTools === 'boolean' ? showStudyTools : (!nextKind || nextKind === 'student');
+  if (S.userKind === nextKind && S.showStudyTools === nextStudy) return;
+  var was = isStudent(); S.userKind = nextKind; S.showStudyTools = nextStudy;
   var hello = $('chat-hello');
   if (hello) {
-    hello.querySelector('.hello-title').textContent = word('Hi! Ask me about your classes and deadlines.', 'Hi! Ask me what is coming up, or ask me to remind you.');
+    var hTitle = word('Hi! Ask me about your classes and deadlines.', 'Hi! Ask me what is coming up, or ask me to remind you.');
+    hello.querySelector('.hello-title').textContent = typeof tr === 'function' ? tr(hTitle) : hTitle;
     var chips = hello.querySelector('.chips'); clear(chips);
     [word("What's due this week?", "What's on this week?"), word('Make me a study plan', 'Remind me to...'), 'What can you do?'].forEach(function (t) {
       var c = el('button', 'chip', t); c.type = 'button';
@@ -79,16 +82,21 @@ function applyUserKind(kind) {
   if (S.view === 'vault') loadVault();
   if (S.view === 'settings') loadSettings();
 }
-function loadUserKind() { getJSON('/api/about-you').then(function (d) { applyUserKind(d.user_kind); }).catch(function () {}); }
-function kindButtons(host, done) {
+function loadUserKind() { getJSON('/api/about-you').then(function (d) { applyUserKind(d.user_kind, d.show_study_tools); }).catch(function () {}); }
+function kindButtons(host, done, onPick) {
   var row = el('div', 'who'), msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
   row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Who are you?');
+  var btns = [];
   KINDS.forEach(function (k) {
     var b = btn(k[1], S.userKind === k[0] ? 'primary' : ''); b.setAttribute('aria-pressed', String(S.userKind === k[0]));
+    btns.push([k[0], b]);
     b.onclick = function () {
       sendJSON('POST', '/api/about-you', {user_kind: k[0]}).then(function (x) {
         if (!x.httpOk) { msg.textContent = x.message || 'Not saved.'; return; }
-        applyUserKind(k[0]); done();
+        applyUserKind(x.user_kind, x.show_study_tools);
+        btns.forEach(function (pair) { pair[1].className = pair[0] === k[0] ? 'btn primary' : 'btn'; pair[1].setAttribute('aria-pressed', String(pair[0] === k[0])); });
+        if (onPick) onPick(x);
+        if (done) done();
       }).catch(function () { msg.textContent = 'Not saved. Try again.'; });
     };
     row.appendChild(b);
@@ -117,7 +125,7 @@ var Guide = (function () {
   }
   function show(i) {
     at = i; clear(body); clear(foot);
-    dots.textContent = 'Step ' + (i + 1) + ' of ' + STEPS.length;
+    dots.textContent = typeof tr === 'function' ? tr('Step ' + (i + 1) + ' of ' + STEPS.length) : ('Step ' + (i + 1) + ' of ' + STEPS.length);
     var h = el('h2'); h.tabIndex = -1; body.appendChild(h);
     var next = btn(i === STEPS.length - 1 ? 'Finish' : 'Next', 'primary'), prev = btn('Back'), later = btn('Set up later');
     next.onclick = function () { if (at === STEPS.length - 1) close(); else show(at + 1); };
@@ -129,18 +137,41 @@ var Guide = (function () {
   function para(host, t, cls) { var p = el('p', cls || null, t); host.appendChild(p); return p; }
 
   function welcome(host, h, next) {
-    h.textContent = 'Never miss a deadline';
+    h.textContent = typeof tr === 'function' ? tr('Never miss a deadline') : 'Never miss a deadline';
     var mine = S.userKind === 'student';  // not asked yet: no school words
     para(host, mine ? 'I read your school email and course sites, find what is due and when, and show it in one place.'
       : 'I read your email and the websites you choose, find what is due and when, and show it in one place.');
     para(host, 'Your mail is read on this PC only. The AI runs here too, so nothing you receive is sent to a cloud AI.');
     para(host, 'Setting up takes three things: the AI, your ' + (mine ? 'school sign-in' : 'email sign-in') + ', and a first check. You can skip any of them.');
-    next.textContent = 'Start';
+    var langWrap = el('div', 'who'); langWrap.id = 'guide-lang';
+    langWrap.setAttribute('role', 'group'); langWrap.setAttribute('aria-label', 'Language / 語言');
+    [['en', 'English'], ['zh-HK', '繁體中文']].forEach(function (opt) {
+      var curLang = typeof uiLang !== 'undefined' ? uiLang : 'en';
+      var b = btn(opt[1], curLang === opt[0] ? 'primary' : '');
+      b.setAttribute('aria-pressed', String(curLang === opt[0]));
+      b.onclick = function () {
+        if (typeof setUiLang === 'function') setUiLang(opt[0]);
+        if (wrap) show(0);
+      };
+      langWrap.appendChild(b);
+    });
+    host.appendChild(langWrap);
+    next.textContent = typeof tr === 'function' ? tr('Start') : 'Start';
   }
   function who(host, h) {
-    h.textContent = 'Who are you?';
+    h.textContent = typeof tr === 'function' ? tr('Who are you?') : 'Who are you?';
     para(host, 'Pick one. It only changes what I show you, and you can change it later: just tell the AI, for example "I am retired now".');
-    kindButtons(host, function () { if (wrap) show(at + 1); });
+    var stRow = el('label', 'guide-tick'), stBox = el('input'), stTxt = el('span', null, 'Show study tools (courses, timetable, grades)');
+    stBox.type = 'checkbox'; stBox.id = 'guide-study-tools'; stBox.checked = isStudent();
+    stRow.appendChild(stBox); stRow.appendChild(document.createTextNode(' ')); stRow.appendChild(stTxt);
+    stBox.onchange = function () {
+      sendJSON('POST', '/api/about-you', {show_study_tools: stBox.checked}).then(function (x) {
+        if (x.httpOk !== false) applyUserKind(x.user_kind, x.show_study_tools);
+      }).catch(function () {});
+    };
+    kindButtons(host, null, function (x) { stBox.checked = Boolean(x.show_study_tools); });
+    host.appendChild(stRow);
+    para(host, 'Studying and working at the same time? Pick Working and tick Show study tools.', 'muted small');
   }
   function ai(host, h) {
     h.textContent = 'Set up the AI';

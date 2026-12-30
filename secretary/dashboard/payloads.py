@@ -84,7 +84,8 @@ class ExportPayload(BaseModel):
 
 
 class AboutYouPayload(BaseModel):
-    user_kind: Literal["student", "working", "family", "retired", "other"]
+    user_kind: Literal["student", "working", "family", "retired", "other"] | None = None
+    show_study_tools: bool | None = None
 
 
 class SecretPayload(BaseModel):

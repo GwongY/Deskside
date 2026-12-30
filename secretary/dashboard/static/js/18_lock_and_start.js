@@ -102,6 +102,7 @@ function startGraphFeed() {
 }
 
 /* ---------------------------------------------------------------- theme changes, start */
+if (typeof initUiLang === 'function') initUiLang();
 themeMQ.addEventListener('change', function () { if (look.theme === 'system') setLook(look); });
 getJSON('/health').then(function (h) { setDataLabel(h.data_label); }).catch(function () {});
 getJSON('/api/vault/lock').then(function (st) {

@@ -80,3 +80,7 @@ python -m secretary privacy-report --selftest
 python eval/redteam_300.py
 python eval/audit_report.py
 ```
+
+## Installer verification (offline)
+
+Each GitHub release artifact ships with `SHA256SUMS.txt` and `sbom-python.json` (pinned Python dependency manifest). On Windows, IT can verify the downloaded installer offline with `certutil -hashfile Deskside_Setup.exe SHA256` and compare against `SHA256SUMS.txt`.

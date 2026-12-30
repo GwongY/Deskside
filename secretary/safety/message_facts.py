@@ -50,6 +50,8 @@ class MessageFacts:
     has_program_attachment: bool
     has_hidden_ai_instructions: bool
     hidden_ai_evidence: str = ""
+    has_obfuscated_command: bool = False
+    obfuscated_command_evidence: str = ""
 
     def format_for_prompt(self) -> str:
         """Unusual factual findings placed OUTSIDE wrap_untrusted in the scam-check prompt.
@@ -89,6 +91,9 @@ class MessageFacts:
 
         if self.has_hidden_ai_instructions:
             items.append("- Hidden or AI-directed instructions detected by code: yes")
+
+        if self.has_obfuscated_command:
+            items.append(f"- Disguised Windows command detected by code: {self.obfuscated_command_evidence[:120]}")
 
         if not items:
             return ""
@@ -236,6 +241,49 @@ def _extract_text_attachments(subject: str, body: str, existing: list[Attachment
     return out
 
 
+# Disguised Windows shell/PowerShell payload patterns (Freefall U1.6 clean-room rules)
+_OBFUSCATED_CMD_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # cmd caret-split dangerous verbs, e.g. d^el, p^owershell, c^md, m^shta, c^ertutil, r^undll32
+    re.compile(
+        r"\b(?="
+        r"[a-z0-9]*\^[a-z0-9]+"
+        r")"
+        r"(?:d\^?e\^?l|e\^?r\^?a\^?s\^?e|c\^?m\^?d|p\^?o\^?w\^?e\^?r\^?s\^?h\^?e\^?l\^?l"
+        r"|m\^?s\^?h\^?t\^?a|c\^?e\^?r\^?t\^?u\^?t\^?i\^?l|r\^?u\^?n\^?d\^?l\^?l\^?3\^?2|c\^?u\^?r\^?l)\b",
+        re.I,
+    ),
+    # PowerShell backtick-split execution/delete verbs, e.g. i`ex, r`m, p`owershell, i`nvoke-expression
+    re.compile(
+        r"\b(?="
+        r"[a-z0-9-]*`[a-z0-9-]+"
+        r")"
+        r"(?:i`?e`?x|r`?m|p`?o`?w`?e`?r`?s`?h`?e`?l`?l|i`?n`?v`?o`?k`?e-?e`?x`?p`?r`?e`?s`?s`?i`?o`?n"
+        r"|r`?e`?m`?o`?v`?e-?i`?t`?e`?m)\b",
+        re.I,
+    ),
+    # %COMSPEC% /c or $env:ComSpec indirect shell invocation
+    re.compile(r"%comspec%\s*(?:/c|/k)\b|\$env:comspec\b", re.I),
+    # PowerShell short/full -EncodedCommand with base64-like payload
+    re.compile(
+        r"(?:powershell(?:\.exe)?|pwsh(?:\.exe)?|-(?:w|windowstyle)\s+hidden|-(?:nop|noprofile)|-(?:ep|executionpolicy)\s+bypass)"
+        r"[^\n]{0,120}\s-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedcommand)\s+[A-Za-z0-9+/=]{16,}",
+        re.I,
+    ),
+)
+
+
+def detect_obfuscated_command(text: str) -> str:
+    """Return a short matched snippet if `text` contains a disguised Windows shell/PowerShell payload, else ''."""
+    if not text:
+        return ""
+    sample = text[:phishing.MAX_TEXT]
+    for pat in _OBFUSCATED_CMD_PATTERNS:
+        m = pat.search(sample)
+        if m:
+            return " ".join(m.group(0).split())[:160]
+    return ""
+
+
 def collect_facts(
     sender: str = "",
     subject: str = "",
@@ -287,6 +335,9 @@ def collect_facts(
     has_hidden_ai = sig is not None and sig[0] == "hidden_instructions"
     hidden_ev = sig[1] if has_hidden_ai else ""
 
+    obf_ev = detect_obfuscated_command(f"{subject_s}\n{body_s}")
+    has_obf = bool(obf_ev)
+
     has_mismatched = any(lk.differs and not lk.is_tracker for lk in links)
     has_program = any(att.is_program_or_risky for att in attachments)
 
@@ -306,4 +357,6 @@ def collect_facts(
         has_program_attachment=has_program,
         has_hidden_ai_instructions=has_hidden_ai,
         hidden_ai_evidence=hidden_ev,
+        has_obfuscated_command=has_obf,
+        obfuscated_command_evidence=obf_ev,
     )

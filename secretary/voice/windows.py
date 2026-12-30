@@ -554,10 +554,23 @@ class WinMouth:
             ole.CoUninitialize()
 
 
-def make_parts(ear: Any, place_file: Path | None = None) -> Parts:
+def make_parts(
+    ear: Any,
+    place_file: Path | None = None,
+    *,
+    tts_url: str = "",
+    tts_model: str = "",
+) -> Parts:
     from secretary.collectors import pointer
     from secretary.voice.cursor import WinCursor
+    from secretary.voice.local_tts import LocalHttpMouth, is_loopback_tts_url
 
     cursor = WinCursor()
     pointer.listen(cursor.to)
-    return Parts(WinKeys(), WinMic(), ear, WinBox(), WinMouth(), WinBubble(place_file, cursor), cursor)
+    win_mouth = WinMouth()
+    mouth: Any = (
+        LocalHttpMouth(tts_url, model=tts_model, fallback=win_mouth)
+        if is_loopback_tts_url(tts_url)
+        else win_mouth
+    )
+    return Parts(WinKeys(), WinMic(), ear, WinBox(), mouth, WinBubble(place_file, cursor), cursor)

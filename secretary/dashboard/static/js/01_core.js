@@ -27,7 +27,7 @@ var SVGNS = 'http:' + '//www.w3.org/2000/svg';
 function el(tag, cls, text) {
   var n = document.createElement(tag);
   if (cls) n.className = cls;
-  if (text !== undefined && text !== null) n.textContent = String(text);
+  if (text !== undefined && text !== null) n.textContent = typeof tr === 'function' ? tr(String(text)) : String(text);
   return n;
 }
 function $(id) { return document.getElementById(id); }
@@ -44,8 +44,11 @@ function getJSON(path) {
 }
 function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, ' '); }
 function withCourse(c, t) { t = String(t || ''); return c && t.indexOf(c) !== 0 ? c + ' ' + t : t; }
-/* Who the owner is (/api/about-you). No answer counts as student. word() picks the wording for the screen. */
-function isStudent() { return !S.userKind || S.userKind === 'student'; }
+/* Who the owner is (/api/about-you). No answer counts as student. showStudyTools can override for working students. */
+function isStudent() {
+  if (typeof S.showStudyTools === 'boolean') return S.showStudyTools;
+  return !S.userKind || S.userKind === 'student';
+}
 function word(student, other) { return isStudent() ? student : other; }
 function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
@@ -100,10 +103,11 @@ function fmtTime(iso, secs) {
 }
 function fmtDay(iso) {
   var d = new Date(iso); if (isNaN(d)) return String(iso || '');
-  return d.toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short', day: 'numeric', month: 'short'});
+  var loc = (typeof uiLang !== 'undefined' && uiLang === 'zh-HK') ? 'zh-HK' : 'en-GB';
+  return d.toLocaleDateString(loc, {timeZone: HKT, weekday: 'short', day: 'numeric', month: 'short'});
 }
 function fmtWhen(iso) {
-  if (!iso) return 'no date';
+  if (!iso) return typeof tr === 'function' ? tr('no date') : 'no date';
   var d = new Date(iso); if (isNaN(d)) return String(iso);
   return fmtDay(iso) + ', ' + fmtTime(iso);
 }

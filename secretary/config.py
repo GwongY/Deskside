@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     voice_button: str = "right ctrl"  # any key or up to three together: secretary/voice/buttons.py
     use_owner_cursor: bool = False  # when a click in the background fails, use the owner's own mouse without asking first
     voice_replies: bool = True  # out loud too, only when it matters: a question, a problem, or an answer that was asked for
+    voice_tts_url: str = ""  # optional loopback local TTS server on 127.0.0.1 (e.g. Qwen3-TTS / CosyVoice3)
+    voice_tts_model: str = "hk-cantonese-cc0-qwen3-tts"  # model name sent to local /v1/audio/speech endpoint
 
     page_width: Literal["wide", "normal"] = "wide"  # the middle column of every screen
     theme: str = "system"  # system | dark | white | a colour of the owner's own as #rrggbb

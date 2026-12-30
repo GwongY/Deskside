@@ -124,6 +124,17 @@ function loadLook(host) {
     var before = root.dataset.width; setPageWidth(v);
     saveLook({width: v}, said).catch(function () { setPageWidth(before); requestAnimationFrame(placeLenses); });
   });
+  choiceRow(s, 'study-tools', 'Study tools', [['on', 'On'], ['off', 'Off']], isStudent() ? 'on' : 'off', function (v) {
+    var on = v === 'on';
+    sendJSON('POST', '/api/about-you', {show_study_tools: on}).then(function (x) {
+      if (!x.httpOk) { said.textContent = tr('Not changed: ' + (x.message || x.detail || 'error')); return; }
+      applyUserKind(x.user_kind, x.show_study_tools);
+      requestAnimationFrame(placeLenses);
+    }).catch(function (e) { said.textContent = tr('Not changed: ' + e.message); });
+  });
+  choiceRow(s, 'lang', 'Language', [['en', 'English'], ['zh-HK', '繁體中文']], typeof uiLang !== 'undefined' ? uiLang : 'en', function (v) {
+    if (typeof setUiLang === 'function') setUiLang(v);
+  });
   s.appendChild(said);
 }
 /* What the server has. "Water off" used to be kept only in this window: it moves to the server once. */

@@ -12,7 +12,29 @@ from collections.abc import Callable
 from typing import Literal
 
 ESC_VK = 0x1B
+_MODIFIER_VKS: tuple[int, ...] = (
+    0x10, 0xA0, 0xA1,  # Shift, LShift, RShift
+    0x11, 0xA2, 0xA3,  # Control, LControl, RControl
+    0x12, 0xA4, 0xA5,  # Alt, LAlt, RAlt
+    0x5B, 0x5C,        # LWin, RWin
+)
+_KEYEVENTF_KEYUP = 0x0002
 PollResult = Literal["ok", "paused_user_input", "cancelled_esc"]
+
+
+def release_all_modifiers() -> None:
+    """Release held modifier keys (Ctrl, Alt, Shift, Win) so aborting never leaves a key stuck."""
+    if sys.platform != "win32":
+        return
+    import ctypes  # noqa: PLC0415
+
+    user32 = ctypes.windll.user32
+    for vk in _MODIFIER_VKS:
+        try:
+            if user32.GetAsyncKeyState(vk) & 0x8000:
+                user32.keybd_event(vk, 0, _KEYEVENTF_KEYUP, 0)
+        except Exception:  # noqa: BLE001 - best-effort cleanup on abort
+            continue
 
 
 class PauseController:
@@ -87,9 +109,10 @@ class UserActivityMonitor:
         cancel_token: object | None = None,
         pause_controller: PauseController | None = None,
         *,
-        esc_window_s: float = 0.6,
+        esc_window_s: float = 1.0,
         activity_probe: Callable[[], bool] | None = None,
         esc_probe: Callable[[], bool] | None = None,
+        release_keys: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._cancel = cancel_token
@@ -97,6 +120,7 @@ class UserActivityMonitor:
         self._esc_window_s = float(esc_window_s)
         self._activity_probe = activity_probe
         self._esc_probe = esc_probe
+        self._release_keys = release_keys if release_keys is not None else release_all_modifiers
         self._clock = clock
         self._last_esc_ts: float | None = None
         self._baseline_tick = _win32_last_input_tick() if activity_probe is None else None
@@ -132,12 +156,15 @@ class UserActivityMonitor:
             now = self._clock()
             if self._last_esc_ts is not None and (now - self._last_esc_ts) <= self._esc_window_s:
                 self._last_esc_ts = None
+                self._release_keys()
                 if self._cancel is not None and callable(getattr(self._cancel, "cancel", None)):
                     self._cancel.cancel()
                 return "cancelled_esc"
             self._last_esc_ts = now
 
         if self._detect_activity():
+            if not self._pause.is_paused():
+                self._release_keys()
             self._pause.pause("user_input")
             return "paused_user_input"
 

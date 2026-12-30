@@ -56,6 +56,7 @@ All third-party libraries utilized are open-source and compatible with commercia
 ### 3.3 Ideas from others
 * Ideas adapted from Hermes Agent by Nous Research (`docs/HERMES_IDEAS_SPEC.md`).
 * Ideas for the offline switch, inspectable memory, mail cleaning, approval-ready steps and per-account vaults came from Loyal AI (loyal.ai).
+* Clean-room architecture patterns adapted from five open-source repos (`docs/FIVE_REPO_UPGRADES_SPEC.md`): computer-use safety checks, obfuscated command rules, and release checksums/SBOM (`freefall`); `UserInput` abort + `release_all`, frame-staleness checks, two-stage aiming, and T3 highlight cues (`skydive-sdk`, with zero OpenAI binary usage); optional local ONNX document parser adapter (`MinerU`, opt-in only, never bundled or downloaded silently); hybrid SQLite FTS5 + int8 RRF notes search (`kestray`, clean-room); and plain-text CLI status + `docs/SKILL.md` (`tailremote`, clean-room). Optional loopback-only local TTS hook (`VOICE_TTS_URL`) supports open-weight Cantonese/English TTS servers (off by default; falls back to Windows SAPI).
 * The code is this project's own; none of theirs was copied.
 
 ---

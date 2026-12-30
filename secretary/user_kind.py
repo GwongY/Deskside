@@ -14,6 +14,7 @@ from secretary import requestlog, undo
 from secretary.store import repo
 
 KEY = "user_kind"
+STUDY_TOOLS_KEY = "show_study_tools"
 KINDS = ("student", "working", "family", "retired", "other")
 _AS = {"student": "a student", "working": "working", "family": "a parent or family member", "retired": "retired",
        "other": "not a student"}
@@ -25,21 +26,50 @@ def stored(conn: sqlite3.Connection) -> str | None:
     return value if value in KINDS else None
 
 
-def is_student(conn: sqlite3.Connection) -> bool:
+def study_tools_override(conn: sqlite3.Connection) -> bool | None:
+    value = repo.get_setting(conn, STUDY_TOOLS_KEY)
+    if value in ("1", "true", "on"):
+        return True
+    if value in ("0", "false", "off"):
+        return False
+    return None
+
+
+def show_study_tools(conn: sqlite3.Connection) -> bool:
+    ov = study_tools_override(conn)
+    if ov is not None:
+        return ov
     return stored(conn) in (None, "student")
+
+
+def is_student(conn: sqlite3.Connection) -> bool:
+    return show_study_tools(conn)
+
+
+def set_study_tools(conn: sqlite3.Connection, enabled: bool, *, now: datetime, lang: str = "en") -> str:
+    """Explicitly turn study tools (courses, timetable, grades) on or off regardless of role."""
+    repo.set_setting(conn, STUDY_TOOLS_KEY, "1" if enabled else "0")
+    detail: dict[str, object] = {"show_study_tools": bool(enabled)}
+    if requestlog.current() is not None:
+        detail["request_id"] = requestlog.current()
+    repo.audit(conn, "owner", "study_tools_set", detail, now=now)
+    if lang == "zh-HK":
+        return "已開啟學習工具（課程、時間表、成績）。" if enabled else "已隱藏學習工具。"
+    return "Study tools are now shown." if enabled else "Study tools are now hidden."
 
 
 def set_kind(conn: sqlite3.Connection, kind: str, *, now: datetime, lang: str = "en") -> str:
     """Save the owner's own choice at once, with undo. "not_student" keeps a non-student answer already given."""
     if kind == "not_student":
-        kind = stored(conn) if not is_student(conn) else "other"
+        kind = stored(conn) if stored(conn) not in (None, "student") else "other"
     if kind not in KINDS:
         raise ValueError("unknown kind")
     zh = lang == "zh-HK"
-    if stored(conn) == kind:
+    if stored(conn) == kind and study_tools_override(conn) is None:
         return f"我已經當你係{_AS_ZH[kind]}。" if zh else f"I already have you down as {_AS[kind]}."
     tr = undo.begin(conn, "user_kind", {})
     repo.set_setting(conn, KEY, kind)
+    conn.execute("DELETE FROM setting WHERE key = ?", (STUDY_TOOLS_KEY,))
     detail: dict[str, object] = {"kind": kind}
     if requestlog.current() is not None:
         detail["request_id"] = requestlog.current()
