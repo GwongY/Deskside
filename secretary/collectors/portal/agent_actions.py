@@ -518,7 +518,19 @@ def aria_controls(
 ) -> tuple[list[InteractiveControl], list[str]]:
     """Controls the accessibility tree shows that the HTML did not (same tier rules), plus its text names."""
     pairs, texts = parse_aria_snapshot(snapshot)
-    have = {(_locate_kind(c.kind), _fold(c.label)) for c in known}
+    known_list = list(known)
+    near_counts = Counter(
+        (_locate_kind(c.kind), _fold(c.near))
+        for c in known_list
+        if c.kind in ("input", "select", "checkbox", "radio") and c.near
+    )
+    have = {(_locate_kind(c.kind), _fold(c.label)) for c in known_list}
+    for c in known_list:
+        lk = _locate_kind(c.kind)
+        if c.name:
+            have.add((lk, _fold(c.name)))
+        if c.kind in ("input", "select", "checkbox", "radio") and c.near and near_counts[(lk, _fold(c.near))] == 1:
+            have.add((lk, _fold(c.near)))
     out: list[InteractiveControl] = []
     hidden_text = " ".join(texts)
     for role, name in pairs:

@@ -3025,6 +3025,7 @@ def _run_steps(
 
         if (verdict.decision == "needs_approval" and state.mode == "live" and state.computer_use
                 and not in_vain and not state.asked_if_step_needed and not state.session.desktop_typed and len(state.session.task_apps) < 2
+                and not (is_planned_step and tool_name in ("type", "choose"))
                 and _only_looking(words_about_the_task(state.owner_request) if state.app else state.owner_request)
                 and (state.app or not _shares_a_word(verdict.target, state.owner_request)) and verdict.reason != SSO_REASON
                 and not (state.app and wants_writing(state.owner_request, ctx.llm))):  # "tell the group I'm on my way" is no question
@@ -3044,7 +3045,7 @@ def _run_steps(
             verdict = replace(verdict, decision="allow", standing_yes=True)
 
         if verdict.decision == "needs_approval" and state.mode == "live":
-            if is_planned_step or state.planned:
+            if (is_planned_step or state.planned) and not (is_planned_step and tool_name in ("type", "choose")):
                 _record_plan_stop(state, "needs_approval")
             timing_ms["total_ms"] = round((clock() - step_t0) * 1000.0, 2)
             state.step_timings.append(dict(timing_ms))
@@ -3534,6 +3535,8 @@ def resume_agent_loop(
         state.pending_approval = None
         tool_name = str(pending["tool"])
         if not approval_granted:
+            if state.planned:
+                _record_plan_stop(state, "needs_approval")
             state.ledger.append(LedgerEntry(
                 step=int(pending["step"]), tool=tool_name, args_summary=pending.get("args_display") or {},
                 tier=str(pending.get("tier") or "T2"), status="skipped", observation="Owner declined approval.",
@@ -3592,9 +3595,20 @@ def resume_agent_loop(
             )
             _audit_step(ctx, state.task_id, state.ledger.entries[-1])
         if cleaned.injection_detected and not unread:
+            if state.planned:
+                _record_plan_stop(state, "injection")
             state.status = "stopped_injection"
             msg = _stopped_by_an_order(state, tool_name, valid_args)
             return _make_result(state, "stopped_injection", msg)
+        if state.planned:
+            if cleaned.injection_detected or status_lbl != "ok":
+                _record_plan_stop(state, "injection" if cleaned.injection_detected else "error")
+            else:
+                b_obs = getattr(state.session, "last_browser_obs", None)
+                d_obs = getattr(state.session, "last_desktop_obs", None)
+                cur_obs = d_obs if (d_obs is not None and (b_obs is None or state.app)) else b_obs
+                if cur_obs is None or fast_filter.seen_key(cur_obs) != state.plan_seen_url:
+                    _record_plan_stop(state, "page_changed")
         extra_hint = " Call look first to check what happened; do NOT repeat it." if status_lbl == "uncertain" else ""
         state.messages.append({
             "role": "user",

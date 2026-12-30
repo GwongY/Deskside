@@ -119,7 +119,6 @@ var ZH_UI = {
   'Starts the next time you sign in.': '下次登入電腦時自動啟動。',
   'Off. Nothing is checked while the app is closed.': '已關閉。關閉程式後唔會自動檢查。',
   'Mail account': '電郵帳戶',
-  'Talk to the AI': '對話與操作',
   'Setup checklist': '設定清單',
 
   /* Settings — folds & sub-sections */

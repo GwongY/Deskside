@@ -134,6 +134,10 @@ class LocalHttpMouth:
 
     @staticmethod
     def _default_fetch_wav(endpoint: str, payload: dict[str, Any], timeout_s: float) -> bytes:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+                raise urllib.error.HTTPError(req.full_url, code, "redirects refused for local TTS", headers, fp)
+
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             endpoint,
@@ -141,7 +145,8 @@ class LocalHttpMouth:
             headers={"Content-Type": "application/json", "Accept": "audio/wav"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 - loopback validated in __init__
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(req, timeout=timeout_s) as resp:  # noqa: S310 - loopback validated in __init__, redirects refused
             if getattr(resp, "status", 200) != 200:
                 return b""
             return resp.read()

@@ -150,6 +150,36 @@ def test_the_picker_stops_after_a_few_picks_can_be_turned_off_and_never_breaks_a
     assert pick() is None
 
 
+def test_fast_pick_skips_link_choice_after_click_on_query_results_page():
+    from secretary.agent_loop.tools import ComputerUseSession
+    from secretary.collectors.portal.agent_actions import InteractiveControl, PageObservation
+
+    obs = PageObservation(
+        url=f"{HOME}results?building=Main&date=2027-05-12&seats=50",
+        title="Room Filter Results",
+        text="Available: Studio H118",
+        controls=[
+            InteractiveControl(n=1, kind="link", label="Home", url=HOME, tier="T0"),
+            InteractiveControl(n=2, kind="link", label="Room Filter", url=f"{HOME}filter", tier="T0"),
+        ],
+        snapshot_hash="h_res",
+    )
+    sess = ComputerUseSession(opened_urls={HOME}, last_browser_obs=obs, current_site={"name": "school"})
+    c = SimpleNamespace(computer_use=True, mode="live", session=sess, owner_request="find a room",
+                        settings=SimpleNamespace(agent_fast_pick=True))
+    calls = []
+
+    def ask(messages, **kw):
+        calls.append(kw.get("begin"))
+        return ("no", 0.9) if kw.get("begin") == "Reply: **" else ("Room Filter", 0.99)
+
+    for tool in ("click", "look"):
+        calls.clear()
+        msgs = [{"role": "user", "content": f"Step 5 result ({tool}, ok):\nAvailable: Studio H118"}]
+        assert fast_pick.choose(SimpleNamespace(short_reply=ask), msgs, c, step="p") is None
+        assert calls == ["Reply: **"]  # never asks link picker on ?query results URL after click/look
+
+
 def test_a_planner_without_probabilities_works_as_before(ctx):
     class Old:
         def complete_json(self, **kw):

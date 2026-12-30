@@ -37,6 +37,7 @@ FILTER_SYSTEM = (
     "Use each control's exact visible label in `name` (add `near` only if two controls share the same name). "
     "For `select` controls use `tool='choose'` and an exact listed option in `option`. "
     "For `input` controls use `tool='type'` and the text in `text`. "
+    "When an input's placeholder or label shows a plain number (e.g. '20'), enter digits only (e.g. '50', not '50+'). "
     "If a plain search/show button submits the filters, end with one `tool='click'` step for that button. "
     "Return an empty `steps` list if you are unsure, if a choice depends on a value not yet loaded, "
     "or if this is a sensitive/submit/leave/application form rather than a search/filter form."
@@ -188,6 +189,14 @@ def bind_step(step: FilterStep, obs: Any, seen_url: str) -> tuple[PlannerCall | 
     else:
         allowed_kinds = KINDS[step.tool]
         found = [c for c in (obs.controls or ()) if c.kind in allowed_kinds and fold(c.label) == wanted]
+        if not found:
+            found = [
+                c for c in (obs.controls or ())
+                if c.kind in allowed_kinds
+                and c.kind in ("input", "select", "checkbox", "radio")
+                and c.near
+                and fold(c.near) == wanted
+            ]
         if len(found) > 1 and step.near:
             wanted_near = fold(step.near)
             found = [c for c in found if fold(c.near) == wanted_near]

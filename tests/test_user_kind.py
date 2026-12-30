@@ -101,9 +101,9 @@ def test_help_has_no_school_features_for_non_students_only(env):
 
 def test_api(env):
     _svc, client, s = env
-    assert client.get("/api/about-you").json() == {"user_kind": None}
+    assert client.get("/api/about-you").json() == {"user_kind": None, "show_study_tools": True}
     assert client.post("/api/about-you", json={"user_kind": "working"}).json()["user_kind"] == "working"
-    assert kind(s) == "working" and client.get("/api/about-you").json() == {"user_kind": "working"}
+    assert kind(s) == "working" and client.get("/api/about-you").json() == {"user_kind": "working", "show_study_tools": False}
     assert client.post("/api/about-you", json={"user_kind": "wizard"}).status_code == 422
     assert client.post("/api/about-you", json={"user_kind": "retired"},
                        headers={"Origin": "http://evil.example"}).status_code == 403

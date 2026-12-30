@@ -13,6 +13,7 @@ NETWORK_ALLOWLIST_PREFIXES = (
     "llm/client.py",
     "llm/setup_ai.py",  # downloads the pinned AI files when the owner presses the button; sends nothing
     "llm/ear.py",  # hold-to-talk: speaks only to its own llama-server on 127.0.0.1 (address fixed in code, tests/test_voice.py)
+    "voice/local_tts.py",  # optional local TTS: loopback-only (127.0.0.1/localhost/::1), redirects refused
     "collectors/",
     "bot/",
     "pipeline/live_scout.py",
@@ -23,6 +24,7 @@ URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
     "dashboard/source_link.py",  # picks the page to open in the owner's own browser when they press Open; never fetches
     "safety/allowlist.py",
     "safety/mail_clean.py",  # parses link text for tracker hosts; never fetches
+    "agent_loop/fast_pick.py",  # checks urlsplit().query on current observation URL only; never fetches
     "friends/invite.py",  # parses invite text only; never fetches
     "lectures/discover.py",  # parses recording link strings only; never fetches
     "lectures/hosts.py",  # checks recording host strings only; never fetches

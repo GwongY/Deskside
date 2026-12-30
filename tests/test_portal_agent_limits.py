@@ -284,3 +284,24 @@ def test_wrapped_label_sets_near_without_changing_label_or_leaking_options():
     assert '(at "Date")' in formatted
     assert '(at "Seats")' in formatted
     assert "North" not in ctrls[0].near
+
+
+def test_aria_controls_deduplicates_html_inputs_by_name_and_unique_near():
+    from secretary.collectors.portal.agent_actions import aria_controls, extract_controls
+
+    html = (
+        '<form method="get" action="/results">'
+        '<label>Date <input name="date" placeholder="YYYY-MM-DD"></label>'
+        '<label>Seats <input name="seats" placeholder="20"></label>'
+        '<label>Notes <input name="notes_a" placeholder="Text"></label>'
+        '</form>'
+    )
+    known = extract_controls(html, f"https://{HOST}/")
+    aria = (
+        '- textbox "Date"\n'
+        '- textbox "Seats"\n'
+        '- textbox "notes_a"\n'
+        '- textbox "Shadow Filter"\n'
+    )
+    extra, _ = aria_controls(aria, known=known)
+    assert [c.label for c in extra] == ["Shadow Filter"]

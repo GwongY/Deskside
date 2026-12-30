@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from secretary.agent_loop.schemas import PlannerCall
 from secretary.collectors.portal.links import openable_links
@@ -156,6 +157,12 @@ def choose(llm: Any, messages: list[dict[str, Any]], ctx: Any, *, step: str, in_
         controls = getattr(obs, "controls", ()) or ()
         if sum(1 for c in controls if getattr(c, "kind", "") in ("input", "select")) >= 2:
             return None  # filter/form page: don't waste a link-picker call
+        if (
+            obs is not None
+            and urlsplit(str(getattr(obs, "url", "") or "")).query
+            and re.match(r"Step \d+ result \((?:click|look), ok\):", last_content)
+        ):
+            return None  # just landed on a clicked-form/filter results URL: let the planner read it instead of picking a nav link
         reply, sure = put(question(ctx.owner_request, links), "Choice: **") if links else ("", 0.0)
         found = [(name, url) for name, url in links if name.casefold() == reply]
         if sure >= SURE and len(found) == 1:  # not OTHER, a name that is not on the page, or one that two links share

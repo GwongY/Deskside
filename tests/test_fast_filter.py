@@ -144,6 +144,21 @@ def test_bind_step_exact_near_vault_and_error_codes():
     assert call is None and code == "vault_page_changed"
 
 
+def test_bind_step_falls_back_to_unique_near_label_for_inputs():
+    obs = PageObservation(
+        url="https://school.example/filter",
+        title="Room Filter",
+        controls=[
+            InteractiveControl(n=1, kind="input", label="YYYY-MM-DD", near="Date", tier="T2"),
+            InteractiveControl(n=2, kind="input", label="20", near="Seats", tier="T2"),
+        ],
+    )
+    call, code, _ = fast_filter.bind_step(FilterStep(tool="type", name="Date", text="2027-05-12"), obs, obs.url)
+    assert code == "" and call is not None and call.args["n"] == 1 and call.args["text"] == "2027-05-12"
+    call2, code2, _ = fast_filter.bind_step(FilterStep(tool="type", name="Seats", text="50"), obs, obs.url)
+    assert code2 == "" and call2 is not None and call2.args["n"] == 2 and call2.args["text"] == "50"
+
+
 def test_next_planned_call_queues_steps_and_clears_on_stop(tmp_path: Path):
     calls: list[str] = []
 
@@ -178,3 +193,91 @@ def test_next_planned_call_queues_steps_and_clears_on_stop(tmp_path: Path):
     session.last_browser_obs = _obs(url="https://canvas.polyu.edu.hk/timetable?updated=1", snap="hash_after_filter")
     assert _next_planned_call(state, ctx, step_num=4, has_custom_planner=False) is None
     assert len(calls) == 1
+
+
+def test_queued_filter_steps_survive_approved_t2_type_and_clear_on_decline(tmp_path: Path):
+    from secretary.agent_loop.runner import resume_agent_loop, run_agent_loop
+    from secretary.agent_loop.schemas import PlannerCall
+
+    obs = PageObservation(
+        url="https://canvas.polyu.edu.hk/filter",
+        title="Room Filter",
+        controls=[
+            InteractiveControl(n=1, kind="select", label="building", options=("Select", "North"), tier="T0"),
+            InteractiveControl(n=2, kind="input", label="YYYY-MM-DD", near="Date", tier="T2"),
+            InteractiveControl(n=3, kind="input", label="20", near="Seats", tier="T2"),
+            InteractiveControl(n=4, kind="button", label="Apply Filter", tier="T0"),
+        ],
+        snapshot_hash="h1",
+    )
+
+    class _FakeBrowser:
+        def __init__(self) -> None:
+            self.actions: list[tuple[str, int, str]] = []
+
+        def current_url(self) -> str:
+            return obs.url
+
+        def look(self) -> PageObservation:
+            return obs
+
+        def choose(self, ctrl: InteractiveControl, option: str, snapshot_hash: str, approved: bool = False) -> tuple[PageObservation, str]:
+            self.actions.append(("choose", ctrl.n, option))
+            return obs, f"Chose '{option}'."
+
+        def type_text(self, ctrl: InteractiveControl, text: str, snapshot_hash: str, approved: bool = False) -> tuple[PageObservation, str]:
+            self.actions.append(("type", ctrl.n, text))
+            return obs, f"Typed into [{ctrl.n}]."
+
+        def click(self, ctrl: InteractiveControl, snapshot_hash: str, approved: bool = False) -> tuple[PageObservation, str]:
+            self.actions.append(("click", ctrl.n, ""))
+            return obs, "Clicked Apply Filter."
+
+    class _BatchLLM:
+        def complete_planner_turn(self, **kw: Any):
+            if "agent_filter_" in kw.get("step", ""):
+                return FilterFillPlan(steps=[
+                    FilterStep(tool="choose", name="building", option="North"),
+                    FilterStep(tool="type", name="Date", text="2027-05-12"),
+                    FilterStep(tool="type", name="Seats", text="50"),
+                    FilterStep(tool="click", name="Apply Filter"),
+                ]), {"role": "assistant", "content": "{}"}
+            return PlannerCall(tool="finish", args={"answer": "done", "evidence": []}, reason="done"), {"role": "assistant", "content": "{}"}
+
+    def _run_case(approve_second: bool):
+        from secretary.agent_loop.runner import _run_loop
+
+        browser = _FakeBrowser()
+        ctx = _ctx(tmp_path / ("ok" if approve_second else "deny"), llm=_BatchLLM(), multi=True)
+        ctx.browser_steps = browser  # type: ignore[assignment]
+        session = ctx.session
+        assert session is not None
+        session.last_browser_obs = obs
+        session.record_hash(obs.snapshot_hash)
+        state = AgentTaskState(
+            task_id=f"t_{approve_second}",
+            owner_request="Filter North 2027-05-12 50 seats",
+            session=session,
+            computer_use=True,
+            mode="live",
+        )
+        res = _run_loop(state, ctx, max_steps=10, max_seconds=30.0)
+        assert res.status == "waiting_approval" and res.pending_approval is not None
+        assert res.pending_approval["tool"] == "type" and res.pending_approval["args"]["n"] == 2
+        assert res.state is not None and len(res.state.planned) == 2  # type Seats + click Apply Filter kept
+        res = resume_agent_loop(res.state, ctx, approval_granted=True, max_steps=10, max_seconds=30.0)
+        assert res.status == "waiting_approval" and res.pending_approval is not None
+        assert res.pending_approval["tool"] == "type" and res.pending_approval["args"]["n"] == 3
+        assert res.state is not None and len(res.state.planned) == 1  # click Apply Filter kept
+        res = resume_agent_loop(res.state, ctx, approval_granted=approve_second, max_steps=10, max_seconds=30.0)
+        return res, browser
+
+    res_ok, browser_ok = _run_case(approve_second=True)
+    assert browser_ok.actions == [("choose", 1, "North"), ("type", 2, "2027-05-12"), ("type", 3, "50"), ("click", 4, "")]
+    assert res_ok.state is not None and res_ok.state.plans_written == 1
+
+    res_deny, browser_deny = _run_case(approve_second=False)
+    assert res_deny.status == "cancelled"
+    assert res_deny.state is not None and res_deny.state.planned == []
+    assert res_deny.state.plan_stops.get("needs_approval") == 1
+    assert browser_deny.actions == [("choose", 1, "North"), ("type", 2, "2027-05-12")]
