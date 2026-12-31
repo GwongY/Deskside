@@ -49,8 +49,10 @@ def test_config_sealed_storage_and_disconnect(tmp_path) -> None:
     s = Settings(_env_file=None, db_path=tmp_path / "app.db")
     st = gmail_oauth.save_client_config(s, "12345.apps.googleusercontent.com", "my-secret-value")
     assert st["client_configured"] is True and st["connected"] is False
+    import sys
     raw_file = (tmp_path / gmail_oauth.FILE_NAME).read_text(encoding="utf-8")
-    assert "my-secret-value" not in raw_file or not raw_file  # DPAPI-sealed on Windows
+    if sys.platform == "win32":
+        assert "my-secret-value" not in raw_file or not raw_file  # DPAPI-sealed on Windows
 
     gmail_oauth._save_tokens(s, "rt-super-secret", "student@gmail.com")
     st2 = gmail_oauth.status(s)

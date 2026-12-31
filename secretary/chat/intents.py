@@ -982,6 +982,7 @@ _INTENT_TIERS: dict[str, IntentTier] = {
     "send_email": IntentTier.T2S_SEND,
     "get_course_file": IntentTier.T1_STATE,
     "set_user_kind": IntentTier.T1_STATE,
+    "use_connector": IntentTier.T0_READ,
     "prohibited_t3": IntentTier.T3_BLOCKED,
 }
 

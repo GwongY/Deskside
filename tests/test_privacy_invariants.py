@@ -19,6 +19,8 @@ NETWORK_ALLOWLIST_PREFIXES = (
     "pipeline/live_scout.py",
     "pipeline/calendar_sync.py",  # reads the calendar link the owner pasted: GET only, IP-pinned, same site
     "friends/client.py",  # single A2A client called only by friends/send.py (loopback or .ts.net only)
+    "app_update.py",  # owner-triggered GitHub Releases GET only; strict ALLOWED_HOSTS checked on every redirect
+    "mcp_client.py",  # local MCP servers only (stdio or 127.0.0.1/localhost/::1); no remote hosts
 )
 URL_PARSE_ALLOWLIST = NETWORK_ALLOWLIST_PREFIXES + (
     "dashboard/source_link.py",  # picks the page to open in the owner's own browser when they press Open; never fetches

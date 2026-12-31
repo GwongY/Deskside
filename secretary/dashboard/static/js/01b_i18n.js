@@ -927,7 +927,7 @@ var ZH_UI = {
   'Legacy Gmail App Password': '舊版 Gmail 應用程式密碼',
   'Your sites': '已連接的網站',
   'Mail filters, held back and grades': '電郵篩選、已隔離項目與成績',
-  'Connect local MCP servers on this PC (stdio or 127.0.0.1 only). Read-only tools (T0) run automatically; writes (T2) need your approval card; destructive tools (T3) are blocked.': '連接本機 MCP 伺服器（只限 stdio 或 127.0.0.1）。只讀工具（T0）會自動執行；寫入操作（T2）需要卡片批核；高風險工具（T3）會直接封鎖。',
+  'Connect local MCP servers on this PC (stdio or 127.0.0.1 only). Read-only tools run automatically; writes need your approval card; destructive tools are blocked.': '連接本機 MCP 伺服器（只限 stdio 或 127.0.0.1）。只讀工具會自動執行；寫入操作需要卡片批核；高風險工具會直接封鎖。',
   'Gmail (MCP)': 'Gmail（MCP）',
   'Google Calendar (MCP)': 'Google 日曆（MCP）',
   'Notion (MCP)': 'Notion（MCP）',

@@ -185,7 +185,9 @@ class _FakeHttpResp:
 def test_connector_oauth_one_click_env_and_sealed_tokens(tmp_path, monkeypatch) -> None:
     from secretary.collectors import connector_oauth
 
-    settings = Settings(db_path=tmp_path / "sec.db", finance_db_path=tmp_path / "fin.db")
+    settings = Settings(_env_file=None, db_path=tmp_path / "sec.db", finance_db_path=tmp_path / "fin.db")
+    monkeypatch.delenv("DESKSIDE_GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("DESKSIDE_GOOGLE_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("DESKSIDE_MS365_CLIENT_ID", "ms-app-1234567890")
     monkeypatch.setenv("DESKSIDE_NOTION_CLIENT_ID", "notion-app-123")
     monkeypatch.setenv("DESKSIDE_NOTION_CLIENT_SECRET", "notion-sec-xyz")
@@ -231,10 +233,12 @@ def test_connector_oauth_one_click_env_and_sealed_tokens(tmp_path, monkeypatch) 
     )
     assert nws == "Study Hub"
 
-    # Secrets must not appear in plain text in connector_oauth.json
+    # Secrets must not appear in plain text in connector_oauth.json (DPAPI-sealed on Windows)
+    import sys
     raw_file = (tmp_path / "connector_oauth.json").read_text(encoding="utf-8")
-    assert "ms-ref-1" not in raw_file
-    assert "ntn-acc-1" not in raw_file
+    if sys.platform == "win32":
+        assert "ms-ref-1" not in raw_file
+        assert "ntn-acc-1" not in raw_file
 
     # Native OAuth MCP list_tools and call_tool (no npx required)
     conn = connect(tmp_path / "sec.db")

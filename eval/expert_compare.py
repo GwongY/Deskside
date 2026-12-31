@@ -66,7 +66,7 @@ from secretary.config import Settings  # noqa: E402
 from secretary.domain import ItemRow  # noqa: E402
 from secretary.llm.client import LLMClient  # noqa: E402
 from secretary.llm.factory import make_llm, parse_lora_by_step  # noqa: E402
-from secretary.llm.server import server_args  # noqa: E402
+from secretary.llm.server import server_args, usable_draft  # noqa: E402
 from secretary.pipeline import eligibility as elig_mod  # noqa: E402
 from secretary.pipeline import extract as extract_mod  # noqa: E402
 from secretary.pipeline import triage as triage_mod  # noqa: E402
@@ -1478,7 +1478,7 @@ def ensure_llama_server(
     validate_loopback_url(f"http://127.0.0.1:{port}/v1")
     if _server_is_up(port):
         raise RuntimeError(f"Something already answers on 127.0.0.1:{port}. Choose another port with --port.")
-    cmd = list(server_args(settings, experts=experts_enabled))
+    cmd = list(server_args(settings, experts=experts_enabled, draft=usable_draft(settings)))
     if "--port" in cmd:
         idx = cmd.index("--port")
         if idx + 1 < len(cmd):

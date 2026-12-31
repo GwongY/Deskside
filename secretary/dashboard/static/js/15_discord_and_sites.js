@@ -369,7 +369,7 @@ function loadGrades(host) {
 function loadConnectors(host, noHead) {
   var body = noHead ? host : el('div');
   if (!noHead) sec(host, 'Connectors (MCP)').appendChild(body);
-  body.appendChild(el('div', 'muted small', 'Connect local MCP servers on this PC (stdio or 127.0.0.1 only). Read-only tools (T0) run automatically; writes (T2) need your approval card; destructive tools (T3) are blocked.'));
+  body.appendChild(el('div', 'muted small', 'Connect local MCP servers on this PC (stdio or 127.0.0.1 only). Read-only tools run automatically; writes need your approval card; destructive tools are blocked.'));
   var list = el('div'); body.appendChild(list);
   var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
 

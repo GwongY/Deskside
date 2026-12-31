@@ -481,9 +481,9 @@ select.field option { background: var(--bg); color: var(--text); }
 .guide-foot .btn:first-child { margin-right: auto; }
 .guide-cards { display: grid; gap: 10px; margin: 12px 0 4px; }
 .guide-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); }
-.guide-card h3 { font-size: 15px; line-height: 1.3; margin: 0 0 4px; }
-.guide-card p { margin: 0; font-size: 14px; line-height: 1.45; }
-.guide-card .guide-ex { margin-top: 6px; font-size: 13px; color: var(--muted); }
+.guide-card h3 { font-size: 17px; line-height: 1.3; margin: 0 0 4px; }
+.guide-card p { margin: 0; font-size: 16px; line-height: 1.45; }
+.guide-card .guide-ex { margin-top: 6px; font-size: 16px; color: var(--muted); }
 .dl-bar { height: 8px; border-radius: var(--r); background: var(--line); overflow: hidden; margin: 8px 0; }
 .dl-bar b { display: block; height: 100%; width: 0; background: var(--ok); transition: width .6s; }
 .stepper { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }

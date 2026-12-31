@@ -1,7 +1,7 @@
 name: Build Desktop Installers (Windows & macOS)
 
-# Runs only when you push a v* tag or start it by hand; nothing is published anywhere:
-# the installers are kept as workflow artifacts (unsigned).
+# Runs when you push a v* tag or start it by hand.
+# On v* tags, installers + SHA256SUMS.txt are attached directly to the GitHub Release.
 on:
   push:
     tags:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   offline-tests:
@@ -107,3 +107,33 @@ jobs:
             release-provenance/SHA256SUMS.txt
             release-provenance/sbom-python.json
           if-no-files-found: error
+
+  publish-release:
+    name: Attach installers to GitHub Release
+    needs: build-desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Collect release files and combined checksums
+        shell: bash
+        run: |
+          mkdir -p out
+          find release-assets -type f \( -name '*.exe' -o -name '*.dmg' \) -exec cp -f {} out/ \;
+          find release-assets -type f -name 'SHA256SUMS.txt' -exec cat {} + > out/SHA256SUMS.txt
+          ls -la out/
+
+      - name: Upload installers to the GitHub Release
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Deskside $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" out/* --clobber

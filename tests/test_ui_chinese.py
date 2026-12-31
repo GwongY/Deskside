@@ -22,8 +22,8 @@ def test_dashboard_includes_chinese_ui_in_settings_and_welcome(tmp_path: Path) -
     assert "var ZH_UI = {" in html
     assert "function setUiLang(" in html
     assert "'繁體中文'" in html
-    assert "'係咪詐騙？'" in html
-    assert "'唔再漏睇任何重要期限'" in html
+    assert "'是否詐騙？'" in html
+    assert "'不再錯過任何重要期限'" in html
 
     # Check bundled JS syntax with node --check when available
     node = shutil.which("node")

@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from secretary.procutil import NO_WINDOW
 from secretary.safety import egress
 
 GITHUB_REPO = "GwongY/campus-secretary-agent"
@@ -420,7 +421,7 @@ class AppUpdater:
         elif sys.platform == "win32":
             os.startfile(str(path))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
+            subprocess.Popen(["open", str(path)], **NO_WINDOW)
         else:
             raise UpdateError("Open the downloaded file manually to install it.")
         return {"ok": True, "message": "Installer opened. Follow the steps on screen to finish updating."}
