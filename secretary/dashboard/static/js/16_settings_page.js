@@ -20,8 +20,9 @@ function loadBackground(s) {  // the first row of Reminders
   function render() {
     getJSON('/api/discord-bot').then(function (d) {
       var on = d.autostart === true;
-      text.textContent = d.running ? (on ? 'Running, and starts when you sign in.' : 'Running until you turn off the PC.')
+      var stTxt = d.running ? (on ? 'Running, and starts when you sign in.' : 'Running until you turn off the PC.')
         : on ? 'Starts the next time you sign in.' : 'Off. Nothing is checked while the app is closed.';
+      text.textContent = typeof tr === 'function' ? tr(stTxt) : stTxt;
       btns.On.setAttribute('aria-pressed', String(on)); btns.Off.setAttribute('aria-pressed', String(!on));
       btns.On.disabled = d.autostart === null; btns.Off.disabled = d.autostart === null;
       placeLenses();
@@ -30,26 +31,29 @@ function loadBackground(s) {  // the first row of Reminders
   render();
 }
 
-/* Settings: four short parts, then folds. A fold is filled when it is opened for the first time.
+/* Settings: four short parts, then four folds. A fold is filled when it is opened for the first time.
    Each fold: name, what is in it, [heading, what draws it]. The headings let openSettingsSection find the right fold. */
 var SETTINGS_FOLDS = [
-  ['AI files', 'The files the AI runs from, and extras', [['Model', loadModelServer], ['Mail sorting expert', loadExperts]]],
-  ['Websites', 'Agent Chrome and the sites I read for you', [['Agent Chrome', loadAgentChrome], ['Sites', loadSites], ['Grades', loadGrades, 'student']]],
-  ['Mail', 'Sending, your notes folder, newsletters and skipped mail', [['Email sending and notes folder', loadSendingAndNotes],
-    ['Newsletters and promo senders', loadPromoSenders], ['Skipped mail \u2014 was this right?', loadSkippedReview], ['What I\u2019ve learned', loadLessons]]],
+  ['Assistant', 'Name, style and what I remember', [['How I behave', loadAboutAi], ['Memory', loadMemory]]],
+  ['Websites & Mail', 'Mail filters, held back and grades', [
+    ['Newsletters and promo senders', loadPromoSenders], ['Skipped mail \u2014 was this right?', loadSkippedReview],
+    ['Held back', loadHeldBack], ['What I\u2019ve learned', loadLessons], ['Grades', loadGrades, 'student']]],
   ['Discord', 'Talk to me from your phone', [['Discord bot', loadDiscordBot], ['Discord detail', loadDiscordDetail], ['Who can talk to your bot', loadPairing]]],
-  ['Your data and privacy', 'See, save or delete what I keep', [['Privacy', loadPrivacyLink], ['Personal details', loadPersonalDetails], ['Memory', loadMemory], ['How I behave', loadAboutAi],
-    ['My data', loadMyData], ['Health export', loadHealthSettings], ['Account vaults', loadAccountVaults], ['What I did', loadTimeline]]],
-  ['For experts', 'Skills, recordings, checks and technical details', [['Skills', loadSkills], ['Lecture transcripts', loadTranscripts], ['Portal test pages', loadPortalPages],
-    ['Setup checklist', function (h) { loadSetupChecklist(h, true); }], ['This PC', loadThisPc], ['Data-protection check', loadComplianceCheck], ['Pipeline runs', loadPipelineRuns]]]
+  ['Advanced', 'AI files, updates, skills and diagnostics', [['App updates', loadAppUpdate], ['Model', loadModelServer], ['Mail sorting expert', loadExperts],
+    ['Mail account', loadMailAccount], ['Email sending and notes folder', loadSendingAndNotes], ['Account vaults', loadAccountVaults], ['Skills', loadSkills],
+    ['Lecture transcripts', loadTranscripts], ['Portal test pages', loadPortalPages],
+    ['Setup checklist', function (h) { loadSetupChecklist(h, true); }], ['This PC', loadThisPc],
+    ['Data-protection check', loadComplianceCheck], ['Pipeline runs', loadPipelineRuns]]]
 ];
 var openFolds = {};  // stays open while the owner goes to another page and back
-var OLD_HEADINGS = {'talk to the ai': 'AI', 'work in the background': 'Reminders', 'moving background': 'Look', 'page width': 'Look', 'recording transcripts': 'Lecture transcripts'};
+var OLD_HEADINGS = {'talk to the ai': 'AI', 'work in the background': 'Reminders', 'moving background': 'Look', 'page width': 'Look',
+  'recording transcripts': 'Lecture transcripts', 'ai files': 'Advanced', 'websites': 'Websites & Mail', 'mail': 'Websites & Mail',
+  'for experts': 'Advanced', 'connectors (mcp)': 'Sites'};
 function loadSettings() {
   var host = $('p-settings'); clear(host);
   loadSetupChecklist(host);
   loadTalk(host);
-  loadMailAccount(host);
+  loadSites(host);
   loadReminders(host);
   loadLook(host);
   var folds = el('div', 'folds'); host.appendChild(folds);
@@ -118,12 +122,6 @@ function loadLook(host) {
   own.appendChild(lab); own.appendChild(colour); s.appendChild(own);
   function show() { own.hidden = !tint; }
   show();
-  choiceRow(s, 'water', 'Moving water', [['on', 'On'], ['off', 'Off']], look.water ? 'on' : 'off', function (v) { saveLook({water: v === 'on'}, said).catch(quiet); });
-  if (!Water.ok) s.appendChild(el('div', 'muted small', 'This window cannot draw the moving water, so a still background is used.'));
-  choiceRow(s, 'width', 'Page width', [['normal', 'Normal'], ['wide', 'Wide']], root.dataset.width, function (v) {
-    var before = root.dataset.width; setPageWidth(v);
-    saveLook({width: v}, said).catch(function () { setPageWidth(before); requestAnimationFrame(placeLenses); });
-  });
   choiceRow(s, 'study-tools', 'Study tools', [['on', 'On'], ['off', 'Off']], isStudent() ? 'on' : 'off', function (v) {
     var on = v === 'on';
     sendJSON('POST', '/api/about-you', {show_study_tools: on}).then(function (x) {
@@ -135,7 +133,95 @@ function loadLook(host) {
   choiceRow(s, 'lang', 'Language', [['en', 'English'], ['zh-HK', '繁體中文']], typeof uiLang !== 'undefined' ? uiLang : 'en', function (v) {
     if (typeof setUiLang === 'function') setUiLang(v);
   });
+  var moreLook = document.createElement('details'), moreSum = el('summary', null, 'More look options'), moreBody = el('div', 'fold-body');
+  moreLook.className = 'fold';
+  moreLook.appendChild(moreSum); moreLook.appendChild(moreBody);
+  choiceRow(moreBody, 'water', 'Moving water', [['on', 'On'], ['off', 'Off']], look.water ? 'on' : 'off', function (v) { saveLook({water: v === 'on'}, said).catch(quiet); });
+  if (!Water.ok) moreBody.appendChild(el('div', 'muted small', 'This window cannot draw the moving water, so a still background is used.'));
+  choiceRow(moreBody, 'width', 'Page width', [['normal', 'Normal'], ['wide', 'Wide']], root.dataset.width, function (v) {
+    var before = root.dataset.width; setPageWidth(v);
+    saveLook({width: v}, said).catch(function () { setPageWidth(before); requestAnimationFrame(placeLenses); });
+  });
+  moreLook.addEventListener('toggle', function () { if (moreLook.open) placeLenses(); Water.redraw(); });
+  s.appendChild(moreLook);
   s.appendChild(said);
+}
+
+/* App updates from GitHub Releases (only called when the owner clicks the button). */
+function loadAppUpdate(host) {
+  var s = sec(host, 'App updates'), body = el('div'); s.appendChild(body);
+  var info = el('p', 'muted small', 'Check GitHub Releases for a newer version of Deskside.');
+  var verRow = el('div', 'crow'), verLabel = el('span', null, 'Current version'), verVal = el('span', 'num muted', '-');
+  verRow.appendChild(verLabel); verRow.appendChild(verVal);
+  var bar = el('div', 'dl-bar'), fill = el('b'); bar.hidden = true; bar.appendChild(fill);
+  bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', 'Update download');
+  bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
+  var notes = el('div', 'muted small'); notes.hidden = true;
+  var btns = el('div', 'pd-btns');
+  var checkBtn = btn('Check for updates'), dlBtn = btn('Download update', 'primary'), instBtn = btn('Install update', 'primary');
+  var openLink = el('a', 'btn', 'Open release page'); openLink.target = '_blank'; openLink.rel = 'noopener noreferrer'; openLink.hidden = true;
+  dlBtn.hidden = true; instBtn.hidden = true;
+  btns.appendChild(checkBtn); btns.appendChild(dlBtn); btns.appendChild(instBtn); btns.appendChild(openLink);
+  var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
+  [verRow, info, notes, bar, btns, msg].forEach(function (n) { body.appendChild(n); });
+  var timer = null;
+
+  function render(d) {
+    clearTimeout(timer);
+    if (!body.isConnected || !d) return;
+    verVal.textContent = d.current_version || '-';
+    if (d.html_url) openLink.href = d.html_url;
+    var pct = d.total_bytes ? Math.floor(100 * d.done_bytes / d.total_bytes) : 0;
+    bar.hidden = !d.running; fill.style.width = pct + '%'; bar.setAttribute('aria-valuenow', String(pct));
+    checkBtn.disabled = !!d.running || !!d.offline;
+    dlBtn.hidden = !d.update_available || !d.has_asset || !!d.downloaded || !!d.running;
+    dlBtn.disabled = !!d.offline;
+    instBtn.hidden = !d.update_available || !d.downloaded || !!d.running;
+    openLink.hidden = !d.checked || !d.html_url;
+    if (d.offline) {
+      info.textContent = tr('Offline mode is on. Turn it off to check for updates.');
+    } else if (d.running) {
+      info.textContent = d.phase === 'checking'
+        ? tr('Checking the downloaded file...')
+        : (tr('Downloading update') + ': ' + pct + '%');
+      timer = setTimeout(poll, 1200);
+    } else if (d.update_available) {
+      info.textContent = tr('New version available') + ': ' + d.latest_version + (d.asset_size ? ' (' + (d.asset_size / 1e6).toFixed(1) + ' MB)' : '');
+      if (d.release_notes) { notes.textContent = d.release_notes; notes.hidden = false; } else notes.hidden = true;
+      if (d.downloaded) {
+        msg.textContent = tr(d.sha256_verified ? 'Update downloaded and verified. Press Install update to open the installer.' : 'Update downloaded. Press Install update to open the installer.');
+      }
+    } else if (d.checked) {
+      info.textContent = tr('You are on the latest version.');
+      notes.hidden = true;
+    }
+    if (d.error) msg.textContent = tr(d.error);
+  }
+  function poll() {
+    getJSON('/api/app-update').then(render).catch(function () {});
+  }
+  checkBtn.onclick = function () {
+    checkBtn.disabled = true; msg.textContent = tr('Checking GitHub...');
+    sendJSON('POST', '/api/app-update/check', {}).then(function (r) {
+      if (!r.httpOk) { msg.textContent = tr(r.message || r.detail || 'Could not check for updates.'); checkBtn.disabled = false; return; }
+      msg.textContent = ''; render(r);
+    }).catch(function () { msg.textContent = tr('Could not reach GitHub. Check your internet connection.'); checkBtn.disabled = false; });
+  };
+  dlBtn.onclick = function () {
+    dlBtn.disabled = true; msg.textContent = '';
+    sendJSON('POST', '/api/app-update/download', {}).then(function (r) {
+      if (!r.httpOk) { msg.textContent = tr(r.message || r.detail || 'Could not start the download.'); dlBtn.disabled = false; return; }
+      render(r);
+    }).catch(function () { msg.textContent = tr('Could not start the download.'); dlBtn.disabled = false; });
+  };
+  instBtn.onclick = function () {
+    instBtn.disabled = true;
+    sendJSON('POST', '/api/app-update/install', {}).then(function (r) {
+      instBtn.disabled = false;
+      msg.textContent = tr(r.message || r.detail || '');
+    }).catch(function () { instBtn.disabled = false; msg.textContent = tr('Could not open the installer.'); });
+  };
+  poll();
 }
 /* What the server has. "Water off" used to be kept only in this window: it moves to the server once. */
 function lookFromServer(l) {

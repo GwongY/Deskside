@@ -586,12 +586,12 @@ def test_opt_out_lines_match_parser():
 def test_daily_limit_bounds(conn, tmp_path):
     s = _settings(tmp_path)
     with pytest.raises(settings_edit.SettingEditError):
-        settings_edit.plan_change(conn, s, "proactive_daily_limit", "6")
+        settings_edit.plan_change(conn, s, "proactive_daily_limit", "21")
     with pytest.raises(settings_edit.SettingEditError):
         settings_edit.plan_change(conn, s, "proactive_daily_limit", "-1")
-    planned = settings_edit.plan_change(conn, s, "proactive_daily_limit", "5")
+    planned = settings_edit.plan_change(conn, s, "proactive_daily_limit", "20")
     settings_edit.apply_change(conn, s, planned.arguments(), now=datetime(2026, 11, 25, 10, 0, tzinfo=HK))
-    assert prefs.load_proactive_prefs(conn).daily_limit == 5
+    assert prefs.load_proactive_prefs(conn).daily_limit == 20
 
 
 def test_proactive_sent_in_my_data_export_and_restore(conn, tmp_path):

@@ -194,6 +194,26 @@ def test_delegated_delivery_needs_a_matching_destination_and_reply_route(sender,
     assert "credential_request" in codes(host, reply, "Please send your password.")
 
 
+def test_link_free_blackboard_campus_notice_is_delegated():
+    sender = '"Kai Chung YEUNG - kc1yeung@polyu.edu.hk" <do-not-reply@blackboard.com>'
+    ws = phishing.assess_message(
+        sender,
+        "APSS112: Thank you Message",
+        "Thank you for attending class.",
+        {"reply_to_domain": "polyu.edu.hk", "links": []},
+    )
+    codes = {w.code for w in ws}
+    assert "brand_mismatch" not in codes and "reply_to_differs" not in codes
+
+    bad = phishing.assess_message(
+        sender,
+        "APSS112: Thank you Message",
+        "Thank you for attending class.",
+        {"reply_to_domain": "unrelated.example", "links": []},
+    )
+    assert "reply_to_differs" in {w.code for w in bad}
+
+
 def test_pressure_requires_related_evidence():
     def pressure(body):
         return any(w.code == "urgent_threat" for w in phishing.assess_message("a@example.org", "", body))
@@ -405,6 +425,23 @@ def test_this_is_fine_is_guarded_against_cross_site_calls(client):
     assert repo.has_high_mail_warning(conn, a)
     assert conn.execute("SELECT COUNT(*) FROM audit WHERE event = 'mail_warning_dismissed'").fetchone()[0] == 0
     conn.close()
+
+
+@pytest.mark.raw_client
+def test_quarantine_release_endpoint_marks_item_fine(client):
+    c, db, a, _b = client
+    conn = connect(db)
+    item_id = conn.execute("SELECT id FROM item WHERE raw_item_id = ?", (a,)).fetchone()[0]
+    conn.close()
+    url = f"/api/quarantine/{item_id}/release"
+    assert c.post(url, json={}).status_code == 403  # missing X-Secretary-Request
+    r = c.post(url, json={}, headers=HDR)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    conn = connect(db)
+    assert conn.execute("SELECT suspicious FROM item WHERE id = ?", (item_id,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM audit WHERE event = 'quarantine_released'").fetchone()[0] == 1
+    conn.close()
+    assert c.post(url, json={}, headers=HDR).status_code == 404
 
 
 # ---------------------------------------------------------------------------------------------------

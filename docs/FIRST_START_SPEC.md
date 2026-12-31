@@ -9,12 +9,14 @@ It opens once by itself when nothing is connected (`GET /api/first-start`; closi
 
 1. **Welcome.** What the app does, and that mail is read on this PC.
 2. **Who are you?** Student, Working, Parent or family, Retired or Something else (below).
-3. **Set up the AI.** One button (below). The owner can go on while it downloads.
-4. **Connect your school** (student): choose the university, tick the sites, press Connect. **Your websites** (anyone
+3. **Your assistant.** Optional: give the AI a name and character (can be changed later in Settings, Assistant).
+4. **Set up the AI.** One button (below). The owner can go on while it downloads.
+5. **What you can do.** Short cards teaching **Ask & Chat**, **Friends**, **AI group**, **Computer & web help**, and **Scam check** (with safety boundaries and example prompts).
+6. **Connect your school** (student): choose the university, tick the sites, press Connect. **Your websites** (anyone
    else): optional, an address of a website checked often, or Outlook email. Agent Chrome opens the sign-in pages; the
    owner signs in there. The app never types or sees the password.
-5. **First check.** Reads new messages and shows what it found.
-6. **Reminders.** Offers background work when Discord is set up; otherwise says where to add it.
+7. **First check.** Reads new messages and shows what it found.
+8. **Reminders.** Offers background work when Discord is set up; otherwise says where to add it.
 
 Until mail or a site is connected, Home says "Connect your school to see deadlines", not "Nothing due soon". The setup
 checklist shows three essentials (`setup_status.ESSENTIAL`: AI, mail, school); the rest is behind **Show all checks and

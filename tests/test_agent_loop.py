@@ -616,6 +616,48 @@ def test_fts_search_handles_boolean_keywords_and_preview_hides_internal_fields(t
         s,
     )
     labels = {f["label"] for f in pv["fields"]}
-    assert "Action" in labels and "On" in labels
+    assert "Action" in labels and "Where" in labels
+    assert "T3" not in pv["stays"]
     for hidden in ("snapshot_hash", "allow_foreground", "n", "target"):
         assert hidden not in labels
+    pv_clear = outbound_preview.preview(
+        "agent_loop_step",
+        {"tool": "type", "target": "Search box", "args_display": {"target": "browser", "text": ""}},
+        s,
+    )
+    assert pv_clear["destination"] == "Clears the 'Search box' box in Agent Chrome."
+    assert any(f["label"] == "Action" and f["value"] == "Clear box" for f in pv_clear["fields"])
+
+
+def test_gate_skips_empty_type_without_approval_card(tmp_path: Path):
+    from types import SimpleNamespace
+    from secretary.agent_loop.gate import GateContext, evaluate_call
+    from secretary.agent_loop.schemas import TypeArgs
+    from secretary.collectors.portal.agent_actions import InteractiveControl, PageObservation
+
+    db, _, _, settings = _setup(tmp_path)
+    obs = PageObservation(
+        url="https://mail.google.com/mail/u/1/",
+        title="Inbox - Gmail",
+        text="Messages",
+        snapshot_hash="abc12345",
+        controls=(
+            InteractiveControl(n=1, kind="input", label="hist_state", tier="T2", type_attr="text"),
+        ),
+    )
+    sess = SimpleNamespace(last_browser_obs=obs, last_desktop_obs=None)
+    gctx = GateContext(
+        db_path=db,
+        settings=settings,
+        owner_request="check my gmail",
+        session=sess,
+    )
+    verdict = evaluate_call(
+        "type",
+        TypeArgs(target="browser", n=1, text="", snapshot_hash="abc12345"),
+        gctx,
+    )
+    assert verdict.decision == "block"
+    assert verdict.tier == "T0"
+    assert verdict.stale_snapshot is True
+    assert "Skipped" in verdict.reason

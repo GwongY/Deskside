@@ -16,10 +16,14 @@ function loadFriends() {
     return { 'Content-Type': 'application/json', 'X-Secretary-Request': '1' };
   }
 
+  function _fT(s) {
+    return typeof tr === 'function' ? tr(String(s)) : String(s);
+  }
+
   function _fEl(tag, text, cls) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
-    if (text !== undefined && text !== null) n.textContent = String(text);
+    if (text !== undefined && text !== null) n.textContent = _fT(text);
     return n;
   }
 
@@ -27,7 +31,7 @@ function loadFriends() {
     var det = document.createElement('details');
     det.className = 'friends-subsec';
     var sum = document.createElement('summary');
-    sum.textContent = String(summaryText);
+    sum.textContent = _fT(summaryText);
     sum.style.cursor = 'pointer';
     sum.style.fontWeight = '600';
     det.appendChild(sum);
@@ -80,7 +84,7 @@ function loadFriends() {
     ta.className = 'field';
     ta.rows = 2;
     ta.value = ta.dataset.start = o.draft || '';
-    ta.placeholder = 'Your answer';
+    ta.placeholder = _fT('Your answer');
     ta.setAttribute('aria-label', 'Answer');
     card.appendChild(ta);
     var readers = o.readers || '';
@@ -315,12 +319,8 @@ function loadFriends() {
     if (savedRw >= 220 && savedRw <= 540) rightWidth = savedRw;
   } catch (_e) {}
 
-  var tabBar = _fEl('div', null, 'f-tabs-left');
-  tabBar.setAttribute('role', 'tablist');
-
   var activeTab = 'ai';
-  var tabBtns = {};
-  var tabPanels = {};
+  var activeKind = null;
 
   var aiShell = _fEl('div', null, 'f-split-shell');
   var aiPaneLeft = _fEl('div', null, 'f-pane-left');
@@ -366,54 +366,16 @@ function loadFriends() {
   _wireResizer(aiResizerL, 'left');
   _wireResizer(aiResizerR, 'right');
 
-  function _switchFriendsTab(name) {
-    activeTab = name;
-    Object.keys(tabPanels).forEach(function (k) {
-      tabPanels[k].hidden = (k !== name);
-      if (tabBtns[k]) {
-        tabBtns[k].className = (k === name) ? 'btn primary sm' : 'btn sm';
-        tabBtns[k].setAttribute('aria-selected', String(k === name));
-      }
-    });
-    /* AI Groups is a workspace with three panes; the other two are ordinary centred pages (app.css, #v-friends[data-tab]) */
-    if (tabPanels[name]) tabPanels[name].insertBefore(tabBar, tabPanels[name].firstChild);
-    $('v-friends').dataset.tab = name;
-    _applyPaneState();
-  }
-
-  [
-    ['ai', 'AI Groups'],
-    ['friends', 'Friends'],
-    ['groups', 'Friend Groups']
-  ].forEach(function (pair) {
-    var tb = _fEl('button', pair[1], pair[0] === activeTab ? 'btn primary sm' : 'btn sm');
-    tb.type = 'button';
-    tb.setAttribute('role', 'tab');
-    tb.setAttribute('aria-selected', String(pair[0] === activeTab));
-    tb.addEventListener('click', function () { _switchFriendsTab(pair[0]); });
-    tabBtns[pair[0]] = tb;
-    tabBar.appendChild(tb);
-  });
-  // The 3 tabs sit inside the left panel so the chat runs all the way to the top.
-  aiPaneLeft.insertBefore(tabBar, aiPaneLeft.firstChild);
-
-  var panelFriends = _fEl('div', null);
-  var panelGroups = _fEl('div', null);
-  var panelAi = _fEl('div', null);
-  tabPanels.friends = panelFriends;
-  tabPanels.groups = panelGroups;
-  tabPanels.ai = panelAi;
-  container.appendChild(panelAi);
-  container.appendChild(panelFriends);
-  container.appendChild(panelGroups);
-  _switchFriendsTab('ai');
+  var friendsEmptyHint = _fEl('p', 'Select a friend or group on the left.', 'muted small');
+  $('v-friends').dataset.tab = 'unified';
+  _applyPaneState();
 
   var inviteSec = _fEl('div', null, 'sec');
   var inviteRow = _fEl('div', null, 'friends-invite-row');
   var nameInput = document.createElement('input');
   nameInput.type = 'text';
   nameInput.className = 'field';
-  nameInput.placeholder = 'Friend name';
+  nameInput.placeholder = _fT('Friend name');
   nameInput.setAttribute('aria-label', 'Friend name');
   var inviteBtn = _fEl('button', 'Create invite', 'btn primary');
   inviteBtn.type = 'button';
@@ -485,7 +447,7 @@ function loadFriends() {
   var gotInput = document.createElement('input');
   gotInput.type = 'text';
   gotInput.className = 'field';
-  gotInput.placeholder = 'Paste an invite you got';
+  gotInput.placeholder = _fT('Paste an invite you got');
   gotInput.setAttribute('aria-label', 'Invite from a friend');
   var gotBtn = _fEl('button', 'Connect', 'btn');
   gotBtn.type = 'button';
@@ -507,35 +469,50 @@ function loadFriends() {
   var listWrap = _fEl('div', null, 'friends-list');
   var detailWrap = _fEl('div', null, 'friends-detail');
   detailWrap.hidden = true;
-  var friendsGrid = _fEl('div', null, 'friends-ws-2');
-  var friendsRail = _fEl('div', null, 'friends-rail');
-  friendsRail.appendChild(listWrap);
-  friendsRail.appendChild(inviteSec);
-  var friendsMain = _fEl('div', null, 'friends-main');
-  friendsMain.appendChild(detailWrap);
-  friendsGrid.appendChild(friendsRail);
-  friendsGrid.appendChild(friendsMain);
-  panelFriends.appendChild(friendsGrid);
+  detailWrap.style.overflowY = 'auto';
 
   function updateFriendPillSelection() {
     var btns = listWrap.querySelectorAll('button.friend-pill');
     btns.forEach(function (b) {
-      b.setAttribute('aria-pressed', String(Number(b.dataset.friendId) === Number(selectedFriendId)));
+      b.setAttribute('aria-pressed', String(activeKind === 'friends' && Number(b.dataset.friendId) === Number(selectedFriendId)));
     });
   }
 
   function updateGroupPillSelection() {
     var btns = groupListWrap.querySelectorAll('button.friend-pill');
     btns.forEach(function (b) {
-      b.setAttribute('aria-pressed', String(Number(b.dataset.groupId) === Number(selectedGroupId)));
+      b.setAttribute('aria-pressed', String(activeKind === 'groups' && Number(b.dataset.groupId) === Number(selectedGroupId)));
     });
+  }
+
+  function updateAiGroupPillSelection() {
+    var btns = aiGroupListWrap.querySelectorAll('button.friend-pill');
+    btns.forEach(function (b) {
+      b.setAttribute('aria-pressed', String(activeKind === 'ai' && Number(b.dataset.aiGroupId) === Number(selectedAiGroupId)));
+    });
+  }
+
+  function _showConversation(kind) {
+    activeKind = kind || null;
+    if (kind) activeTab = kind;
+    aiGroupDetailWrap.hidden = (kind !== 'ai');
+    detailWrap.hidden = (kind !== 'friends');
+    groupDetailWrap.hidden = (kind !== 'groups');
+    friendsEmptyHint.hidden = !!kind;
+    var showAiRight = (kind === 'ai');
+    aiResizerR.hidden = !showAiRight;
+    aiPaneRight.hidden = !showAiRight;
+    var leftMetaEl = aiPaneLeft.querySelector('#f-ai-left-meta');
+    if (leftMetaEl) leftMetaEl.hidden = !showAiRight;
+    updateFriendPillSelection();
+    updateGroupPillSelection();
+    updateAiGroupPillSelection();
   }
 
   function loadDetail(fid) {
     selectedFriendId = Number(fid);
-    updateFriendPillSelection();
+    _showConversation('friends');
     var seq = ++friendDetailSeq;
-    detailWrap.hidden = false;
     if (!detailWrap.firstChild) {
       detailWrap.appendChild(_fEl('p', 'Loading...', 'muted'));
     }
@@ -790,7 +767,7 @@ function loadFriends() {
   var groupNameInput = document.createElement('input');
   groupNameInput.type = 'text';
   groupNameInput.className = 'field';
-  groupNameInput.placeholder = 'Group name';
+  groupNameInput.placeholder = _fT('Group name');
   groupNameInput.setAttribute('aria-label', 'Group name');
   var groupMembersBox = _fEl('div', null, 'friend-group-member-picks');
   var groupCreateBtn = _fEl('button', 'Create group', 'btn primary');
@@ -816,8 +793,8 @@ function loadFriends() {
       cb.value = String(f.id);
       cb.disabled = waiting;
       lbl.appendChild(cb);
-      lbl.appendChild(document.createTextNode(f.name + (waiting ? ': not connected yet, so not in a group for now'
-        : f.status === 'paused' ? ': paused, gets no messages until you resume' : '')));
+      lbl.appendChild(document.createTextNode(_fT(f.name + (waiting ? ': not connected yet, so not in a group for now'
+        : f.status === 'paused' ? ': paused, gets no messages until you resume' : ''))));
       groupMembersBox.appendChild(lbl);
     });
   }
@@ -845,21 +822,12 @@ function loadFriends() {
   groupsSection.appendChild(groupCreateRow);
   groupsSection.appendChild(groupMembersBox);
   groupsSection.appendChild(groupStatusLine);
-  var groupsGrid = _fEl('div', null, 'friends-ws-2');
-  var groupsRail = _fEl('div', null, 'friends-rail');
-  groupsRail.appendChild(groupListWrap);
-  groupsRail.appendChild(groupsSection);
-  var groupsMain = _fEl('div', null, 'friends-main');
-  groupsMain.appendChild(groupDetailWrap);
-  groupsGrid.appendChild(groupsRail);
-  groupsGrid.appendChild(groupsMain);
-  panelGroups.appendChild(groupsGrid);
+  groupDetailWrap.style.overflowY = 'auto';
 
   function loadGroupDetail(gid) {
     selectedGroupId = Number(gid);
-    updateGroupPillSelection();
+    _showConversation('groups');
     var seq = ++groupDetailSeq;
-    groupDetailWrap.hidden = false;
     if (!groupDetailWrap.firstChild) {
       groupDetailWrap.appendChild(_fEl('p', 'Loading...', 'muted'));
     }
@@ -1070,13 +1038,14 @@ function loadFriends() {
         groupListWrap.appendChild(b);
       });
       var hasSelected = groups.some(function (g) { return Number(g.id) === Number(selectedGroupId); });
-      if (hasSelected) {
+      if (hasSelected && activeKind === 'groups') {
         updateGroupPillSelection();
         loadGroupDetail(selectedGroupId);
-      } else {
+      } else if (!hasSelected && activeKind === 'groups') {
         selectedGroupId = null;
-        groupDetailWrap.hidden = true;
-        groupDetailWrap.textContent = '';
+        _showConversation(null);
+      } else {
+        updateGroupPillSelection();
       }
     });
   }
@@ -1110,11 +1079,13 @@ function loadFriends() {
         listWrap.appendChild(b);
       });
       var hasSelected = friends.some(function (f) { return Number(f.id) === Number(selectedFriendId); });
-      if (hasSelected) {
+      if (hasSelected && activeKind === 'friends') {
         updateFriendPillSelection();
         loadDetail(selectedFriendId);
-      } else {
+      } else if (activeKind === 'friends') {
         loadDetail(friends[0].id);
+      } else {
+        updateFriendPillSelection();
       }
     }).catch(function () {
       statusLine.textContent = 'Friends is unavailable right now.';
@@ -1135,7 +1106,7 @@ function loadFriends() {
   var aiGroupNameInput = document.createElement('input');
   aiGroupNameInput.type = 'text';
   aiGroupNameInput.className = 'field';
-  aiGroupNameInput.placeholder = 'New AI group name';
+  aiGroupNameInput.placeholder = _fT('New AI group name');
   aiGroupNameInput.setAttribute('aria-label', 'New AI group name');
   var aiCreateBtn = _fEl('button', 'New AI group', 'btn primary');
   aiCreateBtn.type = 'button';
@@ -1146,7 +1117,7 @@ function loadFriends() {
   var aiHostInput = document.createElement('input');
   aiHostInput.type = 'text';
   aiHostInput.className = 'field';
-  aiHostInput.placeholder = 'Tailscale host (such as my-pc.tailnet.ts.net)';
+  aiHostInput.placeholder = _fT('Tailscale host (such as my-pc.tailnet.ts.net)');
   aiHostInput.setAttribute('aria-label', 'Tailscale host name');
   var aiHostSaveBtn = _fEl('button', 'Save host', 'btn sm');
   aiHostSaveBtn.type = 'button';
@@ -1291,15 +1262,35 @@ function loadFriends() {
   aiSection.appendChild(aiCreateRow);
   aiSection.appendChild(_fDetails('Advanced: let outside AIs connect', aiConnWrap));
   aiSection.appendChild(aiStatusLine);
+
+  var _newWrap = _fEl('div', null);
+  _newWrap.appendChild(_fDetails('New AI group', aiSection));
+  _newWrap.appendChild(_fDetails('Add a friend', inviteSec));
+  _newWrap.appendChild(_fDetails('New friend group', groupsSection));
+
+  var aiListHead = _fEl('div', 'AI Groups', 'label');
+  var friendsListHead = _fEl('div', 'Friends', 'label');
+  var groupsListHead = _fEl('div', 'Friend Groups', 'label');
+  aiPaneLeft.appendChild(aiListHead);
   aiPaneLeft.appendChild(aiGroupListWrap);
-  aiPaneLeft.appendChild(aiSection);
+  aiPaneLeft.appendChild(friendsListHead);
+  aiPaneLeft.appendChild(listWrap);
+  aiPaneLeft.appendChild(groupsListHead);
+  aiPaneLeft.appendChild(groupListWrap);
+  aiPaneLeft.appendChild(_fDetails('+ New friend or group', _newWrap));
+
+  aiPaneCenter.appendChild(friendsEmptyHint);
   aiPaneCenter.appendChild(aiGroupDetailWrap);
+  aiPaneCenter.appendChild(detailWrap);
+  aiPaneCenter.appendChild(groupDetailWrap);
+
   aiShell.appendChild(aiPaneLeft);
   aiShell.appendChild(aiResizerL);
   aiShell.appendChild(aiPaneCenter);
   aiShell.appendChild(aiResizerR);
   aiShell.appendChild(aiPaneRight);
-  panelAi.appendChild(aiShell);
+  container.appendChild(aiShell);
+  _showConversation(null);
   _applyPaneState();
 
   function _copyTextWithMsg(text, msgEl) {
@@ -1317,8 +1308,8 @@ function loadFriends() {
 
   function loadAiGroupDetail(gid) {
     selectedAiGroupId = Number(gid);
+    _showConversation('ai');
     var seq = ++aiGroupDetailSeq;
-    aiGroupDetailWrap.hidden = false;
     if (!aiGroupDetailWrap.firstChild) {
       aiGroupDetailWrap.appendChild(_fEl('p', 'Loading...', 'muted'));
     }
@@ -1411,12 +1402,12 @@ function loadFriends() {
       var aiNameIn = document.createElement('input');
       aiNameIn.type = 'text';
       aiNameIn.className = 'field';
-      aiNameIn.placeholder = 'AI name (e.g. Duet, Muse)';
+      aiNameIn.placeholder = _fT('AI name (e.g. Duet, Muse)');
       aiNameIn.setAttribute('aria-label', 'Outside AI name');
       var aiProvIn = document.createElement('input');
       aiProvIn.type = 'text';
       aiProvIn.className = 'field';
-      aiProvIn.placeholder = 'Company (optional, e.g. Anthropic, Meta)';
+      aiProvIn.placeholder = _fT('Company (optional, e.g. Anthropic, Meta)');
       aiProvIn.setAttribute('aria-label', 'AI company');
       var addAiBtn = _fEl('button', 'Add AI', 'btn sm');
       addAiBtn.type = 'button';
@@ -1722,7 +1713,7 @@ function loadFriends() {
       var msgIn = document.createElement('input');
       msgIn.type = 'text';
       msgIn.className = 'field';
-      msgIn.placeholder = 'Message everyone, or type @ to pick someone';
+      msgIn.placeholder = _fT('Message everyone, or type @ to pick someone');
       msgIn.setAttribute('aria-label', 'Message to AI group');
       inputWrap.appendChild(mentionMirror);
       inputWrap.appendChild(msgIn);
@@ -1996,7 +1987,7 @@ function loadFriends() {
     var input = document.createElement('input');
     input.type = 'email';
     input.className = 'field';
-    input.placeholder = "Muse's email address";
+    input.placeholder = _fT("Muse's email address");
     input.setAttribute('aria-label', "Muse's email address");
     input.value = state.email || '';
     var next = _fEl('button', 'Next', 'btn primary sm');
@@ -2046,8 +2037,8 @@ function loadFriends() {
     }).then(function (d) {
       if (!d) return;
       aiHostInput.value = d.host || '';
-      var portLabel = d.port_open ? ('Port ' + d.port + ' open') : ('Port ' + d.port + ' closed');
-      aiSetupInfo.textContent = portLabel + ' · ' + (d.exposure_note || '');
+      var portLabel = _fT(d.port_open ? ('Port ' + d.port + ' open') : ('Port ' + d.port + ' closed'));
+      aiSetupInfo.textContent = portLabel + (d.exposure_note ? (' \u00B7 ' + _fT(d.exposure_note)) : '');
       aiGroupListWrap.textContent = '';
       var groups = d.groups || [];
       if (!groups.length) {
@@ -2067,10 +2058,12 @@ function loadFriends() {
         aiGroupListWrap.appendChild(b);
       });
       var hasSel = groups.some(function (g) { return Number(g.id) === Number(selectedAiGroupId); });
-      if (hasSel) {
+      if (hasSel && (activeKind === 'ai' || !activeKind)) {
         loadAiGroupDetail(selectedAiGroupId);
-      } else {
+      } else if (!activeKind) {
         loadAiGroupDetail(groups[groups.length - 1].id);
+      } else {
+        updateAiGroupPillSelection();
       }
     });
   }

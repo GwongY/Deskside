@@ -135,6 +135,8 @@ html.frost .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .btn.primary::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, .30) 50%, transparent 65%) -100% 0 / 200% 100% no-repeat; transition: background-position .8s; }
 .btn.primary:hover::after { background-position: 200% 0; }
 .btn.icon { width: 48px; height: 48px; padding: 0; white-space: nowrap; flex-shrink: 0; }
+.btn.sm { min-height: 36px; padding: 6px 14px; font-size: 16px; white-space: nowrap; flex-shrink: 0; }
+.row .btn, .crow .btn, .pd-btns .btn { white-space: nowrap; flex-shrink: 0; }
 .btn:focus-visible, .field:focus-visible, .scroll:focus-visible, [tabindex="0"]:focus-visible { outline: 3px solid var(--action-text); outline-offset: 2px; }
 
 .tag { height: 32px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--r); font-size: 16px; font-weight: 600; white-space: nowrap; }
@@ -477,6 +479,11 @@ select.field option { background: var(--bg); color: var(--text); }
 .guide-tick input { width: 20px; height: 20px; }
 .guide-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 .guide-foot .btn:first-child { margin-right: auto; }
+.guide-cards { display: grid; gap: 10px; margin: 12px 0 4px; }
+.guide-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); }
+.guide-card h3 { font-size: 15px; line-height: 1.3; margin: 0 0 4px; }
+.guide-card p { margin: 0; font-size: 14px; line-height: 1.45; }
+.guide-card .guide-ex { margin-top: 6px; font-size: 13px; color: var(--muted); }
 .dl-bar { height: 8px; border-radius: var(--r); background: var(--line); overflow: hidden; margin: 8px 0; }
 .dl-bar b { display: block; height: 100%; width: 0; background: var(--ok); transition: width .6s; }
 .stepper { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }

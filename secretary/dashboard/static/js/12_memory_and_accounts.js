@@ -27,7 +27,7 @@ function loadMemory(host) {
   // optional mail (career talks, club events...) is the student's own choice; course and warning mail is never skipped
   function topicForm() {
     var f = el('form', 'crow'), inp = el('input', 'field'), bt = el('div', 'pd-btns'), keep = btn('Keep'), skip = btn('Skip');
-    inp.type = 'text'; inp.maxLength = 40; inp.placeholder = 'Topic, such as career talks'; inp.setAttribute('aria-label', 'Mail topic to keep or skip');
+    inp.type = 'text'; inp.maxLength = 40; inp.placeholder = typeof tr === 'function' ? tr('Topic, such as career talks') : 'Topic, such as career talks'; inp.setAttribute('aria-label', 'Mail topic to keep or skip');
     function save(choice) {
       if (!inp.value.trim()) { status.textContent = 'Type a topic first.'; inp.focus(); return; }
       keep.disabled = skip.disabled = true;
@@ -41,33 +41,31 @@ function loadMemory(host) {
     bt.appendChild(keep); bt.appendChild(skip); f.appendChild(inp); f.appendChild(bt);
     return f;
   }
-  function pre(title, text) {
+  function pre(parent, title, text) {
     var b = el('div', 'mydata-list'); b.appendChild(el('h3', null, title));
     var p = el('pre', 'small'); p.textContent = text || '(nothing)'; p.style.whiteSpace = 'pre-wrap'; b.appendChild(p);
-    body.appendChild(b);
+    parent.appendChild(b);
   }
   function render() {
     clear(body);
     getJSON('/api/remembered').then(function (d) {
       body.appendChild(el('div', 'muted small', d.rule || ''));
       body.appendChild(status);
-      block('Profile', (d.profile || []).map(function (p) { return row(p.key.replace(/_/g, ' ') + ': ' + p.value, forgetBtn('profile', p.key, 'your ' + p.key.replace(/_/g, ' '))); }));
+      if (d.profile && d.profile.length) {
+        block('Profile', d.profile.map(function (p) { return row(p.key.replace(/_/g, ' ') + ': ' + p.value, forgetBtn('profile', p.key, 'your ' + p.key.replace(/_/g, ' '))); }));
+      }
       block('Mail topics you keep or skip', [topicForm()].concat((d.interests.keep || []).map(function (t) { return row('Keep mail about: ' + t, forgetBtn('keep_term', t, '"' + t + '"')); })
         .concat((d.interests.skip || []).map(function (t) { return row('Skip mail about: ' + t, forgetBtn('skip_term', t, '"' + t + '"')); }))));
-      block('Lessons and sender rules', (d.lessons || []).map(function (l) { return row('#' + l.id + ' ' + l.text, forgetBtn('lesson', l.id, 'lesson #' + l.id)); }));
-      block('Saved contacts', (d.contacts || []).map(function (c) { return row((c.name ? c.name + ' ' : '') + c.address); }));
-      var sp = d.study_prefs;
-      block(word('Study preferences', 'Planning preferences'), sp ? [row(sp.window + ' on ' + sp.days + ', up to ' + sp.max_hours_per_day + ' h a day, ' + sp.block_minutes + '-minute blocks')] : []);
-      block('Settings you changed', (d.overrides || []).map(function (o) { return row(o.name.replace(/_/g, ' ') + ': ' + String(o.value)); }));
-      block('Sites', (d.sites || []).map(function (x) { return row(x.name + ' (' + x.kind + ')' + (x.enabled ? '' : ', off')); }));
-      block('Personal details (masked)', (d.personal_details || []).map(function (x) { return row(x.label + ': ' + x.masked); }));
       var m = d.model_preview || {};
-      body.appendChild(el('h3', null, 'What the model is told about you'));
-      body.appendChild(el('div', 'muted small', m.note || ''));
-      pre('In the mail-sorting instructions', m.owner_block);
-      pre('Mail-sorting examples you approved', m.triage_lessons);
-      pre('Item-type examples you approved', m.extract_lessons);
-      body.appendChild(el('div', 'muted small', 'Contacts, sites and personal details are edited in My data and Settings.'));
+      var pv = document.createElement('details'), pSum = el('summary', null, 'Prompt preview'), pBody = el('div', 'fold-body');
+      pv.className = 'fold';
+      pv.appendChild(pSum); pv.appendChild(pBody);
+      pv.addEventListener('toggle', function () { Water.redraw(); });
+      pBody.appendChild(el('div', 'muted small', m.note || ''));
+      pre(pBody, 'In the mail-sorting instructions', m.owner_block);
+      pre(pBody, 'Mail-sorting examples you approved', m.triage_lessons);
+      pre(pBody, 'Item-type examples you approved', m.extract_lessons);
+      body.appendChild(pv);
     }).catch(function (e) { loadError(body, e); });
   }
   render();

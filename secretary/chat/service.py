@@ -40,7 +40,7 @@ from secretary.chat.intents import (
     ShowLessonsIntent, ShowLogsIntent, ShowOpportunityIntent, ShowProfileIntent, ShowRecipeIntent,
     ShowSettingsIntent, ShowSkippedIntent, ShowTimelineIntent, SignInHandbackIntent, SnoozeItemIntent,
     StudyBlockStatusIntent, TeachSiteIntent, ToggleSiteIntent, UndoLastIntent, UnsubscribeIntent,
-    UpdatePreferencesIntent, UpdateProfileIntent, UpdateStudyPrefsIntent, WatchListIntent,
+    UpdatePreferencesIntent, UpdateProfileIntent, UpdateStudyPrefsIntent, UseConnectorIntent, WatchListIntent,
 )
 from secretary.chat.local_answers import _grades_text, mail_accuracy_text
 from secretary.chat.portal_answers import PendingBrowserStep, PendingSignIn, signin_card, signin_text
@@ -694,6 +694,28 @@ class UnifiedChatService(AgentLoopMixin, RoutingMixin, PortalMixin, T2TargetsMix
     # -- T0 / T1 --
 
     async def execute_safe_intent(self, intent_obj: IntentUnion) -> IntentExecutionResult:
+        if isinstance(intent_obj, UseConnectorIntent):
+            from secretary import mcp_client
+
+            conn = connect(self.db_path)
+            try:
+                res = await mcp_client.run_connector_query(
+                    conn,
+                    self.settings,
+                    intent_obj.query or self._last_user_text,
+                    connector_name=intent_obj.connector_name,
+                )
+            except Exception as exc:  # noqa: BLE001
+                res = {"ok": False, "message": f"Connector error: {type(exc).__name__}"}
+            finally:
+                conn.close()
+            if res.get("ok"):
+                text = f"From {res.get('connector')} ({res.get('tool')}):\n{res.get('output', '')}"
+            else:
+                text = str(res.get("message") or "Could not query connector.")
+            result = IntentExecutionResult(summary_text=text, card_tool_name="", card_payload=res)
+            self._remember_turn(self._last_user_text, result.summary_text)
+            return result
         result = await asyncio.to_thread(self._execute_safe_sync, intent_obj)
         self._remember_turn(self._last_user_text, result.summary_text)
         return result

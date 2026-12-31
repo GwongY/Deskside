@@ -801,8 +801,16 @@ class ProhibitedT3Intent(_StrictBase):
     )
 
 
+class UseConnectorIntent(_StrictBase):
+    """Query an enabled external MCP connector (Gmail, Google Calendar, MS365, Notion, or custom)."""
+    intent: Literal["use_connector"] = "use_connector"
+    connector_name: str = Field("", max_length=80)
+    query: str = Field("", max_length=400)
+
+
 IntentUnion = Annotated[
-    ReadDeadlinesIntent
+    UseConnectorIntent
+    | ReadDeadlinesIntent
     | CalendarIntent
     | PcCommandIntent
     | WriteHereIntent

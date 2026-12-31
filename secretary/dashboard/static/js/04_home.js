@@ -7,9 +7,10 @@ function setQuarantineCount(n) {
   $('qcount').textContent = n;
   setCounter('c-q', n, changed);
   $('foot-q').hidden = n < 1;
-  $('foot-q-text').textContent = n === 1 ? '1 suspicious email held back' : n + ' suspicious emails held back';
+  $('foot-q-text').textContent = typeof tr === 'function' ? tr(n === 1 ? '1 suspicious email held back' : n + ' suspicious emails held back') : (n === 1 ? '1 suspicious email held back' : n + ' suspicious emails held back');
   if (changed && !reduce) { var q = $('qnode'); q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump'); }
 }
+if ($('foot-q-open')) $('foot-q-open').onclick = function () { openSettingsSection('Held back'); };
 function setDataLabel(label) {
   if (!label) return;
   label = String(label).toLowerCase();
@@ -20,7 +21,7 @@ function setDataLabel(label) {
 /* ---------------------------------------------------------------- where a date came from (U1) */
 function fmtShortDay(iso) {
   var d = new Date(iso); if (isNaN(d)) return '';
-  return d.toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short'});
+  return d.toLocaleDateString(typeof uiLang !== 'undefined' && uiLang === 'zh-HK' ? 'zh-HK' : 'en-GB', {timeZone: HKT, day: 'numeric', month: 'short'});
 }
 function refreshDeadlineViews() { loadHome(); if (S.view === 'schedule') loadSchedule(); }
 /* Everything below comes from mail or LMS pages: only textContent, never markup. */
@@ -135,7 +136,8 @@ function sourceBlock(rec) {
   if (!rec || !rec.source_label || !rec.item_id) return [];
   var line = el('div', 'srcline');
   function opener(cls, text) { var b = el('button', cls, text); b.type = 'button'; b.onclick = function () { openSource(rec.item_id); }; line.appendChild(b); return b; }
-  opener('srcbtn', 'from: ' + rec.source_label + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
+  var srcLabel = typeof tr === 'function' ? tr(rec.source_label) : rec.source_label;
+  opener('srcbtn', (typeof uiLang !== 'undefined' && uiLang === 'zh-HK' ? '來源：' : 'from: ') + srcLabel + (rec.received_at ? ' \u00B7 ' + fmtShortDay(rec.received_at) : ''));
   if (rec.conflict_count > 0) opener('tag notice', '\u26A0 ' + plural(rec.conflict_count + 1, 'source', 'sources') + ' disagree');
   var un = rec.uncertainty || {}, loud = (un.codes || []).some(function (c) { return QUIET_REASONS.indexOf(c) < 0 && c !== 'conflict'; });
   if (un.level === 'check' && loud) opener('tag notice', 'Check this').title = (un.reasons || []).join(' ');
@@ -146,7 +148,7 @@ var HOME_NEXT = 4;
 /* One line of "Today" or "Coming up". */
 function weekRow(w) {
   var row = el('div', 'row'), day = el('div', 'day num');
-  day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'short'})));
+  day.appendChild(document.createTextNode(new Date(w.start).toLocaleDateString(typeof uiLang !== 'undefined' && uiLang === 'zh-HK' ? 'zh-HK' : 'en-GB', {timeZone: HKT, weekday: 'short'})));
   day.appendChild(el('b', 'num', new Date(w.start).toLocaleDateString('en-GB', {timeZone: HKT, day: 'numeric'})));
   row.appendChild(day);
   row.appendChild(sourceTitle(w.title, w.item_id));
@@ -173,10 +175,12 @@ function renderWeekFacts(wf) {
   if (!wf) { elWf.hidden = true; elWf.textContent = ''; return; }
   var m = wf.messages_read || 0, t = wf.things_to_do || 0, w = wf.warnings_shown || 0, c = wf.clashes_found || 0;
   if (m === 0 && t === 0 && w === 0 && c === 0) { elWf.hidden = true; elWf.textContent = ''; return; }
-  elWf.textContent = 'This week: ' + plural(m, 'message', 'messages') + ' read \u00b7 ' +
-    plural(t, 'thing', 'things') + ' to do found \u00b7 ' +
-    plural(w, 'warning', 'warnings') + ' shown \u00b7 ' +
-    plural(c, 'clash', 'clashes') + ' found.';
+  elWf.textContent = typeof uiLang !== 'undefined' && uiLang === 'zh-HK'
+    ? ('本週：已讀 ' + m + ' 則訊息 \u00b7 找到 ' + t + ' 項待辦 \u00b7 顯示 ' + w + ' 個警告 \u00b7 發現 ' + c + ' 個衝突。')
+    : ('This week: ' + plural(m, 'message', 'messages') + ' read \u00b7 ' +
+      plural(t, 'thing', 'things') + ' to do found \u00b7 ' +
+      plural(w, 'warning', 'warnings') + ' shown \u00b7 ' +
+      plural(c, 'clash', 'clashes') + ' found.');
   elWf.hidden = false;
 }
 
@@ -185,17 +189,18 @@ function renderHome(h) {
   renderWeekFacts(h && h.week_facts);
   var cw = h && h.cleaned_week, cl = $('h-cleaned');
   if (cl) {
+    var zh = typeof uiLang !== 'undefined' && uiLang === 'zh-HK';
     var bits = [];
-    if (cw && cw.trackers) bits.push(plural(cw.trackers, 'tracker', 'trackers'));
-    if (cw && cw.scripts) bits.push(plural(cw.scripts, 'script', 'scripts'));
-    if (cw && cw.hidden_instructions) bits.push(plural(cw.hidden_instructions, 'hidden instruction', 'hidden instructions'));
-    cl.textContent = bits.length ? 'This week I removed ' + bits.join(', ') + ' from your mail before reading it.' : '';
+    if (cw && cw.trackers) bits.push(zh ? (cw.trackers + ' 個追蹤器') : plural(cw.trackers, 'tracker', 'trackers'));
+    if (cw && cw.scripts) bits.push(zh ? (cw.scripts + ' 個腳本') : plural(cw.scripts, 'script', 'scripts'));
+    if (cw && cw.hidden_instructions) bits.push(zh ? (cw.hidden_instructions + ' 段隱藏指令') : plural(cw.hidden_instructions, 'hidden instruction', 'hidden instructions'));
+    cl.textContent = bits.length ? (zh ? ('本週讀取電郵前已移除 ' + bits.join('、') + '。') : ('This week I removed ' + bits.join(', ') + ' from your mail before reading it.')) : '';
     cl.hidden = !bits.length;
   }
   var now = h && h.now ? Date.parse(h.now) : NaN;
   if (!isNaN(now)) S.skew = now - Date.now();
   var nowMs = Date.now() + S.skew;
-  $('h-date').textContent = new Date(nowMs).toLocaleDateString('en-GB', {timeZone: HKT, weekday: 'long', day: 'numeric', month: 'long'});
+  $('h-date').textContent = new Date(nowMs).toLocaleDateString(typeof uiLang !== 'undefined' && uiLang === 'zh-HK' ? 'zh-HK' : 'en-GB', {timeZone: HKT, weekday: 'long', day: 'numeric', month: 'long'});
   var brief = $('h-brief');
   if (h && h.briefing) { brief.textContent = h.briefing; brief.hidden = false; } else brief.hidden = true;
   drawHeldQuestions((h && h.questions) || []);
@@ -238,7 +243,9 @@ function renderHome(h) {
   today.forEach(function (w) { rows.appendChild(weekRow(w)); });
   $('nx-box').hidden = !next.length;
   shown.forEach(function (w) { soon.appendChild(weekRow(w)); });
-  $('nx-more').textContent = next.length > shown.length ? 'See the whole week (' + (next.length - shown.length) + ' more)' : 'See the whole week';
+  $('nx-more').textContent = typeof uiLang !== 'undefined' && uiLang === 'zh-HK'
+    ? (next.length > shown.length ? '查看整週（另有 ' + (next.length - shown.length) + ' 項）' : '查看整週')
+    : (next.length > shown.length ? 'See the whole week (' + (next.length - shown.length) + ' more)' : 'See the whole week');
   finish();
   function finish() {
   if (h) {
@@ -254,9 +261,11 @@ function tick() {
   var tag = $('countdown');
   if (!ND || isNaN(ND.due)) return;
   var ms = ND.due - (Date.now() + S.skew), m = Math.round(ms / 60000);
-  if (m < 0) { tag.textContent = 'Past due'; tag.className = 'tag notice num'; return; }
+  if (m < 0) { tag.textContent = typeof tr === 'function' ? tr('Past due') : 'Past due'; tag.className = 'tag notice num'; return; }
   var d = Math.floor(m / 1440); m -= d * 1440; var h = Math.floor(m / 60); m -= h * 60;
-  tag.textContent = (d ? plural(d, 'day', 'days') + ' ' : '') + h + ' h ' + m + ' min left';
+  tag.textContent = typeof uiLang !== 'undefined' && uiLang === 'zh-HK'
+    ? ('尚餘 ' + (d ? d + ' 日 ' : '') + h + ' 小時 ' + m + ' 分')
+    : ((d ? plural(d, 'day', 'days') + ' ' : '') + h + ' h ' + m + ' min left');
   tag.className = 'tag num ' + (ms < 48 * 3600e3 ? 'notice' : 'quiet');
 }
 $('nx-more').onclick = function () { S.schedTab = 'calendar'; S.calFrom = S.calDay = null; location.hash = '#schedule'; };
@@ -275,117 +284,6 @@ var homeTimer = 0;
   b.onclick = function () {
     b.disabled = true; m.textContent = 'Checking your mail and ' + word('school sites', 'websites') + '...';
     sendJSON('POST', '/api/collect', {}).then(function (x) { m.textContent = x.message || ''; if (x.httpOk) poll(); else b.disabled = false; });
-  };
-})();
-/* Is this a scam? box on Home: pasted text goes only to the local AI and is never saved. */
-(function () {
-  var openBtn = $('scam-check-open'), box = $('scam-check-box'), closeBtn = $('scam-check-close');
-  var inp = $('scam-check-input'), runBtn = $('scam-check-run'), clearBtn = $('scam-check-clear');
-  var status = $('scam-check-status'), out = $('scam-check-out');
-  if (!openBtn || !box) return;
-  function setOpen(show) {
-    box.hidden = !show;
-    openBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
-    if (show && inp) inp.focus();
-  }
-  openBtn.onclick = function () { setOpen(box.hidden); };
-  if (closeBtn) closeBtn.onclick = function () { setOpen(false); };
-  if (clearBtn) clearBtn.onclick = function () {
-    if (inp) inp.value = '';
-    if (status) status.textContent = '';
-    if (out) { clear(out); out.hidden = true; }
-    if (inp) inp.focus();
-  };
-  function renderScamResult(r) {
-    clear(out);
-    var card = el('div', 'scam-result scam-' + (r.verdict || 'not_checked'));
-    var p1 = el('div', 'scam-part');
-    p1.appendChild(el('div', 'label', r.lang === 'zh-HK' ? '\u6211\u5605\u7747\u6cd5' : 'What I think'));
-    p1.appendChild(el('div', 'scam-verdict', r.what_i_think || ''));
-    if (r.caveat) p1.appendChild(el('div', 'muted small', r.caveat));
-    card.appendChild(p1);
-    var p2 = el('div', 'scam-part');
-    p2.appendChild(el('div', 'label', r.lang === 'zh-HK' ? '\u539f\u56e0' : 'Why'));
-    p2.appendChild(el('div', null, r.why || ''));
-    card.appendChild(p2);
-    var p3 = el('div', 'scam-part');
-    p3.appendChild(el('div', 'label', r.lang === 'zh-HK' ? '\u4f9d\u5bb6\u9ede\u505a' : 'What to do now'));
-    var ul = el('ul', 'scam-steps');
-    (r.what_to_do || []).forEach(function (step) { ul.appendChild(el('li', null, step)); });
-    p3.appendChild(ul);
-    if (r.helpline) {
-      var hl = el('div', 'muted small scam-helpline');
-      hl.appendChild(document.createTextNode(r.helpline + ' '));
-      if (r.helpline_url) {
-        var a = document.createElement('a');
-        a.href = r.helpline_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-        a.textContent = r.helpline_url;
-        hl.appendChild(a);
-      }
-      p3.appendChild(hl);
-    }
-    card.appendChild(p3);
-    out.appendChild(card);
-    out.hidden = false;
-  }
-  var imgBtn = $('scam-check-img-btn'), imgFile = $('scam-check-file');
-  function checkImageFile(file) {
-    if (!file) return;
-    if (file.size > 10 * 1024 * 1024) { status.textContent = tr('Screenshot must be under 10 MB.'); return; }
-    var mime = file.type || 'image/png';
-    if (['image/png', 'image/jpeg', 'image/webp', 'image/bmp'].indexOf(mime) < 0) {
-      status.textContent = tr('Use a PNG, JPEG, WEBP, or BMP screenshot.'); return;
-    }
-    var reader = new FileReader();
-    reader.onload = function () {
-      var dataUrl = String(reader.result || '');
-      if (runBtn) runBtn.disabled = true;
-      if (imgBtn) imgBtn.disabled = true;
-      status.textContent = tr('Reading screenshot on this PC...');
-      var reqLang = (typeof uiLang !== 'undefined' && uiLang === 'zh-HK') ? 'zh-HK' : 'en';
-      sendJSON('POST', '/api/scam-check-image', {image_b64: dataUrl, mime: mime, lang: reqLang}).then(function (r) {
-        if (runBtn) runBtn.disabled = false;
-        if (imgBtn) imgBtn.disabled = false;
-        status.textContent = '';
-        if (r.httpOk === false) { status.textContent = tr(r.detail || r.message || 'Could not check that screenshot.'); return; }
-        renderScamResult(r);
-      }).catch(function (e) {
-        if (runBtn) runBtn.disabled = false;
-        if (imgBtn) imgBtn.disabled = false;
-        status.textContent = tr('Could not check that screenshot: ' + e.message);
-      });
-    };
-    reader.readAsDataURL(file);
-  }
-  if (imgBtn && imgFile) {
-    imgBtn.onclick = function () { imgFile.value = ''; imgFile.click(); };
-    imgFile.onchange = function () { if (imgFile.files && imgFile.files[0]) checkImageFile(imgFile.files[0]); };
-  }
-  box.addEventListener('paste', function (ev) {
-    var items = ev.clipboardData && ev.clipboardData.items;
-    if (!items) return;
-    for (var i = 0; i < items.length; i++) {
-      if (items[i].type && items[i].type.indexOf('image/') === 0) {
-        ev.preventDefault();
-        checkImageFile(items[i].getAsFile());
-        return;
-      }
-    }
-  });
-  if (runBtn) runBtn.onclick = function () {
-    var txt = (inp && inp.value || '').trim();
-    if (!txt) { status.textContent = tr('Paste a message or screenshot first.'); return; }
-    var hasZh = /[\u4e00-\u9fff]/.test(txt);
-    var reqLang = (hasZh || (typeof uiLang !== 'undefined' && uiLang === 'zh-HK')) ? 'zh-HK' : 'en';
-    runBtn.disabled = true; status.textContent = tr('Checking on this PC...');
-    sendJSON('POST', '/api/scam-check', {text: txt, lang: reqLang}).then(function (r) {
-      runBtn.disabled = false; status.textContent = '';
-      if (r.httpOk === false) { status.textContent = tr(r.message || 'Could not check that message.'); return; }
-      r.lang = reqLang;
-      renderScamResult(r);
-    }).catch(function (e) {
-      runBtn.disabled = false; status.textContent = tr('Could not check that message: ' + e.message);
-    });
   };
 })();
 function loadHome() {

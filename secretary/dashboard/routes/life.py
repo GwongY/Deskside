@@ -32,6 +32,8 @@ class NotifyPrefsPayload(BaseModel):
     win_notify_enabled: bool | None = None
     win_notify_show_titles: bool | None = None
     life_enabled: bool | None = None
+    mail_enabled: bool | None = None
+    urgent_enabled: bool | None = None
 
 
 def _bill_amounts(settings: Any) -> dict[tuple[str, str], str]:
@@ -99,6 +101,8 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
                 "total": len(serialized),
                 "settings": {
                     "life_enabled": p_prefs.life_enabled,
+                    "mail_enabled": p_prefs.mail_enabled,
+                    "urgent_enabled": p_prefs.urgent_enabled,
                     "win_notify_enabled": p_prefs.win_notify_enabled,
                     "win_notify_show_titles": p_prefs.win_notify_show_titles,
                 },
@@ -268,12 +272,16 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
             p = update_proactive_prefs(
                 conn,
                 life_enabled=payload.life_enabled,
+                mail_enabled=payload.mail_enabled,
+                urgent_enabled=payload.urgent_enabled,
                 win_notify_enabled=payload.win_notify_enabled,
                 win_notify_show_titles=payload.win_notify_show_titles,
             )
             return {
                 "ok": True,
                 "life_enabled": p.life_enabled,
+                "mail_enabled": p.mail_enabled,
+                "urgent_enabled": p.urgent_enabled,
                 "win_notify_enabled": p.win_notify_enabled,
                 "win_notify_show_titles": p.win_notify_show_titles,
             }

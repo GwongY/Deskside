@@ -337,7 +337,7 @@ def describe_study_prefs(p: StudyPrefs) -> str:
 
 # ---------- proactive messages ----------
 
-PROACTIVE_KINDS = ("start", "gap", "missed", "updates", "clash", "event", "life")
+PROACTIVE_KINDS = ("start", "gap", "missed", "updates", "clash", "event", "life", "mail", "urgent")
 PROACTIVE_SETTING = "proactive_prefs"
 
 
@@ -352,6 +352,8 @@ class ProactivePrefs:
     clash_enabled: bool = True  # two things in the calendar overlap
     event_enabled: bool = True  # a reminder half an hour before an event made in this app
     life_enabled: bool = True   # bill, renewal, appointment and pickup reminders
+    mail_enabled: bool = True   # important new emails / extracted items
+    urgent_enabled: bool = True  # urgent 48h deadlines and moved deadlines
     win_notify_enabled: bool = True  # Windows notifications without Discord
     win_notify_show_titles: bool = False  # locked-screen safe: counts only by default
     daily_limit: int = 2
@@ -366,8 +368,8 @@ class ProactivePrefs:
 
 
 def _validate_proactive(p: ProactivePrefs) -> None:
-    if isinstance(p.daily_limit, bool) or not 0 <= int(p.daily_limit) <= 5:
-        raise ValueError("daily limit must be a whole number from 0 to 5")
+    if isinstance(p.daily_limit, bool) or not 0 <= int(p.daily_limit) <= 20:
+        raise ValueError("daily limit must be a whole number from 0 to 20")
 
 
 def _proactive_to_json(p: ProactivePrefs) -> str:
@@ -380,6 +382,8 @@ def _proactive_to_json(p: ProactivePrefs) -> str:
         "clash_enabled": bool(p.clash_enabled),
         "event_enabled": bool(p.event_enabled),
         "life_enabled": bool(p.life_enabled),
+        "mail_enabled": bool(p.mail_enabled),
+        "urgent_enabled": bool(p.urgent_enabled),
         "win_notify_enabled": bool(p.win_notify_enabled),
         "win_notify_show_titles": bool(p.win_notify_show_titles),
         "daily_limit": int(p.daily_limit),
@@ -404,6 +408,8 @@ def load_proactive_prefs(conn: sqlite3.Connection) -> ProactivePrefs:
             clash_enabled=bool(data.get("clash_enabled", base.clash_enabled)),
             event_enabled=bool(data.get("event_enabled", base.event_enabled)),
             life_enabled=bool(data.get("life_enabled", base.life_enabled)),
+            mail_enabled=bool(data.get("mail_enabled", base.mail_enabled)),
+            urgent_enabled=bool(data.get("urgent_enabled", base.urgent_enabled)),
             win_notify_enabled=bool(data.get("win_notify_enabled", base.win_notify_enabled)),
             win_notify_show_titles=bool(data.get("win_notify_show_titles", base.win_notify_show_titles)),
             daily_limit=int(data.get("daily_limit", base.daily_limit)),
@@ -421,12 +427,14 @@ def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = N
                            missed_enabled: bool | None = None, updates_enabled: bool | None = None,
                            clash_enabled: bool | None = None, event_enabled: bool | None = None,
                            life_enabled: bool | None = None,
+                           mail_enabled: bool | None = None,
+                           urgent_enabled: bool | None = None,
                            win_notify_enabled: bool | None = None,
                            win_notify_show_titles: bool | None = None,
                            daily_limit: int | None = None, quiet_start: str | None = None,
                            quiet_end: str | None = None) -> ProactivePrefs:
     if isinstance(daily_limit, bool):
-        raise ValueError("daily_limit must be an integer from 0 to 5")
+        raise ValueError("daily_limit must be an integer from 0 to 20")
     cur = load_proactive_prefs(conn)
     new = ProactivePrefs(
         enabled=cur.enabled if enabled is None else bool(enabled),
@@ -437,6 +445,8 @@ def update_proactive_prefs(conn: sqlite3.Connection, *, enabled: bool | None = N
         clash_enabled=cur.clash_enabled if clash_enabled is None else bool(clash_enabled),
         event_enabled=cur.event_enabled if event_enabled is None else bool(event_enabled),
         life_enabled=cur.life_enabled if life_enabled is None else bool(life_enabled),
+        mail_enabled=cur.mail_enabled if mail_enabled is None else bool(mail_enabled),
+        urgent_enabled=cur.urgent_enabled if urgent_enabled is None else bool(urgent_enabled),
         win_notify_enabled=cur.win_notify_enabled if win_notify_enabled is None else bool(win_notify_enabled),
         win_notify_show_titles=cur.win_notify_show_titles if win_notify_show_titles is None else bool(win_notify_show_titles),
         daily_limit=cur.daily_limit if daily_limit is None else int(daily_limit),
@@ -462,7 +472,9 @@ def describe_proactive_prefs(p: ProactivePrefs) -> str:
     state = "on" if p.enabled else "off"
     kinds = [name for name, on in (("start", p.start_enabled), ("gap", p.gap_enabled),
                                    ("missed", p.missed_enabled), ("updates", p.updates_enabled),
-                                   ("clash", p.clash_enabled), ("event", p.event_enabled)) if on]
+                                   ("clash", p.clash_enabled), ("event", p.event_enabled),
+                                   ("life", p.life_enabled), ("mail", p.mail_enabled),
+                                   ("urgent", p.urgent_enabled)) if on]
     kind_text = ", ".join(kinds) if kinds else "none"
     return (f"Proactive messages: {state}, at most {p.daily_limit} a day, quiet "
             f"{p.quiet_start:%H:%M}–{p.quiet_end:%H:%M}, kinds: {kind_text}.")

@@ -65,7 +65,9 @@ function loadFacts(host, status) {
       });
       d.facts.forEach(function (f) {
         var r = el('div', 'crow'), left = el('span', null, f.text), b = el('div', 'pd-btns'), ed = btn('Edit'), no = btn('Forget');
-        left.appendChild(el('div', 'muted small', (FROM[f.origin] || '') + (f.origin === 'mail' && f.source_label ? ' (' + f.source_label.replace(/^mail from /, '') + ')' : '')));
+        left.style.minWidth = '0';
+        b.style.flexShrink = '0'; b.style.flexWrap = 'nowrap';
+        left.appendChild(el('div', 'muted small', (FROM[f.origin] || '') + (f.origin === 'mail' && f.source_label ? ' (' + f.source_label.replace(/^mail from (?:outlook:)?/, '') + ')' : '')));
         ed.setAttribute('aria-label', 'Edit: ' + f.text); no.setAttribute('aria-label', 'Forget: ' + f.text);
         ed.onclick = function () { box.replaceChild(line(f.text, 'Save', function (t) { save({do: 'edit', id: f.id, text: t}); }), r); };
         no.onclick = function () { no.disabled = true; save({do: 'forget', id: f.id}); };
@@ -81,7 +83,7 @@ function loadFacts(host, status) {
     }).catch(function (e) { loadError(box, e); });
   }
   function line(text, label, done) {
-    var f = el('form', 'crow'), i = el('input', 'field'), b = btn(label); i.maxLength = 200; i.value = text; i.placeholder = 'Such as: I study best in the morning';
+    var f = el('form', 'crow'), i = el('input', 'field'), b = btn(label); i.maxLength = 200; i.value = text; i.placeholder = typeof tr === 'function' ? tr('Such as: I study best in the morning') : 'Such as: I study best in the morning';
     i.setAttribute('aria-label', 'Something to remember'); b.type = 'submit';
     f.onsubmit = function (e) { e.preventDefault(); if (i.value.trim()) done(i.value); }; f.appendChild(i); f.appendChild(b); return f;
   }

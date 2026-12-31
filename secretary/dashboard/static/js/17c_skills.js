@@ -7,7 +7,7 @@ function loadSkills(host) {
   function _sEl(tag, text, cls) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
-    if (text !== undefined && text !== null) n.textContent = String(text);
+    if (text !== undefined && text !== null) n.textContent = typeof tr === 'function' ? tr(String(text)) : String(text);
     return n;
   }
 

@@ -174,7 +174,7 @@ SYSTEM_PROMPT = (
     "'renewal' (insurance, licence, passport, membership, subscription or free trial to renew or cancel before renewal), "
     "'appointment' (a clinic, hospital, dental, or personal booking/appointment, including moved or cancelled ones — "
     "always put the appointment date and time in due_at, due_date, and due_time), "
-    "'pickup' (a parcel, package, document or order ready to collect — NOT returning a borrowed item or key, which is 'none').\n"
+    "'pickup' (a parcel, package, document or order ready to collect — NOT returning or dropping off a borrowed item or key, which is 'none').\n"
     "Also classify item_type (academic_deadline, admin_action, schedule_change, optional_event, opportunity), "
     "is_mandatory (true for required coursework/admin/schedule changes/bills/renewals/appointments/pickups, "
     "false for optional talks/events/opportunities), confidence (0.0-1.0), and course_code (uppercase e.g. RS1010, or null).\n"

@@ -360,11 +360,12 @@ function genericCard(name, d) {
   return c;
 }
 
-function leavesBox(pv) {  // "Leaves this device" / "Stays on this PC"; every value is untrusted: textContent only
+function leavesBox(pv, minimal) {  // "Leaves this device" / "Stays on this PC"; every value is untrusted: textContent only
   var b = el('div', 'leaves ' + (pv.leaves_device ? 'out' : 'in'));
   b.appendChild(el('div', 'leaves-head', pv.leaves_device ? 'Leaves this device' : 'Stays on this PC'));
-  b.appendChild(el('div', 'leaves-dest', String(pv.destination || '')));
+  if (!minimal && pv.destination) b.appendChild(el('div', 'leaves-dest', String(pv.destination || '')));
   var fs = Array.isArray(pv.fields) ? pv.fields : [];
+  if (minimal) fs = fs.filter(function (f) { var l = String(f.label || ''); return l !== 'Action' && l !== 'Where' && l !== 'On'; });
   if (fs.length) {
     var dl = el('dl', 'fields');
     fs.slice(0, 60).forEach(function (f) { dl.appendChild(el('dt', null, String(f.label || ''))); dl.appendChild(el('dd', null, String(f.value == null ? '' : f.value))); });
@@ -379,8 +380,9 @@ function approvalCard(d) {
   var isDraftMode = isMail && !(d.arguments && d.arguments.mode === 'send');
   var isForm = d.action_type === 'fill_form';
   var isLesson = d.action_type === 'save_lesson';  // "remember this?": a local lesson, shown only after a correction
+  var isStep = d.action_type === 'agent_loop_step';
   var diffLines = String(d.diff_summary || '').split('\n'), multi = !isMail && !isForm && !isLesson && diffLines.length > 1;
-  var r = region('notice live', isForm ? 'file-text' : 'clock', isLesson ? 'Remember this?' : 'Needs your approval',
+  var r = region('notice live', isForm ? 'file-text' : 'clock', isLesson ? 'Remember this?' : 'Allow this?',
                  isMail ? (isDraftMode ? 'Save email draft to Outlook' : 'Send this email from Outlook') : isForm ? 'Fill in this form' : isLesson ? (d.title || d.diff_summary) : cap(multi ? diffLines[0] : (d.diff_summary || d.action_type)));
   if (isForm) r.appendChild(el('pre', 'plan', d.diff_summary || ''));  // labels come from the PDF: textContent only
   if (multi) r.appendChild(el('pre', 'plan', diffLines.slice(1).join('\n')));  // settings / site cards: old and new values
@@ -393,7 +395,7 @@ function approvalCard(d) {
   }
   function updatePreview() {
     clear(previewWrap);
-    if (d.preview && typeof d.preview === 'object') previewWrap.appendChild(leavesBox(d.preview));
+    if (d.preview && typeof d.preview === 'object') previewWrap.appendChild(leavesBox(d.preview, isStep));
   }
   if (isMail) {
     var em = d.email, fl = el('dl', 'fields');

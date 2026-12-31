@@ -149,6 +149,40 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         finally:
             conn.close()
 
+    @app.post("/api/quarantine/{item_id}/release", dependencies=[Depends(guard_mutation)])
+    def release_quarantine_item(item_id: int) -> dict[str, Any]:
+        if sandbox_public:
+            raise HTTPException(status_code=403, detail="Not available in the public sandbox.")
+        now = _now()
+        conn = connect(db_path)
+        try:
+            row = conn.execute(
+                "SELECT id, raw_item_id, title FROM item WHERE id = ? AND suspicious = 1",
+                (item_id,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Quarantined item not found.")
+            conn.execute("UPDATE item SET suspicious = 0 WHERE id = ?", (item_id,))
+            repo.audit(
+                conn,
+                "owner",
+                "quarantine_released",
+                {"item_id": item_id, "raw_item_id": row["raw_item_id"]},
+                now=now,
+            )
+            repo.append_audit_chain(
+                conn,
+                run_id=f"quarantine-release-{item_id}",
+                node_name="quarantine_released",
+                tier="T1",
+                status="ok",
+                now=now,
+            )
+            conn.commit()
+            return {"ok": True, "item_id": item_id, "message": "Marked as fine."}
+        finally:
+            conn.close()
+
     @app.get("/api/dead-letters")
     def get_dead_letters() -> dict[str, Any]:
         conn = connect(db_path)

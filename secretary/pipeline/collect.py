@@ -498,6 +498,22 @@ def collect_all(settings: Settings, llm: JsonLLM, *, now: datetime, live: bool =
             else:
                 repo.audit(conn, "collector", "gmail_skipped", {"reason": "not_configured"}, now=now)
 
+            # 1b. Gmail via local Desktop OAuth (gmail.readonly)
+            from secretary.collectors import gmail_oauth
+
+            if gmail_oauth.is_connected(settings):
+                try:
+                    oauth_pages = gmail_oauth.collect_gmail_oauth_messages(
+                        settings,
+                        query=settings.gmail_query,
+                        max_results=settings.gmail_max_messages,
+                        now=now,
+                        finance_sink=lambda page: _default_finance_sink(page, conn),
+                    )
+                    pages.extend(oauth_pages)
+                except Exception as e:  # type only: never echo tokens or account details
+                    repo.audit(conn, "collector", "gmail_oauth_error", {"error": type(e).__name__}, now=now)
+
             # 2. The student's sites via the agent Chrome (CDP), one adapter per site kind
             repo.ensure_default_sites(conn, now=now)
             sites = repo.list_sites(conn, enabled_only=True)

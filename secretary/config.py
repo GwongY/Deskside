@@ -116,6 +116,7 @@ class Settings(BaseSettings):
     ai_on_demand: bool = True
     ai_idle_minutes: int = 15
     ai_evening_read: time = time(19, 0)
+    ai_read_on_collect: bool = False  # wake the on-demand AI right after collect finds new mail
 
     discord_bot_token: str = ""  # SECRET: never log
     discord_owner_id: int = 0
@@ -129,6 +130,7 @@ class Settings(BaseSettings):
     weekly_grades: bool = False
     # Network ledger: block connections to destinations the app has no reason to use (secretary/safety/egress.py).
     egress_enforce: bool = True
+    scam_show_careful: bool = True  # show medium-severity AI "be careful" warnings (high-severity scams always show)
     # Offline switch (docs/LOYAL_UPGRADES_SPEC.md A3): loopback only. Gmail, Discord, the scout and portal reads through
     # Chrome stop; the dashboard, local model, notes, timetable, study plan and exports keep working.
     offline_mode: bool = False

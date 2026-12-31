@@ -58,6 +58,17 @@ AI_CAREFUL_CODE = "ai_careful"
 QUESTION_CODES = (ASK_CODE, AI_SCAM_CODE)
 
 
+def _show_careful(conn: sqlite3.Connection) -> bool:
+    """True unless the owner explicitly turned off `scam_show_careful`."""
+    raw = repo.get_setting(conn, "override.scam_show_careful")
+    if raw is None:
+        return True
+    try:
+        return json.loads(raw) is not False
+    except ValueError:
+        return True
+
+
 def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, now: datetime,
                       force: bool = False, own_address: str = "") -> Any:
     """Judge one stored mail with the local AI once, before the sorter may skip it.
@@ -115,7 +126,7 @@ def run_ai_scam_check(conn: sqlite3.Connection, llm: Any, raw_item_id: int, *, n
         apply_to_items(conn, raw_item_id)
         repo.audit(conn, "collector", "mail_warning",
                    {"raw_item_id": raw_item_id, "codes": [AI_SCAM_CODE], "high": True}, now=now)
-    elif res.status == "checked" and res.verdict == "careful":
+    elif res.status == "checked" and res.verdict == "careful" and _show_careful(conn):
         repo.add_mail_warnings(conn, raw_item_id, [(AI_CAREFUL_CODE, phishing.MEDIUM)], now=now)
         repo.audit(conn, "collector", "mail_warning",
                    {"raw_item_id": raw_item_id, "codes": [AI_CAREFUL_CODE], "high": False}, now=now)
@@ -220,6 +231,8 @@ def open_questions(conn: sqlite3.Connection, *, limit: int = 5, unasked_only: bo
 
 def open_careful_lines(conn: sqlite3.Connection, *, limit: int = 5) -> list[dict[str, Any]]:
     """Messages marked `careful` by the AI (shown as one line on Home; items are not held)."""
+    if not _show_careful(conn):
+        return []
     out = []
     for r in conn.execute(
         "SELECT raw_item_id FROM mail_warning WHERE code = ? AND dismissed_at IS NULL ORDER BY raw_item_id DESC LIMIT ?",
@@ -364,12 +377,15 @@ def _api(w: MailWarning) -> dict[str, str]:
 def warned_mails(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
     """Messages with an open warning, for the dashboard. Untrusted strings (title, sender, evidence) are sent
     as plain text and shown with textContent."""
+    show_careful = _show_careful(conn)
     out: list[dict[str, Any]] = []
     for rid in repo.warned_raw_item_ids(conn, limit=limit):
         mail = repo.raw_item_mail(conn, rid)
         if mail is None:
             continue
         ws = warnings_for_raw(conn, rid)
+        if not show_careful:
+            ws = [w for w in ws if w.code != AI_CAREFUL_CODE]
         if not ws:
             continue
         items = [int(r[0]) for r in conn.execute("SELECT id FROM item WHERE raw_item_id = ? ORDER BY id", (rid,))]

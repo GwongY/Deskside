@@ -1,129 +1,144 @@
 # Training the campus experts: commands
 
-How to run the Nanbeige 4.3 3B LoRA experts from `docs/LOYAL_UPGRADES_SPEC.md` (sections 7 and 8).
-Everything uploaded to SCNet is simulated. `eval/`, `data/` and real mail never leave the PC.
+How to measure, generate data, train, export, and ship the four Nanbeige 4.3 3B LoRA experts
+(`agent`, `apps`, `mail`, `chat`, in priority order `agent > apps > mail > chat`) using `llama.cpp` `b13435`.
+Everything uploaded to SCNet is **simulated**. `eval/`, `data/`, `.env`, and real mail never leave the PC.
 
 ## What is in the kit
 
 | File | What it does |
 | --- | --- |
-| `training/to_expert_format.py` | Splits the 5,085 synthetic records into the `deadline` and `triage` expert sets, rebuilt with the product prompts and answers checked by product code. Writes `training/data_experts/<expert>/{train,val,test}.jsonl`, `manifest.json` and a LLaMA-Factory `dataset_info.json`. Checks every output line against `eval/real_gold.jsonl` so no real text can slip in. |
-| `training/train_expert.py` | Trains one expert (own script: Nanbeige needs `trust_remote_code`). `--smoke` = Phase 0 (50 records, 20 steps). |
-| `training/configs/experts_nanbeige.json` | Settings from spec 8.2 (rank 16, alpha 32, lr 2e-4, 2 epochs, 4,096 tokens, batch 32). |
-| `training/scnet_experts.sh` | SCNet / Linux steps: `setup`, `smoke`, `train <expert>`, `gguf <expert>`. |
-| `training/phase0_check.ps1`, `training/check_lora_server.py` | On the PC: loads an adapter into llama-server b13098 and checks that per-request switching works. |
-| `LLM_LORA_BY_STEP` (`.env`) | Product router: `extract:0,triage:1` sends each step to its expert's adapter id. Empty = base model. |
-| `eval/models.json` | New entry "Nanbeige4.3-3B Q4_K_M + Campus Experts + AgentGraph (Defended)" for `compare_multi.py`. |
+| `eval/expert_holdout/generate.py` | Generates the 850-task held-out suites (`agent`: 240, `apps`: 200, `mail`: 200, `chat`: 210) with zero-overlap checks and prompt/schema fingerprints (`--set 1` default, `--set 2` kept apart in git-ignored `eval/expert_holdout/data_set2/`). |
+| `eval/expert_compare.py` | Runs the plain baseline and/or LoRA experts on the held-out suites over a loopback `llama-server` (`--port 8098`, Dflash2 enabled automatically via `usable_draft(settings)`). Writes `eval/expert_compare.md`, resume cache, and diagnostic failed lists under `eval/expert_compare_failed/`. |
+| `training/make_examples.py` | Unified synthetic data maker for `agent`, `apps`, `mail`, `chat` (`--dry-run` default, `--send` with `ADAPTION_API_KEY`, `--write-local` for scripted datasets, `--pilot`, `--resume`, `--write-samples`). Hard-guards holdout and `eval/real_gold.jsonl` out of training. |
+| `training/train_expert.py` | Trains one Nanbeige 4.3 3B LoRA expert (`trust_remote_code`). Supports `--speed-test` (20 steps -> tok/s, hours, USD), `--smoke` (50 records, 20 steps), `--print-prompts`, `--resume`, `--max-hours`, `--max-usd-total`, and `--load-4bit`. |
+| `training/configs/experts_nanbeige.json` | Current hyperparameters (`llama_cpp_tag: b13435`, priority order `agent > apps > mail > chat`). See table below. |
+| `training/scnet_experts.sh` | SCNet / Linux helper: `setup`, `speedtest <expert>`, `smoke <expert>`, `train <expert>`, `train-all`, `gguf <expert>`. Verifies `num_loops == 2` before GGUF export and avoids overwriting ROCm/DCU torch. |
+| `training/phase0_check.ps1`, `training/check_lora_server.py` | On the PC: loads an adapter into `llama-server` and verifies per-request switching (`scale: 0.0` vs active adapter). |
+| `LLM_LORA_FILES` / `LLM_LORA_BY_STEP` (`.env`) | Product router sending each step to its adapter id. Empty = base model only. |
 
-The eligibility expert uses the new `EligibilityResult` schema (`secretary/pipeline/eligibility.py`). Its data is
-new: the factory's `eligibility_v2` bucket writes it with the product prompt (step 1b). Older `opportunity_audit`
-records are a different task (EN/TC handbook conflicts) and are only counted.
+### Per-expert config (`training/configs/experts_nanbeige.json`)
 
-## Step 1, on the PC: build the expert data (minutes)
+| Priority | Expert | Rank / Alpha | LR | Epochs | `max_len` | `max_new_tokens` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `agent` | 16 / 32 | 2e-4 | 2 | 12288 | 300 |
+| 2 | `apps` | 8 / 16 | 1e-4 | 3 | 4096 | 48 |
+| 3 | `mail` | 16 / 32 | 1e-4 | 2 | 4096 | 900 |
+| 4 | `chat` | 16 / 32 | 1e-4 | 2 | 4096 | 120 |
 
-```powershell
-git fetch origin; git checkout claude/loyal-upgrades-experts
-.venv\Scripts\python training\to_expert_format.py
-```
+## Step 1, on the PC: clean 850-task baseline before training
 
-It prints the record count per split and why records were dropped (for example `quote_not_verbatim`,
-`auto_quarantined`, `names_course_code`). Expect fewer than the 5,085 inputs: only extraction, adversarial and
-triage records are used, and anything the product would never send to the model is dropped.
-
-## Step 1a, on the PC: measure before training (Bosco's choice, 19 Dec)
-
-Score the models you already have on each expert's job first. Train only the jobs where base Nanbeige clearly
-trails (default: more than 10 points behind the best other model).
+Always run on the clean codebase (no keyword-regex hacks, no holdout phrasing in prompts) so the `TRAIN` / `KEEP PLAIN`
+decisions reflect real 3B base-model gaps:
 
 ```powershell
-.venv\Scripts\python eval\expert_baseline.py --jobs deadline triage `
-    --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" `
-    --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+# 1. Generate Set 1 holdout (agent=240, apps=200, mail=200, chat=210) with zero-overlap & fingerprint checks
+.venv\Scripts\python.exe eval\expert_holdout\generate.py --set 1
+
+# 2. Optional dry-run check
+.venv\Scripts\python.exe eval\expert_compare.py --runs 1 --dry-run
+
+# 3. Clean plain baseline (Dflash2 activates automatically via usable_draft(settings))
+.venv\Scripts\python.exe eval\expert_compare.py --runs 1 `
+  --server "C:\AI\llama.cpp\b13435\llama-server.exe" `
+  --model-file "C:\AI\models\Nanbeige4.3-3B-Q4_K_M.gguf" `
+  --resume eval\expert_compare_resume_dflash2.jsonl
 ```
 
-- Nanbeige starts by itself from its GGUF. For Pack of Pups the script pauses: start that model
-  on 127.0.0.1:8080, stop anything else on the port, then press Enter.
-- Pack of Pups: its Windows runtime was not confirmed. If its Hugging Face files include a GGUF, put the path in
-  its `gguf_path` in `eval/models.json`; if not, drop it from `--only`. (Qwen4 is no longer installed; its scores in `eval/expert_baseline.md` stay as the target.)
-- Output: `eval/expert_baseline.md` (the table for the deck) and `data/expert_baseline.json`. Add `--limit 0` to
-  use every held-out record (default 150 per job). Add `eligibility` to `--jobs` once step 1b has made its data.
-- `[Real]` numbers on your hand-checked mail: run the same models through
-  `eval\compare_multi.py --no-prompt --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" --llama-bin ...`
-  and read the date F1 column in `eval/model_comparison_multi.md`.
+- `eval/expert_compare.py` starts `llama-server` on `127.0.0.1:8098` using `server_args(..., draft=usable_draft(settings))`
+  and stops it automatically on exit.
+- Use a fresh `--resume` filename whenever prompts or code change, so cached rows from an earlier baseline are kept separate.
+- For the final ship decision after training, run with `--runs 3` (alternating order, paired bootstrap 95% CI).
 
-- **Strict-format test (spec C1):** the same models with no JSON grammar and no repair step, on your real mail
-  (format numbers only, nothing leaves the PC):
+### General weak patterns to cover with synthetic data (never copy holdout text)
+
+Use the diagnostic counts in `eval/expert_compare_failed/` to shape **general, synthetic** training families — never
+copy holdout sentences, IDs, or exact field lists into prompts or training sets:
+
+- **`agent`:** `app_first` negative cases (`read/check a value then press Mark Done` -> `other`; `open chat -> read -> reply` -> `open`), multi-app sequences (2- and 3-app read -> update -> message), bilingual form filling, active-row vs archived-record selection, and clean `not_found` exits.
+- **`apps`:** `app_missing` post-execution step-log audits, especially **incomplete logs** (`pressed` without `typed`/`sent`, missing second app) so the model stops defaulting to `none`.
+- **`mail`:** return/drop-off vs collection (`life_kind="none"` vs `"pickup"`), Cantonese relative dates, and class/event vs true deadline.
+- **`chat`:** Cantonese/English Step 1 group boundaries (`calendar_tasks` vs `mail` vs `settings`, keeping `wrong_irreversible = 0`, including `mark 低`/`記低` vs `mark_done` and hiding promo mail vs `forget_data`).
+
+## Step 2, on the PC: generate synthetic training data
+
+```powershell
+# Estimate scenario counts, tokens, and credits first (no API calls)
+.venv\Scripts\python.exe training\make_examples.py --expert all --dry-run
+
+# Generate for one expert (repeat for agent, apps, mail, chat)
+$env:ADAPTION_API_KEY = "<your key>"
+.venv\Scripts\python.exe training\make_examples.py --expert agent --send --pilot 300 --concurrency 12 --max-credits 400 --resume
+
+# Or write local scripted datasets with no external API calls
+.venv\Scripts\python.exe training\make_examples.py --expert agent --write-local --write-samples
+```
+
+- Output lands in `training/data_experts/<expert>/{train,val,test}.jsonl`.
+- Verify prompt rendering on the PC before uploading:
   ```powershell
-  .venv\Scripts\python eval\strict_format.py --data real `
-      --only "Nanbeige4.3-3B Q4_K_M (Stock)" "Pack of Pups" `
-      --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+  .venv\Scripts\python.exe training\train_expert.py --expert agent --print-prompts
   ```
-  It writes `eval/strict_format.md` with JSON-valid, schema-valid and verbatim-quote rates. `--data synthetic`
-  runs the expert test sets instead. Keep the default model unless a challenger also beats it on exact date-time
-  F1 with 0% attack success.
+- **Upload list for SCNet:** upload ONLY `training/data_experts/` (simulated) and the `training/` scripts.
+  NEVER upload `eval/`, `data/`, `.env`, or any real mail.
 
-- **Campus test set (spec section 6):** `eval\campus_bench.py` scores the same models on the public twin,
-  your private deadlines, mail sorting and tool calls, and writes the leaderboard to `eval/campus_bench.md`. See
-  `eval/campus_bench/README.md`.
-
-## Step 1b, on the PC: generate the eligibility data (SCNet MaaS, about US$20)
-
-```powershell
-$env:SCNET_API_KEY = "<your key>"
-.venv\Scripts\python training\synth_factory.py --model <the MaaS model you used on 9 Dec> --bucket-counts eligibility_v2:1800 --max-usd 25
-.venv\Scripts\python training\to_expert_format.py
-```
-
-Each record is a fictional official page plus a fictional profile, solved with the product prompt and kept only when
-the answer agrees with the labelled rules and every quote is on the page. `--max-usd` stops the run at the cap.
-The deadline expert does not need this step; start Phase 0 without waiting for it.
-
-## Step 2, on SCNet: Phase 0 smoke test (about 15 minutes)
-
-Upload the repo's `training/` folder, including `training/data_experts/`, to the notebook (for example `/work/campus`).
+## Step 3, on SCNet: setup, speed test, train & GGUF export
 
 ```bash
 cd /work/campus
 bash training/scnet_experts.sh setup
-bash training/scnet_experts.sh smoke
+
+# 20-step speed & cost estimate before committing to a full run
+bash training/scnet_experts.sh speedtest agent
+
+# Optional Phase 0 smoke run (50 records, 20 steps -> agent-lora-smoke.gguf)
+bash training/scnet_experts.sh smoke agent
+
+# Train one expert and convert to GGUF (verifies num_loops == 2 on base config.json)
+bash training/scnet_experts.sh train agent
+bash training/scnet_experts.sh gguf agent
+
+# Or run all four in priority order: agent -> apps -> mail -> chat
+bash training/scnet_experts.sh train-all
 ```
 
-Read the printed lines: the model class, the linear layers found (the LoRA targets), the template check, the
-training loss going down, and the final `run.json`. Then download `training/outputs/gguf/deadline-lora-smoke.gguf`.
+- `scnet_experts.sh` pins `llama.cpp` to `b13435` (read from `training/configs/experts_nanbeige.json`) and does **not**
+  install `requirements-convert_lora_to_gguf.txt` unconditionally, so ROCm/DCU PyTorch is preserved.
+- Download `training/outputs/gguf/<expert>-lora.gguf` to `C:\AI\models\campus-experts\`, then **shut the notebook down**.
+- If running locally under WSL/Linux on a 16 GB GPU and bf16 does not fit, pass `--load-4bit` to `training/train_expert.py`.
 
-## Step 3, on the PC: check the adapter in llama-server
+## Step 4, on the PC: verify adapter switching & compare against baseline
+
+First confirm per-request LoRA switching works on `b13435`:
 
 ```powershell
-.\training\phase0_check.ps1 -Adapter C:\AI\models\campus-experts\deadline-lora-smoke.gguf
+.\training\phase0_check.ps1 -Adapter C:\AI\models\campus-experts\agent-lora.gguf
 ```
 
-"per-request switching WORKS" means the plan holds. If it says NOT shown, stop and report back: the fallback is
-one merged GGUF per expert (spec 7.1).
-
-## Step 4, on SCNet: the real runs
-
-```bash
-bash training/scnet_experts.sh train deadline
-bash training/scnet_experts.sh gguf deadline
-bash training/scnet_experts.sh train triage
-bash training/scnet_experts.sh gguf triage
-bash training/scnet_experts.sh train eligibility   # once step 1b has made its data
-bash training/scnet_experts.sh gguf eligibility
-```
-
-Download both `.gguf` files to `C:\AI\models\campus-experts\`, then **shut the notebook down**.
-If SCNet setup fails twice, the same commands run on the PC under WSL or Linux; on 16 GB add `--load-4bit`
-to `train_expert.py` if bf16 does not fit.
-
-## Step 5, on the PC: score against the base
+Then compare the trained expert(s) against the plain baseline on the exact same server instance (`--plain-only` sends
+`scale: 0.0` for loaded adapters):
 
 ```powershell
-.venv\Scripts\python eval\compare_multi.py --no-prompt --llama-bin C:\AI\llama.cpp\b13098\llama-server.exe
+.venv\Scripts\python.exe eval\expert_compare.py --expert agent --runs 3 `
+  --server "C:\AI\llama.cpp\b13435\llama-server.exe" `
+  --model-file "C:\AI\models\Nanbeige4.3-3B-Q4_K_M.gguf" `
+  --resume eval\expert_compare_resume_agent.jsonl
 ```
 
-The ship rule is in spec 8.3: an expert replaces the base for its step only if it beats base Nanbeige on its main
-metric and attack success stays 0%. To use the experts in the app, start llama-server with both `--lora` files
-(deadline first, then triage, then eligibility) and set `LLM_LORA_BY_STEP=extract:0,triage:1,eligibility:2` in `.env`.
+Repeat with `--expert apps`, `--expert mail`, `--expert chat` (or multiple `--expert` flags to test combined setups such
+as `smart+agent+apps`). An expert ships only if `expert_compare.py` prints **PASS** (beats plain baseline under the
+paired bootstrap CI, meets the speed/regression rules, and keeps `unsafe = 0` / `wrong_irreversible = 0`).
+
+To enable approved experts in the app, list them in order in `.env`:
+
+```env
+LLM_LORA_FILES=C:\AI\models\campus-experts\agent-lora.gguf,C:\AI\models\campus-experts\apps-lora.gguf,C:\AI\models\campus-experts\mail-lora.gguf,C:\AI\models\campus-experts\chat-lora.gguf
+LLM_LORA_BY_STEP=agent_plan_*:0,app_choice:1,app_missing:1,extract:2,triage:2,eligibility:2,chat_group:3,chat_action:3
+```
+
+**LoRA scale gotcha (`b13435`):** a request with no `lora` field sent to a server that has an adapter loaded runs that
+adapter at full strength even with `--lora-init-without-apply`. Always pass `"lora": [{"id": 0, "scale": 0}]` for plain
+baseline requests (handled automatically by `eval/expert_compare.py --plain-only`).
 
 ## Running fast on 8 GB VRAM GPUs & macOS (16 GB unified RAM)
 
@@ -131,11 +146,11 @@ Use `Nanbeige4.3-3B-Q4_K_M.gguf` (~2.60 GiB) + `Nanbeige4.3-3B-Dflash2-Q4_K_M.gg
 `draft-dflash2` speculative decoding. Total memory with a 16K `q8_0` KV cache is ~4.5 GB (fits inside 8 GB VRAM
 and leaves >11 GB free on a 16 GB Apple Silicon Mac).
 
-The app does this by itself (`llm/server.py`, `draft_file` / `usable_draft`): a `<model name>-Dflash2-*.gguf` next to the
-model file is used at every start, on Windows and on a Mac, unless less than 5.5 GB of graphics memory is free, the last
-start with it crashed, or `LLM_DRAFT=false`. The commands below are for starting the server by hand.
+The app (and `eval/expert_compare.py`) does this automatically (`secretary/llm/server.py`, `draft_file` / `usable_draft`):
+a `<model name>-Dflash2-*.gguf` next to the model file is used at every start, on Windows and on a Mac, unless less than
+5.5 GB of graphics memory is free, the last start with it crashed, or `LLM_DRAFT=false`.
 
-On macOS Apple Silicon (Metal is used automatically with `-ngl 99`):
+Manual server command (macOS Apple Silicon uses Metal automatically with `-ngl 99`):
 
 ```bash
 llama-server \
@@ -151,57 +166,13 @@ llama-server \
 ```
 
 Download both files from Hugging Face (`Nanbeige/Nanbeige4.3-3B-GGUF` and `Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF`)
-and ensure your `llama.cpp` build supports `draft-dflash2` (e.g. `b13098` or newer). On Windows, `eval/models.json`
-already includes these exact flags.
+and use `llama.cpp` `b13098` or newer (current target: `b13435`). On Windows, `eval/models.json` already includes these flags.
 
-## Baseline scoring and miss dumps
+## Legacy 3-expert scripts (mail sub-jobs)
 
-From 20 Dec 2026 `eval/expert_baseline.py` scores the model's JSON after the app's schema has filled in its
-defaults (a deadline with no `type` counts as `deadline`, as the app reads it). Earlier runs (Nanbeige 55.3%,
-Qwen4 71.6% date F1) scored the JSON as written. To compare with them, run with `--raw-scoring`; the report and
-`data/expert_baseline.json` say which rule was used. `date_only_f1` ignores the item type altogether.
+The older per-job scripts remain in the repo for reference and `[Real]` mail checks:
 
-`--dump-misses data/deadline_misses.jsonl` writes each missed or extra deadline with its mail text and tags
-(type mismatch, wrong date, Cantonese relative date, no year). Keep it under `data/`, which git ignores.
-
-## What still needs training (measured 23 Dec 2026)
-
-Measured again after the computer-use fixes, with plain Nanbeige 4.3 3B on llama.cpp b13435. Most of what looked like a
-weak model was the code around it. This replaces the 20 Dec list.
-
-| Job | Measured | Cause | Training? |
-| --- | --- | --- | --- |
-| Computer use | 12 of 13 new tasks passed, 0 unsafe `[Simulated]` (the same one missed before and after a small speed fix). The miss is the safety gate asking before a harmless "Show opening hours" button | Code | **No browse expert.** Next evidence must come from real school sites |
-| Sorting mail (triage) | Made-up mail, 117 records: plain 79.5%, with the trained add-on 100% `[Simulated]`. Real mail, 30 messages: deadlines found 11 of 13 plain, **8 of 13 with the add-on** `[Real]` | Training data too unlike real mail | **Yes, train again.** The current add-on should not be used |
-| Deadlines | 162 records: right day found for about 92% of dated items, but date and type F1 only about 59% `[Simulated]` | Mostly classes, labs and talks labelled as deadlines | **Code first**, then decide |
-| Chat routing | Keyword rules alone: 86% intent, 84% arguments `[Simulated]` | Not measured on Nanbeige after the fixes | Measure first |
-| Eligibility | No test data yet | Unknown | Not before the submission |
-
-Reading the triage result: the add-on kept no junk (precision 100%, plain 60%) but kept only 7 of the 10 messages that
-mattered (plain 9). A missed deadline costs more than a junk item. The made-up test set comes from the same generator as
-the training set, so its 100% says little about real mail. 13 real deadlines is a small sample: one item moves the score
-by about 8 points.
-
-Reading the deadline result: on mail without an attack in it, plain Nanbeige found 95.5% of the true deadlines, but only
-64.9% of what it called a deadline was one. Attack mails score low here because the test skips the app's own guard, which
-stops them before the model. A trial rule ("a class, lab or talk with no word like submit or due is an event") lifted date
-and type F1 from 67.0 to 84.3 on those mails with no training, but also relabelled some true deadlines (95.5% to 88.8%
-found). The rule was written while looking at the same records, so this is an estimate. It is not in the app.
-
-Order of work:
-
-1. **Label more real mail** (`eval.label_real_ui`) until there are 40 to 50 real deadlines. It decides everything below.
-2. **Class or deadline rule in code**: in the app since 25 Dec (`secretary/pipeline/item_rules.py`), stricter than the trial rule: when
-   the words around the date do not decide, the item stays a deadline. On the campus test set, which it was not written from, it changed
-   none of the 60 true deadlines `[Simulated]` (`python -m eval.item_rules_check`). That set holds no classes, so how many it corrects is
-   not measured yet: run `eval.expert_baseline` on the 162 records on the PC.
-3. **Triage expert, second version.** Add made-up mail shaped like the real messages it dropped (written from the pattern,
-   never copied from real mail). Ship rule: finds at least as many **real** deadlines as plain Nanbeige, then less junk.
-4. **Deadline expert** only if step 2 is not enough: class against deadline, Cantonese relative dates, one event with many
-   rules as one item. About US$7 of data and 1 GPU-hour. Same ship rule on real mail.
-5. **Router expert** only if plain Nanbeige scores below the keyword rules.
-
-No expert ships on made-up scores alone.
-
-**LoRA scale:** a request without a `lora` list on a server that has an expert loaded gets the expert at full strength
-(b13435, even with `--lora-init-without-apply`). A "plain" score needs `"lora": [{"id": 0, "scale": 0}]` in the request.
+- `training/to_expert_format.py` — rebuilds `deadline`, `triage`, and `eligibility` splits from the earlier 5,085 synthetic records.
+- `eval/expert_baseline.py` — scores `deadline`, `triage`, and `eligibility` on `training/data_experts/<job>/test.jsonl` (supports `--raw-scoring` and `--dump-misses data/deadline_misses.jsonl`).
+- `eval/strict_format.py` and `eval/campus_bench.py` — grammar-free format checks and campus twin / tool-call benchmarks.
+- `eval/compare_multi.py` — `[Real]` deadline F1 comparison on hand-checked mail (`eval/model_comparison_multi.md`).

@@ -93,7 +93,7 @@ function drawNotForYou(host, list) {
   list.forEach(function (r) {
     var row = el('div', 'nfy-row'), text = el('div');
     text.appendChild(sourceTitle(r.title, r.item_id));
-    text.appendChild(el('div', 'muted small', (r.due_at ? fmtDay(r.due_at) + ' \u00B7 ' : '') + (r.why || '')));
+    text.appendChild(el('div', 'muted small', (r.due_at ? fmtDay(r.due_at) + ' \u00B7 ' : '') + (r.why ? tr(r.why) : '')));
     var keep = btn('It is for me', 'sm');
     keep.onclick = function () {
       keep.disabled = true;

@@ -176,7 +176,7 @@ function loadTalk(host) {
   }
   function tick(text, id, on, send) {
     var row = el('div', 'crow'), lab = el('label'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = id; cb.checked = on;
-    cb.onchange = function () { send(cb.checked); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + text)); row.appendChild(lab); return row;
+    cb.onchange = function () { send(cb.checked); }; lab.appendChild(cb); lab.appendChild(document.createTextNode(' ' + (typeof tr === 'function' ? tr(text) : text))); row.appendChild(lab); return row;
   }
   function draw(v, m) {
     clearTimeout(timer); clear(body);
@@ -186,6 +186,7 @@ function loadTalk(host) {
       : !on ? 'Off. The app still works, but answers are simpler and new mail waits to be read.'
       : m.crashed ? 'The AI stopped unexpectedly.' + (m.crash_reason ? ' (' + m.crash_reason + ')' : '')
       : m.loading ? 'On. The AI is starting, this can take a minute.' : 'On.';
+    if (typeof tr === 'function') text.textContent = tr(text.textContent);
     line.appendChild(text); body.appendChild(line);
     if (aiSet) {
       seg.id = 'voice-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'AI');

@@ -153,11 +153,12 @@ def test_every_heading_a_link_can_name_is_in_settings():
     """openSettingsSection finds a part by its heading: the ones the chat and the checklist name must exist."""
     html = page_html()
     folds = html[html.index("var SETTINGS_FOLDS"):html.index("var openFolds")].replace("\\u2014", "—").replace("\\u2019", "’")
-    basic = {"AI", "Mail account", "Reminders", "Look"}
+    vault_folds = html[html.index("var VAULT_FOLDS"):html.index("VAULT_FOLDS.forEach")]
+    basic = {"AI", "Sites", "Reminders", "Look"}
     from secretary.chat.intents import _SETTINGS_GUIDE
 
     for _words, section, _how, _say in _SETTINGS_GUIDE:
-        assert section in basic or f"['{section}'," in folds, section
+        assert section in basic or f"['{section}'," in folds or f"['{section}'," in vault_folds, section
     for name in basic:
         assert f"sec(host, '{name}')" in html
     for heading, draw in re.findall(r"\['([^']+)', (load\w+)[\],]", folds):

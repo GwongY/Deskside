@@ -598,3 +598,55 @@ def test_edit_skill_via_chat_returns_t2_card_immediately(tmp_path: Path):
     assert res.offer["target"] == str(sid)
     assert res.offer["arguments"]["name"] == "friday-check"
     assert "Friday evening" in res.offer["arguments"]["skill_text"]
+
+
+def test_task_skill_match_does_not_hijack_single_word_overlap(tmp_path: Path):
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    try:
+        md = skill_fmt.format_skill_md(
+            "friday-check",
+            "A repeatable procedure to list Friday classes and all assignments due that day.",
+            "1. List Friday classes.\n2. List assignments due Friday.",
+        )
+        ok, sid, _ = skill_store.save_approved_skill(
+            conn, skill_text=md, expected_sha256=skill_fmt.skill_sha256(md), now=NOW
+        )
+        assert ok and sid is not None
+    finally:
+        conn.close()
+
+    svc = UnifiedChatService(settings.db_path, settings, llm=None, allow_network=False)
+    skill, ask = svc._match_task_skill("check my gmail")
+    assert skill is None and ask is None
+
+    skill_phrase, ask_phrase = svc._match_task_skill("Do my Friday check.")
+    assert skill_phrase is not None and skill_phrase["name"] == "friday-check" and ask_phrase is None
+
+    skill_explicit, ask_explicit = svc._match_task_skill("use the friday-check skill")
+    assert skill_explicit is not None and skill_explicit["name"] == "friday-check" and ask_explicit is None
+
+
+def test_gmail_site_defaults_and_signed_out_redirect():
+    from secretary.collectors.portal.browser_surface import (
+        ActionRefused,
+        PlaywrightBrowserSurface,
+        _is_gmail_signed_out_redirect,
+    )
+    from secretary.collectors.sites import new_site
+
+    site = new_site(name="Gmail", start_url="https://mail.google.com/mail/u/1/")
+    assert site.allowed_hosts == ("mail.google.com",)
+    assert site.signin_hosts == ("accounts.google.com",)
+
+    assert _is_gmail_signed_out_redirect("https://workspace.google.com/intl/en-US/gmail/", ("mail.google.com",))
+    assert not _is_gmail_signed_out_redirect("https://workspace.google.com/intl/en-US/gmail/", ("canvas.polyu.edu.hk",))
+    assert not _is_gmail_signed_out_redirect("https://workspace.google.com/pricing", ("mail.google.com",))
+
+    class _DummyPage:
+        url = "https://workspace.google.com/intl/en-US/gmail/"
+
+    surf = PlaywrightBrowserSurface(_DummyPage(), allowed_hosts=("mail.google.com",))
+    with pytest.raises(ActionRefused, match="Gmail is signed out"):
+        surf._assert_host("https://workspace.google.com/intl/en-US/gmail/")
+    assert surf.signin_seen is True

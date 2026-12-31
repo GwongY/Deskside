@@ -34,11 +34,12 @@ DISCORD = "discord"
 GMAIL_IMAP = "gmail_imap"
 SCOUT = "scout"
 AI_DOWNLOAD = "ai_download"
+APP_UPDATE = "app_update"
 FRIEND = "friend"
 MUSE_WAKE = "muse_wake"  # one fixed email to the address the owner approved (friends/ai_room_muse_wake.py)
 CALENDAR = "calendar"  # the owner's own calendar link, read only (pipeline/calendar_sync.py)
 UNEXPECTED = "unexpected"
-CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, FRIEND, MUSE_WAKE, CALENDAR, UNEXPECTED)
+CATEGORIES = (LOOPBACK, DISCORD, GMAIL_IMAP, SCOUT, AI_DOWNLOAD, APP_UPDATE, FRIEND, MUSE_WAKE, CALENDAR, UNEXPECTED)
 
 PROCESSES = ("collect", "bot", "dashboard", "eval", "privacy-report")
 RETENTION_DAYS = 90
@@ -98,6 +99,17 @@ def _expected_now(host: str) -> bool:
     return exp is not None and exp >= time.monotonic()
 
 
+def _gmail_ready(settings: Any) -> bool:
+    if getattr(settings, "gmail_configured", False):
+        return True
+    try:
+        from secretary.collectors import gmail_oauth
+
+        return bool(gmail_oauth.is_connected(settings) or gmail_oauth.has_client_config(settings))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def classify(host: str, port: int | None = None) -> str:
     """The category of one destination under the current configuration."""
     h = (host or "").strip().strip("[]").lower().rstrip(".")
@@ -107,7 +119,7 @@ def classify(host: str, port: int | None = None) -> str:
         return UNEXPECTED
     if _is_discord_host(h):
         return DISCORD if _STATE.discord_ok else UNEXPECTED
-    if h == "imap.gmail.com":
+    if h in ("imap.gmail.com", "oauth2.googleapis.com", "gmail.googleapis.com"):
         return GMAIL_IMAP if _STATE.gmail_ok else UNEXPECTED
     if _expected_now(h):
         return _STATE.expected_as.get(h, SCOUT)
@@ -309,10 +321,10 @@ def refresh_enforce(settings: Any) -> None:
 
 def refresh_accounts(settings: Any) -> None:
     """A Discord token or Gmail account saved or removed in Settings: this process may now reach Discord or
-    Gmail's IMAP server (or no longer). Nothing else changes."""
+    Gmail's IMAP/OAuth servers (or no longer). Nothing else changes."""
     if _STATE.active:
         _STATE.discord_ok = bool(getattr(settings, "discord_bot_token", ""))
-        _STATE.gmail_ok = bool(getattr(settings, "gmail_configured", False))
+        _STATE.gmail_ok = _gmail_ready(settings)
 
 
 def is_offline() -> bool:
@@ -326,7 +338,7 @@ def install(settings: Any, *, process: str, db_path: Path | str | None = None) -
     _STATE.enforce = bool(getattr(settings, "egress_enforce", True))
     _STATE.offline = bool(getattr(settings, "offline_mode", False))
     _STATE.discord_ok = bool(getattr(settings, "discord_bot_token", ""))
-    _STATE.gmail_ok = bool(getattr(settings, "gmail_configured", False))
+    _STATE.gmail_ok = _gmail_ready(settings)
     _STATE.process = process
     _STATE.db_path = Path(db_path) if db_path is not None else getattr(settings, "db_path", None)
     _STATE.active = True

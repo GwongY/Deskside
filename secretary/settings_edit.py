@@ -21,7 +21,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,7 +41,6 @@ _ENV_ONLY = {
     "discord_owner_id": "Discord owner id",
     "gmail_query": "Gmail search", "digest_weekdays_only": "weekday-only digest",
     "ai_on_demand": "load the AI only when needed", "ai_idle_minutes": "minutes before an idle AI is unloaded",
-    "ai_evening_read": "evening reading time",
 }
 
 
@@ -357,8 +356,13 @@ SPECS: tuple[Spec, ...] = (
          lo=1, hi=60, unit=" days"),
     Spec("opps_days", "opportunity days", "days", "routine", ("opportunity days", "opps days")),
     Spec("collect_interval_min", "collect interval", "int", "override",
-         ("collect interval", "check interval", "collection interval", "how often you check"), lo=10, hi=1440,
-         unit=" min", restart=True),
+         ("collect interval", "check interval", "collection interval", "how often you check"), lo=5, hi=1440,
+         unit=" min", restart=False),
+    Spec("ai_evening_read", "evening reading time", "clock", "override",
+         ("evening reading time", "evening read", "ai evening read", "夜晚讀信時間")),
+    Spec("ai_read_on_collect", "read new mail right away", "bool", "override",
+         ("read new mail right away", "read mail immediately", "instant mail read", "ai read on collect",
+          "有新電郵即刻讀", "即時讀信")),
     Spec("gmail_max_messages", "mail per run", "int", "override",
          ("mail per run", "gmail max messages", "max messages", "emails per run"), lo=1, hi=200),
     # --- Discord ---
@@ -380,6 +384,11 @@ SPECS: tuple[Spec, ...] = (
           "block unexpected connections"),
          safety=True, loosens=_bool_off,
          warn="With this off, connections to unexpected places are only counted, not blocked."),
+    Spec("scam_show_careful", "low-confidence scam warnings", "bool", "override",
+         ("careful warnings", "scam careful warnings", "be careful warnings", "low confidence scam warnings",
+          "scam_show_careful", "小心留意警告", "低信心詐騙警告"),
+         safety=True, loosens=_bool_off,
+         warn="With this off, medium 'Be careful' AI notices are hidden. High-severity scam and phishing warnings stay on."),
     Spec("offline_mode", "offline mode", "bool", "override",
          ("offline", "offline mode", "offline switch", "airplane mode", "no internet", "offline_mode", "離線"),
          safety=True, loosens=_bool_off,
@@ -482,6 +491,11 @@ SPECS: tuple[Spec, ...] = (
     Spec("proactive_life", "bill, renewal and appointment reminders", "bool", "proactive",
          ("bill reminders", "stop bill reminders", "life reminders", "renewal reminders",
           "pickup reminders", "home and life reminders", "交費提醒", "唔使提我交費", "繳費提醒")),
+    Spec("proactive_mail", "new important email notifications", "bool", "proactive",
+         ("new email notifications", "important email alerts", "mail notifications", "new mail alerts",
+          "新電郵通知", "重要電郵通知")),
+    Spec("proactive_urgent", "urgent deadline notifications", "bool", "proactive",
+         ("urgent alerts", "urgent deadline notifications", "urgent notifications", "緊急死線通知")),
     Spec("win_notify_enabled", "Windows notifications", "bool", "proactive",
          ("windows notifications", "windows notification", "desktop notifications", "pc notifications",
           "Windows 通知", "電腦通知")),
@@ -490,7 +504,7 @@ SPECS: tuple[Spec, ...] = (
           "通知顯示標題")),
     Spec("proactive_daily_limit", "daily proactive message limit", "int", "proactive",
          ("proactive limit", "proactive daily limit", "daily proactive limit", "max proactive messages",
-          "主動訊息上限"), lo=0, hi=5),
+          "主動訊息上限"), lo=0, hi=20),
     Spec("proactive_quiet_start", "proactive quiet hours start", "clock", "proactive",
          ("quiet start", "quiet hours start", "no messages after", "messages after", "靜音開始時間")),
     Spec("proactive_quiet_end", "proactive quiet hours end", "clock", "proactive",
@@ -527,6 +541,8 @@ _PROACTIVE_FIELD = {
     "proactive_clash": "clash_enabled",
     "proactive_event": "event_enabled",
     "proactive_life": "life_enabled",
+    "proactive_mail": "mail_enabled",
+    "proactive_urgent": "urgent_enabled",
     "win_notify_enabled": "win_notify_enabled",
     "win_notify_show_titles": "win_notify_show_titles",
     "proactive_daily_limit": "daily_limit",
@@ -637,7 +653,8 @@ def _stored_override(conn: sqlite3.Connection, key: str) -> tuple[bool, Any]:
 def current_value(conn: sqlite3.Connection, settings: Any, spec: Spec) -> Any:
     if spec.store == "override":
         found, val = _stored_override(conn, spec.key)
-        return val if found else env_value(settings, spec.key)
+        raw = val if found else env_value(settings, spec.key)
+        return raw.strftime("%H:%M") if isinstance(raw, time) else raw
     if spec.store == "routine":
         from secretary.prefs import format_days, load_routine
 
@@ -682,6 +699,10 @@ def _coerce(settings: Any, key: str, value: Any) -> Any:
         return int(value)
     if isinstance(cur, float):
         return float(value)
+    if isinstance(cur, time):
+        from secretary.prefs import parse_clock
+
+        return parse_clock(str(value))
     return str(value)
 
 
@@ -796,9 +817,9 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
            ("Notes", ("notes_dir",)),
            ("Health", ("health_drop_dir", "health_lighter_day")),
            ("Routine", ("digest_time", "digest_days", "window_days", "opps_days", "collect_interval_min",
-                        "gmail_max_messages")),
+                        "ai_evening_read", "ai_read_on_collect", "gmail_max_messages")),
            ("Discord", ("discord_detail", "notes_in_discord", "weekly_grades")),
-           ("Protections", ("offline_mode", "egress_enforce", "account_vaults", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
+           ("Protections", ("offline_mode", "egress_enforce", "scam_show_careful", "account_vaults", "retention_raw_days", "email_send_mode", "email_send_max_per_day",
                             "outlook_send_account")),
            ("Computer use", ("computer_use_enabled", "computer_use_mode", "desktop_control_enabled",
                              "desktop_allowed_apps", "ai_chat_apps", "apps_from_phone")),
@@ -806,8 +827,8 @@ _GROUPS = (("Model", ("llm_model", "llm_base_url", "llm_timeout_s", "llm_context
                               "study_block_minutes", "study_gap_minutes", "study_prefer", "study_finish_buffer",
                               "study_skip_holidays")),
            ("Proactive messages", ("proactive_enabled", "proactive_start", "proactive_gap", "proactive_missed",
-                                   "proactive_updates", "proactive_daily_limit", "proactive_quiet_start",
-                                   "proactive_quiet_end")),
+                                   "proactive_updates", "proactive_mail", "proactive_urgent", "proactive_daily_limit",
+                                   "proactive_quiet_start", "proactive_quiet_end")),
            ("Talking and using apps", ("voice_enabled", "voice_button", "voice_replies", "use_owner_cursor")),
            ("How it looks", ("theme", "water", "page_width")))
 

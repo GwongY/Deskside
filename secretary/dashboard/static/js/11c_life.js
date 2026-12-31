@@ -148,12 +148,13 @@ function loadWinNotifySettings(s) {  // the ticks under Reminders
     var row0 = el('div', 'crow'), row1 = el('div', 'crow'), row2 = el('div', 'crow'), msg = el('div', 'muted small');
     msg.setAttribute('role', 'status');
     var cb0 = document.createElement('input'); cb0.type = 'checkbox'; cb0.checked = cfg.life_enabled !== false;
-    var lb0 = el('label'); lb0.appendChild(cb0); lb0.appendChild(document.createTextNode(' Remind me about bills, renewals, appointments and things to collect'));
+    var _t = typeof tr === 'function' ? tr : function (s) { return s; };
+    var lb0 = el('label'); lb0.appendChild(cb0); lb0.appendChild(document.createTextNode(' ' + _t('Remind me about bills, renewals, appointments and things to collect')));
     row0.appendChild(lb0);
     var cb1 = document.createElement('input'); cb1.type = 'checkbox'; cb1.checked = cfg.win_notify_enabled !== false;
     var cb2 = document.createElement('input'); cb2.type = 'checkbox'; cb2.checked = !!cfg.win_notify_show_titles;
-    var lb1 = el('label'); lb1.appendChild(cb1); lb1.appendChild(document.createTextNode(' Show reminders as Windows notifications'));
-    var lb2 = el('label'); lb2.appendChild(cb2); lb2.appendChild(document.createTextNode(' Show the details in them (when off, the lock screen shows only how many)'));
+    var lb1 = el('label'); lb1.appendChild(cb1); lb1.appendChild(document.createTextNode(' ' + _t('Show reminders as Windows notifications')));
+    var lb2 = el('label'); lb2.appendChild(cb2); lb2.appendChild(document.createTextNode(' ' + _t('Show the details in them (when off, the lock screen shows only how many)')));
     row1.appendChild(lb1); row2.appendChild(lb2);
     function save() {
       postJSON('/api/life/settings', {life_enabled: cb0.checked, win_notify_enabled: cb1.checked, win_notify_show_titles: cb2.checked}).then(function (r) {

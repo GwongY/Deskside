@@ -37,23 +37,23 @@ function loadMyData(host) {
     var t = d.totals || {};
     body.appendChild(el('div', 'muted small', plural(t.messages || 0, 'message', 'messages') + ', ' + plural(t.items || 0, 'item', 'items') + ' and ' + plural(t.opportunities || 0, 'opportunity', 'opportunities') + ' stored. ' + (d.groups && d.groups[0] ? d.groups[0].retention : '')));
 
-    (d.groups || []).forEach(function (g) {
-      var r = el('div', 'crow'), left = el('span', null, g.label + ': ' + plural(g.messages, 'message', 'messages') + ', ' + plural(g.items, 'item', 'items') + ', ' + plural(g.opportunities, 'opportunity', 'opportunities'));
-      r.appendChild(left);
-      r.appendChild(el('span', 'muted small num', (g.oldest ? fmtShortDay(g.oldest) : '-') + ' to ' + (g.newest ? fmtShortDay(g.newest) : '-')));
-      body.appendChild(r);
-    });
-    if (d.timetable && d.timetable.uploaded) body.appendChild(el('div', 'muted small', 'Timetable: ' + plural(d.timetable.events, 'class', 'classes') + ' uploaded.'));
+    // primary actions right at the top
+    var act = el('div', 'pd-btns'); act.style.marginTop = '14px';
+    var manageFold = document.createElement('details'), mgSum = el('summary', null, 'Manage stored items & senders'), mgBody = el('div', 'fold-body');
+    manageFold.className = 'fold';
+    manageFold.appendChild(mgSum); manageFold.appendChild(mgBody);
+    manageFold.addEventListener('toggle', function () { Water.redraw(); });
 
     // senders: forget everything from one
-    body.appendChild(listBlock('Forget a sender', d.senders || [], function (x) {
+    mgBody.appendChild(listBlock('Forget a sender', d.senders || [], function (x) {
       var b = btn('Forget'); b.setAttribute('aria-label', 'Forget everything from ' + x.sender);
       b.onclick = function () { askDelete('source', x.source_id, 'Forget everything from this sender?'); };
-      return rowWith(x.sender + ' (' + plural(x.messages, 'message', 'messages') + ')', [b]);
+      var zhS = typeof uiLang !== 'undefined' && uiLang === 'zh-HK';
+      return rowWith(x.sender + (zhS ? ('（' + x.messages + ' 則訊息）') : (' (' + plural(x.messages, 'message', 'messages') + ')')), [b]);
     }));
 
     // items: correct the title or course, or delete one
-    body.appendChild(listBlock('Items (correct or delete)', d.recent_items || [], function (it) {
+    mgBody.appendChild(listBlock('Items (correct or delete)', d.recent_items || [], function (it) {
       var wrap = el('div'), editBtn = btn('Edit'), delBtn = btn('Delete');
       var row = rowWith('#' + it.id + ' ' + withCourse(it.course, it.title), [editBtn, delBtn]);
       var form = el('div', 'pd-row'); form.hidden = true;
@@ -74,42 +74,32 @@ function loadMyData(host) {
     }));
 
     // contacts
-    body.appendChild(listBlock('Saved contacts', d.contacts || [], function (c) {
+    mgBody.appendChild(listBlock('Saved contacts', d.contacts || [], function (c) {
       var b = btn('Delete'); b.setAttribute('aria-label', 'Delete contact ' + c.name);
       b.onclick = function () { askDelete('contact', c.address, 'Delete this contact?'); };
       return rowWith(c.name + ' <' + c.address + '>', [b]);
     }));
 
-    // profile, interests, personal details: the existing editors
-    var pk = el('div', 'crow'); pk.appendChild(el('span', null, 'Profile: ' + plural((d.profile_keys || []).length, 'saved field', 'saved fields') + (d.profile_keys && d.profile_keys.length ? ' (' + d.profile_keys.join(', ') + ')' : '')));
-    var pb = btn('Edit in Ask'); pb.onclick = function () { openAsk('show my profile'); }; pk.appendChild(pb); body.appendChild(pk);
-    var ik = el('div', 'crow'); ik.appendChild(el('span', null, 'Interests, skip lists and routine'));
-    var ib = btn('Edit in Ask'); ib.onclick = function () { openAsk('what is my routine'); }; ik.appendChild(ib); body.appendChild(ik);
-    var v = d.vault || {}, pd = v.personal_details || [];
-    var pr = el('div', 'crow'); pr.appendChild(el('span', null, v.available === false ? 'Personal details: the private vault is not open.' : 'Personal details: ' + plural(pd.length, 'saved', 'saved') + (pd.length ? ' (' + pd.map(function (x) { return x.label + ' ' + x.masked; }).join(', ') + ')' : '')));
-    var pdb = btn('Edit above'); pdb.onclick = function () {
-      var h = Array.prototype.filter.call(document.querySelectorAll('#p-settings .sec-head h2'), function (x) { return x.textContent === 'Personal details'; })[0];
-      if (h) h.scrollIntoView({block: 'start'});
-    }; pr.appendChild(pdb); body.appendChild(pr);
-    if (v.statements) body.appendChild(el('div', 'muted small', 'Bank statements in the vault: ' + plural(v.statements.files, 'file', 'files') + ', ' + plural(v.statements.transactions, 'transaction', 'transactions') + ' (aggregates only on screen).'));
+    var v = d.vault || {};
     if (v.health && v.health.rows) {
       var hr = el('div', 'crow');
       hr.appendChild(el('span', null, 'Health summaries: ' + plural(v.health.days, 'day', 'days') + ' stored in the encrypted vault.'));
       var hb = btn('Delete my health data');
       hb.onclick = function () { askDelete('health', 'all', 'Delete my health data?', 'This app never deletes your export file. The file is not encrypted, so you can delete it once imported.'); };
       hr.appendChild(hb);
-      body.appendChild(hr);
+      mgBody.appendChild(hr);
     }
-    if (d.study_plans && d.study_plans.length) body.appendChild(el('div', 'muted small', 'Study plans: ' + d.study_plans.length + ' (latest is ' + d.study_plans[0].status + ').'));
 
     // notes
-    var n = d.notes || {}, nr = el('div', 'crow');
-    nr.appendChild(el('span', null, n.configured ? 'Notes folder "' + (n.folder || '') + '": ' + plural(n.files, 'file', 'files') + ' indexed' : 'Notes: no folder set up'));
-    if (n.files) { var nb = btn('Delete index'); nb.onclick = function () { askDelete('notes_index', 'all', 'Delete the notes index?', 'Your notes files are not touched.'); }; nr.appendChild(nb); }
-    body.appendChild(nr);
+    var n = d.notes || {};
+    if (n.files) {
+      var nr = el('div', 'crow');
+      nr.appendChild(el('span', null, n.configured ? 'Notes folder "' + (n.folder || '') + '": ' + plural(n.files, 'file', 'files') + ' indexed' : 'Notes: no folder set up'));
+      var nb = btn('Delete index'); nb.onclick = function () { askDelete('notes_index', 'all', 'Delete the notes index?', 'Your notes files are not touched.'); }; nr.appendChild(nb);
+      mgBody.appendChild(nr);
+    }
 
     // export and delete everything
-    var act = el('div', 'pd-btns'); act.style.marginTop = '14px';
     var ex = btn('Download my data', 'primary');
     ex.onclick = function () {
       var cats = d.export_categories || [], boxes = {}, encOn = null, pw = null, manifest = el('div', 'muted small');
@@ -235,6 +225,7 @@ function loadMyData(host) {
       });
     }
     act.appendChild(ex); act.appendChild(rs); act.appendChild(wp); act.appendChild(pick); body.appendChild(act);
+    body.appendChild(manageFold);
   }
 
   function render() {

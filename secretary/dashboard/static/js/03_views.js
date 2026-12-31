@@ -3,7 +3,7 @@ var S = {view: 'home', dataLabel: null, simulated: false, telemActive: false, ch
          skew: 0, quarantined: null, lastEventTs: null, tel: null, chatHistory: []};
 var STAGES = ['ingest', 'triage', 'extract', 'verify', 'scout_propose', 'commit'];
 var STAGE_LABEL = {ingest: 'Ingest', triage: 'Triage', extract: 'Extract', verify: 'Verify', scout_propose: 'Scout', commit: 'Commit', quarantine: 'Quarantine', dead_letter: 'Failed'};
-function stageName(n) { return STAGE_LABEL[n] || cap(n); }
+function stageName(n) { var l = STAGE_LABEL[n] || cap(n); return typeof tr === 'function' ? tr(l) : l; }
 
 function updateEnergy() { Water.energyT = (S.telemActive || S.chatBusy) ? 1 : 0; }
 function pendingCount() { return document.querySelectorAll('.region.live').length; }
@@ -32,7 +32,7 @@ var nav = $('nav');
 var VIEWS = ['home', 'ask', 'schedule', 'vault', 'friends', 'settings', 'privacy', 'graph'];
 function viewBox(v) { return $(v === 'ask' ? 'v-home' : 'v-' + v); }  // Home and Ask are one panel (one message box)
 function placeLenses() {
-  ['theme', 'water', 'width', 'background', 'voice'].forEach(function (n) {
+  ['theme', 'water', 'width', 'study-tools', 'lang', 'background', 'voice', 'codes'].forEach(function (n) {
     var on = document.querySelector('#' + n + '-seg [aria-pressed="true"]');
     if (on) placeLens($(n + '-seg'), on, 'lens-' + n);
   });
@@ -41,7 +41,7 @@ function showView(name) {
   var prev = S.view; S.view = name;
   VIEWS.forEach(function (v) { viewBox(v).hidden = true; });
   viewBox(name).hidden = false;
-  var navName = name === 'graph' || name === 'privacy' ? 'settings' : name;
+  var navName = name === 'graph' ? 'settings' : name === 'privacy' ? 'vault' : name;
   $$('#nav button').forEach(function (b) { if (b.dataset.view === navName) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   root.classList.toggle('graphmode', name === 'graph');
   root.classList.toggle('askmode', name === 'ask');
@@ -66,5 +66,5 @@ segKeys(nav, function () { return $$('#nav button'); }, function () { return nav
   function (b) { location.hash = '#' + b.dataset.view; });
 addEventListener('hashchange', route);
 addEventListener('resize', function () { placeLenses(); updateWarm(); });
-$('privacy-back').addEventListener('click', function () { location.hash = '#settings'; });
+$('privacy-back').addEventListener('click', function () { location.hash = '#vault'; });
 

@@ -21,6 +21,8 @@ KINDS = ("canvas", "moodle", "blackboard", "brightspace", "generic", "outlook", 
 # portal/outlook_web.py, which lets through only Outlook's own read requests.
 OUTLOOK_HOSTS = ("outlook.office.com", "outlook.office365.com", "outlook.live.com", "outlook.cloud.microsoft")
 OUTLOOK_SIGNIN = ("login.live.com", "login.microsoftonline.com")
+GMAIL_HOSTS = ("mail.google.com",)
+GMAIL_SIGNIN = ("accounts.google.com",)
 WHATSAPP_HOSTS = ("web.whatsapp.com",)
 DEFAULT_PAGE_BUDGET = 40
 DEFAULT_TIME_LIMIT_S = 90
@@ -191,12 +193,13 @@ def new_site(*, name: str, start_url: str, kind: str | None = None, allowed_host
         raise SiteError(f"Kind must be one of: {', '.join(KINDS)}.")
     host = (urlsplit(url).hostname or "").lower()
     allowed = clean_hosts([host, *allowed_hosts])
+    default_signin = GMAIL_SIGNIN if host in GMAIL_HOSTS else ()
     if not 1 <= int(page_budget) <= 200:
         raise SiteError("Page budget must be between 1 and 200.")
     if not 10 <= int(time_limit_s) <= 600:
         raise SiteError("Time limit must be between 10 and 600 seconds.")
     return Site(id=None, name=clean_name(name), start_url=url, kind=k, allowed_hosts=allowed,
-                signin_hosts=clean_hosts(signin_hosts), page_budget=int(page_budget),
+                signin_hosts=clean_hosts(signin_hosts) or default_signin, page_budget=int(page_budget),
                 time_limit_s=int(time_limit_s), enabled=bool(enabled))
 
 
@@ -224,6 +227,9 @@ GENERAL_PORTALS: tuple[dict, ...] = (
      "kind": "outlook", "start_url": "https://outlook.office.com/mail/",
      "names": ("outlook", "outlook web", "outlook on the web", "school email", "school mail", "email", "mail",
                "webmail", "owa")},
+    {"school": "", "university": "Google", "code": "Gmail", "label": "Gmail", "display": "Gmail",
+     "kind": "generic", "start_url": "https://mail.google.com/mail/u/0/",
+     "names": ("gmail", "google mail")},
     {"school": "", "university": "WhatsApp", "code": "WhatsApp", "label": "WhatsApp", "display": "WhatsApp",
      "kind": "whatsapp", "start_url": "https://web.whatsapp.com/",
      "names": ("whatsapp", "whatsapp web", "wa")},

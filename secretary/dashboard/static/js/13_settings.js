@@ -107,35 +107,40 @@ function loadModelServer(host) {
   rst.onclick = function () { act('/api/model-server/restart', {}, rst); };
   chk.onclick = function () { status.textContent = ''; render(); };
   settingValues().then(function (v) {
-    files.appendChild(el('div', 'muted small', 'Where the files are (full paths on this PC). Saving opens a card in Ask; nothing changes before you approve it.'));
+    // the screen-reading helper (vision model): used only when a page's text is not enough
+    var vget = el('div'); files.appendChild(vget);
+    aiSetupBox(vget, {what: 'vision', label: 'Download the helper', intro: 'Optional. It starts when the AI needs help finding something on screen and stops after two idle minutes.', doneText: 'The helper is on this PC.'});
+    var manual = document.createElement('details'), mSum = el('summary', null, 'Manual file paths & optional models'), mBody = el('div', 'fold-body');
+    manual.className = 'fold';
+    manual.appendChild(mSum); manual.appendChild(mBody);
+    manual.addEventListener('toggle', function () { Water.redraw(); });
+    files.appendChild(manual);
+    mBody.appendChild(el('div', 'muted small', 'Where the files are (full paths on this PC). Saving opens a card in Ask; nothing changes before you approve it.'));
     function one(key, label, ph, phrase) {
-      var cur = v[key] || {}, f = fieldRow(files, label, cur.raw === 'off' ? '' : cur.raw, ph), sv = btn('Save');
+      var cur = v[key] || {}, f = fieldRow(mBody, label, cur.raw === 'off' ? '' : cur.raw, ph), sv = btn('Save');
       sv.onclick = function () { var val = f.input.value.trim(); openAsk('set ' + phrase + ' to ' + (val || 'off')); };
       var b = el('div', 'pd-btns'); b.appendChild(sv); f.row.appendChild(b);
     }
     one('llama_server_bin', 'Model server program', 'C:\\AI\\llama.cpp\\b13435\\llama-server.exe', 'model server program');
     one('llm_model_file', 'Model file', 'C:\\AI\\models\\Nanbeige4.3-3B-Q4_K_M.gguf', 'model file');
     one('llm_lora_files', 'Expert files, in order', 'deadline-lora.gguf, triage-lora.gguf (full paths)', 'expert files');
-    files.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
-    // the screen-reading helper (vision model): used only when a page's text is not enough
-    files.appendChild(el('h3', null, 'Screen-reading helper'));
-    var vget = el('div'); files.appendChild(vget);
-    aiSetupBox(vget, {what: 'vision', label: 'Download the helper', intro: 'Optional. It starts when the AI needs help finding something on screen and stops after two idle minutes.', doneText: 'The helper is on this PC.'});
+    mBody.appendChild(el('div', 'muted small', 'The model name the app asks for is ' + ((v.llm_model || {}).value || '-') + '; the server is started with that name. Which step uses which expert is set in Mail sorting expert below.'));
+    mBody.appendChild(el('h3', null, 'Screen-reading helper'));
     one('vision_model_file', 'Vision model file', 'C:\\AI\\models\\fara1.5-4b\\Fara1.5-4B-Q4_K_M.gguf', 'vision model file');
     one('vision_mmproj_file', 'Vision projector file', 'C:\\AI\\models\\fara1.5-4b\\mmproj-Fara1.5-4B-f16.gguf', 'vision projector file');
     // optional helpers that run in their own model server on this PC
-    files.appendChild(el('h3', null, 'Photo reading'));
-    files.appendChild(el('div', 'muted small', 'Optional. Reads photos in your notes folder, such as a letter. It needs a text-reading model that you run on this PC. Leave it empty to turn it off.'));
+    mBody.appendChild(el('h3', null, 'Photo reading'));
+    mBody.appendChild(el('div', 'muted small', 'Optional. Reads photos in your notes folder, such as a letter. It needs a text-reading model that you run on this PC. Leave it empty to turn it off.'));
     one('ocr_base_url', 'Photo-reading address', '127.0.0.1:8093/v1', 'photo-reading address');
-    files.appendChild(el('h3', null, 'Planner model'));
-    files.appendChild(el('div', 'muted small', 'Optional. The planner decides each step of a longer task. Leave both boxes empty to use the main model.'));
+    mBody.appendChild(el('h3', null, 'Planner model'));
+    mBody.appendChild(el('div', 'muted small', 'Optional. The planner decides each step of a longer task. Leave both boxes empty to use the main model.'));
     one('llm_planner_model', 'Planner model name', 'same as the main model', 'planner model');
     one('llm_planner_base_url', 'Planner address', 'same as the main model', 'planner address');
     var pth = String((v.llm_planner_thinking || {}).raw || 'true').toLowerCase() !== 'false';
     var pr = el('div', 'crow'), pw = el('div', 'pd-btns'), pb = btn(pth ? 'Turn off' : 'Turn on');
     pr.appendChild(el('span', null, 'Think before each step: ' + (pth ? 'On. Slower, with better choices on harder tasks.' : 'Off. Faster, with weaker choices on harder tasks.')));
     pb.onclick = function () { openAsk('set planner thinking to ' + (pth ? 'off' : 'on')); };
-    pw.appendChild(pb); pr.appendChild(pw); files.appendChild(pr);
+    pw.appendChild(pb); pr.appendChild(pw); mBody.appendChild(pr);
   }).catch(function () {});
   render();
 }
@@ -219,7 +224,7 @@ function loadOutlookWeb(host) {
         btns.appendChild(add);
         return;
       }
-      state.textContent = mine.enabled ? (mine.last_status === 'signed_out' ? 'Outlook is added, but you need to sign in again in Agent Chrome.' : 'Outlook is added. I read it each time I check for updates.') : 'Outlook is added but turned off (Advanced settings, Sites).';
+      state.textContent = typeof tr === 'function' ? tr(mine.enabled ? (mine.last_status === 'signed_out' ? 'Outlook is added, but you need to sign in again in Agent Chrome.' : 'Outlook is added. I read it each time I check for updates.') : 'Outlook is added but turned off (Advanced settings, Sites).') : (mine.enabled ? (mine.last_status === 'signed_out' ? 'Outlook is added, but you need to sign in again in Agent Chrome.' : 'Outlook is added. I read it each time I check for updates.') : 'Outlook is added but turned off (Advanced settings, Sites).');
       var open = btn('Open Outlook to sign in');
       open.onclick = function () {
         open.disabled = true;
@@ -233,9 +238,70 @@ function loadOutlookWeb(host) {
 }
 
 function loadMailAccount(host) {
-  var s = sec(host, 'Mail account'), body;
-  loadOutlookWeb(s);
-  body = moreBlock(s, 'Or read through Gmail forwarding', 'Hide Gmail forwarding', word('Only if you already forward your school mail to a Gmail.', 'If you use Gmail, or forward your mail to one.'));
+  var s = sec(host, 'Mail account'), body = s;
+  /* Option 1: 1-click local Google OAuth (gmail.readonly, PKCE, DPAPI-sealed refresh token) */
+  var oaBox = el('div'), oaState = el('div'), oaBtns = el('div', 'pd-btns'), oaMsg = el('div', 'pl-msg');
+  oaMsg.setAttribute('role', 'status'); oaMsg.setAttribute('aria-live', 'polite');
+  oaBox.appendChild(el('h3', null, tr('Sign in with Google (read-only)')));
+  oaBox.appendChild(el('div', 'muted small', 'Local Desktop OAuth with PKCE (read-only scope). Your refresh token is sealed on this PC.'));
+  oaBox.appendChild(oaState);
+  var oaCfg = el('div');
+  var oaCid = fieldRow(oaCfg, tr('Google OAuth Client ID'), '', '12345.apps.googleusercontent.com');
+  var oaSec = fieldRow(oaCfg, 'Client secret (optional)', '', 'Leave blank for Desktop PKCE');
+  oaSec.input.type = 'password'; oaSec.input.autocomplete = 'off';
+  var oaSave = btn('Save Client ID');
+  oaSave.onclick = function () {
+    oaSave.disabled = true; oaMsg.textContent = 'Saving...';
+    sendJSON('POST', '/api/mail-account/google-oauth/config', {client_id: oaCid.input.value.trim(), client_secret: oaSec.input.value.trim()}).then(function (r) {
+      oaSave.disabled = false;
+      oaMsg.textContent = r.httpOk ? 'Saved.' : (r.message || r.detail || 'Could not save.');
+      if (r.httpOk) { oaSec.input.value = ''; renderOauth(); }
+    }).catch(function (e) { oaSave.disabled = false; oaMsg.textContent = e.message; });
+  };
+  oaCfg.appendChild(oaSave); oaBox.appendChild(oaCfg); oaBox.appendChild(oaBtns); oaBox.appendChild(oaMsg);
+  function renderOauth() {
+    getJSON('/api/mail-account/google-oauth').then(function (d) {
+      clear(oaState); clear(oaBtns);
+      if (d.client_id && !oaCid.input.value) oaCid.input.value = d.client_id;
+      var r = el('div', 'crow');
+      r.appendChild(el('span', null, d.connected ? ('Connected: ' + (d.address || 'Google account')) : (d.client_configured ? 'Ready to sign in.' : 'Add your Google OAuth Client ID once below.')));
+      r.appendChild(el('span', 'tag ' + (d.connected ? 'ok' : 'quiet'), d.connected ? 'Connected' : 'Off'));
+      oaState.appendChild(r);
+      oaCfg.hidden = !!d.connected;
+      if (d.connected) {
+        var disc = btn(tr('Disconnect'));
+        disc.onclick = function () {
+          disc.disabled = true;
+          sendJSON('POST', '/api/mail-account/google-oauth/disconnect', {}).then(function (res) {
+            oaMsg.textContent = res.message || 'Disconnected.'; renderOauth();
+          }).catch(function (e) { disc.disabled = false; oaMsg.textContent = e.message; });
+        };
+        oaBtns.appendChild(disc);
+      } else if (d.client_configured) {
+        var go = btn(tr('Sign in with Google'), 'primary');
+        go.onclick = function () {
+          go.disabled = true; oaMsg.textContent = 'Opening Google sign-in...';
+          sendJSON('POST', '/api/mail-account/google-oauth/start', {}).then(function (res) {
+            go.disabled = false;
+            if (!res.httpOk) { oaMsg.textContent = res.message || res.detail || 'Could not start sign-in.'; return; }
+            oaMsg.textContent = 'Finish signing in in your browser, then refresh this page.';
+          }).catch(function (e) { go.disabled = false; oaMsg.textContent = e.message; });
+        };
+        oaBtns.appendChild(go);
+      }
+    }).catch(function () {});
+  }
+  s.appendChild(oaBox); renderOauth();
+  var mcpNote = el('div', 'crow');
+  mcpNote.appendChild(el('span', 'muted small', 'Or connect Gmail and other tools through local MCP servers.'));
+  var mcpBtn = btn(tr('Connectors (MCP)'));
+  mcpBtn.onclick = function () { openSettingsSection('Connectors (MCP)'); };
+  mcpNote.appendChild(mcpBtn); s.appendChild(mcpNote);
+  var legacyFold = document.createElement('details'), legacySum = el('summary', null, tr('Legacy Gmail App Password')), legacyBody = el('div', 'fold-body');
+  legacyFold.className = 'fold';
+  legacyFold.appendChild(legacySum); legacyFold.appendChild(legacyBody);
+  s.appendChild(legacyFold);
+  body = legacyBody;
   var line = el('div'), status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   body.appendChild(el('div', 'muted small', word('Your school email forwards a copy of each mail to a Gmail, and I read that Gmail.', 'I can read your Gmail.') + ' I only read: nothing is marked read, moved or deleted, except a mail you approve archiving on a card.'));
   /* first-time guide: how to get the app password, step by step (the Google page opens in this browser) */
@@ -304,7 +370,7 @@ function loadMailAccount(host) {
       clear(line);
       var row = el('div', 'crow'), p = d.password || {};
       row.appendChild(el('span', null, d.configured ? ('Reading ' + d.address) : (d.address ? (d.address + ': app password needed') : 'No mail account yet')));
-      if ((d.configured || d.address) && body.hidden) body.previousSibling.firstChild.click();  /* already used: show it */
+      if ((d.configured || d.address) && legacyFold) legacyFold.open = true;  /* already used: show it */
       row.appendChild(el('span', 'tag ' + (d.configured ? 'ok' : 'notice'), d.configured ? (p.protection === 'windows' ? 'Sealed with Windows' : p.protection === 'env' ? 'From .env' : 'Saved') : 'Not set up'));
       line.appendChild(row);
       if (guideLink && d.guide_url) guideLink.href = d.guide_url;

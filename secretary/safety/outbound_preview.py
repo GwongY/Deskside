@@ -236,21 +236,21 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         )
         _action_labels = {
             "click": "Click",
-            "type": "Type",
-            "choose": "Select",
-            "press_key": "Press key",
+            "type": "Clear box" if targs.get("text") == "" else "Type text",
+            "choose": "Pick an option",
+            "press_key": "Press a key",
             "point": "Click",
-            "open": "Open page",
-            "browse": "Browse",
-            "fill_form": "Fill form",
-            "draft": "Send email",
-            "schedule": "Schedule check",
+            "open": "Open a website",
+            "browse": "Check a website",
+            "fill_form": "Fill out a form",
+            "draft": "Send an email",
+            "schedule": "Set up a recurring check",
         }
         rows = [_field("Action", _action_labels.get(tool, tool.replace("_", " ").capitalize()))]
         if target:
-            rows.append(_field("On", target))
+            rows.append(_field("Where", target))
         _hidden = {"snapshot_hash", "expected_hash", "n", "target", "allow_foreground", "ctrl_n", "window_id", "kind"}
-        _nice = {"text": "Text", "option": "Choice", "url": "URL", "key": "Key", "goal": "Goal",
+        _nice = {"text": "Text", "option": "Choice", "url": "Link", "key": "Key", "goal": "Goal",
                  "subject": "Subject", "to": "To", "every_min": "Every (min)"}
         for k, v in targs.items():
             if str(k) in _hidden or v is None or v == "":
@@ -268,32 +268,40 @@ def preview(kind: str, args: dict[str, Any], settings: Settings, *,
         )
         tkind = str(targs.get("target") or "browser")
         if tool == "schedule" and str(targs.get("kind") or "") == "watch":
-            dest = f"Schedules read-only checks on {target or 'the site'} in Agent Chrome."
+            dest = f"Checks {target or 'this site'} automatically in Agent Chrome (read-only)."
         elif tool == "fill_form" and str(targs.get("kind") or "") == "web":
-            dest = f"Fills fields on {target or 'the site'} in Agent Chrome; stops before Submit."
+            dest = f"Fills in {target or 'this site'} in Agent Chrome, and stops before submitting."
         elif tool == "fill_form":
-            dest = "Creates a new filled PDF on this PC; nothing is uploaded."
+            dest = "Saves a filled copy of this PDF on your computer. Nothing is uploaded."
         elif tool == "open":
-            dest = f"Opens {targs.get('url') or target or 'the site'} in Agent Chrome."
+            dest = f"Opens {targs.get('url') or target or 'this page'} in Agent Chrome."
         elif tool in ("click", "type", "choose", "press_key", "point"):
             if in_added_app:
-                dest = (f"Runs this one step in the {target}. What you send there goes wherever that app sends it, "
-                        "such as its company's servers.")
+                dest = (f"Does this one step in {target}. Anything sent there goes to that app's servers.")
             elif tkind == "desktop":
-                dest = (
-                    f"Stays on this PC: runs {tool} in {target or 'the allowed desktop app'} "
-                    "in the background (or brings it to the front if approved)."
-                )
+                dest = f"Stays on this PC: {target or 'your app'}."
+            elif tool == "type" and targs.get("text") == "":
+                dest = f"Clears the '{target or 'selected'}' box in Agent Chrome."
+            elif tool == "type":
+                dest = f"Types into the '{target or 'selected'}' box in Agent Chrome without pressing Enter."
+            elif tool in ("click", "point"):
+                dest = f"Clicks '{target or 'this button'}' in Agent Chrome."
+            elif tool == "choose":
+                dest = f"Picks an option in '{target or 'this menu'}' in Agent Chrome."
             else:
-                dest = f"Your Agent Chrome runs this one {tool} step on {target or 'the site'}."
+                dest = f"Presses a key on {target or 'this page'} in Agent Chrome."
         elif tool == "browse":
-            dest = f"Runs one step on {target or 'the site'} in Agent Chrome."
+            dest = f"Opens {target or 'this site'} in Agent Chrome."
         elif tool == "draft":
-            dest = "Sends one approved email through your Outlook."
+            dest = "Sends this one email from your Outlook after you approve it."
         else:
-            dest = "Runs on this PC."
-        return _result(dest, leaves, rows,
-                       "Approved for this single step only. T3 actions (pay, login, drop, submit, delete) stay blocked.")
+            dest = "Runs only on your computer."
+        return _result(
+            dest,
+            leaves,
+            rows,
+            "One-time only.",
+        )
 
     # An action type this module does not know is shown as leaving, so a new kind cannot look harmless.
     return _result(f"Unknown action '{kind}': check the card before approving.", True, extra,

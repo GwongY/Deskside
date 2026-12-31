@@ -38,26 +38,9 @@
             <div class="date" id="h-date">&nbsp;</div>
             <div class="pd-btns">
               <button type="button" class="btn sm" id="collect-now" title="Reads new mail and your websites now">Check for new updates</button>
-              <button type="button" class="btn sm" id="scam-check-open" aria-expanded="false" aria-controls="scam-check-box">Is this a scam?</button>
             </div>
           </div>
           <div class="muted small" id="collect-msg" role="status" aria-live="polite"></div>
-          <section class="scam-box" id="scam-check-box" hidden aria-label="Is this a scam?">
-            <div class="scam-head">
-              <h3>Is this a scam?</h3>
-              <button type="button" class="btn icon" id="scam-check-close" aria-label="Close scam check"><span data-icon="x"></span></button>
-            </div>
-            <p class="muted small">Works for SMS, WhatsApp, email, or a screenshot (paste or choose an image). Stays on this PC only and is not saved.</p>
-            <textarea class="field scam-textarea" id="scam-check-input" rows="6" maxlength="20000" placeholder="Paste the message here — or press Ctrl+V with a screenshot" aria-label="Paste the message or screenshot here"></textarea>
-            <input type="file" id="scam-check-file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
-            <div class="pd-btns">
-              <button type="button" class="btn primary" id="scam-check-run">Check message</button>
-              <button type="button" class="btn" id="scam-check-img-btn">Check screenshot</button>
-              <button type="button" class="btn" id="scam-check-clear">Clear</button>
-              <span class="muted small" id="scam-check-status" role="status" aria-live="polite"></span>
-            </div>
-            <div class="scam-out" id="scam-check-out" hidden aria-live="polite"></div>
-          </section>
           <p class="brief" id="h-brief" hidden></p>
           <div id="h-questions" hidden aria-label="Needs your decision"></div>
           <div id="h-careful" hidden aria-label="Be careful notices"></div>
@@ -83,7 +66,7 @@
           <div class="foot">
             <p id="h-week-facts" hidden></p>
             <p id="h-cleaned" hidden></p>
-            <p id="foot-q" hidden><span data-icon="shield-alert"></span><span id="foot-q-text"></span></p>
+            <p id="foot-q" hidden><span data-icon="shield-alert"></span><span id="foot-q-text"></span> <button type="button" class="srcbtn" id="foot-q-open">View</button></p>
           </div>
         </div>
       </div>
@@ -117,11 +100,11 @@
     </section>
   </main>
 
-  <!-- Privacy: opened from Settings, Your data and privacy -->
+  <!-- Privacy: opened from Vault, Your data and privacy -->
   <main class="view" id="v-privacy" hidden>
     <section class="page glass" aria-label="Privacy">
       <div class="page-in">
-        <button type="button" class="btn sm" id="privacy-back">Back to Settings</button>
+        <button type="button" class="btn sm" id="privacy-back">Back to Vault</button>
         <h1 tabindex="-1">Privacy</h1>
       <div id="pane-trust">
         <div class="trust-body">

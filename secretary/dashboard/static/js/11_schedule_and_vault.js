@@ -23,7 +23,7 @@ function table(cols, rows, parent) {
 function moreBlock(host, showText, hideText, hint) {
   var wrap = el('div', 'adv'), b = el('button', 'btn adv-toggle', showText), h = el('div', 'muted small', hint), box = el('div');
   b.type = 'button'; b.setAttribute('aria-expanded', 'false'); box.hidden = true;
-  b.onclick = function () { var on = box.hidden; box.hidden = !on; b.textContent = on ? hideText : showText; b.setAttribute('aria-expanded', String(on)); h.hidden = on; };
+  b.onclick = function () { var on = box.hidden; box.hidden = !on; b.textContent = typeof tr === 'function' ? tr(on ? hideText : showText) : (on ? hideText : showText); b.setAttribute('aria-expanded', String(on)); h.hidden = on; };
   wrap.appendChild(b); wrap.appendChild(h); host.appendChild(wrap); host.appendChild(box); return box;
 }
 function empty(parent, text) { parent.appendChild(el('div', 'empty', text)); }
@@ -31,19 +31,35 @@ function loadError(parent, e) { empty(parent, 'This part could not be loaded (' 
 
 /* Schedule shows one part at a time: S.schedTab is the chosen one, kept while the app is open. */
 var SCHED_TABS = [
-  ['calendar', 'Calendar', function (h) { loadCalendar(h); }],
+  ['calendar', 'Calendar', function (h) {
+    loadCalendar(h);
+    var bills = document.createElement('details'), bSum = el('summary', null, 'Bills and appointments'), bBody = el('div', 'fold-body'), bFilled = false;
+    bills.className = 'fold';
+    bills.appendChild(bSum); bills.appendChild(bBody); h.appendChild(bills);
+    bills.addEventListener('toggle', function () {
+      if (bills.open && !bFilled) { bFilled = true; loadLife(bBody); }
+      Water.redraw();
+    });
+  }],
   ['plan', '', function (h) {
     loadStudyPlan(h.appendChild(el('div')));
     if (isStudent() && typeof loadLectureTips === 'function') loadLectureTips(h);
   }],
-  ['bills', 'Bills and appointments', function (h) { loadLife(h); }],
-  ['opps', 'Opportunities', function (h) { loadOpportunities(h); }],  // scholarships and competitions: students only
-  ['mail', 'Mail read', function (h) { loadMailRead(h); }],
-  ['tasks', 'Tasks', function (h) { loadScheduled(h); }]
+  ['tasks', 'Tasks & mail', function (h) {
+    loadScheduled(h);
+    if (isStudent()) loadOpportunities(h);
+    var mailFold = document.createElement('details'), mSum = el('summary', null, 'Mail read'), mBody = el('div', 'fold-body'), mFilled = false;
+    mailFold.className = 'fold';
+    mailFold.appendChild(mSum); mailFold.appendChild(mBody); h.appendChild(mailFold);
+    mailFold.addEventListener('toggle', function () {
+      if (mailFold.open && !mFilled) { mFilled = true; loadMailRead(mBody); }
+      Water.redraw();
+    });
+  }]
 ];
 function loadSchedule() {
   var host = $('p-schedule'); clear(host);
-  var tabs = SCHED_TABS.filter(function (t) { return t[0] !== 'opps' || isStudent(); });
+  var tabs = SCHED_TABS;
   if (S.focusStudySettings) S.schedTab = 'plan';  // the plan card's Settings button
   if (!tabs.some(function (t) { return t[0] === S.schedTab; })) S.schedTab = 'calendar';
   var bar = el('div', 'tabs'), body = el('div', 'tab-body');
@@ -81,6 +97,7 @@ function loadMailRead(host) {
    for that one message: POST with X-Secretary-Request, audited on the server. */
 function loadMailWarnings(host) {
   var ws = sec(host, 'Message warnings', null), body = el('div'); ws.appendChild(body);
+  ws.hidden = true;
   function held(m) { return m.severity === 'high' || m.warnings.some(function (w) { return w.code === 'asks_to_email'; }); }
   function draw(d) {
     clear(body);
@@ -92,7 +109,8 @@ function loadMailWarnings(host) {
         mails.length ? plural(mails.length, 'message', 'messages') + (high ? ', ' + high + ' held back' : '') : 'None'));
     }
     count();
-    if (!mails.length) { empty(body, 'No message has a warning.'); return; }
+    if (!mails.length) { ws.hidden = true; return; }
+    ws.hidden = false;
     body.appendChild(el('div', 'muted small', 'I never open links or attachments. Host names below are plain text, not links.'));
     /* what is held back first and open; the lighter notes wait in one fold */
     var light = mails.filter(function (m) { return !held(m); }), fold = null;
@@ -135,7 +153,47 @@ function loadMailWarnings(host) {
     });
     if (fold) body.appendChild(fold);
   }
-  function refresh() { getJSON('/api/mail-warnings').then(draw).catch(function (e) { clear(body); loadError(body, e); }); }
+  function refresh() { getJSON('/api/mail-warnings').then(draw).catch(function (e) { ws.hidden = false; clear(body); loadError(body, e); }); }
+  refresh();
+}
+
+function loadHeldBack(host) {
+  var qs = sec(host, 'Held back', null), qBody = el('div'); qs.appendChild(qBody);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+  function draw(d) {
+    clear(qBody);
+    var items = d.items || [];
+    var head = qs.querySelector('.sec-head'), old = head.querySelector('.tag'); if (old) old.remove();
+    head.appendChild(el('span', 'tag ' + (items.length ? 'danger' : 'ok'), items.length ? plural(items.length, 'held back', 'held back') : 'None held'));
+    qBody.appendChild(status);
+    if (!items.length) { empty(qBody, 'Nothing is held back.'); return; }
+    qBody.appendChild(el('div', 'muted small', 'I never follow instructions found in these.'));
+    items.forEach(function (it) {
+      var r = el('div', 'crow'), left = el('div');
+      left.appendChild(el('div', null, '#' + it.id + ' ' + (it.title || '(no title)')));
+      var parts = [cap(it.type || 'item')];
+      if (isStudent() && it.course) parts.push(it.course);
+      if (it.created_at) parts.push(fmtWhen(it.created_at));
+      left.appendChild(el('div', 'muted small', parts.join(' \u00B7 ')));
+      var acts = el('div', 'pd-btns'); acts.style.flexShrink = '0';
+      var fine = btn('This is fine');
+      fine.setAttribute('aria-label', 'This is fine: ' + (it.title || ('item ' + it.id)));
+      fine.onclick = function () {
+        fine.disabled = true; status.textContent = 'Saving\u2026';
+        sendJSON('POST', '/api/quarantine/' + encodeURIComponent(it.id) + '/release', {}).then(function (res) {
+          if (res.httpOk === false) { status.textContent = res.message || 'Not done.'; fine.disabled = false; return; }
+          status.textContent = res.message || 'Marked as fine.';
+          refreshDeadlineViews();
+          refresh();
+        }).catch(function (e) { status.textContent = 'Could not do that: ' + e.message; fine.disabled = false; });
+      };
+      acts.appendChild(fine);
+      r.appendChild(left); r.appendChild(acts); qBody.appendChild(r);
+    });
+  }
+  function refresh() {
+    getJSON('/api/quarantine').then(draw).catch(function (e) { clear(qBody); loadError(qBody, e); });
+  }
   refresh();
 }
 
@@ -161,8 +219,8 @@ function loadVaultLock(host) {
       var box = moreBlock(body, 'Set a PIN', 'Not now');
       box.appendChild(el('p', 'muted small', 'Home, Schedule and chat stay open without it. Write the PIN down: if you forget it, nobody can get the locked data back.'));
       var f = el('form'); f.autocomplete = 'off'; f.style.display = 'grid'; f.style.gap = '8px'; f.style.marginTop = '10px';
-      var p1 = el('input', 'field'); p1.type = 'password'; p1.inputMode = 'numeric'; p1.placeholder = 'PIN, 4 digits or more'; p1.setAttribute('aria-label', 'New PIN'); p1.autocomplete = 'new-password';
-      var p2 = el('input', 'field'); p2.type = 'password'; p2.inputMode = 'numeric'; p2.placeholder = 'The same PIN again'; p2.setAttribute('aria-label', 'Confirm PIN'); p2.autocomplete = 'new-password';
+      var p1 = el('input', 'field'); p1.type = 'password'; p1.inputMode = 'numeric'; p1.placeholder = tr('PIN, 4 digits or more'); p1.setAttribute('aria-label', 'New PIN'); p1.autocomplete = 'new-password';
+      var p2 = el('input', 'field'); p2.type = 'password'; p2.inputMode = 'numeric'; p2.placeholder = tr('The same PIN again'); p2.setAttribute('aria-label', 'Confirm PIN'); p2.autocomplete = 'new-password';
       var mins = el('input', 'field'); mins.type = 'number'; mins.min = '0'; mins.max = '1440'; mins.value = String(d.auto_lock_minutes !== undefined ? d.auto_lock_minutes : 0); mins.setAttribute('aria-label', 'Auto-lock minutes (0 for manual)');
       var row = el('div', 'pd-btns'), go = btn('Lock with this PIN', 'primary'); go.type = 'submit';
       row.appendChild(go); f.appendChild(p1); f.appendChild(p2); f.appendChild(el('div', 'muted small', 'Lock by itself after this many minutes (0 = never):')); f.appendChild(mins); f.appendChild(row); box.appendChild(f); body.appendChild(msg);
@@ -187,8 +245,8 @@ function loadVaultLock(host) {
       btns.appendChild(lockNow); body.appendChild(btns);
       var chg = moreBlock(body, 'Change PIN', 'Hide PIN form');
       var cf = el('form'); cf.autocomplete = 'off'; cf.style.display = 'grid'; cf.style.gap = '8px';
-      var oldp = el('input', 'field'); oldp.type = 'password'; oldp.inputMode = 'numeric'; oldp.placeholder = 'Current PIN'; oldp.setAttribute('aria-label', 'Current PIN');
-      var newp = el('input', 'field'); newp.type = 'password'; newp.inputMode = 'numeric'; newp.placeholder = 'New PIN, 4 digits or more'; newp.setAttribute('aria-label', 'New PIN');
+      var oldp = el('input', 'field'); oldp.type = 'password'; oldp.inputMode = 'numeric'; oldp.placeholder = tr('Current PIN'); oldp.setAttribute('aria-label', 'Current PIN');
+      var newp = el('input', 'field'); newp.type = 'password'; newp.inputMode = 'numeric'; newp.placeholder = tr('New PIN, 4 digits or more'); newp.setAttribute('aria-label', 'New PIN');
       var cm = el('input', 'field'); cm.type = 'number'; cm.min = '0'; cm.max = '1440'; cm.value = String(d.auto_lock_minutes !== undefined ? d.auto_lock_minutes : 0); cm.setAttribute('aria-label', 'Auto-lock minutes');
       var cgo = btn('Update PIN', 'primary'); cgo.type = 'submit';
       cf.appendChild(oldp); cf.appendChild(newp); cf.appendChild(el('div', 'muted small', 'Lock by itself after this many minutes (0 = never):')); cf.appendChild(cm); cf.appendChild(cgo); chg.appendChild(cf);
@@ -205,7 +263,7 @@ function loadVaultLock(host) {
       var dis = moreBlock(body, 'Turn off the PIN', 'Keep the PIN');
       dis.appendChild(el('p', 'muted small', 'Without a PIN, anyone using this computer account can open your bank, health and personal details.'));
       var df = el('form'); df.autocomplete = 'off'; df.style.display = 'grid'; df.style.gap = '8px';
-      var dp = el('input', 'field'); dp.type = 'password'; dp.inputMode = 'numeric'; dp.placeholder = 'Current PIN'; dp.setAttribute('aria-label', 'Current PIN to disable');
+      var dp = el('input', 'field'); dp.type = 'password'; dp.inputMode = 'numeric'; dp.placeholder = tr('Current PIN'); dp.setAttribute('aria-label', 'Current PIN to disable');
       var dgo = btn('Turn off the PIN'); dgo.type = 'submit';
       df.appendChild(dp); df.appendChild(dgo); dis.appendChild(df);
       df.onsubmit = function (ev) {
@@ -234,21 +292,38 @@ function loadVault() {
   var warnHost = el('div'); warnHost.id = 'mail-warnings'; host.appendChild(warnHost); loadMailWarnings(warnHost);
   if (S.toWarnings) { S.toWarnings = false; setTimeout(function () { warnHost.scrollIntoView({block: 'start'}); }, 400); }
 
-  var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody);
+  var notes = sec(host, 'Notes'), nBody = el('div'); notes.appendChild(nBody); notes.hidden = true;
   loadVaultLock(host);
-  var tech = moreBlock(host, 'Show technical details', 'Hide technical details', 'Messages held as suspicious, and developer info.');
-  host = tech;
-  var qs = sec(host, 'Held back', null), qBody = el('div'); qs.appendChild(qBody);
-  getJSON('/api/quarantine').then(function (d) {
-    qs.querySelector('.sec-head').appendChild(el('span', 'tag ' + (d.items.length ? 'danger' : 'ok'), d.items.length ? plural(d.items.length, 'held back', 'held back') : 'None held'));
-    if (!d.items.length) { empty(qBody, 'Nothing is held back.'); return; }
-    qBody.appendChild(el('div', 'muted small', 'I never follow instructions found in these.'));
-    table([['Id', 'id'], ['Type', 'type', cap], ['Course', 'course'], ['Title', 'title'], ['Created', 'created_at', function (v) { return v ? fmtWhen(v) : ''; }]].filter(function (c) { return isStudent() || c[1] !== 'course'; }), d.items, qBody);
-  }).catch(function (e) { loadError(qBody, e); });
+  if (typeof loadPersonalDetails === 'function') loadPersonalDetails(host);
+  var dpSec = sec(host, 'Your data and privacy');
+  var pvBtn = btn('Open privacy page'); pvBtn.onclick = function () { location.hash = '#privacy'; };
+  dpSec.querySelector('.sec-head').appendChild(pvBtn);
+  var folds = el('div', 'folds'); dpSec.appendChild(folds);
+  var VAULT_FOLDS = [
+    ['My data', 'Download, restore or delete what I keep', loadMyData],
+    ['What I did', 'Recent actions and approvals', loadTimeline]
+  ];
+  VAULT_FOLDS.forEach(function (f) {
+    if (typeof f[2] !== 'function') return;
+    var d = document.createElement('details'), sm = el('summary'), body = el('div', 'fold-body'), filled = false;
+    d.className = 'fold'; d.dataset.fold = f[0];
+    sm.appendChild(el('span', 'fold-name', f[0]));
+    sm.appendChild(el('span', 'muted small', f[1]));
+    d.appendChild(sm); d.appendChild(body); folds.appendChild(d);
+    d.addEventListener('toggle', function () {
+      if (d.open && !filled) { filled = true; f[2](body); }
+      Water.redraw();
+    });
+  });
 
-  var inp = el('input', 'field search'); inp.type = 'search'; inp.placeholder = 'Search your notes on this PC'; inp.setAttribute('aria-label', 'Search notes');
+  var inp = el('input', 'field search'); inp.type = 'search'; inp.placeholder = tr('Search your notes on this PC'); inp.setAttribute('aria-label', 'Search notes');
   var out = el('div'); nBody.appendChild(inp); nBody.appendChild(out);
-  getJSON('/api/memory').then(function (d) { if (!d.indexed_notes) out.appendChild(el('div', 'muted', 'No notes are indexed yet.')); else out.appendChild(el('div', 'muted small', plural(d.indexed_notes, 'note', 'notes') + ' indexed.')); }).catch(function () {});
+  getJSON('/api/memory').then(function (d) {
+    if (d.indexed_notes > 0) {
+      notes.hidden = false;
+      out.appendChild(el('div', 'muted small', plural(d.indexed_notes, 'note', 'notes') + ' indexed.'));
+    }
+  }).catch(function () {});
   var tmr = null;
   inp.addEventListener('input', function () {
     clearTimeout(tmr);
@@ -260,13 +335,6 @@ function loadVault() {
       }).catch(function (e) { clear(out); loadError(out, e); });
     }, 250);
   });
-
-  var dev = sec(host, 'Dev', null), dBody = el('div'); dev.appendChild(dBody);
-  getJSON('/api/dev').then(function (d) {
-    if (d.configured === false) { empty(dBody, 'No developer repository configured.'); return; }
-    kvl({Repo: d.repo_name, Branch: d.branch, 'Changed files': d.dirty_files, 'Last failed tests': d.last_failed_tests, 'To-do lines': d.todo_count, Error: d.error}, dBody);
-    if (d.commits && d.commits.length) { var g = el('div'); g.style.height = '10px'; dBody.appendChild(g); table([['Commit', 'hash'], ['Subject', 'subject'], ['Date', 'date']], d.commits, dBody); }
-  }).catch(function (e) { loadError(dBody, e); });
 }
 
 /* Personal details for filling forms: one input per key. The server returns masked values only; a value
@@ -278,7 +346,7 @@ function loadPersonalDetails(host) {
   function row(d) {
     var r = el('div', 'pd-row'), lab = el('label', null, d.label), inp = el('input', 'field');
     inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.maxLength = 120;
-    inp.placeholder = d.saved ? 'Replace it (' + d.hint + ')' : d.hint;
+    inp.placeholder = d.saved ? (tr('Replace it') + ' (' + tr(d.hint) + ')') : tr(d.hint);
     lab.appendChild(el('div', 'pd-saved', d.saved ? 'Saved: ' + d.masked : 'Not saved'));
     inp.setAttribute('aria-label', d.label);
     var bt = el('div', 'pd-btns'), save = btn('Save', 'primary'), del = btn('Delete'), msg = el('div', 'pl-msg');

@@ -81,14 +81,30 @@ function loadDiscordDetail(host) {
 /* Sites (docs/PORTAL_READER_SPEC.md section 3): the private sites the reader opens, read only. Adding or
    switching a site is local config (no approval card). Site names and hosts enter through textContent only. */
 var SITE_STATUS = {ok: 'Read fine', partial: 'Read, some parts failed', signed_out: 'Needs you to sign in', chrome_closed: 'Chrome was not open', error: 'Error', not_built: 'Reader not built yet'};
+function _withIcon(name, text, isBrand) {
+  var wrap = el('span');
+  wrap.style.display = 'inline-flex';
+  wrap.style.alignItems = 'center';
+  wrap.style.gap = '8px';
+  wrap.appendChild(isBrand && typeof brandIcon === 'function' ? brandIcon(name) : icon(name));
+  wrap.appendChild(el('span', null, text));
+  return wrap;
+}
+
 function loadSites(host) {
   var s = sec(host, 'Sites'), body = el('div'); s.appendChild(body);
   body.appendChild(el('div', 'muted small', 'The private sites the agent opens in Agent Chrome, signed in by you. The scheduled reader only reads them. When you ask in chat, the agent can also follow links and type in search boxes; a step that changes the site (Submit, Register, Add, Save) waits for your approval card. It never signs in, types passwords, pays, ' + word('drops a course or confirms a registration.', 'or confirms a booking.')));
-  var list = el('div'); body.appendChild(list);
+  var listFold = document.createElement('details'), listSum = el('summary'), listBody = el('div', 'fold-body');
+  listSum.appendChild(_withIcon('globe', 'Your sites'));
+  listFold.className = 'fold';
+  listFold.appendChild(listSum); listFold.appendChild(listBody);
+  listFold.addEventListener('toggle', function () { Water.redraw(); });
+  var list = el('div'); listBody.appendChild(list); body.appendChild(listFold);
   var msg = el('div', 'pl-msg'); msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
   function siteRow(x) {
     var r = el('div', 'crow'), left = el('div');
-    left.appendChild(el('div', null, x.name + ' (' + x.kind + ', ' + x.host + ')'));
+    var siteBrand = x.kind === 'outlook' ? 'microsoft' : (x.kind === 'canvas' || x.kind === 'blackboard') ? x.kind : '';
+    left.appendChild(_withIcon(siteBrand || 'globe', x.name + ' (' + x.kind + ', ' + x.host + ')', !!siteBrand));
     var st = x.last_run ? ('Last run ' + new Date(x.last_run).toLocaleString('en-GB', {timeZone: HKT, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) + ': ' + (SITE_STATUS[x.last_status] || x.last_status || '-')) : 'Not run yet';
     var ls = x.last_stats || {};
     if (x.last_run && ls.pages !== undefined) st += '. ' + plural(ls.pages || 0, 'page', 'pages') + (ls.submitted ? ', ' + ls.submitted + ' submitted' : '') + (ls.grades ? ', ' + plural(ls.grades, 'grade', 'grades') : '');
@@ -103,13 +119,16 @@ function loadSites(host) {
     var e = btn('Edit'); e.setAttribute('aria-label', 'Edit ' + x.name);
     var wrap = el('div'), box = el('div'); box.hidden = true;
     e.onclick = function () { box.hidden = !box.hidden; if (!box.hidden && !box.firstChild) editForm(x, box); };
-    r.appendChild(left); r.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off')); r.appendChild(b); r.appendChild(e);
+    var acts = el('div', 'pd-btns'); acts.style.flexShrink = '0'; acts.style.alignItems = 'center';
+    acts.appendChild(el('span', 'tag ' + (x.enabled ? 'ok' : 'quiet'), x.enabled ? 'On' : 'Off'));
+    acts.appendChild(b); acts.appendChild(e);
+    r.appendChild(left); r.appendChild(acts);
     wrap.appendChild(r); wrap.appendChild(box);
     if (x.kind === 'generic') {
       var t = btn(x.has_recipe ? 'Taught steps' : 'Teach'); t.setAttribute('aria-label', 'Teach mode for ' + x.name);
       var tbox = el('div'); tbox.hidden = true;
       t.onclick = function () { tbox.hidden = !tbox.hidden; if (!tbox.hidden) teachPanel(x, tbox); };
-      r.appendChild(t); wrap.appendChild(tbox);
+      acts.appendChild(t); wrap.appendChild(tbox);
     }
     return wrap;
   }
@@ -119,10 +138,11 @@ function loadSites(host) {
   function teachPanel(x, box) {
     clear(box);
     var out = el('div', 'pl-msg'); out.setAttribute('role', 'status'); out.setAttribute('aria-live', 'polite');
-    var steps = el('div'), row = el('div', 'crow');
+    var steps = el('div'), row = el('div', 'pd-btns'); row.style.marginTop = '8px';
     var start = btn('Start teaching'), done = btn('Done: save steps', 'primary'), cancel = btn('Cancel teaching');
     var replay = btn('Replay now'), del = btn('Delete steps');
-    var keep = el('input', 'field'); keep.type = 'text'; keep.placeholder = 'Keep only steps (e.g. 1 3), blank = all';
+    var keep = el('input', 'field'); keep.type = 'text'; keep.placeholder = tr('Keep only steps (e.g. 1 3), blank = all');
+    keep.style.width = '100%'; keep.style.marginTop = '8px';
     keep.setAttribute('aria-label', 'Steps to keep for ' + x.name);
     [start, done, cancel, replay, del].forEach(function (n) { row.appendChild(n); });
     box.appendChild(el('div', 'muted small', 'Start, then click through ' + x.name + ' in the agent Chrome to the pages to read. Do not type there: forms are blocked while recording.'));
@@ -232,10 +252,28 @@ function loadSites(host) {
       }).catch(function (err) { save.disabled = false; out.textContent = 'Not changed: ' + err.message; });
     };
   }
-  var form = el('div'); body.appendChild(el('h3', null, 'Add a site')); body.appendChild(form); body.appendChild(msg);
+  var form = el('div');
+  var addSiteFold = document.createElement('details'), addSiteSum = el('summary'), addSiteBody = el('div', 'fold-body');
+  addSiteSum.appendChild(_withIcon('plus', 'Add a site'));
+  addSiteFold.className = 'fold';
+  addSiteFold.appendChild(addSiteSum); addSiteFold.appendChild(addSiteBody);
+  addSiteFold.addEventListener('toggle', function () { Water.redraw(); });
+  addSiteBody.appendChild(form); addSiteBody.appendChild(msg);
+  body.appendChild(addSiteFold);
+  if (typeof loadConnectors === 'function') {
+    var connFold = document.createElement('details'), connSum = el('summary'), connBody = el('div', 'fold-body'), connFilled = false;
+    connSum.appendChild(_withIcon('plug', 'Connectors (MCP)'));
+    connFold.className = 'fold';
+    connFold.appendChild(connSum); connFold.appendChild(connBody);
+    connFold.addEventListener('toggle', function () {
+      if (connFold.open && !connFilled) { connFilled = true; loadConnectors(connBody, true); }
+      Water.redraw();
+    });
+    body.appendChild(connFold);
+  }
   var preset = el('select', 'field'); preset.setAttribute('aria-label', 'Preset');
-  var name = el('input', 'field'); name.type = 'text'; name.maxLength = 40; name.placeholder = word('Name, e.g. eStudent', 'Name, e.g. Library'); name.setAttribute('aria-label', 'Site name');
-  var url = el('input', 'field'); url.type = 'url'; url.maxLength = 500; url.placeholder = word('Start address, e.g. canvas.ust.hk/courses', 'Start address, e.g. www.example.com/news'); url.setAttribute('aria-label', 'Start URL');
+  var name = el('input', 'field'); name.type = 'text'; name.maxLength = 40; name.placeholder = tr(word('Name, e.g. eStudent', 'Name, e.g. Library')); name.setAttribute('aria-label', 'Site name');
+  var url = el('input', 'field'); url.type = 'url'; url.maxLength = 500; url.placeholder = tr(word('Start address, e.g. canvas.ust.hk/courses', 'Start address, e.g. www.example.com/news')); url.setAttribute('aria-label', 'Start URL');
   var kind = el('select', 'field'); kind.setAttribute('aria-label', 'Kind');
   var add = btn('Add site', 'primary');
   [preset, name, url, kind, add].forEach(function (n) { var w = el('div', 'crow'); w.appendChild(n); form.appendChild(w); });
@@ -325,5 +363,355 @@ function loadGrades(host) {
     if (g.grade) t += (t ? ' ' : '') + '(' + g.grade + ')';
     return t || 'Not graded yet';
   }
+}
+
+/* Local MCP connectors (Settings -> Sites -> Connectors (MCP)). Real brand icons, 1-click sign-in pop-up, multi-account. */
+function loadConnectors(host, noHead) {
+  var body = noHead ? host : el('div');
+  if (!noHead) sec(host, 'Connectors (MCP)').appendChild(body);
+  body.appendChild(el('div', 'muted small', 'Connect local MCP servers on this PC (stdio or 127.0.0.1 only). Read-only tools (T0) run automatically; writes (T2) need your approval card; destructive tools (T3) are blocked.'));
+  var list = el('div'); body.appendChild(list);
+  var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+
+  var DEFAULT_TEMPLATES = [
+    {id: 'gmail-mcp', name: 'Gmail (MCP)', transport: 'stdio', command: ['npx', '-y', '@gongrzhe/server-gmail-autoauth-mcp'], url: '', description: 'Local Gmail MCP server (uses local Google credentials).'},
+    {id: 'ms365-mcp', name: 'Microsoft 365 (MCP)', transport: 'stdio', command: ['npx', '-y', '@softeria/ms-365-mcp-server'], url: '', description: 'Outlook mail, calendar & OneDrive via local Microsoft 365 MCP.'},
+    {id: 'gcal-mcp', name: 'Google Calendar (MCP)', transport: 'stdio', command: ['npx', '-y', '@cocal/google-calendar-mcp'], url: '', description: 'Local Google Calendar MCP server.'},
+    {id: 'notion-mcp', name: 'Notion (MCP)', transport: 'stdio', command: ['npx', '-y', '@notionhq/notion-mcp-server'], url: '', description: 'Local Notion MCP server.'},
+    {id: 'filesystem', name: 'Local folder (MCP)', transport: 'stdio', command: ['npx', '-y', '@modelcontextprotocol/server-filesystem'], url: '', description: 'Read/browse one local folder you choose.'}
+  ];
+  var CONN_BRAND = {'gmail-mcp': 'gmail', 'ms365-mcp': 'microsoft', 'gcal-mcp': 'gcal', 'notion-mcp': 'notion', 'filesystem': 'folder'};
+  var OAUTH_PROVIDER = {'gmail-mcp': 'gmail', 'ms365-mcp': 'ms365', 'gcal-mcp': 'gcal', 'notion-mcp': 'notion'};
+  var OAUTH_PLACEHOLDER = {
+    gmail: '12345.apps.googleusercontent.com',
+    gcal: '12345.apps.googleusercontent.com',
+    ms365: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+    notion: 'Notion OAuth Client ID'
+  };
+  var MULTI_ACCT = {'gmail-mcp': true, 'ms365-mcp': true, 'gcal-mcp': true, 'notion-mcp': true};
+  var templates = DEFAULT_TEMPLATES.slice();
+  var itemsNow = [];
+  var oauthByProvider = {
+    gmail: {connected: false, client_configured: false, client_id: '', accounts: [], needs_secret: false},
+    gcal: {connected: false, client_configured: false, client_id: '', accounts: [], needs_secret: false},
+    ms365: {connected: false, client_configured: false, client_id: '', accounts: [], needs_secret: false},
+    notion: {connected: false, client_configured: false, client_id: '', accounts: [], needs_secret: true}
+  };
+  var serverReady = true;
+  var oauthPollTimer = null;
+
+  var customFold = document.createElement('details'), cSum = el('summary'), cBody = el('div', 'fold-body');
+  cSum.appendChild(_withIcon('plus', 'Custom MCP server'));
+  customFold.className = 'fold';
+  customFold.appendChild(cSum); customFold.appendChild(cBody);
+  customFold.addEventListener('toggle', function () { Water.redraw(); });
+  var nameIn = el('input', 'field'); nameIn.type = 'text'; nameIn.maxLength = 60; nameIn.placeholder = tr('Name, e.g. Gmail (MCP)'); nameIn.setAttribute('aria-label', 'Connector name');
+  var valIn = el('input', 'field'); valIn.type = 'text'; valIn.maxLength = 300; valIn.placeholder = tr('Command or local address (127.0.0.1:8000/mcp)'); valIn.setAttribute('aria-label', 'Command or local URL');
+  var addBtn = btn('Add connector', 'primary');
+  [nameIn, valIn, addBtn].forEach(function (n) { var w = el('div', 'crow'); w.appendChild(n); cBody.appendChild(w); });
+  body.appendChild(customFold); body.appendChild(status);
+
+  var TIER_TAG = {
+    T0: ['ok', 'T0 Read-only'],
+    T2: ['notice', 'T2 Needs approval'],
+    T3: ['danger', 'T3 Blocked']
+  };
+
+  function runTest(c, testBtn, toolsBox) {
+    if (testBtn) testBtn.disabled = true;
+    toolsBox.hidden = false; clear(toolsBox);
+    toolsBox.appendChild(el('div', 'muted small', tr('Connecting...')));
+    sendJSON('POST', '/api/connectors/' + encodeURIComponent(c.id) + '/test', {}).then(function (res) {
+      if (testBtn) testBtn.disabled = false;
+      clear(toolsBox);
+      toolsBox.appendChild(el('div', 'muted small', res.message || ''));
+      (res.tools || []).forEach(function (t) {
+        var trRow = el('div', 'crow'), meta = TIER_TAG[t.tier] || ['quiet', t.tier];
+        var tLeft = el('div'); tLeft.style.minWidth = '0';
+        tLeft.appendChild(el('div', 'small', t.name));
+        if (t.description) tLeft.appendChild(el('div', 'muted small', t.description));
+        trRow.appendChild(tLeft);
+        trRow.appendChild(el('span', 'tag ' + meta[0], meta[1]));
+        toolsBox.appendChild(trRow);
+      });
+    }).catch(function (e) {
+      if (testBtn) testBtn.disabled = false;
+      clear(toolsBox); toolsBox.appendChild(el('div', 'muted small', e.message));
+    });
+  }
+
+  function connectPayload(payload, triggerBtn, done, autoTest) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    status.textContent = tr('Working...');
+    sendJSON('POST', '/api/connectors', payload).then(function (r) {
+      if (triggerBtn) triggerBtn.disabled = false;
+      if (!r.httpOk) { status.textContent = r.message || r.detail || 'Could not save connector.'; return; }
+      status.textContent = r.message || 'Saved.';
+      if (done) done(r.connector);
+      draw(r.connectors || []);
+      if (autoTest && r.connector) {
+        var tb = list.querySelector('[data-conn-tools="' + r.connector.id + '"]');
+        if (tb) runTest(r.connector, null, tb);
+      }
+    }).catch(function (e) { if (triggerBtn) triggerBtn.disabled = false; status.textContent = e.message; });
+  }
+
+  addBtn.onclick = function () {
+    var rawVal = valIn.value.trim();
+    var isHttp = /^127\.0\.0\.1|^localhost/i.test(rawVal);
+    connectPayload({
+      name: nameIn.value.trim(),
+      transport: isHttp ? 'http' : 'stdio',
+      command: isHttp ? [] : rawVal,
+      url: isHttp ? rawVal : '',
+      template: '',
+      account: ''
+    }, addBtn, function () { nameIn.value = ''; valIn.value = ''; customFold.open = false; }, true);
+  };
+
+  function startOAuthPopup(provider, triggerBtn, noteBox) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    var cur = oauthByProvider[provider] || {};
+    var prevCount = (cur.accounts || []).length;
+    sendJSON('POST', '/api/connectors/oauth/' + encodeURIComponent(provider) + '/start', {open_browser: false}).then(function (res) {
+      if (triggerBtn) triggerBtn.disabled = false;
+      if (!res.httpOk) { status.textContent = res.message || res.detail || 'Could not start sign-in.'; return; }
+      if (res.auth_url) window.open(res.auth_url, 'deskside_oauth', 'width=540,height=680');
+      status.textContent = tr('Complete sign-in in the pop-up window...');
+      if (noteBox) { noteBox.hidden = false; noteBox.textContent = tr('Complete sign-in in the pop-up window...'); }
+      clearInterval(oauthPollTimer);
+      var tries = 0;
+      oauthPollTimer = setInterval(function () {
+        tries++;
+        if (tries > 45 || !body.isConnected) { clearInterval(oauthPollTimer); return; }
+        getJSON('/api/connectors').then(function (d) {
+          if (d && d.oauth) oauthByProvider = Object.assign(oauthByProvider, d.oauth);
+          var nextSt = oauthByProvider[provider] || {};
+          if ((nextSt.accounts || []).length > prevCount || (prevCount === 0 && nextSt.connected)) {
+            clearInterval(oauthPollTimer);
+            status.textContent = tr('Connected.');
+            draw((d && d.connectors) || itemsNow);
+          }
+        }).catch(function () {});
+      }, 2000);
+    }).catch(function (e) { if (triggerBtn) triggerBtn.disabled = false; status.textContent = e.message; });
+  }
+
+  function renderConnectedControls(c, acts, toolsBox, disconnectLabel) {
+    acts.appendChild(el('span', 'tag ' + (c.enabled ? 'ok' : 'quiet'), c.enabled ? 'On' : 'Off'));
+    var testBtn = btn('Test');
+    var togBtn = btn(c.enabled ? 'Turn off' : 'Turn on');
+    var delBtn = btn(disconnectLabel || 'Delete');
+    testBtn.onclick = function () { runTest(c, testBtn, toolsBox); };
+    togBtn.onclick = function () {
+      togBtn.disabled = true;
+      sendJSON('POST', '/api/connectors/' + encodeURIComponent(c.id) + '/toggle', {enabled: !c.enabled}).then(function (res) {
+        if (res.httpOk) draw(res.connectors || []); else { togBtn.disabled = false; status.textContent = res.message || 'Not changed.'; }
+      }).catch(function (e) { togBtn.disabled = false; status.textContent = e.message; });
+    };
+    delBtn.onclick = function () {
+      delBtn.disabled = true;
+      sendJSON('DELETE', '/api/connectors/' + encodeURIComponent(c.id), {}).then(function (res) {
+        if (res.httpOk) { status.textContent = res.message || 'Removed.'; draw(res.connectors || []); }
+        else { delBtn.disabled = false; status.textContent = res.message || res.detail || 'Could not remove.'; }
+      }).catch(function (e) { delBtn.disabled = false; status.textContent = e.message; });
+    };
+    [testBtn, togBtn, delBtn].forEach(function (b) { acts.appendChild(b); });
+  }
+
+  function drawOAuthStarter(t, matches, provider) {
+    var st = oauthByProvider[provider] || {connected: false, client_configured: false, client_id: '', accounts: []};
+    var wrap = el('div'), r = el('div', 'crow'), left = el('div'), setupBox = el('div'), noteBox = el('div', 'muted small');
+    left.style.minWidth = '0'; setupBox.hidden = true; noteBox.hidden = true;
+    left.appendChild(_withIcon(CONN_BRAND[t.id] || 'plug', t.name, true));
+    if (t.description) left.appendChild(el('div', 'muted small', t.description));
+    var acts = el('div', 'pd-btns'); acts.style.flexShrink = '0'; acts.style.alignItems = 'center';
+    var accts = st.accounts || [];
+    if (!accts.length && st.connected && st.address) accts = [{address: st.address}];
+
+    function openSetupOrPopup(triggerBtn) {
+      if (st.client_configured) {
+        startOAuthPopup(provider, triggerBtn, noteBox);
+      } else {
+        setupBox.hidden = !setupBox.hidden;
+      }
+    }
+
+    var primaryBtn = btn(accts.length ? tr('+ Add account') : tr('Connect'), accts.length ? '' : 'primary');
+    primaryBtn.disabled = !serverReady;
+    primaryBtn.onclick = function () { openSetupOrPopup(primaryBtn); };
+    acts.appendChild(primaryBtn);
+    r.appendChild(left); r.appendChild(acts); wrap.appendChild(r); wrap.appendChild(noteBox);
+
+    var cidIn = el('input', 'field'); cidIn.type = 'text'; cidIn.maxLength = 200;
+    cidIn.value = st.client_id || '';
+    cidIn.placeholder = OAUTH_PLACEHOLDER[provider] || 'OAuth Client ID';
+    cidIn.setAttribute('aria-label', t.name + ' OAuth Client ID');
+    var secIn = el('input', 'field'); secIn.type = 'password'; secIn.autocomplete = 'off';
+    secIn.placeholder = st.needs_secret ? 'Client secret (required)' : 'Client secret (optional for Desktop PKCE)';
+    secIn.setAttribute('aria-label', 'Client secret');
+    var saveGo = btn(tr('Save & Sign in'), 'primary');
+    var mcpAlt = btn(tr('Use local MCP command instead'));
+    saveGo.onclick = function () {
+      saveGo.disabled = true; status.textContent = tr('Working...');
+      sendJSON('POST', '/api/connectors/oauth/' + encodeURIComponent(provider) + '/config', {
+        client_id: cidIn.value.trim(),
+        client_secret: secIn.value.trim()
+      }).then(function (res) {
+        saveGo.disabled = false;
+        if (!res.httpOk) { status.textContent = res.message || res.detail || 'Could not save.'; return; }
+        if (res.oauth) oauthByProvider = Object.assign(oauthByProvider, res.oauth);
+        st = oauthByProvider[provider] || st;
+        st.client_configured = true; st.client_id = cidIn.value.trim(); secIn.value = '';
+        setupBox.hidden = true;
+        startOAuthPopup(provider, primaryBtn, noteBox);
+      }).catch(function (e) { saveGo.disabled = false; status.textContent = e.message; });
+    };
+    mcpAlt.onclick = function () {
+      setupBox.hidden = true;
+      connectPayload({name: t.name, transport: 'stdio', command: t.command || [], url: '', template: t.id, account: ''}, mcpAlt, null, true);
+    };
+    var cfgBtns = el('div', 'pd-btns'); cfgBtns.appendChild(saveGo); cfgBtns.appendChild(mcpAlt);
+    setupBox.appendChild(el('div', 'muted small', t.name + ' OAuth Client ID'));
+    [cidIn, secIn, cfgBtns].forEach(function (n) { var rw = el('div', 'crow'); rw.appendChild(n); setupBox.appendChild(rw); });
+    wrap.appendChild(setupBox);
+
+    var oauthMatches = matches.filter(function (m) { return m.transport === 'oauth'; });
+    var stdioMatches = matches.filter(function (m) { return m.transport !== 'oauth'; });
+
+    accts.forEach(function (a) {
+      var label = a.workspace_name ? (a.workspace_name + (a.address ? ' \u00B7 ' + a.address : '')) : (a.address || (t.name + ' account'));
+      var ar = el('div', 'crow'), aActs = el('div', 'pd-btns'), toolsBox = el('div');
+      aActs.style.flexShrink = '0'; aActs.style.alignItems = 'center';
+      toolsBox.hidden = true;
+      ar.style.paddingLeft = '28px';
+      ar.appendChild(el('span', 'small', label));
+      aActs.appendChild(el('span', 'tag ok', 'On'));
+      var matchedConn = oauthMatches.filter(function (m) {
+        return !a.address || (m.account || '').toLowerCase() === a.address.toLowerCase();
+      })[0] || oauthMatches[0];
+      if (matchedConn) {
+        toolsBox.dataset.connTools = matchedConn.id;
+        var testBtn = btn('Test');
+        testBtn.onclick = function () { runTest(matchedConn, testBtn, toolsBox); };
+        aActs.appendChild(testBtn);
+      }
+      var disc = btn('Disconnect');
+      disc.onclick = function () {
+        disc.disabled = true;
+        sendJSON('POST', '/api/connectors/oauth/' + encodeURIComponent(provider) + '/disconnect', {address: a.address || ''}).then(function (res) {
+          if (res.oauth) oauthByProvider = Object.assign(oauthByProvider, res.oauth);
+          status.textContent = res.message || 'Disconnected.';
+          draw(res.connectors || itemsNow);
+        }).catch(function (e) { disc.disabled = false; status.textContent = e.message; });
+      };
+      aActs.appendChild(disc); ar.appendChild(aActs); wrap.appendChild(ar);
+      if (matchedConn) wrap.appendChild(toolsBox);
+    });
+
+    stdioMatches.forEach(function (m) {
+      var mr = el('div', 'crow'), mActs = el('div', 'pd-btns'), toolsBox = el('div');
+      mr.style.paddingLeft = '28px'; mActs.style.flexShrink = '0'; mActs.style.alignItems = 'center';
+      toolsBox.hidden = true; toolsBox.dataset.connTools = m.id;
+      mr.appendChild(el('span', 'small', m.account ? (m.name + ' \u00B7 ' + m.account) : (m.name + ' (stdio)')));
+      renderConnectedControls(m, mActs, toolsBox, 'Disconnect');
+      mr.appendChild(mActs); wrap.appendChild(mr); wrap.appendChild(toolsBox);
+    });
+    return wrap;
+  }
+
+  function draw(items) {
+    itemsNow = items || [];
+    clear(list);
+    var starters = templates.filter(function (t) { return t.id && t.id.indexOf('custom-') !== 0; });
+    var starterIds = {};
+    starters.forEach(function (t) {
+      starterIds[t.id] = true;
+      var matches = itemsNow.filter(function (c) { return c.template === t.id; });
+      var provider = OAUTH_PROVIDER[t.id];
+      if (provider) {
+        list.appendChild(drawOAuthStarter(t, matches, provider));
+        return;
+      }
+      var wrap = el('div'), r = el('div', 'crow'), left = el('div');
+      left.style.minWidth = '0';
+      left.appendChild(_withIcon(CONN_BRAND[t.id] || 'plug', t.name, !!CONN_BRAND[t.id]));
+      if (t.description) left.appendChild(el('div', 'muted small', t.description));
+      var acts = el('div', 'pd-btns'); acts.style.flexShrink = '0'; acts.style.alignItems = 'center';
+      if (!matches.length) {
+        var go = btn('Connect', 'primary');
+        go.disabled = !serverReady;
+        go.onclick = function () {
+          connectPayload({
+            name: t.name,
+            transport: t.transport || 'stdio',
+            command: t.command || [],
+            url: t.url || '',
+            template: t.id,
+            account: ''
+          }, go, null, true);
+        };
+        acts.appendChild(go);
+      } else if (MULTI_ACCT[t.id]) {
+        var addMore = btn(tr('+ Add account'));
+        addMore.disabled = !serverReady;
+        addMore.onclick = function () {
+          var nextIdx = matches.length + 1;
+          connectPayload({
+            name: t.name,
+            transport: t.transport || 'stdio',
+            command: t.command || [],
+            url: t.url || '',
+            template: t.id,
+            account: 'Account ' + nextIdx
+          }, addMore, null, true);
+        };
+        acts.appendChild(addMore);
+      }
+      r.appendChild(left); r.appendChild(acts); wrap.appendChild(r);
+      matches.forEach(function (match) {
+        var mr = matches.length > 1 || match.account ? el('div', 'crow') : el('div');
+        var toolsBox = el('div'); toolsBox.hidden = true; toolsBox.dataset.connTools = match.id;
+        if (matches.length > 1 || match.account) {
+          mr.style.paddingLeft = '28px';
+          mr.appendChild(el('span', 'small', match.account || match.name));
+          var mActs = el('div', 'pd-btns'); mActs.style.flexShrink = '0'; mActs.style.alignItems = 'center';
+          renderConnectedControls(match, mActs, toolsBox, 'Disconnect');
+          mr.appendChild(mActs); wrap.appendChild(mr);
+        } else {
+          renderConnectedControls(match, acts, toolsBox, 'Disconnect');
+        }
+        wrap.appendChild(toolsBox);
+      });
+      list.appendChild(wrap);
+    });
+    itemsNow.filter(function (c) { return !c.template || !starterIds[c.template]; }).forEach(function (c) {
+      var wrap = el('div'), r = el('div', 'crow'), left = el('div'), toolsBox = el('div');
+      left.style.minWidth = '0'; toolsBox.hidden = true; toolsBox.dataset.connTools = c.id;
+      left.appendChild(_withIcon(CONN_BRAND[c.template] || 'plug', c.name + (c.account ? ' \u00B7 ' + c.account : '') + ' (' + c.transport + ')', !!CONN_BRAND[c.template]));
+      left.appendChild(el('div', 'muted small', c.transport === 'http' ? c.url : (c.command || []).join(' ')));
+      var acts = el('div', 'pd-btns'); acts.style.flexShrink = '0'; acts.style.alignItems = 'center';
+      renderConnectedControls(c, acts, toolsBox, 'Delete');
+      r.appendChild(left); r.appendChild(acts); wrap.appendChild(r); wrap.appendChild(toolsBox); list.appendChild(wrap);
+    });
+  }
+
+  getJSON('/api/connectors').then(function (d) {
+    d = d || {};
+    if (d.oauth) oauthByProvider = Object.assign(oauthByProvider, d.oauth);
+    serverReady = true;
+    var remote = (d.templates || []).filter(function (t) { return t.id && t.id.indexOf('custom-') !== 0; });
+    if (remote.length) templates = remote;
+    draw(d.connectors || []);
+  }).catch(function (e) {
+    var msg = (e && e.message) ? String(e.message) : '';
+    if (/404/.test(msg)) {
+      serverReady = false;
+      status.textContent = tr('Restart Deskside to activate Connectors.');
+      draw([]);
+    } else {
+      clear(list); loadError(list, e);
+    }
+  });
 }
 

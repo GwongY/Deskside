@@ -29,10 +29,10 @@ function aiSetupBox(host, opts) {
       go.textContent = d.can_resume ? 'Continue' : externalUp ? ('Download anyway (' + gb(d.total_bytes) + ')') : (opts.label || 'Set up the AI');
       if (d.installed) { text.textContent = opts.doneText || 'The AI is set up. It loads by itself when you chat or when mail waits.'; small.textContent = ''; }
       else if (externalUp) {
-        text.textContent = 'An AI is already running on this PC, so there is nothing to do here. Press Next.';
+        text.textContent = typeof tr === 'function' ? tr('An AI is already running on this PC, so there is nothing to do here. Press Next.') : 'An AI is already running on this PC, so there is nothing to do here. Press Next.';
         small.textContent = 'Only if you want this app to have its own copy:';
       }
-      else if (!d.supported) { text.textContent = 'The one-button setup works on Windows and on Macs with an Apple chip.'; small.textContent = ''; }
+      else if (!d.supported) { text.textContent = typeof tr === 'function' ? tr('The one-button setup works on Windows and on Macs with an Apple chip.') : 'The one-button setup works on Windows and on Macs with an Apple chip.'; small.textContent = ''; }
       else if (d.running) {
         text.textContent = d.phase === 'checking' ? 'Checking ' + d.now + '...' : d.phase === 'unpacking' ? 'Unpacking ' + d.now + '...'
           : d.phase === 'starting' ? 'Starting the AI...' : 'Downloading ' + (d.now || '') + ': ' + pct + '%' + rate + '.';
@@ -104,7 +104,7 @@ function kindButtons(host, done, onPick) {
   host.appendChild(row); host.appendChild(msg);
 }
 var Guide = (function () {
-  var STEPS = [['Welcome', welcome], ['Who are you?', who], ['The AI', ai], ['Your websites', school], ['First check', check], ['Reminders', reminders]];
+  var STEPS = [['Welcome', welcome], ['Who are you?', who], ['Your assistant', assistant], ['The AI', ai], ['What you can do', tour], ['Your websites', school], ['First check', check], ['Reminders', reminders]];
   var wrap = null, body, foot, dots, at = 0, back = null;
   function open(step) {
     if (wrap) { show(step || 0); return; }
@@ -142,7 +142,7 @@ var Guide = (function () {
     para(host, mine ? 'I read your school email and course sites, find what is due and when, and show it in one place.'
       : 'I read your email and the websites you choose, find what is due and when, and show it in one place.');
     para(host, 'Your mail is read on this PC only. The AI runs here too, so nothing you receive is sent to a cloud AI.');
-    para(host, 'Setting up takes three things: the AI, your ' + (mine ? 'school sign-in' : 'email sign-in') + ', and a first check. You can skip any of them.');
+    para(host, t('Setting up takes three things: the AI, your ' + (mine ? 'school sign-in' : 'email sign-in') + ', and a first check. You can skip any of them.'));
     var langWrap = el('div', 'who'); langWrap.id = 'guide-lang';
     langWrap.setAttribute('role', 'group'); langWrap.setAttribute('aria-label', 'Language / 語言');
     [['en', 'English'], ['zh-HK', '繁體中文']].forEach(function (opt) {
@@ -160,7 +160,7 @@ var Guide = (function () {
   }
   function who(host, h) {
     h.textContent = typeof tr === 'function' ? tr('Who are you?') : 'Who are you?';
-    para(host, 'Pick one. It only changes what I show you, and you can change it later: just tell the AI, for example "I am retired now".');
+    para(host, t('Pick one. It only changes what I show you, and you can change it later: just tell the AI, for example "I am retired now".'));
     var stRow = el('label', 'guide-tick'), stBox = el('input'), stTxt = el('span', null, 'Show study tools (courses, timetable, grades)');
     stBox.type = 'checkbox'; stBox.id = 'guide-study-tools'; stBox.checked = isStudent();
     stRow.appendChild(stBox); stRow.appendChild(document.createTextNode(' ')); stRow.appendChild(stTxt);
@@ -173,14 +173,89 @@ var Guide = (function () {
     host.appendChild(stRow);
     para(host, 'Studying and working at the same time? Pick Working and tick Show study tools.', 'muted small');
   }
-  function ai(host, h) {
-    h.textContent = 'Set up the AI';
-    para(host, 'The AI is what reads your messages and answers your questions.');
-    aiSetupBox(host);
+  function assistant(host, h) {
+    var t = typeof tr === 'function' ? tr : function (s) { return s; };
+    h.textContent = t('Your assistant');
+    para(host, t('Give your AI a name and pick how it talks. You can skip this or change it later in Settings, Assistant.'));
+    var status = el('div', 'pl-msg'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    var nameLab = el('label', null, t('Name')), nameIn = el('input', 'field'); nameIn.maxLength = 60;
+    var charLab = el('label', null, t('Character')), charIn = el('textarea', 'field'); charIn.rows = 3; charIn.maxLength = 400;
+    var saveBtn = btn(t('Save'), 'primary'), row = el('div', 'pd-btns'); row.appendChild(saveBtn);
+    [nameLab, nameIn, charLab, charIn, row, status].forEach(function (n) { host.appendChild(n); });
+    getJSON('/api/about-ai').then(function (d) {
+      if (!host.isConnected || !d || !d.parts) return;
+      nameIn.value = d.parts.ai_name || '';
+      charIn.value = d.parts.ai_character || '';
+      if (d.longest && d.longest.ai_name) nameIn.maxLength = d.longest.ai_name;
+      if (d.longest && d.longest.ai_character) charIn.maxLength = d.longest.ai_character;
+    }).catch(function () {});
+    saveBtn.onclick = function () {
+      saveBtn.disabled = true; status.textContent = t('Saving...');
+      sendJSON('POST', '/api/about-ai', {part: 'ai_name', text: nameIn.value}).then(function (r1) {
+        if (!r1.httpOk || r1.ok === false) throw new Error(r1.detail || r1.message || 'error');
+        return sendJSON('POST', '/api/about-ai', {part: 'ai_character', text: charIn.value});
+      }).then(function (r2) {
+        saveBtn.disabled = false;
+        if (!r2.httpOk || r2.ok === false) { status.textContent = t('Not saved. Try again.'); return; }
+        status.textContent = t('Saved.');
+      }).catch(function () { saveBtn.disabled = false; status.textContent = t('Not saved. Try again.'); });
+    };
+  }
+  function ai(host, h, next) {
+    h.textContent = typeof tr === 'function' ? tr('Set up the AI') : 'Set up the AI';
+    para(host, typeof tr === 'function' ? tr('The AI is what reads your messages and answers your questions.') : 'The AI is what reads your messages and answers your questions.');
+    aiSetupBox(host, {
+      onChange: function (d) {
+        if (d && (d.installed || d.server_up)) {
+          next.textContent = typeof tr === 'function' ? tr('See how to use it') : 'See how to use it';
+        }
+      }
+    });
+  }
+  function tour(host, h) {
+    var t = typeof tr === 'function' ? tr : function (s) { return s; };
+    h.textContent = t('What you can do');
+    para(host, t('Once the AI is ready, here are the main ways to use Deskside. Everything stays on this PC unless you approve sharing or sending.'));
+    var list = el('div', 'guide-cards');
+    var items = [
+      [
+        'Ask & Chat',
+        'Ask about deadlines, reminders, notes, or daily plans in English, 中文 or 廣東話. Attach a PDF form to fill in, or use the mic and call buttons to talk.',
+        'Try: "What is due this week?" or "Remind me tomorrow at 9am"'
+      ],
+      [
+        'Friends',
+        'Open the Friends tab to connect with people you know. Set Share rules to decide which topics can be shared — private details always wait for your approval.',
+        'Open Friends → Share rules to change this anytime.'
+      ],
+      [
+        'AI group',
+        'In a group chat on Friends, turn on Let the local AI speak so the AI can join normal chat using only recent group messages. It never shares private facts without a card you approve.',
+        'Open Friends → create or open a group chat.'
+      ],
+      [
+        'Computer & web help',
+        'Ask Deskside to open an app, fill in a box, or check a website. Reading runs by itself; anything that sends or changes something pauses for your yes first. Payments, passwords, and deleting stay yours.',
+        'Try: "Open Notepad and write..." or "Check my course page"'
+      ],
+      [
+        'Scam check',
+        'Press Is this a scam? on Home and paste an SMS, WhatsApp message, email, or screenshot. It checks on this PC only and does not save what you paste.',
+        'Works with Ctrl+V screenshots too.'
+      ]
+    ];
+    items.forEach(function (it) {
+      var card = el('div', 'guide-card');
+      card.appendChild(el('h3', null, t(it[0])));
+      card.appendChild(el('p', null, t(it[1])));
+      card.appendChild(el('p', 'guide-ex', t(it[2])));
+      list.appendChild(card);
+    });
+    host.appendChild(list);
   }
   function school(host, h) {
     var mine = isStudent();
-    h.textContent = mine ? 'Connect your school' : 'Your websites';
+    h.textContent = typeof tr === 'function' ? tr(mine ? 'Connect your school' : 'Your websites') : (mine ? 'Connect your school' : 'Your websites');
     para(host, (mine ? 'Choose your university.' : 'This is optional. Add your email, or a website you check often.')
       + ' A separate Chrome window opens, and you sign in there yourself. I never see or type your password, and I only read.');
     var pick = el('select', 'field'); pick.setAttribute('aria-label', 'Your university');
@@ -253,7 +328,7 @@ var Guide = (function () {
     }
   }
   function check(host, h) {
-    h.textContent = 'Your first check';
+    h.textContent = typeof tr === 'function' ? tr('Your first check') : 'Your first check';
     var intro = para(host, 'I read your new messages and ' + word('course pages', 'websites') + ' now. The first time can take a few minutes.');
     var go = btn('Check now', 'primary'), btns = el('div', 'pd-btns'), msg = el('div', 'pl-msg'), out = el('div');
     msg.setAttribute('role', 'status'); msg.setAttribute('aria-live', 'polite');
@@ -278,7 +353,7 @@ var Guide = (function () {
     };
   }
   function reminders(host, h) {
-    h.textContent = 'Reminders';
+    h.textContent = typeof tr === 'function' ? tr('Reminders') : 'Reminders';
     para(host, 'While the app is open, Home always shows what is due next.');
     getJSON('/api/discord-bot').then(function (d) {
       if (!host.isConnected) return;

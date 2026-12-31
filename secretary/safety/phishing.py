@@ -555,6 +555,10 @@ def _campus_delivery(sender: str, reply: str, links: list[dict]) -> bool:
                                  ("blackboard.com", "learn", "")):
         if not _under(sender, vendor):
             continue
+        if not links:
+            if (relay and reply == relay) or is_polyu_host(reply):
+                return True
+            continue
         for link in links:
             host = link["host"]
             if (link["scheme"] != "https" or not host.startswith(label + ".")
@@ -764,7 +768,11 @@ def assess_message(sender: str, subject: str, body: str, meta: dict[str, Any] | 
         break
 
     # 5. asks to log in / verify / reset through a link that is not official
-    claimed = bool(_claims(display, subject)) or bool(_ACCOUNT_CLAIM.search(text))
+    claimed_brands = _claims(display, subject)
+    claimed_mismatch = bool(claimed_brands) and (
+        not sender_domain or any(not _host_belongs_to(sender_domain, b) for b in claimed_brands)
+    )
+    claimed = claimed_mismatch or bool(_ACCOUNT_CLAIM.search(text))
     pressure = _pressure_evidence(text)
     own_site_ok = bool(sender_domain) and lookalike_brand(sender_domain) is None  # links to the sender's own site
     foreign = [lk for lk in links if lk["scheme"] in ("http", "https") and not is_trusted_host(lk["host"])

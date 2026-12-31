@@ -872,7 +872,12 @@ class AgentLoopMixin:
             enabled = skill_store.list_skills(conn, enabled_only=True)
         finally:
             conn.close()
-        mr = skill_match.match_skill(clean_text, enabled)
+        req_name = skill_match.extract_requested_skill_name(clean_text)
+        mr = (
+            skill_match.match_skill(clean_text, enabled)
+            if req_name
+            else skill_match.match_skill_by_name(clean_text, enabled)
+        )
         if mr.ambiguous:
             names = ", ".join(s["name"] for s in mr.ambiguous)
             return None, f"More than one skill matches '{mr.requested_name}': {names}. Which one do you mean?"

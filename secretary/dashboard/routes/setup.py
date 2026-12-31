@@ -451,3 +451,97 @@ def register(app: FastAPI, parts: DashboardParts) -> None:
         if not res.get("ok"):
             raise HTTPException(status_code=409, detail=str(res.get("message") or "Not done."))
         return res
+
+    # ---- app updates from GitHub Releases ----
+    from secretary.app_update import AppUpdater, UpdateError
+
+    updater = AppUpdater(settings)
+    app.state.app_updater = updater
+
+    @app.get("/api/app-update")
+    def api_app_update() -> dict[str, Any]:
+        return updater.status()
+
+    @app.post("/api/app-update/check", dependencies=[Depends(guard_mutation)])
+    async def api_app_update_check() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            return await asyncio.to_thread(updater.check)
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/app-update/download", dependencies=[Depends(guard_mutation)])
+    async def api_app_update_download() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            return updater.start_download()
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    @app.post("/api/app-update/install", dependencies=[Depends(guard_mutation)])
+    async def api_app_update_install() -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            return await asyncio.to_thread(updater.open_installer)
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    # ---- local Desktop Google OAuth (gmail.readonly, PKCE, DPAPI-sealed refresh token) ----
+    from secretary.collectors import gmail_oauth
+
+    @app.get("/api/mail-account/google-oauth")
+    def api_gmail_oauth_status() -> dict[str, Any]:
+        if sandbox_public:
+            return {"connected": False, "address": "", "client_configured": False, "client_id": "", "protection": "none"}
+        return gmail_oauth.status(settings)
+
+    @app.post("/api/mail-account/google-oauth/config", dependencies=[Depends(guard_mutation)])
+    def api_gmail_oauth_config(body: dict[str, Any]) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        try:
+            st = gmail_oauth.save_client_config(
+                settings,
+                str(body.get("client_id") or ""),
+                str(body.get("client_secret") or ""),
+            )
+            egress.refresh_accounts(settings)
+            conn = connect(db_path)
+            try:
+                repo.audit(conn, "owner", "gmail_oauth_config", {"configured": True}, now=_now())
+                conn.commit()
+            finally:
+                conn.close()
+            return {"ok": True, **st}
+        except gmail_oauth.GmailOAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @app.post("/api/mail-account/google-oauth/start", dependencies=[Depends(guard_mutation)])
+    def api_gmail_oauth_start(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        open_browser = True if body is None else bool(body.get("open_browser", True))
+        try:
+            egress.refresh_accounts(settings)
+            res = gmail_oauth.start_oauth_flow(settings, open_browser=open_browser)
+            conn = connect(db_path)
+            try:
+                repo.audit(conn, "owner", "gmail_oauth_started", {}, now=_now())
+                conn.commit()
+            finally:
+                conn.close()
+            return res
+        except gmail_oauth.GmailOAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @app.post("/api/mail-account/google-oauth/disconnect", dependencies=[Depends(guard_mutation)])
+    def api_gmail_oauth_disconnect(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        _no_my_data_in_sandbox()
+        addr = str((body or {}).get("address") or "").strip()
+        st = gmail_oauth.disconnect(settings, address=addr, keep_client=True)
+        egress.refresh_accounts(settings)
+        conn = connect(db_path)
+        try:
+            repo.audit(conn, "owner", "gmail_oauth_disconnected", {"single": bool(addr)}, now=_now())
+            conn.commit()
+        finally:
+            conn.close()
+        return {"ok": True, "message": "Disconnected.", **st}

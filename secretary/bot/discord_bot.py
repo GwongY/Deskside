@@ -762,9 +762,25 @@ class SecretaryBot(discord.Client):
         finally:
             conn.close()
 
+    def _sync_live_settings(self) -> int:
+        from secretary import settings_edit
+
+        conn = connect(self.settings.db_path)
+        try:
+            settings_edit.apply_overrides(self.settings, conn)
+        finally:
+            conn.close()
+        return int(self.settings.collect_interval_min)
+
+    async def _refresh_live_settings(self) -> None:
+        interval = await asyncio.to_thread(self._sync_live_settings)
+        if self.collect_loop.minutes != interval:
+            self.collect_loop.change_interval(minutes=interval)
+
     async def _read_tick(self) -> None:
         """Every minute: unload an idle AI; read waiting messages if it is loaded anyway; load it at a reading time."""
         s = self.settings
+        await self._guarded("live settings", self._refresh_live_settings)
         await asyncio.to_thread(vision.rest, s)
         if not await asyncio.to_thread(on_demand.available, s) or self._reading.locked():
             return
@@ -781,13 +797,17 @@ class SecretaryBot(discord.Client):
                     if slot:
                         await asyncio.to_thread(self._slot_done, slot)
                 return
-            if slot is None or time.monotonic() - self._started < SETTLE_S or (self._read_after or now) > now:
+            wake_now = bool(s.ai_read_on_collect)
+            waiting = await asyncio.to_thread(self._waiting) if (slot is None and wake_now) else 0
+            if (slot is None and not (wake_now and waiting and waiting != self._left_unread)) \
+                    or time.monotonic() - self._started < SETTLE_S or (self._read_after or now) > now:
                 return
             if await asyncio.to_thread(on_demand.running_here, s):
                 return  # already loading (someone opened the app): the next tick reads
             await self._collect()  # fetch the newest mail first, still without the AI
             if not await asyncio.to_thread(self._waiting):
-                await asyncio.to_thread(self._slot_done, slot)
+                if slot:
+                    await asyncio.to_thread(self._slot_done, slot)
                 return  # nothing to read: the AI is not loaded at all
             self._read_after = now + READ_RETRY
             if await asyncio.to_thread(on_demand.gpu_in_use, quiet=True):
@@ -800,7 +820,8 @@ class SecretaryBot(discord.Client):
                 return
             try:
                 await self._read(self._now())
-                await asyncio.to_thread(self._slot_done, slot)
+                if slot:
+                    await asyncio.to_thread(self._slot_done, slot)
             finally:
                 # Loaded only for this: unload now, unless the digest still needs it or someone started to chat.
                 _slot, hold = await asyncio.to_thread(self._read_slot, self._now())
@@ -824,11 +845,12 @@ class SecretaryBot(discord.Client):
                 if repo.is_paused(conn):  # paused: no alerts, mark nothing
                     return []
                 tz = self.settings.tz
+                show_urgent = commands.prefs.load_proactive_prefs(conn).urgent_enabled
                 return ([("login", t, []) for t in commands.login_alert_texts(conn, stats, now=now)]
                         + [("phish", t, ids) for t, ids in commands.mail_warning_alert_texts(conn, now=now, tz=tz)]
                         + [("ask", t, ids) for t, ids in commands.held_question_texts(conn)]
-                        + [("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)]
-                        + [("urgent", t, ids) for t, ids in commands.urgent_alert_text(conn, now=now, tz=tz)])
+                        + ([("moved", t, ids) for t, ids in commands.moved_alert_text(conn, tz=tz)] if show_urgent else [])
+                        + ([("urgent", t, ids) for t, ids in commands.urgent_alert_text(conn, now=now, tz=tz)] if show_urgent else []))
             finally:
                 conn.close()
 
@@ -864,6 +886,7 @@ class SecretaryBot(discord.Client):
             await self._dm_owner(text, view)
             await asyncio.to_thread(mark, kind, ids)
         await self._guarded("proactive", lambda: self._send_proactive(now))
+        await self._guarded("windows reminders", lambda: self._send_windows_reminders(now))
 
     async def _send_proactive(self, now: dt.datetime) -> None:
         from secretary.pipeline import proactive
@@ -917,6 +940,7 @@ class SecretaryBot(discord.Client):
 
     async def _digest_tick(self) -> None:
         now = self._now()
+        await self._guarded("live settings", self._refresh_live_settings)
         try:  # network ledger: write the counts every few minutes (the bot's own timer)
             await asyncio.to_thread(egress.flush_if_due, self.settings.db_path)
         except Exception as e:  # noqa: BLE001

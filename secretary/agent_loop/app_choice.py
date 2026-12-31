@@ -85,6 +85,11 @@ _SHOTS = (
     ({"talker": "", "pad": "", "coin book": ""}, "Find the current door pin from Ben's chat and tell me.", "talker"),
     ({"talker": "", "pad": ""}, "從 Ben 的對話找出最新的票號（不要看舊紀錄），並告訴我。", "talker"),
     ({"talker": "", "pad": ""}, "幫我喺幾個對話入面搵返 Ben 講嘅新號碼，唔好睇錯人。", "talker"),
+    ({"talker": "", "pad": ""}, "Find the real gate code from Sam's chat (not the archived one) and tell me what it is.", "talker"),
+    ({"talker": "", "board": ""}, "先在 talker 閱讀 Sam 的訊息，然後把該項目加入 board。", "talker, board"),
+    ({"talker": "", "board": ""}, "睇完 talker Sam 嘅留言，跟手喺 board 加返嗰項。", "talker, board"),
+    ({"day plan": "", "board": "", "talker": ""}, "Do three steps: (1) check day plan for details, (2) mark it done in board, and (3) message Sam in talker with the reference.", "day plan, board, talker"),
+    ({"day plan": "", "board": "", "talker": ""}, "三個步驟：check day plan ref -> 喺 board mark done -> 喺 talker msg Sam。", "day plan, board, talker"),
     (_C, "喺通訊程式揀 Sam 嗰個對話，睇下集合時間係幾點。", "pingo"),
     (_C, "揀啱 Sam 個 chat 搵最新 ticket 號碼話我知。", "pingo"),
 )
@@ -299,7 +304,7 @@ _FIRST_SYSTEM = (
     "to NAME: WORDS - his exact words are to be sent. NAME is who gets them: the app itself, or the person or group he names.\n"
     "box: WORDS - his exact words only have to stand in the box, not sent.\n"
     "open - explicitly starting a new chat, choosing a page/tab/folder, or pressing a setting/button comes before typing or sending.\n"
-    "other - he asks what is there, reads/checks a message before replying, his own words are not given, or something has to be looked up first.\n"
+    "other - he asks what is there, reads/checks/finds a value or message before replying or clicking a button (e.g. Mark Done / 標記完成), his own words are not given, or something has to be looked up first.\n"
     "Copy WORDS exactly as he wrote them.")
 _FIRST_SHOTS = (
     ("buddy", "send hello to buddy", "to buddy: hello"), ("pingo", "tell Joe on pingo I am late", "to Joe: I am late"),
@@ -307,7 +312,12 @@ _FIRST_SHOTS = (
     ("buddy", "打開 buddy，開啟新對話並傳送「[text]」", "open"), ("buddy", "幫我開 buddy 開個新對話，發「[text]」", "open"),
     ("pingo", "open pingo, select Joe's chat, read his note, and reply [text]", "open"),
     ("pingo", "打開 pingo，點選 Joe 的對話，查看內容並回覆「[text]」", "open"),
+    ("pingo", "去 pingo 開 Joe 個 chat，睇詳情同覆「[text]」", "open"),
+    ("pingo", "喺 pingo 入 Joe 個對話睇訊息，然後 send「[text]」俾佢", "open"),
     ("pingo", "check Joe's message in pingo and reply [text]", "other"),
+    ("board", "在 board 查看項目總額，並把該任務標記為完成", "other"),
+    ("board", "幫我喺 board 睇下個總額係幾多，再撳標記完成", "other"),
+    ("board", "開 board check 下 total 同 mark done", "other"),
     ("buddy", "paste this in buddy but do not send it: [text]", "box: [text]"), ("buddy", "what did buddy say about my essay?", "other"),
     ("pingo", "message Ann: [text]", "to Ann: [text]"), ("buddy", "open buddy and say good night", "to buddy: good night"),
     ("buddy", "open buddy and say hello", "to buddy: hello"),

@@ -73,7 +73,12 @@ var ICONS = {
   'lock': [['r', 3, 11, 18, 11, 2], ['p', 'M7 11V7a5 5 0 0 1 10 0v4']],
   'users': [['p', 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'], ['c', 9, 7, 4], ['p', 'M22 21v-2a4 4 0 0 0-3-3.87'], ['p', 'M16 3.13a4 4 0 0 1 0 7.75']],
   'settings': [['p', 'M20 7h-9'], ['p', 'M14 17H5'], ['c', 17, 17, 3], ['c', 7, 7, 3]],
-  'calendar': [['p', 'M8 2v4'], ['p', 'M16 2v4'], ['r', 3, 4, 18, 18, 2], ['p', 'M3 10h18']]
+  'calendar': [['p', 'M8 2v4'], ['p', 'M16 2v4'], ['r', 3, 4, 18, 18, 2], ['p', 'M3 10h18']],
+  'mail': [['r', 2, 4, 20, 16, 2], ['p', 'm22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7']],
+  'folder': [['p', 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z']],
+  'plug': [['p', 'M12 22v-5'], ['p', 'M9 8V2'], ['p', 'M15 8V2'], ['p', 'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z']],
+  'globe': [['c', 12, 12, 10], ['p', 'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20'], ['p', 'M2 12h20']],
+  'plus': [['p', 'M5 12h14'], ['p', 'M12 5v14']]
 };
 function icon(name) {
   var s = document.createElementNS(SVGNS, 'svg');
@@ -88,6 +93,67 @@ function icon(name) {
     s.appendChild(n);
   });
   return s;
+}
+function brandIcon(key) {
+  function mk(tag, attrs) {
+    var n = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs).forEach(function (k) { n.setAttribute(k, String(attrs[k])); });
+    return n;
+  }
+  var s = mk('svg', {width: 20, height: 20, viewBox: '0 0 24 24', 'aria-hidden': 'true'});
+  s.style.flexShrink = '0';
+  if (key === 'gmail') {
+    s.appendChild(mk('path', {d: 'M3 7.5V17a2 2 0 0 0 2 2h1.5V10.8L12 14.9l5.5-4.1V19H19a2 2 0 0 0 2-2V7.5l-9 6.75z', fill: '#4285F4'}));
+    s.appendChild(mk('path', {d: 'M3 7.5a2 2 0 0 1 3.2-1.6L12 10.25l5.8-4.35A2 2 0 0 1 21 7.5v.8l-9 6.75-9-6.75z', fill: '#EA4335'}));
+    s.appendChild(mk('path', {d: 'M3 7.5v9.5a2 2 0 0 0 2 2h1.5v-8.2z', fill: '#34A853'}));
+    s.appendChild(mk('path', {d: 'M21 7.5v9.5a2 2 0 0 1-2 2h-1.5v-8.2z', fill: '#FBBC05'}));
+    return s;
+  }
+  if (key === 'microsoft' || key === 'outlook') {
+    s.appendChild(mk('rect', {x: 2, y: 2, width: 9.5, height: 9.5, rx: 1, fill: '#F25022'}));
+    s.appendChild(mk('rect', {x: 12.5, y: 2, width: 9.5, height: 9.5, rx: 1, fill: '#7FBA00'}));
+    s.appendChild(mk('rect', {x: 2, y: 12.5, width: 9.5, height: 9.5, rx: 1, fill: '#00A4EF'}));
+    s.appendChild(mk('rect', {x: 12.5, y: 12.5, width: 9.5, height: 9.5, rx: 1, fill: '#FFB900'}));
+    return s;
+  }
+  if (key === 'gcal') {
+    s.appendChild(mk('rect', {x: 3, y: 3, width: 18, height: 18, rx: 3, fill: '#FFFFFF'}));
+    s.appendChild(mk('path', {d: 'M3 6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2H3z', fill: '#4285F4'}));
+    s.appendChild(mk('path', {d: 'M3 18a3 3 0 0 0 3 3h10l5-5V8h-3v8h-4v2H6v-2H3z', fill: '#34A853'}));
+    s.appendChild(mk('path', {d: 'M16 21l5-5h-5z', fill: '#EA4335'}));
+    s.appendChild(mk('path', {d: 'M3 8h3v10H3z', fill: '#FBBC05'}));
+    var t = mk('text', {x: 12, y: 16.5, 'text-anchor': 'middle', 'font-size': 9, 'font-weight': 700, fill: '#1A73E8'});
+    t.textContent = '31';
+    s.appendChild(t);
+    return s;
+  }
+  if (key === 'notion') {
+    s.appendChild(mk('rect', {x: 2.5, y: 2.5, width: 19, height: 19, rx: 3, fill: '#FFFFFF', stroke: '#191919', 'stroke-width': 1.2}));
+    var nt = mk('text', {x: 12, y: 16.8, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 800, fill: '#191919'});
+    nt.textContent = 'N';
+    s.appendChild(nt);
+    return s;
+  }
+  if (key === 'canvas') {
+    s.appendChild(mk('circle', {cx: 12, cy: 12, r: 9.5, fill: '#E13F2B'}));
+    [[12, 5], [16.9, 7.1], [19, 12], [16.9, 16.9], [12, 19], [7.1, 16.9], [5, 12], [7.1, 7.1]].forEach(function (pt) {
+      s.appendChild(mk('circle', {cx: pt[0], cy: pt[1], r: 1.5, fill: '#FFFFFF'}));
+    });
+    return s;
+  }
+  if (key === 'blackboard') {
+    s.appendChild(mk('rect', {x: 2.5, y: 2.5, width: 19, height: 19, rx: 4, fill: '#262626', stroke: '#F5B800', 'stroke-width': 1.4}));
+    var bt = mk('text', {x: 12, y: 16, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 800, fill: '#F5B800'});
+    bt.textContent = 'Bb';
+    s.appendChild(bt);
+    return s;
+  }
+  if (key === 'folder') {
+    s.appendChild(mk('path', {d: 'M2.5 6.5A2 2 0 0 1 4.5 4.5h4.2l2 2h8.8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z', fill: '#F59E0B'}));
+    s.appendChild(mk('path', {d: 'M2.5 9h19v8.5a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z', fill: '#FBBF24'}));
+    return s;
+  }
+  return icon(key || 'plug');
 }
 $$('[data-icon]').forEach(function (n) {
   var i = icon(n.getAttribute('data-icon'));

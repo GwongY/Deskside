@@ -178,7 +178,7 @@ function loadHealthCard(host) {
       return;
     }
     var headTag = s.querySelector('.sec-head .tag');
-    if (headTag) headTag.textContent = d.export_date ? ('Up to ' + d.export_date) : 'No data yet';
+    if (headTag) headTag.textContent = typeof tr === 'function' ? tr(d.export_date ? ('Up to ' + d.export_date) : 'No data yet') : (d.export_date ? ('Up to ' + d.export_date) : 'No data yet');
 
     function done(message) { statusLine.textContent = message || 'Saved.'; refresh(); }
     var formBox = el('div', 'pd-form'), add = btn('Add a day', 'primary');
@@ -270,6 +270,16 @@ function loadHealthCard(host) {
     body.appendChild(acts);
     body.appendChild(progWrap);
     body.appendChild(statusLine);
+    if (typeof loadHealthSettings === 'function') {
+      var impFold = document.createElement('details'), impSum = el('summary', null, 'Import Apple Health / sleep data'), impBody = el('div', 'fold-body'), impFilled = false;
+      impFold.className = 'fold';
+      impFold.appendChild(impSum); impFold.appendChild(impBody);
+      impFold.addEventListener('toggle', function () {
+        if (impFold.open && !impFilled) { impFilled = true; loadHealthSettings(impBody); }
+        Water.redraw();
+      });
+      body.appendChild(impFold);
+    }
     renderProgress(d.import_status);
     if (d.import_status && d.import_status.state === 'running') {
       clearTimeout(pollTimer);
@@ -304,7 +314,7 @@ function loadHealthSettings(host) {
 
     var row = el('div', 'pd-row'); row.style.marginTop = '8px';
     var inp = el('input', 'field'); inp.type = 'text'; inp.value = d.drop_dir || '';
-    inp.placeholder = 'Optional folder containing export.zip or export.xml';
+    inp.placeholder = tr('Optional folder containing export.zip or export.xml');
     inp.setAttribute('aria-label', 'Health export folder path');
     var save = btn('Save folder');
     save.onclick = function () {

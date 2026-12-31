@@ -210,6 +210,18 @@ _AUTOFILLED_SIGNIN_JS = """() => {
 }"""
 
 
+_GMAIL_LANDING_PATH_RE = re.compile(r"^/(?:intl/[a-zA-Z0-9_-]+/)?gmail/?$", re.IGNORECASE)
+
+
+def _is_gmail_signed_out_redirect(url: str, allowed_hosts: Iterable[str]) -> bool:
+    """True when a configured Gmail site bounced to Google's signed-out Gmail landing page."""
+    if not any((h or "").lower().rstrip(".") == "mail.google.com" for h in allowed_hosts):
+        return False
+    parts = urlsplit(url or "")
+    host = (parts.hostname or "").lower().rstrip(".")
+    return host == "workspace.google.com" and bool(_GMAIL_LANDING_PATH_RE.match(parts.path or ""))
+
+
 class ActionRefused(PermissionError):
     """Raised when a caller attempts a T3 action or leaves allowed hosts."""
 
@@ -340,6 +352,9 @@ class PlaywrightBrowserSurface:
                 self.blocked.append("signin_navigation")
             else:  # a hidden frame checking the session (Canvas does this when signed in): not a sign-in page
                 self.blocked.append("signin_subframe")
+        elif _is_gmail_signed_out_redirect(url, self._allowed) and self._main_frame(request):
+            self.signin_seen = True
+            self.blocked.append("signin_navigation")
         else:
             self.blocked.append("outside_host")
         route.abort()
@@ -585,6 +600,12 @@ class PlaywrightBrowserSurface:
         if url.startswith("chrome-error:"):
             raise SiteLoadError("Agent Chrome couldn't load the site. Check the connection and retry the page.")
         if not is_site_url_allowed(url, self._allowed):
+            if _is_gmail_signed_out_redirect(url, self._allowed):
+                self.signin_seen = True
+                raise ActionRefused(
+                    "Gmail is signed out in Agent Chrome (it redirected to Google's Gmail sign-in page). "
+                    "Sign in to Gmail in Agent Chrome, then try again."
+                )
             host = (urlsplit(url).hostname or "").lower()
             if self._sso_auto and is_signin_page_host(host) and self._has_autofilled_signin():
                 return

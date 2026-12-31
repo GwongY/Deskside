@@ -179,13 +179,15 @@ _CHAT_SHOTS = (("I live in the north tower", "yes"), ("remind me to buy milk", "
                ("I am so tired today", "no"), ("my sister Kay studies nursing", "yes"), ("open the second one", "no"), ("我唔食牛", "yes"),
                ("I have a meeting at three today", "no"), ("I prefer morning flights", "yes"))
 _MAIL_SYSTEM = (
-    "You see one line from a mail a person received. Does it state a lasting fact about the person who received it: their class, hall, job, team, "
-    "adviser, membership or a regular duty? yes or no. News, offers, events, greetings, signatures, instructions, warnings, and anything they are "
-    "asked to do is no."
+    "You see one line from a mail a person received. Does it directly state a lasting personal fact about the recipient "
+    "(for example 'You have been...' or 'Your...'): their class, hall, job, team, adviser, membership or a regular duty? "
+    "yes or no. News, offers, events, greetings, signatures, instructions, warnings, general eligibility criteria, "
+    "scholarship requirements, lists of disciplines or departments, standalone fragments, and anything they are asked to do is no."
 )
 _MAIL_SHOTS = (("You have been assigned to Room 12 in the west wing for this year.", "yes"), ("Join us for the open day on Saturday!", "no"),
                ("Your academic adviser is Dr Lam.", "yes"), ("Please confirm your account today.", "no"), ("閣下已成為攝影學會會員。", "yes"),
-               ("The library closes early on Friday.", "no"), ("Kind regards, the Finance Office", "no"), ("You are now a member of the rowing team.", "yes"))
+               ("The library closes early on Friday.", "no"), ("Kind regards, the Finance Office", "no"), ("You are now a member of the rowing team.", "yes"),
+               ("Open to full-time bachelor degree first-year students.", "no"), ("Eligible disciplines: Engineering, Business, Design.", "no"))
 
 
 def _lasting(llm: Any, line: str, system: str, shots: tuple[tuple[str, str], ...]) -> bool:

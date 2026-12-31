@@ -393,3 +393,45 @@ def test_manifest_fingerprint_enforcement_and_final_check_override(tmp_path: Pat
         load_holdout_manifest(tmp_path, final_check=False)
     loaded = load_holdout_manifest(tmp_path, final_check=True)
     assert loaded["counts"]["agent"] == 240
+
+
+def test_ensure_llama_server_passes_usable_draft(monkeypatch):
+    import eval.expert_compare as ec
+    from secretary.config import Settings
+
+    fake_draft = r"C:\AI\models\Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf"
+    seen_settings = []
+    launched_cmd = []
+    states = iter([False, True])
+
+    monkeypatch.setattr(ec, "_server_is_up", lambda _port, timeout_s=1.0: next(states))
+
+    def fake_usable_draft(settings):
+        seen_settings.append(settings)
+        return fake_draft
+
+    class DummyProc:
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+    def fake_popen(cmd, **_kwargs):
+        launched_cmd.extend(cmd)
+        return DummyProc()
+
+    monkeypatch.setattr(ec, "usable_draft", fake_usable_draft)
+    monkeypatch.setattr(ec.subprocess, "Popen", fake_popen)
+
+    settings = Settings(_env_file=None, llama_server_bin="llama-server.exe", llm_model_file="model.gguf")
+    proc = ec.ensure_llama_server(8098, settings, experts_enabled=False, wait_s=5.0)
+    assert isinstance(proc, DummyProc)
+    assert seen_settings == [settings]
+    assert "--spec-draft-model" in launched_cmd
+    assert launched_cmd[launched_cmd.index("--spec-draft-model") + 1] == fake_draft
+    assert "--spec-type" in launched_cmd
+    assert launched_cmd[launched_cmd.index("--spec-type") + 1] == "draft-dflash2"
+

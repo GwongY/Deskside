@@ -78,10 +78,16 @@ class LocalWorker:
         await asyncio.to_thread(scheduled.run_due, open_db, lambda text: scheduled.look_up(self.settings.db_path, self.settings, self.llm, text),
                                 scheduled.windows_tell(open_db), now=self._now())
 
+    _sync_live_settings = _Bot._sync_live_settings
+
+    async def _refresh_live_settings(self) -> None:
+        await asyncio.to_thread(self._sync_live_settings)
+
     async def _flush(self) -> None:
         await asyncio.to_thread(egress.flush_if_due, self.settings.db_path)
 
     async def tick(self) -> None:
+        await self._guarded("live settings", lambda: asyncio.to_thread(self._sync_live_settings))
         if time.monotonic() >= self._next_collect:
             self._next_collect = time.monotonic() + self.settings.collect_interval_min * 60
             await self._guarded("collect", self._collect_tick)

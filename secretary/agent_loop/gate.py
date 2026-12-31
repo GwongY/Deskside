@@ -711,17 +711,22 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                     summary, card_target = _app_card(obs, ctx.session, f"Type {shown} into '{ctrl.label}'")
                     return _apply_unattended(
                         GateVerdict(tier="T2", decision="needs_approval", diff_summary=summary, target=card_target,
-                                    reason="These words are not from your message, so they need your approval."), ctx)
+                                    reason="These words are not from your message, so please check them first."), ctx)
             elif not getattr(ctrl, "supports_background", True) and not args.allow_foreground:
                 return _apply_unattended(
                     GateVerdict(
                         tier="T2", decision="needs_approval",
-                        reason=f"'{ctrl.label}' refused background typing; approve to bring the window forward?",
-                        diff_summary=f"Bring {obs.title[:60]} to front and type into [{ctrl.n}] '{ctrl.label}' (no Enter).",
+                        reason=f"'{ctrl.label}' won't let me type in the background. Bring its window to the front?",
+                        diff_summary=f"Bring {obs.title[:60]} to the front and fill in '{ctrl.label}' without pressing Enter.",
                         target=ctrl.label[:80],
                     ),
                     ctx,
                 )
+        if tool == "type" and isinstance(args, TypeArgs) and args.text == "":
+            return GateVerdict(
+                tier="T0", decision="block", stale_snapshot=True, target=ctrl.label[:80],
+                reason=f"Skipped typing nothing into [{ctrl.n}] '{ctrl.label}'. Read the page or use a real search/text value.",
+            )
         allow_fg = (target_kind == "desktop") and bool(getattr(args, "allow_foreground", False))
         if ctrl.tier == "T2" or allow_fg:
             if tool == "click":
@@ -732,13 +737,18 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
                     summary = f"Click '{ctrl.label}'."
             elif tool == "type":
                 assert isinstance(args, TypeArgs)
-                shown = args.text if args.text.startswith("vault:") else f"({len(args.text)} chars)"
-                if args.text.startswith(long_text.DRAFT):  # words of the AI: the owner reads all of them
-                    shown = f"'{long_text.text_of(args.text, ctx.session)}'"
-                summary = f"Type {shown} into '{ctrl.label}' (no Enter)."
+                if args.text.startswith("vault:"):
+                    summary = f"Type {args.text} into '{ctrl.label}' without pressing Enter."
+                elif args.text.startswith(long_text.DRAFT):  # words of the AI: the owner reads all of them
+                    summary = f"Type '{long_text.text_of(args.text, ctx.session)}' into '{ctrl.label}' without pressing Enter."
+                elif len(args.text) == 0:
+                    summary = f"Clear the '{ctrl.label}' box (won't press Enter)."
+                else:
+                    unit = "character" if len(args.text) == 1 else "characters"
+                    summary = f"Type {len(args.text)} {unit} into '{ctrl.label}' without pressing Enter."
             else:
                 assert isinstance(args, ChooseArgs)
-                summary = f"Choose '{args.option}' in '{ctrl.label}'."
+                summary = f"Pick '{args.option}' in '{ctrl.label}'."
             if target_kind == "desktop" and tool == "click" and not allow_fg and _to_an_ai_chat(obs, ctrl, ctx):
                 return GateVerdict(tier="T2", decision="allow", standing_yes=True, target=ctrl.label[:80],
                                    reason="The owner's own words, to an AI chat app he listed.")

@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from secretary import requestlog, user_kind
 from secretary.bot import messages
-from secretary import explain
+from secretary import explain, mcp_client
 from secretary.chat import ai_router, calendar_chat, choices, pc_chat, profile_edit, remind_chat, smalltalk, threads
 from secretary.chat.local_answers import reminder_due
 from secretary.chat.admin_intents import (
@@ -869,6 +869,17 @@ class RoutingMixin:
             self._last_via.startswith("discord") and not getattr(self.settings, "apps_from_phone", False)
         )
         student = await asyncio.to_thread(self._is_student)
+        def _conn_names() -> tuple[str, ...]:
+            c = connect(self.db_path)
+            try:
+                return tuple(
+                    str(x.get("name") or "")
+                    for x in mcp_client.list_connectors(c)
+                    if x.get("enabled", True) and x.get("name")
+                )
+            finally:
+                c.close()
+        connector_names = await asyncio.to_thread(_conn_names)
         last_open, self._last_open = self._last_open, ()
         try:
             if not getattr(self.settings, "chat_ai_first", True):
@@ -889,6 +900,7 @@ class RoutingMixin:
                     friends=bool(getattr(self.settings, "friends_enabled", False)),
                     last_open=last_open,
                     course_sites=tuple(s.name for s in sites if s.enabled and s.kind in ("canvas", "blackboard", "moodle", "brightspace")),
+                    connector_names=connector_names,
                 )
                 if envelope is None:
                     envelope = await self._route_friend(user_text, lang)

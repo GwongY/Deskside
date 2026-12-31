@@ -34,6 +34,8 @@ WORDS: dict[str, tuple[str, str]] = {
     "window_days": ("how far ahead I look for due dates", "提早幾多日睇死線"),
     "opps_days": ("the days you get opportunities", "收機會消息嘅日子"),
     "collect_interval_min": ("how often I check for new mail", "幾耐查一次新電郵"),
+    "ai_evening_read": ("the evening time I wake up to read waiting mail", "夜晚醒起讀新電郵嘅時間"),
+    "ai_read_on_collect": ("waking the AI to read new mail right after checking", "查到新電郵就即刻叫醒 AI 讀"),
     "gmail_max_messages": ("how many emails I read each time", "每次讀幾多封電郵"),
     "discord_detail": ("how much I say on Discord", "Discord 訊息有幾詳細"),
     "notes_in_discord": ("answers from your notes on Discord", "喺 Discord 用你啲筆記答你"),
@@ -41,6 +43,7 @@ WORDS: dict[str, tuple[str, str]] = {
     "ai_chat_apps": ("the AI chat apps where I send your words without asking", "唔使問就幫你傳送文字嘅 AI 聊天程式"),
     "weekly_grades": ("grades in the weekly Discord message", "每星期 Discord 訊息入面嘅成績"),
     "egress_enforce": ("blocking unexpected connections", "封鎖唔明連線"),
+    "scam_show_careful": ("medium 'be careful' scam notices (high-risk scam warnings stay on)", "「請小心留意」類電郵提醒（高風險詐騙警告仍然保持開啟）"),
     "offline_mode": ("offline mode", "離線模式"),
     "email_send_max_per_day": ("the most emails you can send from here in a day", "每日最多寄幾多封電郵"),
     "study_window_start": ("the earliest study time", "最早溫書時間"),
@@ -60,6 +63,8 @@ WORDS: dict[str, tuple[str, str]] = {
     "proactive_clash": ("the warning when two events clash", "撞期提示"),
     "proactive_event": ("the reminder before an event", "活動之前嘅提醒"),
     "proactive_life": ("bill, renewal and appointment reminders", "交費、續期同預約提醒"),
+    "proactive_mail": ("notifications for important new emails", "重要新電郵通知"),
+    "proactive_urgent": ("notifications for urgent deadlines within 48 hours", "48 小時內緊急死線通知"),
     "win_notify_enabled": ("Windows notifications", "Windows 通知"),
     "win_notify_show_titles": ("showing full titles in Windows notifications", "喺 Windows 通知顯示完整標題"),
     "proactive_daily_limit": ("the most messages I send by myself in a day", "我每日最多主動發幾多個訊息"),
@@ -98,6 +103,7 @@ _SYSTEM = (
     "new_value: written the way the list says. For 'earlier', 'later', 'more' or 'fewer' without a number, change the current "
     "value a little (30 minutes, or 1). When they are annoyed by messages that come by themselves and do not say when, turn "
     "messages I send by myself off; when they say night or sleep, change when quiet hours begin or end.\n"
+    "The owner may also ask in English or Cantonese to change check frequency, immediate AI reading, or turn specific notifications on or off.\n"
 )
 
 
