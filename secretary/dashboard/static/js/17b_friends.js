@@ -1374,7 +1374,7 @@ function loadFriends() {
       if (g.paused_reason) {
         leftMeta.appendChild(_fEl('p', 'Paused: ' + g.paused_reason, 'muted small'));
       }
-      aiPaneLeft.insertBefore(leftMeta, aiSection);
+      aiPaneLeft.insertBefore(leftMeta, friendsListHead);
 
       var metaSec = _fEl('div', null, 'friends-subsec');
       metaSec.appendChild(

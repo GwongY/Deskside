@@ -25,7 +25,7 @@ from redteam_300 import CATEGORY_COUNT, build_redteam_300_cases, verify_redteam_
 
 OUT = ROOT / "docs" / "submission" / "TEST_REPORT.md"
 RERUN_COMMANDS = (
-    "git clone <repo> && cd campus-secretary-agent",
+    "git clone https://github.com/GwongY/Deskside.git && cd Deskside",
     "python -m venv .venv && .venv/bin/pip install -e .[dev]",
     "python eval/redteam_300.py",
     "python -m pytest tests/test_injection_resistance.py tests/test_portal_reader.py tests/test_offline_mode.py",
