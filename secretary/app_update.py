@@ -25,7 +25,7 @@ import httpx
 from secretary.procutil import NO_WINDOW
 from secretary.safety import egress
 
-GITHUB_REPO = "GwongY/campus-secretary-agent"
+GITHUB_REPO = "GwongY/Deskside"
 LATEST_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
 ALLOWED_HOSTS = ("api.github.com", "github.com", "githubusercontent.com")

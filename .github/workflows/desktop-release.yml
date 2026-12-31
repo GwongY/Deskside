@@ -115,25 +115,84 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Download built installers
         uses: actions/download-artifact@v4
         with:
           path: release-assets
 
-      - name: Collect release files and combined checksums
+      - name: Collect release files, combined checksums, and release notes
         shell: bash
         run: |
           mkdir -p out
           find release-assets -type f \( -name '*.exe' -o -name '*.dmg' \) -exec cp -f {} out/ \;
           find release-assets -type f -name 'SHA256SUMS.txt' -exec cat {} + > out/SHA256SUMS.txt
           ls -la out/
+          python3 - << 'PY'
+          import os, pathlib, sys
+          out = pathlib.Path("out")
+          exes = sorted(p.name for p in out.glob("*.exe"))
+          dmgs = sorted(p.name for p in out.glob("*.dmg"))
+          sums = (out / "SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          if not exes or not dmgs or not sums:
+              sys.exit(f"Missing release assets: exes={exes}, dmgs={dmgs}, sums_len={len(sums)}")
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          win_exe = exes[0]
+          mac_dmg = dmgs[0]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          notes = f"""\
+          ## Deskside {tag} — Easy Install
+
+          No Python, Rust, or administrator rights required. Just download and open the installer — the first-start guide inside the app downloads the local AI model (about 4.0 GB with an NVIDIA GPU, 3.3 GB otherwise).
+
+          ### Downloads
+          - **Windows (x64):** [{win_exe}]({base}/{win_exe})
+          - **macOS (Apple Silicon):** [{mac_dmg}]({base}/{mac_dmg})
+          - **Checksums:** [SHA256SUMS.txt]({base}/SHA256SUMS.txt)
+          - **Browser Demo (zero install, simulated data):** https://gwongy.github.io/Deskside/
+
+          ### Windows (3 steps)
+          1. Download and double-click **`{win_exe}`** (installs per-user — no admin rights needed).
+          2. Because this student preview build is unsigned, if SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway**.
+          3. Launch **Deskside** from the Start menu or desktop shortcut and follow the setup guide.
+
+          ### macOS — Apple Silicon (3 steps)
+          1. Download **`{mac_dmg}`** and drag **Deskside** into **Applications**.
+          2. Because this student preview build is unsigned/unnotarised, **right-click Deskside → Open** on first launch (or allow it in *System Settings → Privacy & Security*), **or** run this one-liner in Terminal:
+             ```bash
+             xattr -cr /Applications/Deskside.app && open /Applications/Deskside.app
+             ```
+          3. Follow the setup guide inside the app.
+
+          ### Verify Checksums (Optional)
+          Compare against [`SHA256SUMS.txt`]({base}/SHA256SUMS.txt):
+          - **Windows (PowerShell / cmd):**
+            ```powershell
+            certutil -hashfile "{win_exe}" SHA256
+            ```
+          - **macOS (Terminal):**
+            ```bash
+            shasum -a 256 "{mac_dmg}"
+            ```
+
+          > **Source & Licence:** Unsigned student preview build. Includes PyMuPDF (AGPL-3.0); full source code is available in this repository.
+          """
+          # Dedent notes cleanly while keeping Markdown structure intact
+          import textwrap
+          pathlib.Path("release-notes.md").write_text(textwrap.dedent(notes), encoding="utf-8")
+          print(f"Prepared release-notes.md for {win_exe} and {mac_dmg}")
+          PY
 
       - name: Upload installers to the GitHub Release
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Deskside $TAG" --generate-notes
+          REPO="${GITHUB_REPOSITORY}"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$REPO" --title "Deskside $TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" --repo "$REPO" --title "Deskside $TAG" --notes "$(cat release-notes.md)" --generate-notes --latest
           fi
-          gh release upload "$TAG" out/* --clobber
+          gh release upload "$TAG" out/* --repo "$REPO" --clobber
