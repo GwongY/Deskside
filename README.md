@@ -4,6 +4,20 @@
 
 A local-first personal desktop AI agent for everyday people in Hong Kong (Student, Working, Parent/Family, Retired, or Other — chosen on first launch or anytime in chat, with an English / 繁體中文 UI switch and an independent **Study tools** toggle for part-time learners). It reads mail, WhatsApp Web, and web portals read-only (Outlook, Gmail IMAP, WhatsApp Web, everyday portals, and for students Canvas, Blackboard, Moodle, or any Hong Kong university portal), extracts deadlines, bills, appointments, and scam warnings (including pasted messages, disguised Windows command payloads, and local screenshot OCR checks) with a small local LLM (Nanbeige 4.3 3B), runs background Windows computer use and local Cantonese/English voice (`Qwen3-ASR 0.6B`, plus an optional loopback local neural TTS hook), stores everything in SQLite (with optional int8 hybrid notes search), and sends optional Discord digests and alerts. Every extracted item must carry a verbatim evidence quote from the source text, and untrusted page text is treated as data, never as instructions.
 
+## Easy Install (Windows & macOS)
+
+Download the latest installer from **[GitHub Releases](https://github.com/GwongY/Deskside/releases/latest)** — no Python, Rust, or administrator rights required. On first launch, the built-in setup guide downloads the local AI model (about 4.0 GB with an NVIDIA GPU, 3.3 GB otherwise).
+
+- **Windows (x64) — 3 steps:**
+  1. Download and run `Deskside_*_x64-setup.exe` (installs per-user; no admin rights needed).
+  2. This student preview build is unsigned: if SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway**.
+  3. Open **Deskside** from the Start menu or desktop shortcut and follow the setup guide.
+- **macOS (Apple Silicon) — 3 steps:**
+  1. Download `Deskside_*_aarch64.dmg` and drag **Deskside** into **Applications**.
+  2. This preview build is unsigned/unnotarised: **right-click Deskside → Open** on first launch (or allow it in *System Settings → Privacy & Security*), or run `xattr -cr /Applications/Deskside.app && open /Applications/Deskside.app`.
+  3. Follow the setup guide inside the app.
+- **Try in browser (zero install, simulated data):** https://gwongy.github.io/Deskside/
+
 ## Computer use on Windows
 
 With **Turn on talking** enabled in Settings, the assistant can work in an ordinary app you name.

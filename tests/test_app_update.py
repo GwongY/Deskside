@@ -16,7 +16,7 @@ from secretary.safety import egress
 
 
 def _release_payload(tag: str = "v0.2.0", asset_bytes: bytes = b"EXE-DATA", *, digest: str | None = None,
-                     asset_url: str = "https://github.com/GwongY/campus-secretary-agent/releases/download/v0.2.0/Deskside-0.2.0-setup-x64.exe") -> dict:
+                     asset_url: str = "https://github.com/GwongY/Deskside/releases/download/v0.2.0/Deskside-0.2.0-setup-x64.exe") -> dict:
     if digest is None:
         digest = "sha256:" + hashlib.sha256(asset_bytes).hexdigest()
     return {
@@ -24,7 +24,7 @@ def _release_payload(tag: str = "v0.2.0", asset_bytes: bytes = b"EXE-DATA", *, d
         "name": f"Deskside {tag}",
         "body": "Bug fixes and improvements.",
         "published_at": "2026-12-31T00:00:00Z",
-        "html_url": f"https://github.com/GwongY/campus-secretary-agent/releases/tag/{tag}",
+        "html_url": f"https://github.com/GwongY/Deskside/releases/tag/{tag}",
         "assets": [
             {
                 "name": "Deskside-0.2.0-setup-x64.exe",
@@ -34,7 +34,7 @@ def _release_payload(tag: str = "v0.2.0", asset_bytes: bytes = b"EXE-DATA", *, d
             },
             {
                 "name": "Deskside-0.2.0-arm64.dmg",
-                "browser_download_url": "https://github.com/GwongY/campus-secretary-agent/releases/download/v0.2.0/Deskside-0.2.0-arm64.dmg",
+                "browser_download_url": "https://github.com/GwongY/Deskside/releases/download/v0.2.0/Deskside-0.2.0-arm64.dmg",
                 "size": len(asset_bytes),
                 "digest": digest,
             },
