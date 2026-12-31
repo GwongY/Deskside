@@ -1,6 +1,6 @@
-# Deskside: security notes for IT
+# Deskside: security notes for university IT
 
-Generated 2026-12-25T11:19+08:00 from the running app (version 0.1.0). The assistant runs on the student's own Windows PC. It reads the student's mail and course pages with the student's own access and a local AI model. The app itself never calls a cloud AI service; if the student explicitly enables optional AI group chat (`AI_ROOM_ENABLED=true`, off by default) and opens Tailscale Funnel on port 8771, outside AIs with per-AI keys can read and post only in that one group's chat.
+Generated 2026-12-31T13:08+00:00 from the running app (version 0.1.1). The assistant runs on the student's own Windows PC. It reads the student's mail and course pages with the student's own access and a local AI model. Nothing is sent to a cloud AI service.
 
 Offline mode is off. Blocking of unexpected connections is on.
 
@@ -15,10 +15,14 @@ Last 30 days: No data yet: the ledger starts when the app runs.
 | Gmail IMAP | off (not set up) | Mail is fetched read-only. Nothing is sent. Your Google app password goes to Google to sign in. The one change: a mail you approve on an Archive card leaves the inbox (a label change; it stays in All Mail). |
 | Outlook send (T2S) | saves to Outlook Drafts after your approval | One email at a time, after you approve the exact From, To, Cc, subject and body. Recipients come only from you. |
 | Link check (scout) | only for links you approve | This PC fetches the page you approved. That site sees your IP address and the URL, nothing else. |
+| Promo unsubscribe browser | only when you ask to unsubscribe | Opens that promo sender's https unsubscribe link in a separate temporary empty Chrome profile (never Agent Chrome; deleted afterwards), after phishing and private/local address checks on every host. Types at most your own mail address if it received the mail. Never sends a one-click POST from Python or an email. The sender's site sees your IP address and the browser request; the full link is never stored. |
 | Setting up the AI | only when you press the button | The AI engine comes from GitHub and the AI model from Hugging Face. Those sites see your IP address and which public file was asked for, nothing else. |
 | Chrome collectors | on | The agent's own Chrome profile talks to your school's sites (such as Blackboard and Canvas) itself. The Python app only talks to Chrome on 127.0.0.1. |
 | Calendar, PDF and export files | files on this PC | They are saved to this PC. They leave only if you upload or import them somewhere. |
-| AI group chat (MCP, optional) | off by default (`AI_ROOM_ENABLED=false`) | This app never calls a cloud AI. When the student enables port 8771 and opens Tailscale Funnel by hand, outside AIs with per-AI keys can read and post only in their one AI group via `/mcp`. Every owner and local-AI message passes `check_outbound(..., channel='ai_room')`; private facts require a signed T2 approval card. |
+| Connected calendars | off (none connected) | This PC downloads the calendar behind the private link you pasted. The calendar service sees your IP address and that link, nothing else. Nothing is ever written to that calendar. |
+| Email to wake Muse | off | One fixed email, from your connected Gmail to the one Muse address you approved, when you write to Muse and it is not in the group chat. It never has any group message in it. At most 30 a day. |
+| Friend chat (A2A) | off (no port open) | Messages to connected friends under per-topic sharing rules. Every outgoing message goes through friends/send.py and check_outbound(..., channel='friend'). |
+| AI group chat (MCP) | off (no port open) | This app never calls a cloud AI. When you open this port with Tailscale Funnel, outside AIs with a per-AI key can read and post messages in their one AI group via /mcp. Every owner and local-AI message passes check_outbound(..., channel='ai_room'). Private facts enter only after you approve exact words on a signed T2 card. |
 
 ## Ports it opens (this PC only)
 
@@ -27,7 +31,6 @@ Last 30 days: No data yet: the ledger starts when the app runs.
 | Dashboard and chat | 127.0.0.1:8765 (refuses any other bind address) |
 | Local model server | 127.0.0.1:8080 (refuses a non-local address) |
 | Agent Chrome control port | 127.0.0.1:9333 |
-| AI group chat MCP listener (optional, off by default) | 127.0.0.1:8771 (`/mcp` only; public only while student opens Tailscale Funnel) |
 
 ## What it stores
 
@@ -38,6 +41,7 @@ Last 30 days: No data yet: the ledger starts when the app runs.
 | Discord token and Gmail app password, if the student saves them | a file in data/, sealed with Windows DPAPI | until the student removes them |
 | Network ledger | SQLite, counts and host names only | 90 days |
 | Portal sign-in cookies | the agent's own Chrome profile (Chrome's own encryption) | Chrome's own rules |
+| Unsubscribe temporary browser profile | fresh empty temp folder (no sign-ins or cookies) | deleted immediately after each run; audit keeps sender, host, result and time only (never the full link) |
 
 ## What it can never do
 
@@ -45,6 +49,7 @@ Last 30 days: No data yet: the ledger starts when the app runs.
 - Make the final submission of a form, assignment or application. A smaller step on a page that changes something (such as Save or Register) waits for the student's approval of that exact button.
 - Read, type or store a school password. The student signs in to the agent's own Chrome profile; when Chrome has already filled in a sign-in page, the agent may press Sign in (the student can switch this off).
 - Delete anything on a university system.
+- Unsubscribe on its own: leaving a promo mailing list happens only when the student directly asks (chat, Discord, or the promo card button), in a separate temporary empty Chrome profile deleted afterwards (never Agent Chrome). It checks every host against phishing and private/local address rules, types at most the student's own receiving mail address, never sends an email or one-click POST from Python, and never stores or logs the full link.
 - Send email on its own: each email needs the student's approval of the exact text and recipients, and by default it is only saved as a draft.
 
 No setting turns these on: the check is in the code, before every step, and approval does not lift it.
@@ -83,4 +88,6 @@ python eval/audit_report.py
 
 ## Installer verification (offline)
 
-Each GitHub release artifact ships with `SHA256SUMS.txt` and `sbom-python.json` (pinned Python dependency manifest). On Windows, IT can verify the downloaded installer offline with `certutil -hashfile Deskside_Setup.exe SHA256` and compare against `SHA256SUMS.txt`.
+Each GitHub release workflow produces `SHA256SUMS.txt` and `sbom-python.json` (pinned Python dependency manifest). On Windows, IT can verify a downloaded installer offline with `certutil -hashfile Deskside_Setup.exe SHA256` and compare against `SHA256SUMS.txt`.
+
+> **Release build note (31 Dec 2026):** GitHub Release `v0.1.0` currently has no attached installer binaries yet because the automated cross-platform CI build workflow (`Build Desktop Installers (Windows & macOS)`) is still being finalised on `v0.1.0` / `v0.1.1`.

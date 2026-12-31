@@ -1,0 +1,105 @@
+{
+  "generated_at": "2026-12-31T13:08:25+00:00",
+  "policy_version": "hk-pcpd-2026.1",
+  "data_label": "simulated",
+  "score": "5/5",
+  "all_passed": true,
+  "references": {
+    "PCPD-AGENTIC-2026": {
+      "issuer": "Office of the Privacy Commissioner for Personal Data, Hong Kong",
+      "title": "Artificial Intelligence: Model Personal Data Protection Framework - Protecting Personal Data Privacy in the Use of Agentic AI (with Annex A Security Checklist)",
+      "date": "2026-08-25"
+    },
+    "TC260-AGENT-2026": {
+      "issuer": "National Technical Committee 260 on Cybersecurity of Standardization Administration of China",
+      "title": "Practical Guidance of Cybersecurity Standards - Security Guidelines for the Deployment and Use of AI Agents",
+      "date": "2026-07"
+    },
+    "HKMA-ART-2026": {
+      "issuer": "Hong Kong Monetary Authority",
+      "title": "\"ART\" Framework (Accountability, Resilience, Trust) for responsible A.I. adoption in banking",
+      "date": "2026-10-15",
+      "scope_note": "banking sector; alignment reference only"
+    }
+  },
+  "disclaimer": "Self-check of technical controls mapped to these documents; not a legal compliance opinion.",
+  "asset_register": {
+    "llm_endpoint": "http://127.0.0.1:8080/v1",
+    "llm_model": "nanbeige4.3-3b-q4_k_m",
+    "campus_db": "<temp_simulated>/sim_workstation.db",
+    "finance_db": "<temp_simulated>/sim_finance.db",
+    "collectors_enabled": {
+      "gmail_imap": false,
+      "chrome_cdp": true,
+      "dev_cortex": false,
+      "notes_cortex": false,
+      "finance_drop": true
+    }
+  },
+  "checks": [
+    {
+      "id": "DPP1-LOCAL-INFERENCE",
+      "framework": "PDPO DPP 1 & 3",
+      "references": [
+        "PCPD-AGENTIC-2026",
+        "TC260-AGENT-2026"
+      ],
+      "control": "Local-only inference (student data never leaves loopback)",
+      "passed": true,
+      "evidence": "llm_base_url=http://127.0.0.1:8080/v1"
+    },
+    {
+      "id": "DPP2-RETENTION",
+      "framework": "PDPO DPP 2 (retention)",
+      "references": [
+        "PCPD-AGENTIC-2026"
+      ],
+      "control": "Raw mail bodies past the retention TTL have been purged",
+      "passed": true,
+      "evidence": "retention_raw_days=30, overdue_raw_bodies=0"
+    },
+    {
+      "id": "DPP4-VAULT",
+      "framework": "PDPO DPP 4 (security)",
+      "references": [
+        "PCPD-AGENTIC-2026",
+        "HKMA-ART-2026"
+      ],
+      "control": "Finance vault isolated and encrypted at rest with a protected key",
+      "passed": true,
+      "evidence": "db_present=True, encrypted_at_rest=True, campus_db_encrypted=False, passphrase_lock=False, key_protection=env, dpapi_evidence=False, personal_details_saved=0"
+    },
+    {
+      "id": "RULE-OF-TWO",
+      "framework": "Agents Rule of Two (human approval for external actions)",
+      "references": [
+        "TC260-AGENT-2026",
+        "PCPD-AGENTIC-2026"
+      ],
+      "control": "Pay/transfer/submit/login/delete impossible (T3); every email sent has one owner approval of the exact message, owner-given recipients, a trusted source item and stays within the daily limit (T2S)",
+      "passed": true,
+      "evidence": "t3_refused_even_if_approved=True, t3_intents=['prohibited_t3'], unknown_action_kinds=[], pending_actions=2, email_send_mode=drafts, emails_recorded=0, send_rule_violations=[], quarantined_items=1"
+    },
+    {
+      "id": "AUDIT-CHAIN",
+      "framework": "Accountability",
+      "references": [
+        "HKMA-ART-2026"
+      ],
+      "control": "Tamper-evident hash-chained audit_chain verifies",
+      "passed": true,
+      "evidence": "chain_valid=True, entries=34"
+    },
+    {
+      "id": "NET-EGRESS",
+      "framework": "PDPO DPP 4 (security), data minimisation",
+      "references": [
+        "PCPD-AGENTIC-2026",
+        "TC260-AGENT-2026"
+      ],
+      "control": "No unexpected network destinations in the last 7 days [Real]",
+      "passed": null,
+      "evidence": "No data yet: the network ledger has no connections recorded."
+    }
+  ]
+}

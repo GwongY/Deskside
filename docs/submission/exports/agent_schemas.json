@@ -1,0 +1,2138 @@
+{
+  "metadata": {
+    "project": "Deskside",
+    "entry_id": "OC-SS-1022",
+    "version": "0.1.1",
+    "commit": "d41eaa8",
+    "generated_at_utc": "2026-12-31T13:08:24+00:00",
+    "source_script": "scripts/export_submission_configs.py"
+  },
+  "agent_loop": {
+    "planner_call": {
+      "additionalProperties": false,
+      "description": "Single JSON object emitted by the planner model per loop step.",
+      "properties": {
+        "tool": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "reason": {
+          "default": "",
+          "maxLength": 240,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "PlannerCall",
+      "type": "object"
+    },
+    "tools": {
+      "search": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "scope": {
+            "default": "all",
+            "enum": [
+              "all",
+              "mail",
+              "deadlines",
+              "notes",
+              "opportunities",
+              "grades",
+              "finance",
+              "skipped",
+              "past",
+              "flagged"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "limit": {
+            "default": 8,
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchArgs",
+        "type": "object"
+      },
+      "browse": {
+        "additionalProperties": false,
+        "properties": {
+          "site": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Site",
+            "type": "string"
+          },
+          "goal": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Goal",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Url"
+          }
+        },
+        "required": [
+          "site",
+          "goal"
+        ],
+        "title": "BrowseArgs",
+        "type": "object"
+      },
+      "download": {
+        "additionalProperties": false,
+        "properties": {
+          "site": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Site",
+            "type": "string"
+          },
+          "course": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Course",
+            "type": "string"
+          },
+          "week": {
+            "default": "",
+            "maxLength": 24,
+            "title": "Week",
+            "type": "string"
+          },
+          "file_hint": {
+            "default": "",
+            "maxLength": 120,
+            "title": "File Hint",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Url"
+          }
+        },
+        "required": [
+          "site"
+        ],
+        "title": "DownloadArgs",
+        "type": "object"
+      },
+      "read": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "question"
+        ],
+        "title": "ReadArgs",
+        "type": "object"
+      },
+      "fill_form": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "pdf",
+              "web"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "target"
+        ],
+        "title": "FillFormArgs",
+        "type": "object"
+      },
+      "schedule": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "reminder",
+              "watch"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 140,
+            "title": "Title",
+            "type": "string"
+          },
+          "due_at": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Due At",
+            "type": "string"
+          },
+          "site": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Site",
+            "type": "string"
+          },
+          "goal": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Goal",
+            "type": "string"
+          },
+          "every_min": {
+            "default": 30,
+            "maximum": 1440,
+            "minimum": 15,
+            "title": "Every Min",
+            "type": "integer"
+          },
+          "days": {
+            "default": 7,
+            "maximum": 30,
+            "minimum": 1,
+            "title": "Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ScheduleArgs",
+        "type": "object"
+      },
+      "remember": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "profile",
+              "lesson",
+              "note"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "key": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Key",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "RememberArgs",
+        "type": "object"
+      },
+      "vault": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list_keys",
+              "check_expiry"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "key": {
+            "default": "",
+            "maxLength": 60,
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "VaultArgs",
+        "type": "object"
+      },
+      "draft": {
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "default": "",
+            "maxLength": 200,
+            "title": "To",
+            "type": "string"
+          },
+          "subject": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Subject",
+            "type": "string"
+          },
+          "body": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Id"
+          },
+          "send": {
+            "default": false,
+            "title": "Send",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subject",
+          "body"
+        ],
+        "title": "DraftArgs",
+        "type": "object"
+      },
+      "tell_user": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "channel": {
+            "default": "chat",
+            "enum": [
+              "chat",
+              "discord"
+            ],
+            "title": "Channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "TellUserArgs",
+        "type": "object"
+      },
+      "finish": {
+        "$defs": {
+          "EvidenceItem": {
+            "additionalProperties": false,
+            "properties": {
+              "requirement": {
+                "maxLength": 240,
+                "minLength": 1,
+                "title": "Requirement",
+                "type": "string"
+              },
+              "step": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Step"
+              },
+              "note": {
+                "default": "",
+                "maxLength": 200,
+                "title": "Note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "requirement"
+            ],
+            "title": "EvidenceItem",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/$defs/EvidenceItem"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "FinishArgs",
+        "type": "object"
+      },
+      "ask_user": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "AskUserArgs",
+        "type": "object"
+      },
+      "open": {
+        "additionalProperties": false,
+        "properties": {
+          "site": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Site",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "OpenArgs",
+        "type": "object"
+      },
+      "look": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "app": {
+            "default": "",
+            "maxLength": 80,
+            "title": "App",
+            "type": "string"
+          },
+          "window_id": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Window Id",
+            "type": "string"
+          }
+        },
+        "title": "LookArgs",
+        "type": "object"
+      },
+      "click": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "n": {
+            "maximum": 200,
+            "minimum": 1,
+            "title": "N",
+            "type": "integer"
+          },
+          "snapshot_hash": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "allow_foreground": {
+            "default": false,
+            "title": "Allow Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "n",
+          "snapshot_hash"
+        ],
+        "title": "ClickArgs",
+        "type": "object"
+      },
+      "type": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "n": {
+            "maximum": 200,
+            "minimum": 1,
+            "title": "N",
+            "type": "integer"
+          },
+          "text": {
+            "maxLength": 500,
+            "title": "Text",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "allow_foreground": {
+            "default": false,
+            "title": "Allow Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "n",
+          "text",
+          "snapshot_hash"
+        ],
+        "title": "TypeArgs",
+        "type": "object"
+      },
+      "choose": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "n": {
+            "maximum": 200,
+            "minimum": 1,
+            "title": "N",
+            "type": "integer"
+          },
+          "option": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Option",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Snapshot Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "n",
+          "option",
+          "snapshot_hash"
+        ],
+        "title": "ChooseArgs",
+        "type": "object"
+      },
+      "press_key": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "key": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "in_form": {
+            "default": false,
+            "title": "In Form",
+            "type": "boolean"
+          },
+          "allow_foreground": {
+            "default": false,
+            "title": "Allow Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "snapshot_hash"
+        ],
+        "title": "PressKeyArgs",
+        "type": "object"
+      },
+      "scroll": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "direction": {
+            "default": "down",
+            "enum": [
+              "up",
+              "down"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "app": {
+            "default": "",
+            "maxLength": 80,
+            "title": "App",
+            "type": "string"
+          }
+        },
+        "title": "ScrollArgs",
+        "type": "object"
+      },
+      "back": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "BackArgs",
+        "type": "object"
+      },
+      "switch_tab": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "default": "next",
+            "enum": [
+              "next",
+              "prev"
+            ],
+            "title": "Direction",
+            "type": "string"
+          }
+        },
+        "title": "SwitchTabArgs",
+        "type": "object"
+      },
+      "point": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "default": "browser",
+            "enum": [
+              "browser",
+              "desktop"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "action": {
+            "default": "locate",
+            "enum": [
+              "locate",
+              "click",
+              "type"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Text",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "app": {
+            "default": "",
+            "maxLength": 80,
+            "title": "App",
+            "type": "string"
+          },
+          "allow_foreground": {
+            "default": false,
+            "title": "Allow Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "description"
+        ],
+        "title": "PointArgs",
+        "type": "object"
+      }
+    }
+  },
+  "agent_graph": {
+    "models": {
+      "RawDocument": {
+        "$defs": {
+          "SenderTrust": {
+            "enum": [
+              "institutional_verified",
+              "internal_unverified",
+              "external_trusted",
+              "external_untrusted",
+              "unknown"
+            ],
+            "title": "SenderTrust",
+            "type": "string"
+          },
+          "SourceKind": {
+            "enum": [
+              "outlook",
+              "canvas",
+              "blackboard",
+              "ics",
+              "web",
+              "pdf"
+            ],
+            "title": "SourceKind",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "raw_item_id": {
+            "minimum": 1,
+            "title": "Raw Item Id",
+            "type": "integer"
+          },
+          "source_kind": {
+            "$ref": "#/$defs/SourceKind"
+          },
+          "external_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "External Id",
+            "type": "string"
+          },
+          "content_hash": {
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "sent_at": {
+            "maxLength": 64,
+            "minLength": 10,
+            "title": "Sent At",
+            "type": "string"
+          },
+          "sender": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Sender",
+            "type": "string"
+          },
+          "sender_trust": {
+            "$ref": "#/$defs/SenderTrust",
+            "default": "unknown"
+          },
+          "spf_dkim_pass": {
+            "default": false,
+            "title": "Spf Dkim Pass",
+            "type": "boolean"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 512,
+            "title": "Title",
+            "type": "string"
+          },
+          "body_text": {
+            "default": "",
+            "title": "Body Text",
+            "type": "string"
+          },
+          "sanitized_text": {
+            "default": "",
+            "title": "Sanitized Text",
+            "type": "string"
+          },
+          "stripped_stealth_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Stripped Stealth Count",
+            "type": "integer"
+          },
+          "detected_course_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Detected Course Codes",
+            "type": "array"
+          },
+          "extracted_urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Extracted Urls",
+            "type": "array"
+          },
+          "linked_lms_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linked Lms Item Id"
+          }
+        },
+        "required": [
+          "raw_item_id",
+          "source_kind",
+          "external_id",
+          "content_hash",
+          "sent_at"
+        ],
+        "title": "RawDocument",
+        "type": "object"
+      },
+      "TriageResult": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "academic_critical",
+              "opportunity",
+              "keep",
+              "noise"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Score",
+            "type": "number"
+          },
+          "semantic_sim": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Semantic Sim",
+            "type": "number"
+          },
+          "bandit_prob": {
+            "default": 0.5,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Bandit Prob",
+            "type": "number"
+          },
+          "rule_prior": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rule Prior",
+            "type": "number"
+          },
+          "hard_guard_triggered": {
+            "default": false,
+            "title": "Hard Guard Triggered",
+            "type": "boolean"
+          },
+          "suspicious": {
+            "default": false,
+            "title": "Suspicious",
+            "type": "boolean"
+          },
+          "reason": {
+            "maxLength": 240,
+            "minLength": 2,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "score",
+          "reason"
+        ],
+        "title": "TriageResult",
+        "type": "object"
+      },
+      "ExtractedCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "deadline",
+              "event",
+              "mark",
+              "announcement",
+              "opportunity",
+              "noise",
+              "suspicious"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 180,
+            "minLength": 2,
+            "title": "Title",
+            "type": "string"
+          },
+          "course": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Course"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Due At"
+          },
+          "time_known": {
+            "default": false,
+            "title": "Time Known",
+            "type": "boolean"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weight"
+          },
+          "evidence_quote": {
+            "maxLength": 500,
+            "minLength": 4,
+            "title": "Evidence Quote",
+            "type": "string"
+          },
+          "span_start": {
+            "default": -1,
+            "minimum": -1,
+            "title": "Span Start",
+            "type": "integer"
+          },
+          "span_end": {
+            "default": -1,
+            "minimum": -1,
+            "title": "Span End",
+            "type": "integer"
+          },
+          "suspicious": {
+            "default": false,
+            "title": "Suspicious",
+            "type": "boolean"
+          },
+          "candidate_urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Candidate Urls",
+            "type": "array"
+          },
+          "item_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Type"
+          },
+          "is_mandatory": {
+            "default": true,
+            "title": "Is Mandatory",
+            "type": "boolean"
+          },
+          "confidence": {
+            "default": 1.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "life_kind": {
+            "default": "none",
+            "enum": [
+              "none",
+              "bill",
+              "renewal",
+              "appointment",
+              "pickup"
+            ],
+            "title": "Life Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "evidence_quote"
+        ],
+        "title": "ExtractedCandidate",
+        "type": "object"
+      },
+      "VerifiedItem": {
+        "$defs": {
+          "ExtractedCandidate": {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "enum": [
+                  "deadline",
+                  "event",
+                  "mark",
+                  "announcement",
+                  "opportunity",
+                  "noise",
+                  "suspicious"
+                ],
+                "title": "Type",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 180,
+                "minLength": 2,
+                "title": "Title",
+                "type": "string"
+              },
+              "course": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Course"
+              },
+              "due_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Due At"
+              },
+              "time_known": {
+                "default": false,
+                "title": "Time Known",
+                "type": "boolean"
+              },
+              "weight": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Weight"
+              },
+              "evidence_quote": {
+                "maxLength": 500,
+                "minLength": 4,
+                "title": "Evidence Quote",
+                "type": "string"
+              },
+              "span_start": {
+                "default": -1,
+                "minimum": -1,
+                "title": "Span Start",
+                "type": "integer"
+              },
+              "span_end": {
+                "default": -1,
+                "minimum": -1,
+                "title": "Span End",
+                "type": "integer"
+              },
+              "suspicious": {
+                "default": false,
+                "title": "Suspicious",
+                "type": "boolean"
+              },
+              "candidate_urls": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Candidate Urls",
+                "type": "array"
+              },
+              "item_type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Item Type"
+              },
+              "is_mandatory": {
+                "default": true,
+                "title": "Is Mandatory",
+                "type": "boolean"
+              },
+              "confidence": {
+                "default": 1.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "Confidence",
+                "type": "number"
+              },
+              "life_kind": {
+                "default": "none",
+                "enum": [
+                  "none",
+                  "bill",
+                  "renewal",
+                  "appointment",
+                  "pickup"
+                ],
+                "title": "Life Kind",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "title",
+              "evidence_quote"
+            ],
+            "title": "ExtractedCandidate",
+            "type": "object"
+          },
+          "VerificationStatus": {
+            "enum": [
+              "verified",
+              "unverified_external_claim",
+              "conflict_with_lms",
+              "quarantined_suspicious"
+            ],
+            "title": "VerificationStatus",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "candidate": {
+            "$ref": "#/$defs/ExtractedCandidate"
+          },
+          "status": {
+            "$ref": "#/$defs/VerificationStatus"
+          },
+          "corroborating_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Corroborating Item Id"
+          },
+          "existing_lms_due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Existing Lms Due At"
+          },
+          "verifier_notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Verifier Notes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate",
+          "status"
+        ],
+        "title": "VerifiedItem",
+        "type": "object"
+      },
+      "ProposedAction": {
+        "additionalProperties": false,
+        "description": "Only T2 approval-gated actions may be proposed; T3 is structurally impossible.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "scout_url",
+              "export_ics",
+              "create_draft"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "tier": {
+            "const": "T2",
+            "default": "T2",
+            "title": "Tier",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "rationale": {
+            "maxLength": 240,
+            "minLength": 4,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "decision": {
+            "const": "pending",
+            "default": "pending",
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "rationale"
+        ],
+        "title": "ProposedAction",
+        "type": "object"
+      },
+      "TransitionRecord": {
+        "$defs": {
+          "AgentStage": {
+            "enum": [
+              "ingest",
+              "triage",
+              "extract",
+              "verify",
+              "scout_propose",
+              "commit",
+              "skipped",
+              "dead_letter",
+              "done"
+            ],
+            "title": "AgentStage",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Privacy-safe trace record: logs exception class names only, never raw error messages.",
+        "properties": {
+          "step": {
+            "minimum": 1,
+            "title": "Step",
+            "type": "integer"
+          },
+          "ts_utc": {
+            "title": "Ts Utc",
+            "type": "string"
+          },
+          "from_stage": {
+            "$ref": "#/$defs/AgentStage"
+          },
+          "to_stage": {
+            "$ref": "#/$defs/AgentStage"
+          },
+          "node_name": {
+            "title": "Node Name",
+            "type": "string"
+          },
+          "attempt": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "minimum": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "error_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Type"
+          }
+        },
+        "required": [
+          "step",
+          "from_stage",
+          "to_stage",
+          "node_name",
+          "duration_ms"
+        ],
+        "title": "TransitionRecord",
+        "type": "object"
+      },
+      "AgentState": {
+        "$defs": {
+          "AgentStage": {
+            "enum": [
+              "ingest",
+              "triage",
+              "extract",
+              "verify",
+              "scout_propose",
+              "commit",
+              "skipped",
+              "dead_letter",
+              "done"
+            ],
+            "title": "AgentStage",
+            "type": "string"
+          },
+          "ExtractedCandidate": {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "enum": [
+                  "deadline",
+                  "event",
+                  "mark",
+                  "announcement",
+                  "opportunity",
+                  "noise",
+                  "suspicious"
+                ],
+                "title": "Type",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 180,
+                "minLength": 2,
+                "title": "Title",
+                "type": "string"
+              },
+              "course": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Course"
+              },
+              "due_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Due At"
+              },
+              "time_known": {
+                "default": false,
+                "title": "Time Known",
+                "type": "boolean"
+              },
+              "weight": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Weight"
+              },
+              "evidence_quote": {
+                "maxLength": 500,
+                "minLength": 4,
+                "title": "Evidence Quote",
+                "type": "string"
+              },
+              "span_start": {
+                "default": -1,
+                "minimum": -1,
+                "title": "Span Start",
+                "type": "integer"
+              },
+              "span_end": {
+                "default": -1,
+                "minimum": -1,
+                "title": "Span End",
+                "type": "integer"
+              },
+              "suspicious": {
+                "default": false,
+                "title": "Suspicious",
+                "type": "boolean"
+              },
+              "candidate_urls": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Candidate Urls",
+                "type": "array"
+              },
+              "item_type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Item Type"
+              },
+              "is_mandatory": {
+                "default": true,
+                "title": "Is Mandatory",
+                "type": "boolean"
+              },
+              "confidence": {
+                "default": 1.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "Confidence",
+                "type": "number"
+              },
+              "life_kind": {
+                "default": "none",
+                "enum": [
+                  "none",
+                  "bill",
+                  "renewal",
+                  "appointment",
+                  "pickup"
+                ],
+                "title": "Life Kind",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "title",
+              "evidence_quote"
+            ],
+            "title": "ExtractedCandidate",
+            "type": "object"
+          },
+          "ProposedAction": {
+            "additionalProperties": false,
+            "description": "Only T2 approval-gated actions may be proposed; T3 is structurally impossible.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "scout_url",
+                  "export_ics",
+                  "create_draft"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "tier": {
+                "const": "T2",
+                "default": "T2",
+                "title": "Tier",
+                "type": "string"
+              },
+              "payload": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              },
+              "rationale": {
+                "maxLength": 240,
+                "minLength": 4,
+                "title": "Rationale",
+                "type": "string"
+              },
+              "decision": {
+                "const": "pending",
+                "default": "pending",
+                "title": "Decision",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "rationale"
+            ],
+            "title": "ProposedAction",
+            "type": "object"
+          },
+          "RawDocument": {
+            "additionalProperties": false,
+            "properties": {
+              "raw_item_id": {
+                "minimum": 1,
+                "title": "Raw Item Id",
+                "type": "integer"
+              },
+              "source_kind": {
+                "$ref": "#/$defs/SourceKind"
+              },
+              "external_id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "title": "External Id",
+                "type": "string"
+              },
+              "content_hash": {
+                "maxLength": 128,
+                "minLength": 8,
+                "title": "Content Hash",
+                "type": "string"
+              },
+              "sent_at": {
+                "maxLength": 64,
+                "minLength": 10,
+                "title": "Sent At",
+                "type": "string"
+              },
+              "sender": {
+                "default": "",
+                "maxLength": 256,
+                "title": "Sender",
+                "type": "string"
+              },
+              "sender_trust": {
+                "$ref": "#/$defs/SenderTrust",
+                "default": "unknown"
+              },
+              "spf_dkim_pass": {
+                "default": false,
+                "title": "Spf Dkim Pass",
+                "type": "boolean"
+              },
+              "title": {
+                "default": "",
+                "maxLength": 512,
+                "title": "Title",
+                "type": "string"
+              },
+              "body_text": {
+                "default": "",
+                "title": "Body Text",
+                "type": "string"
+              },
+              "sanitized_text": {
+                "default": "",
+                "title": "Sanitized Text",
+                "type": "string"
+              },
+              "stripped_stealth_count": {
+                "default": 0,
+                "minimum": 0,
+                "title": "Stripped Stealth Count",
+                "type": "integer"
+              },
+              "detected_course_codes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Detected Course Codes",
+                "type": "array"
+              },
+              "extracted_urls": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Extracted Urls",
+                "type": "array"
+              },
+              "linked_lms_item_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Linked Lms Item Id"
+              }
+            },
+            "required": [
+              "raw_item_id",
+              "source_kind",
+              "external_id",
+              "content_hash",
+              "sent_at"
+            ],
+            "title": "RawDocument",
+            "type": "object"
+          },
+          "SenderTrust": {
+            "enum": [
+              "institutional_verified",
+              "internal_unverified",
+              "external_trusted",
+              "external_untrusted",
+              "unknown"
+            ],
+            "title": "SenderTrust",
+            "type": "string"
+          },
+          "SourceKind": {
+            "enum": [
+              "outlook",
+              "canvas",
+              "blackboard",
+              "ics",
+              "web",
+              "pdf"
+            ],
+            "title": "SourceKind",
+            "type": "string"
+          },
+          "TransitionRecord": {
+            "additionalProperties": false,
+            "description": "Privacy-safe trace record: logs exception class names only, never raw error messages.",
+            "properties": {
+              "step": {
+                "minimum": 1,
+                "title": "Step",
+                "type": "integer"
+              },
+              "ts_utc": {
+                "title": "Ts Utc",
+                "type": "string"
+              },
+              "from_stage": {
+                "$ref": "#/$defs/AgentStage"
+              },
+              "to_stage": {
+                "$ref": "#/$defs/AgentStage"
+              },
+              "node_name": {
+                "title": "Node Name",
+                "type": "string"
+              },
+              "attempt": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "duration_ms": {
+                "minimum": 0,
+                "title": "Duration Ms",
+                "type": "integer"
+              },
+              "ok": {
+                "default": true,
+                "title": "Ok",
+                "type": "boolean"
+              },
+              "error_type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Error Type"
+              }
+            },
+            "required": [
+              "step",
+              "from_stage",
+              "to_stage",
+              "node_name",
+              "duration_ms"
+            ],
+            "title": "TransitionRecord",
+            "type": "object"
+          },
+          "TriageResult": {
+            "additionalProperties": false,
+            "properties": {
+              "decision": {
+                "enum": [
+                  "academic_critical",
+                  "opportunity",
+                  "keep",
+                  "noise"
+                ],
+                "title": "Decision",
+                "type": "string"
+              },
+              "score": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "Score",
+                "type": "number"
+              },
+              "semantic_sim": {
+                "default": 0.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "Semantic Sim",
+                "type": "number"
+              },
+              "bandit_prob": {
+                "default": 0.5,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "Bandit Prob",
+                "type": "number"
+              },
+              "rule_prior": {
+                "default": 0.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "Rule Prior",
+                "type": "number"
+              },
+              "hard_guard_triggered": {
+                "default": false,
+                "title": "Hard Guard Triggered",
+                "type": "boolean"
+              },
+              "suspicious": {
+                "default": false,
+                "title": "Suspicious",
+                "type": "boolean"
+              },
+              "reason": {
+                "maxLength": 240,
+                "minLength": 2,
+                "title": "Reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "decision",
+              "score",
+              "reason"
+            ],
+            "title": "TriageResult",
+            "type": "object"
+          },
+          "VerificationStatus": {
+            "enum": [
+              "verified",
+              "unverified_external_claim",
+              "conflict_with_lms",
+              "quarantined_suspicious"
+            ],
+            "title": "VerificationStatus",
+            "type": "string"
+          },
+          "VerifiedItem": {
+            "additionalProperties": false,
+            "properties": {
+              "candidate": {
+                "$ref": "#/$defs/ExtractedCandidate"
+              },
+              "status": {
+                "$ref": "#/$defs/VerificationStatus"
+              },
+              "corroborating_item_id": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Corroborating Item Id"
+              },
+              "existing_lms_due_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Existing Lms Due At"
+              },
+              "verifier_notes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Verifier Notes",
+                "type": "array"
+              }
+            },
+            "required": [
+              "candidate",
+              "status"
+            ],
+            "title": "VerifiedItem",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "maxLength": 64,
+            "minLength": 4,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/$defs/AgentStage",
+            "default": "ingest"
+          },
+          "step_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Step Count",
+            "type": "integer"
+          },
+          "max_steps": {
+            "default": 12,
+            "maximum": 50,
+            "minimum": 3,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "enrolled_courses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Enrolled Courses",
+            "type": "array"
+          },
+          "owner_keep_words": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Owner Keep Words",
+            "type": "array"
+          },
+          "owner_skip_words": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Owner Skip Words",
+            "type": "array"
+          },
+          "doc": {
+            "$ref": "#/$defs/RawDocument"
+          },
+          "triage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TriageResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/$defs/ExtractedCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "verified_items": {
+            "items": {
+              "$ref": "#/$defs/VerifiedItem"
+            },
+            "title": "Verified Items",
+            "type": "array"
+          },
+          "proposed_actions": {
+            "items": {
+              "$ref": "#/$defs/ProposedAction"
+            },
+            "title": "Proposed Actions",
+            "type": "array"
+          },
+          "filtered_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filtered Reason"
+          },
+          "dead_letter_error_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dead Letter Error Type"
+          },
+          "dead_letter_stage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "committed": {
+            "default": false,
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "transitions": {
+            "items": {
+              "$ref": "#/$defs/TransitionRecord"
+            },
+            "title": "Transitions",
+            "type": "array"
+          },
+          "repair_attempts": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Repair Attempts",
+            "type": "integer"
+          },
+          "repair_feedback": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Repair Feedback",
+            "type": "array"
+          },
+          "verification_dropped": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Verification Dropped",
+            "type": "integer"
+          },
+          "auto_quarantined": {
+            "default": false,
+            "title": "Auto Quarantined",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "doc"
+        ],
+        "title": "AgentState",
+        "type": "object"
+      }
+    }
+  }
+}

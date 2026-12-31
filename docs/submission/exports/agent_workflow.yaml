@@ -1,0 +1,572 @@
+metadata:
+  project: Deskside
+  former_name: Campus Secretary
+  entry_id: OC-SS-1022
+  competition: Hong Kong AI Agents Challenge 2026/27 (Student Stream, Solo)
+  version: 0.1.1
+  repository: https://github.com/GwongY/Deskside
+  commit: d41eaa8
+  generated_at_utc: '2026-12-31T13:08:24+00:00'
+  source_script: scripts/export_submission_configs.py
+agent_graph:
+  architecture: Deterministic 6-node finite state machine (Pydantic v2 extra='forbid')
+  nodes:
+  - stage: ingest
+    name: ingest_normalizer
+    max_tier: T0
+    allowed_next:
+    - triage
+    retry:
+      max_attempts: 3
+      base_delay_s: 0.5
+      backoff_factor: 2.0
+      retryable_exceptions:
+      - TransientNodeError
+      - ConnectionError
+      - TimeoutError
+  - stage: triage
+    name: hybrid_triage
+    max_tier: T0
+    allowed_next:
+    - commit
+    - extract
+    retry:
+      max_attempts: 3
+      base_delay_s: 0.5
+      backoff_factor: 2.0
+      retryable_exceptions:
+      - TransientNodeError
+      - ConnectionError
+      - TimeoutError
+  - stage: extract
+    name: campus_slm_extractor
+    max_tier: T0
+    allowed_next:
+    - verify
+    retry:
+      max_attempts: 3
+      base_delay_s: 0.5
+      backoff_factor: 2.0
+      retryable_exceptions:
+      - TransientNodeError
+      - ConnectionError
+      - TimeoutError
+      - LLMOutputError
+  - stage: verify
+    name: verifier_critic
+    max_tier: T0
+    allowed_next:
+    - commit
+    - extract
+    - scout_propose
+    retry:
+      max_attempts: 3
+      base_delay_s: 0.5
+      backoff_factor: 2.0
+      retryable_exceptions:
+      - TransientNodeError
+      - ConnectionError
+      - TimeoutError
+  - stage: scout_propose
+    name: opportunity_scout_proposer
+    max_tier: T2
+    allowed_next:
+    - commit
+    retry:
+      max_attempts: 3
+      base_delay_s: 0.5
+      backoff_factor: 2.0
+      retryable_exceptions:
+      - TransientNodeError
+      - ConnectionError
+      - TimeoutError
+  - stage: commit
+    name: sqlite_commit
+    max_tier: T1
+    allowed_next:
+    - done
+    - skipped
+    retry:
+      max_attempts: 3
+      base_delay_s: 0.1
+      backoff_factor: 2.0
+      retryable_exceptions:
+      - TransientNodeError
+      - ConnectionError
+      - TimeoutError
+      - OperationalError
+  terminal_stages:
+  - dead_letter
+  - done
+  - skipped
+  action_tiers_enum:
+  - T0
+  - T1
+  - T2
+  - T3
+  security_invariants:
+  - NodeSpec rejects ActionTier.T3_FORBIDDEN at construction time (SecurityInvariantError).
+  - ProposedAction schema restricts kind to Literal['scout_url', 'export_ics', 'create_draft']
+    and tier to T2.
+  - ProposedAction payload validator rejects keys containing password, mfa, cookie,
+    token, secret, or body_text.
+  - Postcondition check prevents T0 nodes from mutating committed state or proposing
+    T2 actions.
+  - Postcondition check prevents T1 nodes from proposing external T2 actions.
+  - Owner /pause kill-switch halts execution before the next node transition (GraphPausedError).
+  - Max-step guard and unregistered-stage guard fail safely to dead_letter without
+    retrying.
+agent_loop:
+  base_tools_count: 12
+  computer_use_tools_count: 10
+  max_observation_chars: 4200
+  shown_observation_chars: 1200
+  base_tools:
+  - name: search
+    description: 'Search local mail, deadlines, notes, opportunities, grades, or aggregate
+      finance summary (T0). Each saved item comes with its source and the words it
+      was taken from: that is why it counts. Three more scopes list what is usually
+      not shown: skipped (mail left out as unimportant), past (saved items whose date
+      has gone by), flagged (messages that looked suspicious or tried to give instructions).'
+    required_fields:
+    - query
+    optional_fields:
+    - scope
+    - limit
+  - name: browse
+    description: Read or act on one of the owner's configured Sites; changes pause
+      for approval (T0 read / T2 change).
+    required_fields:
+    - site
+    - goal
+    optional_fields:
+    - url
+  - name: download
+    description: Save allowed files (.pdf/.pptx/.docx/.txt/.md/.csv/.ics) from an
+      approved Site into notes_dir (T1). First open the page that lists the file;
+      then set file_hint to the link's exact name.
+    required_fields:
+    - site
+    optional_fields:
+    - course
+    - week
+    - file_hint
+    - url
+  - name: read
+    description: Read a file inside notes_dir (or photo if a local OCR server is configured)
+      to answer a question (T0).
+    required_fields:
+    - path
+    - question
+    optional_fields: []
+  - name: fill_form
+    description: Fill a PDF or web form using vault:<key> placeholders filled by code;
+      stops before Submit (T2).
+    required_fields:
+    - kind
+    - target
+    optional_fields:
+    - fields
+  - name: schedule
+    description: Add a personal reminder (T1) or a read-only scheduled site watch
+      (T2 approval card).
+    required_fields:
+    - kind
+    optional_fields:
+    - title
+    - due_at
+    - site
+    - goal
+    - every_min
+    - days
+  - name: remember
+    description: Save a fact/preference the owner explicitly stated in their message
+      (T1).
+    required_fields:
+    - kind
+    - value
+    optional_fields:
+    - key
+  - name: vault
+    description: Check which vault detail keys exist (masked only) or upcoming expiry
+      reminders; never reveals values (T0).
+    required_fields:
+    - action
+    optional_fields:
+    - key
+  - name: draft
+    description: Write an email/message draft (T0 text only; send=true requires T2S
+      approval in desktop app).
+    required_fields:
+    - subject
+    - body
+    optional_fields:
+    - to
+    - item_id
+    - send
+  - name: tell_user
+    description: Send a short progress or alert message to the owner in chat or Discord
+      (T0).
+    required_fields:
+    - message
+    optional_fields:
+    - channel
+  - name: finish
+    description: Complete the task with a grounded final answer, sources, and evidence
+      items citing ok ledger steps.
+    required_fields:
+    - answer
+    optional_fields:
+    - sources
+    - evidence
+  - name: ask_user
+    description: Pause and ask the owner one short clarifying question when essential
+      info is missing.
+    required_fields:
+    - question
+    optional_fields: []
+  computer_use_tools:
+  - name: open
+    description: Open a URL on one of the owner's approved Sites in Agent Chrome (T0;
+      off-site URLs blocked).
+    required_fields:
+    - url
+    optional_fields:
+    - site
+  - name: look
+    description: Read the current browser page or an allowed desktop app window with
+      numbered controls and snapshot_hash (T0).
+    required_fields: []
+    optional_fields:
+    - target
+    - app
+    - window_id
+  - name: click
+    description: Click numbered control n from the latest look (must pass snapshot_hash;
+      tier comes from that look).
+    required_fields:
+    - n
+    - snapshot_hash
+    optional_fields:
+    - target
+    - allow_foreground
+  - name: type
+    description: Type text (or vault:<key>) into numbered input n WITHOUT pressing
+      Enter (must pass snapshot_hash).
+    required_fields:
+    - n
+    - text
+    - snapshot_hash
+    optional_fields:
+    - target
+    - allow_foreground
+  - name: choose
+    description: Pick an option in numbered dropdown n from the latest look (must
+      pass snapshot_hash).
+    required_fields:
+    - n
+    - option
+    - snapshot_hash
+    optional_fields:
+    - target
+  - name: press_key
+    description: Press a key/chord (navigation T0; Ctrl+Enter/Alt+S/Enter-in-form
+      T2 card; Delete/Alt+F4/Win+R T3).
+    required_fields:
+    - key
+    - snapshot_hash
+    optional_fields:
+    - target
+    - in_form
+    - allow_foreground
+  - name: scroll
+    description: Scroll the current browser page or allowed desktop app up or down
+      (T0).
+    required_fields: []
+    optional_fields:
+    - target
+    - direction
+    - app
+  - name: back
+    description: Navigate back in Agent Chrome (T0).
+    required_fields: []
+    optional_fields: []
+  - name: switch_tab
+    description: Switch to the next/previous Agent Chrome tab on an allowed Site (T0).
+    required_fields: []
+    optional_fields:
+    - direction
+  - name: point
+    description: 'Only for something drawn as a picture that is NOT in the numbered
+      controls list. Anything listed: use click with its number.'
+    required_fields:
+    - description
+    optional_fields:
+    - target
+    - action
+    - text
+    - snapshot_hash
+    - app
+    - allow_foreground
+  control_invariants:
+  - 'NOCA separation of authority: model proposes, deterministic gate approves/refuses
+    before execution.'
+  - snapshot_hash binds click/type/choose/press_key calls to the latest observed control
+    list.
+  - 'Evidence-gated finish: claims must reference ok ledger steps.'
+  - box_check read-back verifies typed text in desktop apps and web pages without
+    overwriting pre-existing owner text.
+  - Background-first Windows UIA/MSAA input; physical mouse/keyboard abort via Esc
+    x 2 or UserInput releases modifier keys.
+  - Password fields are blacked out in memory before optional local vision fallback
+    (Fara 1.5 4B).
+  - 'T3 requests trigger lead_there: opens target page, performs T0 steps, stops before
+    the final irreversible button with click-through highlight.'
+  - 'AI chat apps (default: gemini, muse): exact owner-typed words only may auto-send;
+    model-drafted text, files, other apps, and unattended runs require T2 approval.'
+permission_tiers:
+  ladder:
+    T0:
+      label: Read & Parse
+      execution: automatic
+      example: auto
+    T1:
+      label: Local SQLite Write & Owner Notification
+      execution: automatic
+      example: auto
+    T2:
+      label: Staged Action / One Exact Website Step / Share Approval
+      execution: signed_single_use_owner_approval
+      unapproved_gate: approval required for T2 action
+      known_action_kinds:
+      - create_draft
+      - draft_email
+      - export_ics
+      - export_my_data
+      - export_study_plan
+      - fill_form
+      - forget_data
+      - scout_url
+    T2S:
+      label: One Owner-Approved Email via Classic Outlook COM
+      execution: signed_exact_message_owner_recipients_daily_cap
+      unapproved_gate: approval required for T2S action
+      known_action_kinds:
+      - send_email
+      rules:
+      - Off unless EMAIL_SEND_MODE=drafts|send.
+      - Recipients come only from the owner's raw message or saved contacts table.
+      - Body uses fixed template + owner's own words; quotes no text from stored mail.
+      - Blocked for suspicious source items; enforces EMAIL_SEND_MAX_PER_DAY and 3s/30s
+        re-confirm.
+    T3:
+      label: Irreversible External Action (Pay, Submit, Login, Delete, Transfer)
+      execution: forbidden_even_if_approved
+      approved_gate: 'forbidden: T3 high-stakes actions are not supported by the agent'
+  chat_intent_tier_counts:
+    T0: 35
+    T1: 31
+    T2: 13
+    T2S: 1
+    T3_BLOCKED: 1
+  chat_intents_by_tier:
+    T1:
+    - add_reminder
+    - add_site_typed
+    - app_setting
+    - apply_setting
+    - connect_calendar
+    - correct_decision
+    - forget_lesson
+    - get_course_file
+    - lecture_command
+    - mark_done
+    - mark_interested
+    - pause_agent
+    - remind_before
+    - replay_recipe
+    - resolve_conflict
+    - save_contact
+    - save_personal_detail
+    - set_discord_detail
+    - set_effort
+    - set_user_kind
+    - snooze_item
+    - study_block_status
+    - teach_site
+    - toggle_site
+    - undo_last
+    - unsubscribe
+    - update_preferences
+    - update_profile
+    - update_study_prefs
+    - watch_list
+    - write_here
+    T2:
+    - add_site
+    - archive_mail
+    - change_setting
+    - delete_recipe
+    - edit_site
+    - export_calendar
+    - export_study_plan
+    - forget_data
+    - remove_site
+    - save_recipe
+    - scout_opportunity
+    - stage_draft
+    - watch_site
+    T0:
+    - agent_status
+    - app_help
+    - ask_notes
+    - calendar
+    - check_message
+    - compliance_report
+    - explain_decision
+    - finance_summary
+    - friend_message
+    - general_help
+    - list_opportunities
+    - list_sites
+    - mail_accuracy
+    - open_sites
+    - pc_command
+    - plan_study
+    - read_deadlines
+    - run_portal_goal
+    - search_memory
+    - set_friend_rule
+    - settings_guide
+    - show_audit
+    - show_browser_step
+    - show_digest
+    - show_grades
+    - show_lessons
+    - show_logs
+    - show_opportunity
+    - show_profile
+    - show_recipe
+    - show_settings
+    - show_skipped
+    - show_timeline
+    - sign_in_handback
+    - use_connector
+    T3_BLOCKED:
+    - prohibited_t3
+    T2S:
+    - send_email
+models_and_runtime:
+  inference_engine: llama.cpp b13435 (MIT, loopback-only 127.0.0.1:8080)
+  allowed_download_hosts:
+  - huggingface.co
+  - hf.co
+  - github.com
+  - githubusercontent.com
+  cloud_llm_apis_used: []
+  pinned_artifacts:
+  - role: Primary local LLM (extraction, triage, chat, planning)
+    filename: Nanbeige4.3-3B-Q4_K_M.gguf
+    title: the AI model
+    url: https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/resolve/fe50591c889c2beeb957f0bc39a9bec23783846f/Nanbeige4.3-3B-Q4_K_M.gguf
+    size_bytes: 2793675360
+    unpacked_estimate_bytes: null
+    sha256: 13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8
+    license: Apache-2.0
+    optional: false
+  - role: Speculative decoding draft model (Dflash2)
+    filename: Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf
+    title: the speed-up file
+    url: https://huggingface.co/Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF/resolve/45d094369a6b9a069431a3b2dd83dcb8bd4d32fc/Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf
+    size_bytes: 513918176
+    unpacked_estimate_bytes: null
+    sha256: f6973fb3f00262bf5af11c53a8883038ceecdef25dcd275970edb272fdd00b85
+    license: Apache-2.0
+    optional: true
+  - role: Local CPU Cantonese/English ASR (hold-to-talk)
+    filename: Qwen3-ASR-0.6B-Cantonese-HK.Q4_K_M.gguf
+    title: the listening part
+    url: https://huggingface.co/koelony/Qwen3-ASR-0.6B-Cantonese-HK-GGUF/resolve/d682790b3c62852d7131597a311c7aa4409366b5/Qwen3-ASR-0.6B-Cantonese-HK.Q4_K_M.gguf
+    size_bytes: 396700672
+    unpacked_estimate_bytes: null
+    sha256: 05ec6b785cd59b7e57ace187b4377d82fa6df389b918a89a4e3ecbf9d73afe56
+    license: Apache-2.0
+    optional: true
+  - role: Local CPU Cantonese/English ASR (hold-to-talk)
+    filename: Qwen3-ASR-0.6B-Cantonese-HK.mmproj-Q8_0.gguf
+    title: its sound file
+    url: https://huggingface.co/koelony/Qwen3-ASR-0.6B-Cantonese-HK-GGUF/resolve/d682790b3c62852d7131597a311c7aa4409366b5/Qwen3-ASR-0.6B-Cantonese-HK.mmproj-Q8_0.gguf
+    size_bytes: 214392416
+    unpacked_estimate_bytes: null
+    sha256: e9140ebcb5b9f5c666e01884da51914bc9e204c1c268c142868ebd859eb6448f
+    license: Apache-2.0
+    optional: true
+  - role: Optional local vision pointing fallback
+    filename: Fara1.5-4B-Q4_K_M.gguf
+    title: the screen-reading model
+    url: https://huggingface.co/bartowski/Fara1.5-4B-GGUF/resolve/b97f335231e01efbbad37bb89b5310340fc10735/Fara1.5-4B-Q4_K_M.gguf
+    size_bytes: 2884850784
+    unpacked_estimate_bytes: null
+    sha256: aedd3e6ed7071eb0941a9d86de0f35c16f76eedb9e15dbefa2b4a4e5e7838e51
+    license: MIT
+    optional: true
+  - role: Optional local vision pointing fallback
+    filename: mmproj-Fara1.5-4B-f16.gguf
+    title: its image encoder
+    url: https://huggingface.co/bartowski/Fara1.5-4B-GGUF/resolve/b97f335231e01efbbad37bb89b5310340fc10735/mmproj-Fara1.5-4B-f16.gguf
+    size_bytes: 672423584
+    unpacked_estimate_bytes: null
+    sha256: 373320845fb5539dd55a66d3faafcd8f123e83a7318334d557a04d604f5ef84d
+    license: MIT
+    optional: true
+  note: All weights are unmodified open-weight releases downloaded only after the
+    owner clicks setup, with SHA-256 verification.
+network_and_ports:
+  local_only_ports:
+  - service: Dashboard & Unified Chat API
+    bind: 127.0.0.1:8765
+    note: LoopbackGuard refuses non-loopback bind
+  - service: Local Model Server (llama-server)
+    bind: 127.0.0.1:8080
+    note: Client rejects non-local LLM_BASE_URL
+  - service: Agent Chrome CDP Control
+    bind: 127.0.0.1:9333
+    note: Dedicated local Chrome profile
+  - service: Optional AI Group Chat MCP Server
+    bind: 127.0.0.1:8771
+    note: Off by default (AI_ROOM_ENABLED=false); incoming /mcp only
+  egress_enforcement: Python socket audit hook (secretary/safety/egress.py) logs counts/hosts
+    and blocks unexpected destinations when EGRESS_ENFORCE=true.
+  outbound_guard: Scans Discord, approved email, friend A2A, AI room MCP, and scout
+    URLs for saved personal details, ID/card shapes, decoys, and canaries.
+  deployment_modes:
+  - mode: desktop_tauri_v2
+    platform: Windows & macOS
+    data: Real or simulated (local PC only)
+  - mode: local_dashboard
+    command: python -m secretary dashboard
+    data: Real or simulated (127.0.0.1:8765)
+  - mode: github_pages_demo
+    url: https://gwongy.github.io/Deskside/
+    data: Simulated zero-PII static client demo (site/)
+  - mode: docker_render_sandbox
+    command: uvicorn sandbox.hosted:app --port 8000
+    data: Simulated zero-PII backend sandbox (DATA_LABEL=simulated)
+compliance_references:
+  PCPD-AGENTIC-2026:
+    issuer: Office of the Privacy Commissioner for Personal Data, Hong Kong
+    title: 'Artificial Intelligence: Model Personal Data Protection Framework - Protecting
+      Personal Data Privacy in the Use of Agentic AI (with Annex A Security Checklist)'
+    date: '2026-08-25'
+  TC260-AGENT-2026:
+    issuer: National Technical Committee 260 on Cybersecurity of Standardization Administration
+      of China
+    title: Practical Guidance of Cybersecurity Standards - Security Guidelines for
+      the Deployment and Use of AI Agents
+    date: 2026-07
+  HKMA-ART-2026:
+    issuer: Hong Kong Monetary Authority
+    title: '"ART" Framework (Accountability, Resilience, Trust) for responsible A.I.
+      adoption in banking'
+    date: '2026-10-15'
+    scope_note: banking sector; alignment reference only
