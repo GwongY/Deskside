@@ -368,10 +368,14 @@ def test_report_header_has_version_and_test_time(env, tmp_path):
 
 
 def test_app_version_falls_back_to_pyproject(monkeypatch):
+    import tomllib
     from importlib import metadata
+    from pathlib import Path
 
     def missing(name):
         raise metadata.PackageNotFoundError(name)
 
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     monkeypatch.setattr(metadata, "version", missing)
-    assert privacy_report.app_version() == "0.1.0"
+    assert privacy_report.app_version() == expected
