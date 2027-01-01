@@ -27,6 +27,14 @@ function layoutStrip() {
 function onTrustOpen() { layoutStrip(); if (S.tel) countUp(); loadPrivacyCard(); }
 addEventListener('resize', layoutStrip);
 
+/* The audit chain as last reported. Also called when the language changes, so the tag always comes from the data. */
+function showAudit() {
+  if (!S.tel) return;
+  var a = S.tel.audit || {};
+  $('a-n').textContent = a.entries === undefined ? '0' : a.entries;
+  $('a-tag').textContent = tr(a.chain_valid ? 'Valid' : 'Broken'); $('a-tag').className = 'tag ' + (a.chain_valid ? 'ok' : 'danger');
+  $('a-hash').textContent = a.head_short ? a.head_short + '…' : tr('empty chain'); $('a-hash').title = a.head || '';
+}
 function onTelemetry(t) {
   if (!t || t.type !== 'telemetry') return;
   S.tel = t;
@@ -43,10 +51,7 @@ function onTelemetry(t) {
   var c = t.counters || {};
   setCounter('c-read', c.t0_executed, false); setCounter('c-saved', c.t1_executed, false); setCounter('c-wait', c.t2_pending, false);
   if (typeof c.quarantined === 'number') setQuarantineCount(c.quarantined);
-  var a = t.audit || {};
-  $('a-n').textContent = a.entries === undefined ? '0' : a.entries;
-  $('a-tag').textContent = a.chain_valid ? 'Valid' : 'Broken'; $('a-tag').className = 'tag ' + (a.chain_valid ? 'ok' : 'danger');
-  $('a-hash').textContent = a.head_short ? a.head_short + '…' : 'empty chain'; $('a-hash').title = a.head || '';
+  showAudit();
   if (t.data_label) setDataLabel(t.data_label);
   if (S.view === 'privacy' && !counted) countUp();
   S.telemSettings = t;

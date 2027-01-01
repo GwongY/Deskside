@@ -84,6 +84,10 @@ var ZH_UI = {
   'Waiting for you': '等待你批核',
   'Quarantined': '已隔離',
   'Valid': '有效',
+  'Broken': '已損壞',
+  'empty chain': '未有記錄',
+  'Activity record,': '活動記錄，',
+  'entries': '項',
   'Expand live graph': '展開即時流程圖',
   'Test injection attack': '測試提示詞注入攻擊',
   'Live pipeline': '即時處理流程',
@@ -1046,8 +1050,19 @@ function tr(s) {
   return str;
 }
 
+/* Words beside other elements (a counter, an icon): only the words change. Setting textContent there would remove those elements. */
+function _i18nWords(text) {
+  if (text._en === undefined) text._en = text.nodeValue;
+  var words = text._en.trim();
+  if (words) text.nodeValue = text._en.replace(words, function () { return tr(words); });
+}
+
 function _i18nText(node) {
   if (!node) return;
+  if (node.firstElementChild) {
+    Array.prototype.forEach.call(node.childNodes, function (n) { if (n.nodeType === 3) _i18nWords(n); });
+    return;
+  }
   if (node.dataset.enText === undefined) node.dataset.enText = node.textContent;
   node.textContent = uiLang === 'zh-HK' ? tr(node.dataset.enText) : node.dataset.enText;
 }
@@ -1070,7 +1085,7 @@ function applyStaticI18n() {
   /* Home buttons and headings */
   ['collect-now',
    'nd-title', 'home-setup', 'nx-more', 'foot-q-open', 'talk-cut', 'talk-end',
-   'privacy-back', 'last-run', 'a-tag', 'lock-title', 'lock-desc', 'lock-submit', 'lock-cancel'
+   'privacy-back', 'last-run', 'lock-title', 'lock-desc', 'lock-submit', 'lock-cancel'
   ].forEach(function (id) { _i18nText($(id)); });
 
   _i18nText(document.querySelector('#next-box > .label'));
@@ -1081,6 +1096,7 @@ function applyStaticI18n() {
   _i18nText(document.querySelector('#v-privacy h1'));
   _i18nText(document.querySelector('#v-privacy .week-head h2'));
   $$('#v-privacy .kv > span:first-child').forEach(_i18nText);
+  if (typeof showAudit === 'function') showAudit();
   $$('#v-privacy .stage').forEach(_i18nText);
   $$('#v-privacy .counter > span').forEach(_i18nText);
   _i18nText(document.querySelector('#v-graph h1'));
