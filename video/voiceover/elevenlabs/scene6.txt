@@ -1,0 +1,2 @@
+Bills, bank statements, and health logs live in a separate SQLCipher and DPAPI encrypted vault—tracking due dates and duplicate charges while masking every card number. Upload a fillable PDF, and the model sees only the field labels—never your HKID, passport, or bank details. After you approve the masked card, plain code fills a new copy and never submits.
+Got a suspicious screenshot? Press Control-V for instant in-memory local OCR scam detection—catching disguised .bat files and phishing with zero cloud calls. In message tests, it warned on 158 of 158 simulated scams.

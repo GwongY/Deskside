@@ -95,6 +95,20 @@
 | 下載與託管 | Hugging Face / GitHub Releases / GitHub Actions / GitHub Pages | 模型僅於用家點擊安裝時作純 GET 下載並核對 SHA-256；CI 跑測試與部署零私隱 `site/` 示範 |
 | **AI 程式開發輔助** | **Anthropic Claude（Opus / Sonnet）與 Google DeepMind Antigravity** | 輔助撰寫程式碼、測試、重構及文件草擬；整體系統架構、安全模型（T0–T3 / T2S）、評測設計及實機測試由作者 Bosco Leung 主導與驗證 |
 
+### 4.1 示範影片製作工具 / Demo Video Production
+
+影片原始碼位於 [`video/`](../../video/)，不屬於應用程式執行期。影片內所有人物與訊息均為模擬數據；僅能在 Windows 執行之部分以動畫重現，並於畫面標示「Animated recreation」。
+
+| 工具 / 素材 | 授權 / 條款 | 用途 |
+|---|---|---|
+| **ElevenLabs** | 商業服務（依用家方案條款） | 最終英文旁白（AI 合成語音）；只輸入公開旁白稿，不含個人資料 |
+| **edge-tts** (Microsoft Edge 線上語音) | 套件 LGPL-3.0；語音服務依 Microsoft 條款 | 製作期間之暫用英文旁白，由 ElevenLabs 檔案取代 |
+| **Remotion** `4.0.553` | Remotion License（個人及小型團隊免費） | 以 React 程式碼合成影片（1920×1080、60 fps、H.264） |
+| **Three.js** `0.188` / **React Three Fiber** `9` / **React** `19` | MIT | 影片內 3D 物件與版面 |
+| **Schibsted Grotesk** / **JetBrains Mono** / **Noto Sans HK** | SIL Open Font License 1.1 | 影片字體 |
+| **音效與背景音樂** | 本專案原創 | 由 `video/tools/make_sound.py` 以 numpy 計算產生，無取樣、無下載 |
+| **FFmpeg** / **Playwright** | LGPL/GPL；Apache-2.0 | 影片編碼；擷取模擬數據下之真實介面畫面 |
+
 ---
 
 ## 5. 原創性：賽前已有成果 vs 比賽期間新增部分 / Originality & Provenance Breakdown

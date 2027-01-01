@@ -1,0 +1,2 @@
+One Tauri desktop app adapts to students, working adults, families, and seniors across Hong Kong—running on an ordinary 8-gigabyte GPU with zero API fees and 4,441 passing offline tests. We're upfront about real-mail limits too, and a 5-to-10 person trial is next. Judges can try the live browser demo today. <break time="0.8s" />
+Deskside. Private, useful, and polite enough to ask.

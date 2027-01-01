@@ -1,0 +1,19 @@
+{
+ "clip_chat": {
+  "seconds": 52.58,
+  "pictures": 17,
+  "marks": {
+   "type": 0.5,
+   "send": 2.55,
+   "answer": 51.21
+  }
+ },
+ "clip_attack": {
+  "seconds": 6.37,
+  "pictures": 27,
+  "marks": {
+   "press": 0.6,
+   "caught": 2.1
+  }
+ }
+}

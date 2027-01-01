@@ -19,4 +19,4 @@
 1. 合併本 PR 至 `main`，並於 GitHub Repo → **Settings → Pages → Source: GitHub Actions** 啟用，然後用無痕視窗打開 `https://gwongy.github.io/Deskside/` 實測一次。
 2. 自行撰寫及補充「**4. 過往項目經驗**」（如其他獲獎紀錄、已上線作品、研究或實戰履歷）。
 3. 核對簡報第 12 頁 `54.7% [Real]`（詳見 `docs/HANDOFF_2026-12-29.md` §4）。
-4. 錄製 3 分鐘示範影片（見 `VIDEO_STORYBOARD.md`）、準備學生證副本並於截止時間前寄出。
+4. 完成示範影片（放入最終旁白並輸出，見 `video/README.md`）、準備學生證副本並於截止時間前寄出。

@@ -1,5 +1,7 @@
 # Video plan (3 minutes at most)
 
+> The film that was made is in [`video/`](../../video/README.md). It runs about 4:55 and has its own script, [`video/VOICEOVER_SCRIPT.md`](../../video/VOICEOVER_SCRIPT.md). The plan below is the earlier, shorter one.
+
 Aim for 2:50. Everything on screen is made up, and the video says so. Record the real app, not a mock-up. Use only steps that worked in your practice run.
 
 ## Before you record

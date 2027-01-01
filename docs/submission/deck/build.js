@@ -145,7 +145,7 @@ const slide = (title, sec, notes, master = 'LIGHT') => { cur = pres.addSlide({ m
   const src = [['On the PC', ['Main AI: Nanbeige 4.3 3B', 'Hearing: Qwen3-ASR 0.6B', 'Optional screen reading: Fara 1.5 4B', 'Run by llama.cpp, needs about 4 GB of graphics memory']], ['Software', ['Python, FastAPI, SQLite, Playwright, Tauri', 'Open-source parts with their licences are listed in the disclosure file']],
     ['Help and credits', ['Code written with AI coding tools (Claude, Antigravity), directed and tested by Bosco', 'Ideas adapted from Hermes Agent by Nous Research', 'More ideas from Loyal AI. No code was copied from either']]];
   src.forEach((s, i) => { const x = .6 + i * 4.13; box(x, 1.6, 3.85, 3.35); T(s[0], x + .3, 1.82, 3.3, .45, { fontSize: 21, bold: true, color: C.accent1 }); T(list(s[1]), x + .3, 2.4, 3.3, 2.5, { fontSize: 15 }); });
-  box(.6, 5.3, 12.1, 1.25, C.accent2); T([{ text: 'Private, useful, and polite enough to ask. ', options: { bold: true, fontSize: 22, breakLine: true } }, { text: 'See it work in the 3-minute video. Every person and message in it is made up.', options: { fontSize: 16 } }], .95, 5.3, 11.4, 1.25, { color: C.background1, valign: 'middle' });
+  box(.6, 5.3, 12.1, 1.25, C.accent2); T([{ text: 'Private, useful, and polite enough to ask. ', options: { bold: true, fontSize: 22, breakLine: true } }, { text: 'See it work in the demo video. Every person and message in it is made up.', options: { fontSize: 16 } }], .95, 5.3, 11.4, 1.25, { color: C.background1, valign: 'middle' });
 
   await pres.writeFile({ fileName: OUT }); await applyTheme(OUT, THEME);
 })().catch(e => { console.error(e); process.exit(1); });
