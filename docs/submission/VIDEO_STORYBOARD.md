@@ -36,4 +36,3 @@ Aim for 2:50. Everything on screen is made up, and the video says so. Record the
 - If a scene does not work twice in a row, leave it out and give its time to the next one. The scenes on asking first (1:30) and the hidden order (2:10) matter most.
 - If a group chat uses stand-ins, write "stand-in AIs" on the picture.
 - The "made-up attacks" number is from `TEST_REPORT.md`; change it if a new run gives another.
-
