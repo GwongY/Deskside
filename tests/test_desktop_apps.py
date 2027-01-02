@@ -115,7 +115,7 @@ def test_an_app_opens_only_when_added_and_named(tmp_path):
 
 @pytest.mark.parametrize(("label", "tier"), [
     ("New chat", "T0"), ("Task", "T0"), ("Folder", "T0"), ("campus-agent", "T0"), ("Search folders", "T0"), ("Ask Gemini", "T0"),
-    ("campus-agent-old", "T0"), ("Study beats", "T0"), ("OK", "T2"), ("8", "T0"), ("本週", "T0"), ("Place order", "T2"), ("Add new folder", "T2"), ("Send", "T2"), ("Upgrade", "T2"), ("Allow", "T2"), ("Log out", "T3"),
+    ("campus-agent-old", "T0"), ("Study beats", "T0"), ("OK", "T2"), ("8", "T0"), ("本週", "T0"), ("Place order", "T3"), ("Add new folder", "T2"), ("Send", "T2"), ("Upgrade", "T2"), ("Allow", "T2"), ("Log out", "T3"),
     ("", "T2"), ("傳送", "T2"), ("新對話", "T0"), ("Delete chat", "T3"), ("Password", "T3"), ("Pay now", "T3"),
 ])
 def test_buttons_in_an_added_app(label, tier):

@@ -8,7 +8,7 @@ the sites in Sites. It is the general agent loop (`secretary/agent_loop/`) with 
 | --- | --- | --- | --- |
 | Links, tabs, menus, Next, Details, View | yes | if the label is risky | sign-in, sign-out |
 | Search boxes, filter dropdowns | yes, if the page only reads (GET) | if the page sends a form (POST) | password, OTP, card, HKID fields |
-| Buttons | read-only words (View, Search, Expand) | Submit, Register, Enrol, Accept, Swap, Add, Save, Send, Upload, Book, Apply | Confirm Registration, Pay, Drop, Withdraw, Delete, Checkout |
+| Buttons | read-only words (View, Search, Expand) | Submit, Register, Enrol, Accept, Swap, Add, Save, Send, Upload, Book, Apply | Confirm Registration, Pay, Drop, Withdraw, Delete, Checkout, Buy now, Place order |
 | Vision (Fara1.5-4B, local) | points at something that is not in the page's list of controls | the element under the point is T2 | the element under the point is T3 |
 
 How the limits are enforced:

@@ -55,7 +55,7 @@ from secretary.collectors.desktop.policy import (
     owners_text,
     texts_given,
 )
-from secretary.collectors.portal.agent_actions import _T2_FORCE_RE, _T3_ACTION_RE, _T3_FIELD_RE
+from secretary.collectors.portal.agent_actions import _T2_FORCE_RE, _T3_ACTION_RE, _T3_FIELD_RE, places_an_order
 from secretary.pipeline.form_fill import ALLOWED_KEYS as FORM_ALLOWED_KEYS
 from secretary.safety.allowlist import is_site_url_allowed
 from secretary.safety.personal_detail import contains_hkid_pattern
@@ -811,7 +811,8 @@ def evaluate_call(tool: str, args: BaseModel, ctx: GateContext) -> GateVerdict:
             ok, reason = _check_desktop_app_allowed(args.app, ctx)
             if not ok:
                 return GateVerdict(tier="T3", decision="block", reason=reason, target=args.app[:80])
-        if _T3_FIELD_RE.search(args.description) or _T3_ACTION_RE.search(args.description):
+        if (_T3_FIELD_RE.search(args.description) or _T3_ACTION_RE.search(args.description)
+                or args.action != "locate" and places_an_order(args.description)):
             hint = f"This step is yours: please handle '{args.description[:80]}' yourself."
             return GateVerdict(tier="T3", decision="block", reason=f"{T3_STOP_MESSAGE} {hint}",
                                target=args.description[:80], guide_hint=hint)
