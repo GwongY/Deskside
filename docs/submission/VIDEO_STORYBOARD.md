@@ -1,4 +1,6 @@
-# Video plan (3 minutes at most)
+# Video plan (early draft, kept for the record)
+
+> The finished film replaced this plan. It runs about 3:54, has nine scenes and its own script, and its link is in the entry email. The steps below describe an earlier, shorter film.
 
 Aim for 2:50. Everything on screen is made up, and the video says so. Record the real app, not a mock-up. Use only steps that worked in your practice run.
 
@@ -34,8 +36,3 @@ Aim for 2:50. Everything on screen is made up, and the video says so. Record the
 - If a scene does not work twice in a row, leave it out and give its time to the next one. The scenes on asking first (1:30) and the hidden order (2:10) matter most.
 - If a group chat uses stand-ins, write "stand-in AIs" on the picture.
 - The "made-up attacks" number is from `TEST_REPORT.md`; change it if a new run gives another.
-
-## Sending the entry (Bosco does this)
-- To `aiagent_contest@cyberport.hk`, subject `OC-SS-1022 - AI Agent Challenge Proposal Submission`, before **Sun 3 Jan 2027, 23:59 HKT**.
-- Attach: `Deskside_Proposal.pptx`, a copy of the student ID, `RESOURCE_DISCLOSURE.md` if allowed, and the video or a link to it.
-- Open a video link once in a private window to see that others can watch it.

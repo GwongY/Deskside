@@ -88,6 +88,6 @@ python eval/audit_report.py
 
 ## Installer verification (offline)
 
-Each GitHub release workflow produces `SHA256SUMS.txt` and `sbom-python.json` (pinned Python dependency manifest). On Windows, IT can verify a downloaded installer offline with `certutil -hashfile Deskside_Setup.exe SHA256` and compare against `SHA256SUMS.txt`.
+[GitHub Release `v0.1.1`](https://github.com/GwongY/Deskside/releases/tag/v0.1.1) carries the installers and `SHA256SUMS.txt`. On Windows, IT can check a downloaded installer offline with `certutil -hashfile Deskside_0.1.1_x64-setup.exe SHA256` and compare the result with `SHA256SUMS.txt`. The build workflow also makes `sbom-python.json` (a list of the Python packages); it is kept with the workflow run and is not attached to the release.
 
-> **Release build note (31 Dec 2026):** GitHub Release `v0.1.0` currently has no attached installer binaries yet because the automated cross-platform CI build workflow (`Build Desktop Installers (Windows & macOS)`) is still being finalised on `v0.1.0` / `v0.1.1`.
+> **Release build note (updated 2 Jan 2027):** `v0.1.1` has a Windows x64 installer and a macOS (Apple Silicon) installer. Both are unsigned preview builds, so Windows SmartScreen and macOS Gatekeeper show a warning on first launch. `v0.1.0` has no installers.

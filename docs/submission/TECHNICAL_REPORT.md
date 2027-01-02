@@ -5,7 +5,8 @@
 **作者 / Author:** Bosco Leung（香港理工大學 / The Hong Kong Polytechnic University）  
 **版本與提交 / Version & Commit:** `v0.1.1` · `d41eaa8`（2026-12-31）  
 **程式碼倉庫 / Repository:** https://github.com/GwongY/Deskside  
-**互動試玩連結 / Interactive Demo (GitHub Pages):** https://gwongy.github.io/Deskside/ *（零私隱模擬數據；合併 PR 並於 Settings → Pages 選取 GitHub Actions 後啟用）*
+**互動試玩連結 / Interactive Demo (GitHub Pages):** https://gwongy.github.io/Deskside/ *（已上線；零私隱模擬數據）*  
+**安裝檔 / Installers:** https://github.com/GwongY/Deskside/releases/tag/v0.1.1
 
 ---
 
@@ -136,7 +137,7 @@ flowchart TD
 ### 5.4 已知限制與未完成項目（誠實披露）
 1. **真實電郵噪音高於模擬範本**：`Nanbeige4.3-3B` 在早期 30 封真實 PolyU 電郵上 `Exact DateTime F1` 為 `45.2%`；未經微調的 3B 模型亦仍對部分廣東話複合指令誤判。
 2. **無指定應用程式的純目標任務**：在未調參的 `unseen` 測試集上成功率仍只有 **`6/16` `[Simulated]`**（開發集為 `12–17/24`），主因為 3B 模型規劃能力有限。
-3. **跨平台安裝包與真機試測**：GitHub Release `v0.1.0` 目前尚未附帶已編譯 `.exe`/`.dmg`（CI workflow 仍在修正）；真實雙螢幕背景 Gemini、真人咪高峰收音與外部 Muse 喚醒電郵尚待更多實測。
+3. **跨平台安裝包與真機試測**：GitHub Release `v0.1.1` 已附帶 Windows x64 `.exe`、macOS Apple Silicon `.dmg` 及 `SHA256SUMS.txt`（2026-12-31），惟均未簽署；真實雙螢幕背景 Gemini、真人咪高峰收音與外部 Muse 喚醒電郵尚待更多實測。
 4. **真人用家測試數據尚未收集**：5–10 人雙盲／平衡順序對照測試工具已就緒（[`TRIAL_GUIDE.md`](TRIAL_GUIDE.md)、`scripts/trial.py`、`eval/trial_report.py`），但由於尚未完成真人試測，**本報告略過用家測試數據，絕不編造百分比**。
 5. **評審沙盒與互動網頁限制**：GitHub Pages 互動示範（`site/`）為純瀏覽器零私隱模擬版本，不載入真實本地大模型，亦不連線任何外部帳戶。
 
