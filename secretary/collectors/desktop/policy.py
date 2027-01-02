@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from secretary.collectors.portal.agent_actions import BOOK_ACTION_PAT, _T3_ACTION_RE, _T3_FIELD_RE, Tier
+from secretary.collectors.portal.agent_actions import BOOK_ACTION_PAT, ORDER_REASON, _T3_ACTION_RE, _T3_FIELD_RE, Tier, places_an_order
 from secretary.safety.untrusted import detect_injection
 
 ALLOWED_APP_IDS: tuple[str, ...] = ("explorer", "outlook", "pdf", "word")
@@ -101,6 +101,7 @@ CAPTION_BUTTONS = frozenset({"minimize", "minimise", "maximize", "maximise", "re
 _APP_T2_RE = re.compile(
     r"^\W*(?!\d+\W*$)(?:[a-z0-9]{1,2}|\w)\W*$|^\W*rate\W*$|"  # "Go", "OK", "Rate", or one character (a number in a table is fine)
     r"\brate\s+(?:now|us|this|it|app|the\s+app)\b|"
+    r"^\W*(?:re-?order|buy\s+(?:again|tickets?|credits?|coins?|a\s+plan))\W*$|^\W*(?:購買|购买|訂購|订购)(?!紀錄|記錄|记录|歷史|历史|清單|清单)|"
     + BOOK_ACTION_PAT
     + r"|\b(?:go|done|order|checkout|donate|bid|vote|like|follow|unfollow|block|report|mute|leave|retry|restart|reboot|shut ?down|"
     r"merge|push|commit|deploy|copy|cut|paste|undo|redo|edit|switch account|log ?out|sign ?out|log ?in|sign ?in|record|"
@@ -662,6 +663,8 @@ def classify_desktop_control(
         return "T2", "Word control requires owner approval"
 
     if app and is_app_name_allowed(app)[0]:
+        if ctype not in ("edit", "box", "document") and len(lbl) <= 120 and places_an_order(lbl, aid):
+            return "T3", ORDER_REASON
         return _classify_in_added_app(ctype, lbl, owner_words)
 
     return "T3", f"unrecognized desktop app '{app_id}'"

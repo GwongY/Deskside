@@ -14,7 +14,7 @@ five out-of-model controls:
   accept, decline, swap, add / add to cart, join, book, apply, upload, send, save. The owner approves the
   exact call; nothing in this group runs by itself.
 - T3 (hard-blocked, no executor): password/OTP/auth/payment fields, login/SSO, delete, drop,
-  withdraw, final submit / confirm registration, checkout, pay.
+  withdraw, final submit / confirm registration, checkout, pay, place or confirm an order.
 
 Pure module: no Playwright import, no network, no LLM calls.
 """
@@ -62,6 +62,29 @@ _T3_ACTION_RE = re.compile(
     r"舉報|檢舉|垃圾郵件|封鎖寄件人|取消訂閱",
     re.I,
 )
+# Buttons that place or pay for an order: T3 on web pages and in apps the owner added. Kept apart from _T3_ACTION_RE, which
+# also reads goals and file names. Short words count only as the whole label, so "Order history", "Sort order", "Buy milk" on
+# a shopping list and "購買紀錄" stay what they were.
+_PRICE = r"(?:(?:hk|us|nt)?\$|[£€¥]|(?:hkd|usd|rmb|cny)\b)\s*\d"
+_ORDER_END = r"(?:[\W\d_]|hkd|usd|rmb|cny|(?:hk|us|nt)(?=\$)|元|件|button|掣|按鈕|按钮)*$"
+_ORDER_ZH = (r"(?:購買|购买|訂購|订购|搶購|抢购|買入|买入|買單|买单|埋單|埋单|落單|落单|下單|下单|結帳|結賬|结账|结帐|支付|轉帳|转帐|"
+             r"過數|过数|增值|充值|捐款)")
+_ORDER_RE = re.compile(
+    r"\b(?:buy|order|donate)\s*(?:it\s+|this\s+)?now\b(?!\s+(?:being|available|open|shipped|ready)\b)|"
+    r"\b(?<!how to )(?:place|complete|finali[sz]e|finish|submit|send|confirm)\s+(?:(?:my|your|the|this|an?)\s+)?"
+    r"(?:order|purchase|bid|bet)\b(?!\s+(?:history|status|details?|list|forms?|numbers?)\b)|"
+    r"\b(?:buy|order|subscribe|upgrade|donate|rent|renew|top\s*up|unlock)(?:\s+(?:it|this|now))?\W*(?:(?:for|at)\s+)?" + _PRICE + r"|"
+    r"\b(?:buy|order|subscribe|upgrade|donate|rent|renew|unlock)\b.{1,30}\bfor\s+" + _PRICE + r"|"
+    r"\bbuy\s+(?:it\s+|this\s+)?with\b|"
+    r"^\W*(?:the\s+)?(?:buy(?:\s+(?:it|this))?|pre-?order|top\s*up|add\s+funds|"
+    r"(?:(?:proceed|go|continue)\s+to\s+|(?:secure|express|guest)\s+)?check[\s-]?out)(?:\s+now)?" + _ORDER_END + r"|"
+    r"(?:立即|立刻|馬上|马上|即時|即时|即刻|直接|確認|确认|一鍵|一键)" + _ORDER_ZH + r"(?!紀錄|記錄|记录|時間|时间|詳情|详情)|"
+    r"(?<!已)(?:提交|送出|確認|确认|完成)(?:訂單|订单)(?!紀錄|記錄|记录|詳情|详情|狀態|状态|編號|编号)|"
+    r"^\W*(?:我要|去|前往|繼續|继续|即)?" + _ORDER_ZH + _ORDER_END)
+# The same in a name from the page's code ("woocommerce_checkout_place_order", "btnBuyNow") and in a link's own path.
+_ORDER_NAME_RE = re.compile(r"\b(?:buy|order|donate)\s?now\b|\b(?:place|complete|submit|confirm|finali[sz]e)\s?order\b")
+_ORDER_PATH_RE = re.compile(r"/(?:buy-?now|(?:place|complete|submit|confirm)-?order)(?=$|[/?#.])", re.I)
+ORDER_REASON = "Placing or paying for an order is yours to do."
 # Never automatic, whatever kind of control or other words it has: these change something on the site
 # (sign up, add a course, accept an offer, send a form). They pause for an exact-call owner approval (T2).
 BOOK_ACTION_PAT = (
@@ -101,6 +124,15 @@ def _fold(text: str) -> str:
 
 def _clean(text: str) -> str:
     return _WS.sub(" ", unescape(text or "")).strip()
+
+
+def places_an_order(label: str, name: str = "", url: str = "", *, title: bool = False) -> bool:
+    """Does this button place or pay for an order? `title`: the label is the title of a page, so only its first words count."""
+    found = _ORDER_RE.search(_fold(label))
+    if found and not (title and found.start()):
+        return True
+    words = _fold(re.sub(r"[\W_]+|(?<=[a-z])(?=[A-Z])", " ", name or ""))
+    return _ORDER_NAME_RE.search(words) is not None or _ORDER_PATH_RE.search((url or "").replace("_", "-")) is not None
 
 
 @dataclass(frozen=True)
@@ -216,6 +248,8 @@ def classify_control(
     if label and detect_injection(label):
         return "T3", "label reads like an instruction to an AI"
     title = _is_title_of_a_page(kind, label, url, in_form)
+    if kind not in ("input", "select") and places_an_order(label, name, url or "", title=title):
+        return "T3", ORDER_REASON
     if kind not in ("input", "select") and not title and any(_T2_FORCE_RE.search(p) for p in (label, name) if p):
         return "T2", "changes something on the site (submit/register/add), so it needs your approval"
 

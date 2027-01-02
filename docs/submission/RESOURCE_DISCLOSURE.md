@@ -125,6 +125,7 @@
 | **賽前已有基礎（第三方開源）** | Python 3.12 生態、`llama.cpp`、開源基礎模型權重（`Nanbeige4.3-3B`、`Qwen3-ASR 0.6B`、`Fara 1.5 4B`）、Playwright、FastAPI、SQLite/SQLCipher、Tauri v2、Discord API 等通用基礎設施與函式庫 | 第三方（非本作品自創；見第 1、3 節授權） |
 | **公開概念啟發（Clean-room，無複製程式碼）** | 參考了多個公開專案嘅架構概念，包括 **Hermes Agent**（Nous Research）、**Loyal AI**（離線開關、可檢查記憶、郵件清理、按帳戶保險庫），以及 5 個開源專案概念（`docs/FIVE_REPO_UPGRADES_SPEC.md`：`freefall` 指令混淆檢查與發布校驗、`skydive-sdk` `UserInput` 中止與兩段式瞄準、`MinerU` 選用本機適配器介面、`kestray` SQLite FTS5 + int8 RRF 混合搜尋、`tailremote` 純文字狀態輸出與 `SKILL.md`）。 | 概念借鑑；**100% 由本專案重新撰寫，無複製對方程式碼** |
 | **比賽期間新增（本作品原創成果）** | 整個 **Deskside** 程式碼庫均為 2026 年 11–12 月專為本次 Hong Kong AI Agents Challenge 從零撰寫（公開倉庫 `GwongY/Deskside` 建於 2026-12-09，至 2026-12-31 持續提交至 `v0.1.1` / `d41eaa8`）：6 節點 `AgentGraph`、22 工具 `AgentLoop` 與 NOCA Gate、T0–T3 + T2S 簽名批准與 `lead_there` 引導、三層可驗證私隱邊界（`egress.py`, `outbound.py`, `privacy_report.py`）、雙語紅隊 360 案例與測試、SQLCipher 財務／個人／健康保險庫、AI 優先對話路由、Windows 背景 UIA/MSAA 電腦操作、`box_check` 回讀修復、`.bat` 與截圖 OCR 詐騙檢查、繁體中文（香港）UI 與多角色模式、A2A 朋友與 MCP AI 群組、Tauri v2 桌面殼、以及零私隱 GitHub Pages 互動示範網站（`site/`）。 | **100% 比賽期間原創**（無複製任何大學 IT 腳本或專有程式碼） |
+| **第二個 GitHub 帳戶** | 2026-12-29 有 10 個 commit 顯示為 `tongminghinaa9487-beep` 及 Henry Tongn，均由參賽者 Bosco Leung 本人以第二個帳戶提交。 | 參賽者本人 |
 | **作者其他賽前公開項目** | 本倉庫未重用任何過往賽前項目程式碼。 | 無（過往項目簡介見隨參賽電郵附上之佐證 PDF） |
 
 ---
