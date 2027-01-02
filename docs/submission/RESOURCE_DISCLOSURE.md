@@ -109,6 +109,13 @@
 | **音效與背景音樂** | 本專案原創 | 以 numpy 計算產生，無取樣、無下載 |
 | **FFmpeg** / **Playwright** | LGPL/GPL；Apache-2.0 | 影片編碼；擷取模擬數據下之真實介面畫面 |
 
+### 4.2 提案簡報製作工具 / Proposal Deck Production
+
+| 工具 / 素材 | 授權 / 條款 | 用途 |
+|---|---|---|
+| **Google Gemini** | 商業服務（依用家方案條款） | 生成參賽提案簡報內之 3D 圖像（AI 生成圖像） |
+| **Claude** | 商業服務（依用家方案條款） | 協助製作簡報動畫 |
+
 ---
 
 ## 5. 原創性：賽前已有成果 vs 比賽期間新增部分 / Originality & Provenance Breakdown
