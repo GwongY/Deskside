@@ -21,7 +21,8 @@
 | **Fara 1.5 4B** (`Q4_K_M` + mmproj, optional) | `microsoft/Fara1.5-4B` / `bartowski/Fara1.5-4B-GGUF` (rev `b97f3352`, ~3.56 GB, SHA-256 釘定) | **MIT** | 僅當應用程式無 UIA 按鈕清單時作本機視覺座標定位（密碼框於記憶體先塗黑） | **100% 本機 GPU**，預設不安裝、按需啟動 |
 | **llama.cpp** (`llama-server`) | `ggml-org/llama.cpp` release **`b13435`**（Windows CUDA/Vulkan、macOS Metal） | **MIT** | 本地 GGUF 推論伺服器（綁定 `127.0.0.1:8080`） | 本機行程，拒絕外網監聽 |
 | **Whisper large-v3-turbo** / `faster-whisper` (optional extra) | `[audio]` optional dep（`secretary transcribe`） | **MIT** | 離線課堂錄音轉寫 | 本機執行 |
-| **本地 TTS hook** (`VOICE_TTS_URL`, optional) | 預設關閉；支援用家自備本機 loopback OpenAI 相容 TTS（如 Qwen3-TTS / CosyVoice3） | 視乎用家自行選擇模型 | 廣東話／英語語音回覆；關閉或離線自動回退至 Windows SAPI | **100% 本機 loopback**（`127.0.0.1`） |
+| **本地 TTS hook** (`VOICE_TTS_URL`, optional) | 預設關閉；支援用家自備本機 loopback OpenAI 相容 TTS（如 Qwen3-TTS / CosyVoice3）。計劃書所列 `tts_jmtl` 即 `jmtl/hk-cantonese-cc0-qwen3-tts`，由 `scripts/download_jmtl_tts.py` 另行下載，不隨安裝檔附帶 | `tts_jmtl`：**Apache-2.0**（訓練語音為 CC-0）；其他模型視乎用家選擇 | 廣東話／英語語音回覆；關閉或離線自動回退至 Windows SAPI | **100% 本機 loopback**（`127.0.0.1`） |
+| **MinerU 4.5** (`basic`, ONNX, optional) | `opendatalab/MinerU`；只有用家自行安裝後先會使用，程式碼只含轉接介面（`secretary/parsers/mineru_adapter.py`） | MinerU Open Source License（Apache-2.0 加附加條件） | 複雜 PDF／掃描文件解析 | 本機執行；未安裝時自動改用 PyMuPDF / Windows OCR |
 | **Qwen4-35B-A3B Compact**（*已停用，僅歷史對照*） | 2026-12-08 至 12-22 開發初期對照基準（Strata 本機服務） | 開源權重（非本提交執行模型） | 僅用於 `eval/model_comparison_multi.md` 及 `eval/report.md` 歷史數據對比 | 本機 GPU（~15.7 GB VRAM） |
 | **確定性 Python 規則引擎** | 自研程式碼 | 本專案原創 | 隱藏 DOM/Unicode/Base64/指令詐騙偵測、權限閘門 T0–T3、資格核對、日期正規化 | 零延遲、零 token、100% 可審計 |
 
@@ -93,7 +94,20 @@
 | 作業系統介面 | Windows UIA / MSAA / WinRT / DPAPI / SAPI | 本機控制項操作、通知監聽、金鑰密封與語音回退 |
 | 選用網路橋接 | Tailscale Serve / Funnel（由用家手動啟用） | 僅用於可選朋友 A2A 對話或外部 AI 群組 MCP；本程式不自動開放公網端口 |
 | 下載與託管 | Hugging Face / GitHub Releases / GitHub Actions / GitHub Pages | 模型僅於用家點擊安裝時作純 GET 下載並核對 SHA-256；CI 跑測試與部署零私隱 `site/` 示範 |
-| **AI 程式開發輔助** | **Anthropic Claude（Opus / Sonnet）與 Google DeepMind Antigravity** | 輔助撰寫程式碼、測試、重構及文件草擬；整體系統架構、安全模型（T0–T3 / T2S）、評測設計及實機測試由作者 Bosco Leung 主導與驗證 |
+| **AI 程式開發輔助** | **Anthropic Claude（Opus / Sonnet）與 Google DeepMind Antigravity** | 輔助撰寫程式碼、測試、重構及文件草擬，以及製作計劃書動畫、示範影片程式碼與佐證 PDF；整體系統架構、安全模型（T0–T3 / T2S）、評測設計及實機測試由作者 Bosco Leung 主導與驗證 |
+
+### 4.1 示範影片製作工具 / Demo Video Production
+
+影片不屬於應用程式執行期。影片內所有人物與訊息均為模擬數據；僅能在 Windows 執行之部分以動畫重現，並於畫面標示「Animated recreation」。
+
+| 工具 / 素材 | 授權 / 條款 | 用途 |
+|---|---|---|
+| **ElevenLabs**（Multilingual v2） | 商業服務（依用家方案條款） | 英文旁白（AI 合成語音）；只輸入旁白稿，不含個人資料 |
+| **Remotion** | Remotion License（個人及小型團隊免費） | 以 React 程式碼合成影片（1920×1080、60 fps、H.264） |
+| **Three.js** / **React Three Fiber** / **React** | MIT | 影片內 3D 物件與版面 |
+| **Schibsted Grotesk** / **JetBrains Mono** / **Noto Sans HK** | SIL Open Font License 1.1 | 影片字體 |
+| **音效與背景音樂** | 本專案原創 | 以 numpy 計算產生，無取樣、無下載 |
+| **FFmpeg** / **Playwright** | LGPL/GPL；Apache-2.0 | 影片編碼；擷取模擬數據下之真實介面畫面 |
 
 ---
 
@@ -104,7 +118,7 @@
 | **賽前已有基礎（第三方開源）** | Python 3.12 生態、`llama.cpp`、開源基礎模型權重（`Nanbeige4.3-3B`、`Qwen3-ASR 0.6B`、`Fara 1.5 4B`）、Playwright、FastAPI、SQLite/SQLCipher、Tauri v2、Discord API 等通用基礎設施與函式庫 | 第三方（非本作品自創；見第 1、3 節授權） |
 | **公開概念啟發（Clean-room，無複製程式碼）** | 參考了多個公開專案嘅架構概念，包括 **Hermes Agent**（Nous Research）、**Loyal AI**（離線開關、可檢查記憶、郵件清理、按帳戶保險庫），以及 5 個開源專案概念（`docs/FIVE_REPO_UPGRADES_SPEC.md`：`freefall` 指令混淆檢查與發布校驗、`skydive-sdk` `UserInput` 中止與兩段式瞄準、`MinerU` 選用本機適配器介面、`kestray` SQLite FTS5 + int8 RRF 混合搜尋、`tailremote` 純文字狀態輸出與 `SKILL.md`）。 | 概念借鑑；**100% 由本專案重新撰寫，無複製對方程式碼** |
 | **比賽期間新增（本作品原創成果）** | 整個 **Deskside** 程式碼庫均為 2026 年 11–12 月專為本次 Hong Kong AI Agents Challenge 從零撰寫（公開倉庫 `GwongY/Deskside` 建於 2026-12-09，至 2026-12-31 持續提交至 `v0.1.1` / `d41eaa8`）：6 節點 `AgentGraph`、22 工具 `AgentLoop` 與 NOCA Gate、T0–T3 + T2S 簽名批准與 `lead_there` 引導、三層可驗證私隱邊界（`egress.py`, `outbound.py`, `privacy_report.py`）、雙語紅隊 360 案例與測試、SQLCipher 財務／個人／健康保險庫、AI 優先對話路由、Windows 背景 UIA/MSAA 電腦操作、`box_check` 回讀修復、`.bat` 與截圖 OCR 詐騙檢查、繁體中文（香港）UI 與多角色模式、A2A 朋友與 MCP AI 群組、Tauri v2 桌面殼、以及零私隱 GitHub Pages 互動示範網站（`site/`）。 | **100% 比賽期間原創**（無複製任何大學 IT 腳本或專有程式碼） |
-| **作者其他賽前公開項目** | 本倉庫未重用任何過往賽前項目程式碼。 | 無（過往項目經驗部分按作者指示略過，由作者自行填寫） |
+| **作者其他賽前公開項目** | 本倉庫未重用任何過往賽前項目程式碼。 | 無（過往項目簡介見隨參賽電郵附上之佐證 PDF） |
 
 ---
 
